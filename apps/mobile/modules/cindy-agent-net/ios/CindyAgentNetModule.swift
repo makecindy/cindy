@@ -1,3 +1,4 @@
+import Darwin
 import ExpoModulesCore
 import CindyAgentNetNative
 
@@ -5,11 +6,6 @@ public final class CindyAgentNetModule: Module {
   private let queue = DispatchQueue(label: "cindy.agent-net.native")
   private var handles: [String: OpaquePointer] = [:]
   private var destroyed = false
-  /// One engine's own loop, on its own thread from the first `wait` until the engine is destroyed: wait for a datagram or
-  /// the core's next timer, give the engine its turn (it reads, acknowledges, retransmits, keeps connections alive), and
-  /// tell a waiting `wait` call when the engine has something for JS to read with `poll`. It does not depend on the JS
-  /// thread: a busy or stalled JS thread no longer delays acknowledgements. The socket waiter outlives the engine and is
-  /// freed here, after the last wait on it.
   private final class Pump {
     private let waiter: OpaquePointer
     private let condition = NSCondition()
@@ -18,7 +14,6 @@ public final class CindyAgentNetModule: Module {
     init(waiter: OpaquePointer) { self.waiter = waiter }
     var isClosed: Bool { condition.lock(); defer { condition.unlock() }; return closed }
     func close() { condition.lock(); closed = true; condition.broadcast(); condition.unlock() }
-    /// `turn`: the engine's turn, serialized with its commands; negative once the engine is gone.
     func run(_ turn: () -> Int64) {
       var waitMs: Int64 = 0
       while !isClosed {
@@ -31,7 +26,6 @@ public final class CindyAgentNetModule: Module {
       close()
       cindy_agent_net_waiter_free(waiter)
     }
-    /// True as soon as the engine has something for JS, false after `maxMs` or once the engine is gone.
     func nextWork(_ maxMs: Int) -> Bool {
       condition.lock(); defer { condition.unlock() }
       if !work && !closed { _ = condition.wait(until: Date().addingTimeInterval(Double(max(1, min(maxMs, 60_000))) / 1000)) }
@@ -39,12 +33,18 @@ public final class CindyAgentNetModule: Module {
       work = false
       return had
     }
+    func kick() { condition.lock(); work = true; condition.broadcast(); condition.unlock() }
   }
-  /// Only touched on `queue`.
   private var pumps: [String: Pump] = [:]
-  /// `wait` blocks for up to its limit: its own concurrent queue, so `command` on `queue` is never held up by it.
+  private let pumpLock = NSLock()
+  private func pump(_ id: String) -> Pump? { pumpLock.lock(); defer { pumpLock.unlock() }; return pumps[id] }
+  private func setPump(_ id: String, _ value: Pump?) -> Pump? {
+    pumpLock.lock(); defer { pumpLock.unlock() }
+    let previous = pumps[id]
+    pumps[id] = value
+    return previous
+  }
   private let waitQueue = DispatchQueue(label: "cindy.agent-net.native.wait", attributes: .concurrent)
-  // Bonjour and its run-loop delegates live exclusively on the main queue.
   private var lan: [String: AgentNetLan] = [:]
 
   public func definition() -> ModuleDefinition {
@@ -67,6 +67,12 @@ public final class CindyAgentNetModule: Module {
     }.runOnQueue(.main)
     AsyncFunction("updateLan") { (id: String, raw: String) throws in self.lan[id]?.update(try self.lanText(raw)) }.runOnQueue(.main)
     AsyncFunction("stopLan") { (id: String) in self.lan.removeValue(forKey: id)?.close() }.runOnQueue(.main)
+    AsyncFunction("localIpAddresses") { () -> [String] in
+      Self.enumerateLocalIpAddresses()
+    }.runOnQueue(waitQueue)
+    AsyncFunction("resolveHost") { (host: String, promise: Promise) in
+      self.waitQueue.async { promise.resolve(Self.resolveIpv4Host(host)) }
+    }
     AsyncFunction("create") { (options: String) throws -> String in
       guard !self.destroyed, self.handles.count < 16 else { throw self.failure("AGENT_NET_ENGINE_LIMIT") }
       let data = try self.input(options)
@@ -91,8 +97,20 @@ public final class CindyAgentNetModule: Module {
     AsyncFunction("wait") { (id: String, maxMs: Int, promise: Promise) in
       self.waitQueue.async { promise.resolve(self.waitForWork(id, maxMs)) }
     }
+    AsyncFunction("io") { (id: String, input: Data, waitMs: Int, kick: Bool, promise: Promise) in
+      let run = {
+        do { promise.resolve(try self.io(id, input, kick: kick)) }
+        catch { promise.reject(error) }
+      }
+      if waitMs > 0 {
+        self.waitQueue.async {
+          if self.waitForWork(id, waitMs) { self.queue.async(execute: run) } else { promise.resolve(Data()) }
+        }
+      } else { self.queue.async(execute: run) }
+    }
+    Function("kick") { (id: String) -> Void in _ = self.pump(id)?.kick() }
     AsyncFunction("destroy") { (id: String) in
-      self.pumps.removeValue(forKey: id)?.close()
+      self.setPump(id, nil)?.close()
       if let handle = self.handles.removeValue(forKey: id) { cindy_agent_net_destroy(handle) }
     }.runOnQueue(queue)
     OnDestroy {
@@ -101,8 +119,11 @@ public final class CindyAgentNetModule: Module {
       }
       self.queue.async {
         self.destroyed = true
-        self.pumps.values.forEach { $0.close() }
+        self.pumpLock.lock()
+        let running = self.pumps.values
         self.pumps.removeAll()
+        self.pumpLock.unlock()
+        running.forEach { $0.close() }
         let active = self.handles.values
         self.handles.removeAll()
         active.forEach { cindy_agent_net_destroy($0) }
@@ -113,20 +134,16 @@ public final class CindyAgentNetModule: Module {
     var ready = false
     let pump: Pump? = queue.sync {
       guard !self.destroyed, let handle = self.handles[id] else { return nil }
-      // The engine takes a turn before the wait starts. What JS wrote since its last poll may have left a datagram for its
-      // relay WebSocket, and no packet arriving on the socket would announce that one: the pump thread would hand it over
-      // only at its next timer, up to 250 ms later (PR #11816 review).
       let state = cindy_agent_net_pump(handle)
       if state < 0 { return nil }
       ready = state & 1 == 1
-      if let existing = self.pumps[id], !existing.isClosed { return existing }
+      if let existing = self.pump(id), !existing.isClosed { return existing }
       guard let waiter = cindy_agent_net_waiter(handle) else { return nil }
       let created = Pump(waiter: waiter)
-      self.pumps[id] = created
+      _ = self.setPump(id, created)
       let thread = Thread { [weak self] in
         created.run {
           guard let self else { return -1 }
-          // Every turn runs on `queue`, like `command`; the blocking wait in between holds nothing.
           return self.queue.sync { () -> Int64 in
             guard !self.destroyed, !created.isClosed, let handle = self.handles[id] else { return -1 }
             return cindy_agent_net_pump(handle)
@@ -139,6 +156,22 @@ public final class CindyAgentNetModule: Module {
     }
     if ready { return true }
     return pump?.nextWork(maxMs) ?? false
+  }
+  private func io(_ id: String, _ input: Data, kick: Bool) throws -> Data {
+    guard !destroyed, let handle = handles[id] else { throw failure("AGENT_NET_ENGINE_CLOSED") }
+    guard !input.isEmpty, input.count <= 4 * 1024 * 1024 else { throw failure("AGENT_NET_COMMAND_TOO_LARGE") }
+    var length = 0
+    let result = input.withUnsafeBytes { raw in
+      cindy_agent_net_io(handle, raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &length)
+    }
+    guard let result else { throw failure("AGENT_NET_COMMAND_FAILED") }
+    defer { cindy_agent_net_free_bytes(result, length) }
+    let output = Data(bytes: result, count: length)
+    if kick {
+      let state = cindy_agent_net_pump(handle)
+      if state >= 0 && state & 1 == 1 { pump(id)?.kick() }
+    }
+    return output
   }
   private func input(_ value: String) throws -> Data {
     guard let data = value.data(using: .utf8), data.count <= 2 * 1024 * 1024 else { throw failure("AGENT_NET_COMMAND_TOO_LARGE") }
@@ -153,5 +186,59 @@ public final class CindyAgentNetModule: Module {
   }
   private func failure(_ code: String) -> NSError {
     NSError(domain: "CindyAgentNet", code: 1, userInfo: [NSLocalizedDescriptionKey: code])
+  }
+  private static func enumerateLocalIpAddresses() -> [String] {
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+    defer { freeifaddrs(first) }
+    var results: [String] = []
+    var seen = Set<String>()
+    var ptr: UnsafeMutablePointer<ifaddrs>? = first
+    while let current = ptr {
+      defer { ptr = current.pointee.ifa_next }
+      let flags = current.pointee.ifa_flags
+      guard (flags & UInt32(IFF_UP)) != 0, (flags & UInt32(IFF_LOOPBACK)) == 0,
+            let sa = current.pointee.ifa_addr else { continue }
+      let family = Int32(sa.pointee.sa_family)
+      guard family == AF_INET || family == AF_INET6 else { continue }
+      var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+      guard getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+      let raw = String(cString: host)
+      let ip = raw.split(separator: "%", maxSplits: 1).first.map(String.init) ?? raw
+      guard isUsableLocalCandidate(ip, ipv6: family == AF_INET6), seen.insert(ip).inserted else { continue }
+      results.append(ip)
+      if results.count >= 16 { break }
+    }
+    return results
+  }
+  private static func isUsableLocalCandidate(_ ip: String, ipv6: Bool) -> Bool {
+    if ip.isEmpty { return false }
+    if !ipv6 {
+      return ip != "0.0.0.0" && !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.")
+    }
+    let lower = ip.lowercased()
+    if lower == "::" || lower == "::1" || lower.hasPrefix("::ffff:") || lower.hasPrefix("ff") { return false }
+    if lower.hasPrefix("fe8") || lower.hasPrefix("fe9") || lower.hasPrefix("fea") || lower.hasPrefix("feb") { return false }
+    return true
+  }
+  private static func resolveIpv4Host(_ host: String) -> String? {
+    guard !host.isEmpty, host.utf8.count <= 253 else { return nil }
+    var hints = addrinfo()
+    hints.ai_family = AF_INET
+    hints.ai_socktype = SOCK_DGRAM
+    var res: UnsafeMutablePointer<addrinfo>?
+    guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else { return nil }
+    defer { freeaddrinfo(first) }
+    var ptr: UnsafeMutablePointer<addrinfo>? = first
+    while let current = ptr {
+      defer { ptr = current.pointee.ai_next }
+      guard let sa = current.pointee.ai_addr, Int32(sa.pointee.sa_family) == AF_INET else { continue }
+      var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+      if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
+        let resolved = String(cString: buf)
+        if !resolved.isEmpty { return resolved }
+      }
+    }
+    return nil
   }
 }

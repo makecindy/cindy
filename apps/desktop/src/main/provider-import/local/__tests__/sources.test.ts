@@ -78,7 +78,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
     try {
       stripAnthropicEnvPreservingImportDirectory(stripSensitiveAnthropicEnv, startupEnv);
       expect(startupEnv).toEqual({ KEEP_UNRELATED: 'kept' });
-      // Use the production context builder after scrubbing, not an injected directory.
       const retained = localSourceContext().env;
       expect(retained.CLAUDE_CONFIG_DIR).toBe(dirname(full));
       expect(retained).not.toHaveProperty('ANTHROPIC_API_KEY');
@@ -93,8 +92,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       stripAnthropicEnvPreservingImportDirectory(stripSensitiveAnthropicEnv, {});
     }
   });
-  // Settings model names are wire IDs; Claude CLI aliases are resolved only
-  // when this same saved file supplies an explicit family mapping.
   it.each([
     [{ model: 'f10-custom-model' }, ['f10-custom-model']],
     [{ model: 'ignored', env: { ANTHROPIC_MODEL: 'env-model' } }, ['env-model']],
@@ -196,10 +193,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
     });
     expect(result.entries[0].endpoints[0].apiKey).toBeUndefined();
   });
-  // Auth sources are independent in Codex. A relay must not adopt an official
-  // key simply because both are saved locally (credentials-and-local-storage).
-  // Existing env_key coverage had no OPENAI_API_KEY, so it missed this leak.
-  // Unit fixtures exercise both adapters without resolving env or executing auth.
   it.each(
     (['codex', 'cc-switch'] as const).flatMap((source) =>
       [
@@ -271,9 +264,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       expect(result.entries.find((e) => e.ref === prefix + 'unused')?.endpoints[0].apiKey).toBeUndefined();
     },
   );
-  // Protocol selection is user-visible in the import editor. An absent Codex
-  // wire uses its default, but an unknown explicit wire must require user input.
-  // Existing cases only exercise an explicit Responses configuration (unit tier).
   it.each([
     [undefined, 'openai-responses'],
     ['chat', 'openai-chat'],
@@ -466,10 +456,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       endpoints: [{ protocol: 'openai-responses' }],
     });
     expect(result.entries[1].endpoints[0].headers).toBeUndefined();
-    // Regression: Electron must use its selected native binding, not silently
-    // fall back to the Node ABI module. Ordinary Node-only fixtures missed this.
-    // A missing explicit binding must fail the source instead of reading via the
-    // default binding (unit tier; real Electron ABI smoke is in acceptance evidence).
     const binding = vi
       .spyOn(sqliteRuntime, 'resolveBetterSqliteNativeBinding')
       .mockReturnValue(join(home, 'missing-native-binding.node'));

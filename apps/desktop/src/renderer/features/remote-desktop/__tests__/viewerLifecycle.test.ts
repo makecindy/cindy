@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RemoteDesktopRequest } from '@cindy/device-link';
-import type { RemoteDesktopViewerApi } from '../../../../shared/remoteDesktopViewer';
+import type { RemoteDesktopViewerApi, RemoteViewerState } from '../../../../shared/remoteDesktopViewer';
 import { RemoteViewerConnection } from '../../../../main/remote-desktop-viewer/connection';
 import { DesktopViewerController, type ViewerSnapshot } from '../viewerController';
 
@@ -48,6 +48,7 @@ async function fixture(
     alwaysTimeout?: boolean;
     portal?: boolean;
     heartbeat?: () => Promise<{ controlling: boolean }>;
+    offer?: () => Promise<{ sdp: string }>;
   } = {},
 ) {
   const start = deferred();
@@ -98,6 +99,7 @@ async function fixture(
         if (hostLease === request.lease) hostLease = null;
         return {};
       }
+      if (request.op === 'offer' && options.offer) return options.offer();
       if (request.op === 'heartbeat' && options.heartbeat) return options.heartbeat();
       if (request.op === 'control' || request.op === 'heartbeat') return { controlling: true };
       return { jpeg: null };
@@ -105,12 +107,21 @@ async function fixture(
   });
   connection.bind({ deviceId: 'host', name: 'Computer' });
   connection.setActive(true);
+  let activityListener: ((scope: RemoteViewerState) => void) | undefined;
   const api = {
     state: async () => connection.snapshot(),
-    onActive: () => () => {},
+    onActive: (listener) => {
+      activityListener = listener;
+      return () => {
+        activityListener = undefined;
+      };
+    },
     onLocale: () => () => {},
     onCloseRequested: () => () => {},
-    ice: async () => [],
+    ice: async (generation, attempt) => {
+      if (attempt) connection.beginMedia(generation, attempt);
+      return { kind: 'stun' as const };
+    },
     clipboard: async () => {},
     close: async () => {},
     fullscreen: async () => {},
@@ -137,8 +148,31 @@ async function fixture(
       snapshot = value;
     });
   };
-  return { start, stop, requests, restart, hostLease: () => hostLease };
+  const rename = (name: string) => {
+    connection.updateTargetName(name);
+    activityListener?.(connection.snapshot());
+  };
+  return { start, stop, requests, restart, rename, hostLease: () => hostLease };
 }
+
+it('refreshes a renamed target without restarting an in-flight or live connection', async () => {
+  const current = await fixture({ delayStart: true });
+  expect(snapshot.target?.name).toBe('Computer');
+  current.rename('Studio');
+  expect(snapshot.target?.name).toBe('Studio');
+
+  current.start.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  expect(snapshot).toMatchObject({ target: { name: 'Studio' }, status: 'live', ready: true });
+
+  current.rename('Studio Pro');
+  expect(snapshot).toMatchObject({ target: { name: 'Studio Pro' }, status: 'live', ready: true });
+  expect(current.hostLease()).toBe('lease-one');
+  expect(current.requests.filter(({ op }) => op === 'start' || op === 'stop')).toEqual([
+    { op: 'start', displayId: 'one', lockOnExit: true },
+  ]);
+});
 
 it('dumps recent heartbeat results only on failure and preserves the timeout/retry policy', async () => {
   let calls = 0;
@@ -316,7 +350,7 @@ it('keeps a healthy viewer on the same host connected when another viewer times 
       onActive: () => () => {},
       onLocale: () => () => {},
       onCloseRequested: () => () => {},
-      ice: async () => [],
+      ice: async () => ({ kind: 'stun' as const }),
       clipboard: async () => {},
       close: async () => {},
       fullscreen: async () => {},
@@ -449,7 +483,6 @@ it('waits for an established lease to stop before a replacement Renderer starts'
   expect(current.hostLease()).toBe('lease-one');
 });
 
-// Unit: a timeout is terminal even while the link is healthy; reconnect must be explicit.
 it('never automatically reconnects after the host idle deadline', async () => {
   const current = await fixture({ heartbeat: async () => { throw new Error('DESKTOP_IDLE_TIMEOUT'); } });
   runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
@@ -459,7 +492,6 @@ it('never automatically reconnects after the host idle deadline', async () => {
   expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(1);
 });
 
-// Unit: automatic media recovery must not stop the host's running idle clock.
 it('retains the protected host lease while retrying a transient connection failure', async () => {
   let first = true;
   const current = await fixture({ idleLock: true, heartbeat: async () => {
@@ -472,4 +504,45 @@ it('retains the protected host lease while retrying a transient connection failu
   expect(current.requests.filter((r) => r.op === 'stop')).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(3000);
   expect(current.requests.filter((r) => r.op === 'start').at(-1)).toMatchObject({ resume: true, idleTimeoutMinutes: 5 });
+});
+
+it('fails immediately with lockScreenServiceRequired instead of polling frames or auto-reconnecting', async () => {
+  const current = await fixture({
+    offer: async () => {
+      throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+    },
+  });
+  runtime.receive.mockImplementation((message: Record<string, unknown>) => {
+    if (message.type === 'fallback')
+      runtime.post?.({
+        type: 'fallback',
+        epoch: message.epoch,
+        attemptId: message.attemptId,
+        reason: 'host',
+      });
+  });
+  runtime.post?.({ type: 'iceConfig', epoch: 'lease-one', attemptId: 'attempt-1' });
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'offer', epoch: 'lease-one', attemptId: 'attempt-1', sdp: 'sdp' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot.error).toBe('lockScreenServiceRequired');
+  expect(snapshot.transport).toBe('');
+  expect(current.requests.filter((r) => r.op === 'stop')).toEqual([
+    { op: 'stop', lease: 'lease-one' },
+  ]);
+  expect(diagnosticLog).toHaveBeenCalledWith(
+    'viewer failure',
+    expect.objectContaining({
+      source: 'media',
+      code: 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED',
+      lastRequestFailure: expect.objectContaining({
+        operation: 'offer',
+        code: 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED',
+      }),
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(snapshot.error).toBe('lockScreenServiceRequired');
+  expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(1);
+  expect(current.requests.filter((r) => r.op === 'frame')).toHaveLength(0);
 });

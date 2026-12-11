@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import type { IMHost, IMMessageEvent } from '../types.js';
 import { LocalWebhookReceiver } from '../localWebhook.js';
@@ -9,12 +10,10 @@ import { BLUEBUBBLES_SECRET_KEYS, BlueBubblesIM } from './index.js';
 import { UnsupportedInboundMediaError } from '../inboundKind.js';
 import { BlueBubblesReceipts, type BlueBubblesState } from './state.js';
 
-// Tier 1: exercise the real transport and HTTP receiver. Covers durable duplicate/restart
-// handling and requester identity absent from other transports' tests; no real contacts.
 const connections: BlueBubblesIM[] = [];
 afterEach(async () => { await Promise.all(connections.splice(0).map(im => im.dispose())); });
 async function fixture(initialState: BlueBubblesState | null = null, media?: IMHost['media'], extraChat = false,
-  files?: IMHost['files'], groups = false) {
+  files?: IMHost['files'], groups = false, api = new BlueBubblesApi('http://127.0.0.1:1', 'test-only')) {
   const secrets = new Map<string, string>();
   let saved: BlueBubblesState | null = initialState;
   let callbackUrl = '';
@@ -22,7 +21,6 @@ async function fixture(initialState: BlueBubblesState | null = null, media?: IMH
   const chat = { guid: groups ? 'any;+;example-group' : 'any;-;owner@example.test', participants: [{ address: 'owner@example.test', service: 'iMessage' }] };
   const otherChat = { guid: groups ? 'any;+;other-group' : 'any;-;other@example.test', participants: [{ address: 'other@example.test', service: 'iMessage' }] };
   const messages = new Map<string, BlueBubblesMessage>();
-  const api = new BlueBubblesApi('http://127.0.0.1:1', 'test-only');
   vi.spyOn(api, 'info').mockResolvedValue({ server_version: '1.9.9' });
   vi.spyOn(api, 'chat').mockImplementation(async guid => guid === otherChat.guid ? otherChat : chat);
   vi.spyOn(api, 'history').mockImplementation(async (_chat, after, before) => [...messages.values()].filter(row => row.dateCreated >= after && row.dateCreated <= before));
@@ -62,6 +60,22 @@ async function fixture(initialState: BlueBubblesState | null = null, media?: IMH
 }
 
 describe('BlueBubbles local ingress', () => {
+  it('reuses direct delivery receipts and leaves an uncertain send pending on retry', async () => {
+    const f = await fixture(null, undefined, true);
+    const text = 'QA morning report — 17°C';
+    const send = (id: string) => f.im.sendDirectDelivery(f.chat.guid, text, id);
+    await expect(send('first-document')).resolves.toEqual({ messageId: 'outbound' });
+    await expect(send('first-document')).resolves.toEqual({ messageId: 'outbound' });
+    await expect(f.im.sendDirectDelivery(f.otherChat.guid, text, 'first-document')).rejects.toThrow('BLUEBUBBLES_SEND_UNKNOWN');
+    await expect(f.im.sendDirectDelivery('any;+;group', text, 'first-document')).rejects.toThrow('BLUEBUBBLES_DIRECT_CHAT_REQUIRED');
+    f.send.mockRejectedValueOnce(new Error('lost response'));
+    await expect(send('second-document')).rejects.toThrow('BLUEBUBBLES_SEND_UNKNOWN');
+    const restored = await fixture(f.state(), undefined, true);
+    await expect(restored.im.sendDirectDelivery(f.chat.guid, text, 'second-document')).rejects.toThrow('BLUEBUBBLES_SEND_UNKNOWN');
+    expect(f.send.mock.calls.map(([chat]) => chat)).toEqual([f.chat.guid, f.chat.guid]);
+    expect(restored.send).not.toHaveBeenCalled();
+  });
+
   it('keeps confirmed parent lookups scoped through duplicate receipts and a failed echo', async () => {
     const f = await fixture(null, undefined, true, undefined, true);
     const receipts = new BlueBubblesReceipts(f.storage, 1_000);
@@ -219,8 +233,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.at(-1)).toMatchObject({ messageId: 'text-still-works', ambient: false, invoked: true });
   });
 
-  // Tier 1, PR #10241/r4556881876: a failed candidate edit used to permanently
-  // ignore excluded pending inputs before restoring the old chat allowlist.
   it.each([false, true])('finalizes excluded pending receipts only after the edit commits (write fails: %s)', async failWrite => {
     const f = await fixture(null, undefined, true);
     const original = f.im.getEditableConfig();
@@ -252,8 +264,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received).toHaveLength(failWrite ? 2 : 1);
   });
 
-  // Tier 1, PR #10241/r4557073972: owner reclassification must not consume a
-  // command until the candidate is committed, even with an unchanged allowlist.
   it.each([false, true])('dispatches owner commands only after the edit settles (recovery write fails: %s)', async failWrite => {
     const f = await fixture();
     const original = f.im.getEditableConfig();
@@ -293,8 +303,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received).toHaveLength(2);
   });
 
-  // Tier 1, PR #10241/r4552494796: adding a chat must not execute its old
-  // requests, while existing chats still recover missed messages and receipts.
   it('persists a new chat activation boundary without resetting existing history', async () => {
     const f = await fixture();
     const original = f.im.getEditableConfig();
@@ -311,7 +319,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().chatActivatedAt?.[f.chat.guid]).toBeUndefined();
     expect(f.state().cursors[f.chat.guid]).toBeGreaterThanOrEqual(oldCursor);
     expect(f.received.map(event => event.messageId)).toEqual(['existing-missed']);
-    // Delayed webhook delivery must obey the same boundary as history recovery.
     await f.webhook('new-chat-old-command');
     await f.im.reconcile();
     expect(f.state().inbox['new-chat-old-command'].state).toBe('ignored');
@@ -325,8 +332,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.map(event => event.messageId)).toEqual(['existing-missed', 'new-chat-current']);
   });
 
-  // Tier 1, PR #10241/r4552243405: an unreadable saved key must not become a
-  // missing-key rollback entry. Abort through the production edit entry point.
   it.each([...BLUEBUBBLES_SECRET_KEYS, 'unsupported-host'])('keeps the live connection and secrets intact when snapshotting %s fails', async key => {
     const f = await fixture();
     const previous = new Map(f.secrets);
@@ -348,7 +353,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.im.getStatus().kind).toBe('connected');
   });
 
-  // Tier 1: editing an existing connection must retain secrets/receipts and recover a failed reconnect.
   it('updates settings without resetting credentials or receipts, and restores settings on failure', async () => {
     const f = await fixture();
     const original = f.im.getEditableConfig();
@@ -387,8 +391,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.secrets.size).toBe(0);
   });
 
-  // Tier 1, #9250/r4506476913: two waiting attachments used to refetch one
-  // another indefinitely. The guard only bounds the old-code failure path.
   it('retains verified metadata for multiple attachments waiting behind a slow preparation', async () => {
     let release!: () => void, entered!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -425,8 +427,6 @@ describe('BlueBubbles local ingress', () => {
     expect(download).toHaveBeenCalledTimes(3);
   });
 
-  // Tier 1, #9250/r4506476916: equal API timestamps cannot use lookup
-  // completion order as a substitute for stable first receipt order.
   it('preserves receipt order for equal-time inputs when the first lookup finishes last', async () => {
     const f = await fixture();
     let release!: () => void, entered!: () => void;
@@ -444,14 +444,11 @@ describe('BlueBubbles local ingress', () => {
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(f.received).toEqual([]);
     } finally { release(); await f.im.reconcile(); }
-    // Resume the input deferred behind the first one's persistence boundary.
     await f.im.reconcile();
     expect(f.received.map(event => event.messageId)).toEqual(['equal-old', 'equal-new']);
     for (const id of ['equal-old', 'equal-new']) expect(f.state().inbox[id].state).toBe('accepted');
   });
 
-  // Tier 1, #9250/r4506424107: a still-pending retry is active, not terminal.
-  // Its expired deadline must not flood host status broadcasts during slow I/O.
   it.each(['lookup', 'download'])('does not repeatedly wake an in-flight %s retry at its expired deadline', async phase => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let release!: () => void;
@@ -487,7 +484,6 @@ describe('BlueBubbles local ingress', () => {
       expect(attempts).toBe(2);
       expect(f.state().inbox['active-retry'].state).toBe('pending');
       release();
-      // Completion itself must wake ingress, without another webhook/reconcile.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(f.state().inbox['active-retry'].state).toBe('accepted');
       expect(f.im.getStatus().kind).toBe('connected');
@@ -498,8 +494,6 @@ describe('BlueBubbles local ingress', () => {
     }
   });
 
-  // Tier 1, #9250/r4506349655: hold identity lookup rather than attachment I/O.
-  // Controls must proceed, while ordinary work cannot overtake an unknown input.
   it('answers and stops another chat while an older identity lookup remains unresolved', async () => {
     const f = await fixture(null, undefined, true);
     let entered!: () => void, release!: () => void;
@@ -534,8 +528,6 @@ describe('BlueBubbles local ingress', () => {
     expect(vi.mocked(f.api.message).mock.calls.filter(([guid]) => guid === 'lookup-held')).toHaveLength(1);
   });
 
-  // Tier 1, #9250/r4506349664: each completed lookup admits another webhook.
-  // The finite producer is a failure guard; stop must run before it becomes quiet.
   it('releases recovery at a finite watermark despite continued live GUID arrivals', async () => {
     const f = await fixture();
     const original = vi.mocked(f.api.message).getMockImplementation()!;
@@ -563,8 +555,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.filter(event => event.messageId === 'watermark-stop')).toHaveLength(1);
   });
 
-  // Tier 1, #9250/r4506280350: an unresolved download/stage must not hold
-  // another chat, a confirmation or stop; ordinary same-chat work stays ordered.
   it.each(['download', 'stage'])('handles controls and other chats while %s is still in flight', async phase => {
     let started!: () => void, release!: () => void;
     const preparing = new Promise<void>(resolve => { started = resolve; });
@@ -595,7 +585,6 @@ describe('BlueBubbles local ingress', () => {
       expect(answer).toBe('yes');
       expect(f.state().inbox['other-chat-free'].state).toBe('accepted');
       expect(f.state().inbox['same-chat-queued'].state).toBe('pending');
-      // Stop cancels both earlier ordinary inputs, including the in-flight one.
       f.message('control-stop', { text: '/stop' });
       await f.webhook('control-stop');
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -610,8 +599,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.api.download).toHaveBeenCalledTimes(1);
   });
 
-  // The new preparation slots must also preserve the successful file path:
-  // a later file waits in the same chat and both are dispatched once, in order.
   it('serializes same-chat attachments and resumes their original order after a slow download', async () => {
     let started!: () => void, release!: () => void;
     const preparing = new Promise<void>(resolve => { started = resolve; });
@@ -638,8 +625,6 @@ describe('BlueBubbles local ingress', () => {
     for (const guid of ['slow-first', 'queued-second']) expect(f.state().inbox[guid].state).toBe('accepted');
   });
 
-  // Tier 1, #9250/r4506188535: stop may cancel a still-running preparation
-  // before its download/staging rejects; the terminal GUID must not gain a retry.
   it.each(['download', 'stage'])('does not retry a cancelled input whose in-flight %s fails later', async phase => {
     let started!: () => void, rejectPreparation!: (error: Error) => void;
     const preparing = new Promise<void>(resolve => { started = resolve; });
@@ -680,8 +665,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.some(event => event.messageId === 'in-flight-old')).toBe(false);
   });
 
-  // Tier 1, #9250/r4506126025: a failed history page must not strand a durable
-  // stop/reply until another webhook or the five-minute sweep wakes the pump.
   it.each(['stop', 'reply'])('resumes a gated %s after history fails without another ingress event', async kind => {
     const f = await fixture();
     let answer: string | undefined;
@@ -702,16 +685,13 @@ describe('BlueBubbles local ingress', () => {
       expect((await f.webhook('gated-control')).status).toBe(202);
       expect(f.state().inbox['gated-control'].state).toBe('pending');
     } finally { release(); await failure; }
-    // Flush the current I/O turn only: no clock advance, retry, reconcile or webhook.
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(f.state().inbox['gated-control'].state).toBe('accepted');
     if (kind === 'reply') expect(answer).toBe('yes');
     else expect(f.received.map(event => event.messageId)).toEqual(['gated-control']);
-    expect(f.im.getStatus().kind).toBe('error'); // History is still unavailable.
+    expect(f.im.getStatus().kind).toBe('error');
   });
 
-  // Tier 1, #9250/r4506126028: a pre-existing prepared barrier must follow
-  // verified send order when recovery discovers older work behind it.
   it('runs recovered older work before a newer input already in the busy barrier', async () => {
     const f = await fixture();
     f.advance(500);
@@ -736,8 +716,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['newer-prepared'].state).toBe('accepted');
   });
 
-  // Tier 1, #9250/r4506059629: verified send time must override webhook arrival
-  // order, including a newer input whose identity cannot yet be looked up.
   it('preserves later-sent work when its webhook arrives before a delayed stop', async () => {
     const f = await fixture();
     f.advance(500);
@@ -771,8 +749,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['newer-unverified'].state).toBe('accepted');
   });
 
-  // Tier 1, #9250/r4506059631: the existing held-history test does not cover
-  // live ingress added while recovery awaits a later identity lookup.
   it('includes receipts arriving during recovery metadata lookup in dispatch ordering', async () => {
     const f = await fixture();
     f.message('old-in-lookup');
@@ -793,7 +769,6 @@ describe('BlueBubbles local ingress', () => {
       f.message('new-during-lookup');
       expect((await f.webhook('new-during-lookup')).status).toBe(202);
     } finally { release(); await recovering; }
-    // Only the oldest input should reach the busy handler.
     expect(f.received.map(event => event.messageId)).toEqual(['old-in-lookup']);
     expect(f.state().inbox['new-during-lookup'].state).toBe('pending');
     busy = false;
@@ -801,8 +776,6 @@ describe('BlueBubbles local ingress', () => {
     expect(accepted).toEqual(['old-in-lookup', 'new-during-lookup']);
   });
 
-  // Tier 1, #9250/r4506059633: recovery via a webhook/local pump must restore
-  // transport availability without waiting for history, but not hide handler faults.
   it('restores connected after local retry without clearing unrelated delivery faults', async () => {
     const f = await fixture();
     const original = vi.mocked(f.api.message).getMockImplementation()!;
@@ -826,8 +799,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.im.getStatus().kind).toBe('error');
   });
 
-  // Tier 1, #9250/r4505897286: a live stop arriving during startup history
-  // must wait for older offline inputs to enter its ordered cancellation boundary.
   it.each([true, false])('orders missed input before a live stop while history is blocked (startup=%s)', async startup => {
     const f = await fixture();
     if (startup) await f.im.dispose();
@@ -862,8 +833,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received).toHaveLength(before);
   });
 
-  // Tier 1, #9250/r4505966570: unrelated ingress and busy retry must not bypass
-  // the failed GUID's cooldown, for both lookup and download failures.
   it.each(['lookup', 'download'])('keeps %s retries on their own deadline while other chats proceed', async failure => {
     const f = await fixture(null, undefined, true);
     const original = vi.mocked(f.api.message).getMockImplementation()!;
@@ -893,8 +862,6 @@ describe('BlueBubbles local ingress', () => {
     expect(attempts).toBe(2);
   });
 
-  // Tier 1, #9250/r4505966562: stop must survive restart before an unresolved
-  // receipt's chat can be verified, without cancelling other/later inputs.
   it('applies a persisted stop boundary after failed identity lookup recovers', async () => {
     const f = await fixture(null, undefined, true);
     const original = vi.mocked(f.api.message).getMockImplementation()!;
@@ -910,7 +877,7 @@ describe('BlueBubbles local ingress', () => {
     f.message('unknown-other', { chats: [f.otherChat] });
     await expect(f.im.reconcile()).rejects.toThrow('BLUEBUBBLES_RECEIVE_FAILED');
     f.message('stop-unknown', { text: '/stop' });
-    f.message('work-after-unknown-stop', { dateCreated: 1003 }); // Same send millisecond as stop, later receipt.
+    f.message('work-after-unknown-stop', { dateCreated: 1003 });
     await f.webhook('stop-unknown');
     await expect(f.im.reconcile()).rejects.toThrow('BLUEBUBBLES_RECEIVE_FAILED');
     expect(f.state().inbox['stop-unknown'].state).toBe('accepted');
@@ -923,8 +890,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.some(event => event.messageId === 'unknown-owner')).toBe(false);
   });
 
-  // Tier 1, #9250/r4505966565: a successful prefix cannot create another disk
-  // copy on each retry when a later attachment fails. Inspect actual files.
   it('discards partially staged files before retries and retains only the successful attachments', async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bb-partial-'));
     let sequence = 0, available = false;
@@ -952,8 +917,6 @@ describe('BlueBubbles local ingress', () => {
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
   });
 
-  // Tier 1, #9250/r4505897287: one transient attachment failure during startup
-  // must not close a registered HTTP receiver used by other chats and replies.
   it('keeps the startup receiver reachable while a failed pending attachment awaits retry', async () => {
     const f = await fixture(null, undefined, true);
     const download = vi.spyOn(f.api, 'download').mockRejectedValue(new Error('temporary download 503'));
@@ -979,8 +942,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.filter(event => event.messageId === 'startup-broken')).toHaveLength(1);
   });
 
-  // Tier 1, #9250/r4505831913: absent/zero size metadata must not turn the
-  // production downloader's permanent byte limit into startup/retry failure.
   it('keeps text and the listener after the real downloader rejects oversized bytes', async () => {
     const f = await fixture();
     const fetcher = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
@@ -998,8 +959,8 @@ describe('BlueBubbles local ingress', () => {
     }
     await f.im.reconcile();
     expect(f.received.map(event => [event.text, event.unsupported])).toEqual([
-      ['missing-size', [{ type: 'oversize', label: 'large.bin' }]],
-      ['zero-size', [{ type: 'oversize', label: 'large.bin' }]],
+      ['missing-size', [{ type: 'oversize', retrievable: true, label: 'large.bin（超过 64 MB，超过直接读取上限；message_id=missing-size，attachment_guid=missing-size；可用 cindy_imessage.fetch_attachment 取原件）' }]],
+      ['zero-size', [{ type: 'oversize', retrievable: true, label: 'large.bin（超过 64 MB，超过直接读取上限；message_id=zero-size，attachment_guid=zero-size；可用 cindy_imessage.fetch_attachment 取原件）' }]],
     ]);
     expect(f.state().inbox['missing-size'].state).toBe('accepted');
     expect(f.state().inbox['zero-size'].state).toBe('accepted');
@@ -1013,8 +974,134 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.map(event => event.messageId)).toEqual(['missing-size', 'zero-size', 'after-oversize']);
   });
 
-  // Tier 1, #9250/r4505831911: failed download/staging has not entered the
-  // prepared queue. Stop must still cancel it durably, not later/other-chat work.
+  it('re-reads a short copy, then labels it as a preview of the original', async () => {
+    const cacheImage = vi.fn(async (input: { token: string }) => ({ absPath: `/cache/${input.token}.jpg`, url: `cindy-media://${input.token}` }));
+    const f = await fixture(null, { cacheImage, getCachedImage: async () => null, resolveMediaUrl: () => null });
+    f.im.shortCopyRetryMs = 0;
+    const download = vi.spyOn(f.api, 'download').mockResolvedValue(new Uint8Array(104_970));
+    f.message('photo', { attachments: [{ guid: 'img-1', transferName: 'IMG_0106.jpeg', mimeType: 'image/jpeg', totalBytes: 894_420 }] });
+    expect((await f.webhook('photo')).status).toBe(202);
+    await f.im.reconcile();
+    expect(download).toHaveBeenCalledTimes(3);
+    const event = f.received.find(item => item.messageId === 'photo')!;
+    expect(event.attachments).toHaveLength(1);
+    expect(event.unsupported).toEqual([{ type: 'preview', retrievable: true, label:
+      'IMG_0106.jpeg（本轮附件只有 103 KB，原件 873 KB；message_id=photo，attachment_guid=img-1；可用 cindy_imessage.fetch_attachment 取原件）' }]);
+    expect(cacheImage.mock.calls[0][0].token).toMatch(/:img-1:preview$/);
+
+    download.mockClear();
+    download.mockResolvedValueOnce(new Uint8Array(10)).mockResolvedValueOnce(new Uint8Array(894_420));
+    f.message('photo-2', { attachments: [{ guid: 'img-2', transferName: 'IMG_0107.jpeg', mimeType: 'image/jpeg', totalBytes: 894_420 }] });
+    expect((await f.webhook('photo-2')).status).toBe(202);
+    await f.im.reconcile();
+    const complete = f.received.find(item => item.messageId === 'photo-2')!;
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(complete.unsupported).toEqual([]);
+    expect(cacheImage.mock.calls.at(-1)![0].token).toMatch(/:img-2$/);
+    await f.im.dispose();
+  });
+
+  it('streams an original to its destination and stops at the byte limit', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-stream-'));
+    try {
+      const body = () => new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new Uint8Array(3)); controller.enqueue(new Uint8Array(4)); controller.close();
+      } }));
+      const api = new BlueBubblesApi('http://127.0.0.1:1', 'test-only', vi.fn<typeof fetch>(async () => body()));
+      const dest = path.join(root, 'clip.mov');
+      await expect(api.downloadToFile('g', dest)).resolves.toBe(7);
+      expect((await fs.stat(dest)).size).toBe(7);
+      const both = await Promise.all([api.downloadToFile('g', path.join(root, 'twice.mov')), api.downloadToFile('g', path.join(root, 'twice.mov'))]);
+      expect(both).toEqual([7, 7]);
+      expect((await fs.stat(path.join(root, 'twice.mov'))).size).toBe(7);
+      await fs.rm(path.join(root, 'twice.mov'));
+      const capped = path.join(root, 'capped.mov');
+      await expect(api.downloadToFile('g', capped, 5)).rejects.toThrow('BLUEBUBBLES_RESPONSE_TOO_LARGE');
+      expect(await fs.readdir(root)).toEqual(['clip.mov']);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+
+  it('publishes an original after brief file locks without losing the old destination', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-rename-lock-'));
+    const dest = path.join(root, 'original.mov');
+    await fs.writeFile(dest, 'old');
+    const rename = vi.spyOn(fs, 'rename');
+    for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+      rename.mockRejectedValueOnce(Object.assign(new Error('private-path'), { code }));
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const api = new BlueBubblesApi('http://127.0.0.1:1', 'test-only', vi.fn<typeof fetch>(async () => new Response('original')));
+      const result = api.downloadToFile('g', dest).then(value => ({ value }), error => ({ error }));
+      await vi.waitFor(() => expect(rename).toHaveBeenCalled());
+      expect(await fs.readFile(dest, 'utf8')).toBe('old');
+      await vi.runAllTimersAsync();
+      expect(await result).toEqual({ value: 8 });
+      expect(await fs.readFile(dest, 'utf8')).toBe('original');
+      expect(await fs.readdir(root)).toEqual(['original.mov']);
+    } finally { vi.useRealTimers(); rename.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['EPERM', 'EIO'])('cleans up a failed original without replacing the old file (%s)', async code => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-rename-fail-'));
+    const dest = path.join(root, 'original.mov');
+    await fs.writeFile(dest, 'old');
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('private-path'), { code }));
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const api = new BlueBubblesApi('http://127.0.0.1:1', 'test-only', vi.fn<typeof fetch>(async () => new Response('original')));
+      const result = api.downloadToFile('g', dest).then(value => ({ value }), error => ({ error }));
+      await vi.waitFor(() => expect(rename).toHaveBeenCalled());
+      await vi.runAllTimersAsync();
+      expect(await result).toMatchObject({ error: { code: 'BLUEBUBBLES_REQUEST_FAILED', message: 'BLUEBUBBLES_REQUEST_FAILED' } });
+      expect(rename).toHaveBeenCalledTimes(code === 'EPERM' ? 6 : 1);
+      expect(await fs.readFile(dest, 'utf8')).toBe('old');
+      expect(await fs.readdir(root)).toEqual(['original.mov']);
+    } finally { vi.useRealTimers(); rename.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+
+  it('fetches an original only for an attachment of a message in that chat', async () => {
+    const f = await fixture();
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-original-'));
+    try {
+      f.message('clip', { attachments: [{ guid: 'mov-1', transferName: 'clip.MOV', totalBytes: 5 }] });
+      const toFile = vi.spyOn(f.api, 'downloadToFile').mockImplementation(async (_guid, dest) => { await fs.writeFile(dest, 'hello'); return 5; });
+      const chat = f.chat.guid;
+      const result = await f.im.fetchAttachment(chat, 'clip', 'mov-1', root);
+      expect(result).toMatchObject({ name: 'clip.MOV', bytes: 5, totalBytes: 5, complete: true });
+      expect(result.path.startsWith(root)).toBe(true);
+      await expect(f.im.fetchAttachment(chat, 'clip', 'other-attachment', root)).rejects.toThrow('BLUEBUBBLES_ATTACHMENT_NOT_IN_CHAT');
+      expect(toFile).toHaveBeenCalledTimes(1);
+      const real = new BlueBubblesApi('http://127.0.0.1:1', 'test-only', vi.fn<typeof fetch>(async () => new Response('hello')));
+      toFile.mockImplementation((guid, dest) => real.downloadToFile(guid, dest));
+      f.message('long', { attachments: [{ guid: 'mov-2', transferName: `${'a'.repeat(251)}.mov`, totalBytes: 5 }] });
+      const long = await f.im.fetchAttachment(chat, 'long', 'mov-2', root);
+      expect(long).toMatchObject({ bytes: 5, complete: true });
+      expect(long.name.endsWith('.mov')).toBe(true);
+      expect(await fs.readFile(long.path, 'utf8')).toBe('hello');
+      f.message('pair', { attachments: [
+        { guid: 'AAAAAAAA-1', transferName: 'budget?.pdf', totalBytes: 5 },
+        { guid: 'AAAAAAAA-2', transferName: 'budget?.pdf', totalBytes: 5 },
+      ] });
+      const first = await f.im.fetchAttachment(chat, 'pair', 'AAAAAAAA-1', root);
+      const second = await f.im.fetchAttachment(chat, 'pair', 'AAAAAAAA-2', root);
+      expect(first.path).not.toBe(second.path);
+      expect(path.basename(first.path)).not.toMatch(/[<>:"|?*]/);
+      expect(first.name).toBe('budget_.pdf');
+      const bodies = ['complete', 'pre'];
+      const racing = new BlueBubblesApi('http://127.0.0.1:1', 'test-only', vi.fn<typeof fetch>(async () => new Response(bodies.shift())));
+      toFile.mockImplementation((guid, dest) => racing.downloadToFile(guid, dest));
+      f.message('race', { attachments: [{ guid: 'mov-3', transferName: 'clip.mov', totalBytes: 8 }] });
+      const original = await f.im.fetchAttachment(chat, 'race', 'mov-3', root);
+      const preview = await f.im.fetchAttachment(chat, 'race', 'mov-3', root);
+      expect(original).toMatchObject({ bytes: 8, complete: true });
+      expect(preview).toMatchObject({ bytes: 3, complete: false });
+      expect(preview.path).not.toBe(original.path);
+      expect(await fs.readFile(original.path, 'utf8')).toBe('complete');
+      expect((await fs.readdir(root)).some((entry) => entry.endsWith('.download') || entry.endsWith('.partial'))).toBe(false);
+    } finally { await fs.rm(root, { recursive: true, force: true }); await f.im.dispose(); }
+  });
+
   it('withdraws old failed preparation on stop and preserves later and other-chat inputs on restart', async () => {
     const cacheImage = vi.fn(async (): Promise<{ absPath: string; url: string }> => { throw new Error('temporary staging failure'); });
     const f = await fixture(null, { cacheImage, getCachedImage: async () => null, resolveMediaUrl: () => null }, true);
@@ -1047,8 +1134,55 @@ describe('BlueBubbles local ingress', () => {
     expect(download.mock.calls.map(([guid]) => guid)).toEqual(['later', 'other']);
   });
 
-  // Tier 1, #9250: permanent format rejection must not poison startup catch-up.
-  // Existing transient-download regression must keep its pending/retry behavior.
+  it('delivers a verified preview or an original pointer for a mislabeled HEIC without text', async () => {
+    const heic = await fs.readFile(new URL('./fixtures/split-colors.heic', import.meta.url));
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+    const preview = { absPath: '/cache/preview.png', url: 'cindy-media://preview.png', mimeType: 'image/png' };
+    const cached = new Map<string, typeof preview>();
+    const cacheImage: NonNullable<IMHost['media']>['cacheImage'] = async ({ buffer, token }) => {
+      if (!Buffer.from(buffer).equals(png)) throw new UnsupportedInboundMediaError('image');
+      cached.set(token, preview);
+      return preview;
+    };
+    const api = new BlueBubblesApi('http://127.0.0.1:1', 'test-only', async input => {
+      const url = new URL(String(input));
+      if (url.pathname.includes('/missing-photo/')) return new Response(null, { status: 404 });
+      const converted = url.searchParams.get('original') === 'false' && url.pathname.includes('/converted-photo/');
+      return new Response(new Uint8Array(converted ? png : heic));
+    });
+    const f = await fixture(null, { cacheImage, getCachedImage: async (_, token) => cached.get(token) ?? null, resolveMediaUrl: () => null },
+      false, undefined, false, api);
+    for (const guid of ['converted', 'original-only']) {
+      f.message(guid, { text: null, attachments: [{ guid: guid + '-photo', transferName: 'two.HEIC.jpeg',
+        mimeType: 'image/jpeg', totalBytes: heic.length }] });
+      await f.im.reconcile();
+      const event = f.received.at(-1)!;
+      expect(event.messageId).toBe(guid);
+      expect(event.text).toBe('');
+      expect(event.unsupported).toEqual([{ type: 'original', retrievable: true,
+        label: expect.stringContaining(`message_id=${guid}，attachment_guid=${guid}-photo`) }]);
+      expect(event.attachments).toEqual(guid === 'converted' ? [expect.objectContaining({
+        kind: 'image', mimeType: 'image/png', absPath: '/cache/preview.png',
+      })] : []);
+    }
+    const download = vi.spyOn(api, 'download').mockRejectedValue(new Error('offline'));
+    const reply = { ...f.received.at(-1)!, imessageReplyGuid: 'converted' };
+    const history = await f.im.contextMedia(reply, []);
+    expect(history.attachments).toEqual([{ ...preview, kind: 'image', originalName: 'two.HEIC.jpeg' }]);
+    expect(history.unavailable).toEqual([]);
+    expect(download).not.toHaveBeenCalled();
+    download.mockRestore();
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-heic-'));
+    try {
+      const original = await f.im.fetchAttachment(f.chat.guid, 'converted', 'converted-photo', dir);
+      expect(original.complete).toBe(true);
+      expect(await fs.readFile(original.path)).toEqual(heic);
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
+    f.message('missing', { text: null, attachments: [{ guid: 'missing-photo', transferName: 'lost.jpeg' }] });
+    await f.im.reconcile();
+    expect(f.received.at(-1)?.unsupported).toEqual([{ type: 'unavailable', label: 'lost.jpeg' }]);
+  });
+
   it('dispatches accompanying text after permanent media rejection and restarts without redownloading it', async () => {
     const cacheImage = vi.fn(async () => { throw new UnsupportedInboundMediaError('image'); });
     const f = await fixture(null, { cacheImage, getCachedImage: async () => null, resolveMediaUrl: () => null });
@@ -1072,8 +1206,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['retryable-media'].state).toBe('accepted');
   });
 
-  // Tier 1, #9250: an external runner's busy result must survive a process restart;
-  // returning from an in-memory queue is not a durable user-message acceptance.
   it('retains busy inputs for restart and only acknowledges actual persistence', async () => {
     const f = await fixture();
     let busy = true;
@@ -1104,8 +1236,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['not-persisted'].state).toBe('dispatching');
     expect(f.im.health().uncertainInputs).toBe(1);
   });
-  // Tier 1, #9250: a stop must persistently withdraw only its own chat's pending work.
-  // Existing busy/restart regression covers recovery, not cancellation or a late queued callback.
   it('cancels deferred chat inputs durably without resurrecting late retries or stopping another chat', async () => {
     const f = await fixture(null, undefined, true);
     let busy = true;
@@ -1139,9 +1269,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['other-chat'].state).toBe('accepted');
   });
 
-  // Tier 1, review #9250: each health broadcast copied the permanent ledger.
-  // Existing restart cases only used tiny ledgers; restored unresolved counts must
-  // stay correct without snapshotting 10,000 completed receipts on every message.
   it('reports restored uncertain receipts without copying completed history', async () => {
     const initial: BlueBubblesState = { version: 1, activatedAt: 1000, cursors: {},
       inbox: { interrupted: { receivedAt: 1000, state: 'dispatching' } },
@@ -1197,7 +1324,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.send).not.toHaveBeenCalled();
   });
 
-  // Tier 1: the same Apple account can produce both manual input and bot echoes.
   it.each([false, true])('correlates machine sends across chat associations (sending chat first: %s)', async sendingFirst => {
     const f = await fixture(null, undefined, true);
     const config = f.im.getEditableConfig();
@@ -1213,8 +1339,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received).toHaveLength(1);
   });
 
-  // Tier 1, #11402: an echo arriving without tempGuid used to leave normal send waiting
-  // in the receive-failure queue. No clock advance or second webhook after the POST.
   it('keeps the connection healthy and rechecks parked input as soon as the send confirms', async () => {
     const f = await fixture(null, undefined, true);
     const config = f.im.getEditableConfig();
@@ -1236,16 +1360,12 @@ describe('BlueBubbles local ingress', () => {
     expect(statuses).not.toContain('error');
   });
 
-  // Tier 1, #11402: one dropped POST response used to block all future manual
-  // input in the chat. A failed scan is insufficient; the next full scan releases it.
   it('recovers manual input after an unknown send without resending or claiming delivery', async () => {
     const f = await fixture();
     const config = f.im.getEditableConfig();
     await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
     f.send.mockRejectedValueOnce(new Error('response lost'));
     await expect(f.im.sendText(f.chat.guid, 'outgoing')).rejects.toThrow('BLUEBUBBLES_SEND_UNKNOWN');
-    // The outgoing copy lacks both a POST result and a temporary GUID. Its
-    // matching content remains ambiguous, while distinct human text can proceed.
     f.message('late-echo', { isFromMe: true, handle: undefined, text: 'outgoing' });
     f.message('manual', { isFromMe: true, handle: undefined });
     await f.webhook('manual');
@@ -1260,7 +1380,6 @@ describe('BlueBubbles local ingress', () => {
     f.message('manual-after-restart', { isFromMe: true, handle: undefined });
     await f.im.init();
     expect(f.received.map(event => event.messageId)).toEqual(['manual', 'manual-after-restart']);
-    // Only the later positive correlation settles this pending copy.
     expect(f.state().inbox['late-echo'].state).toBe('pending');
     f.message('same-text-manual', { isFromMe: true, handle: undefined, text: 'outgoing' });
     await f.im.reconcile();
@@ -1274,8 +1393,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.send).toHaveBeenCalledTimes(1);
   });
 
-  // Tier 1, #11402: an uncertain attachment has no comparable text digest.
-  // Its caption or missing metadata must not release it as fresh input.
   it('isolates a possible file echo while delivering verified plain text', async () => {
     const f = await fixture();
     const config = f.im.getEditableConfig();
@@ -1296,8 +1413,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.im.health().uncertainSends).toBe(1);
   });
 
-  // Tier 1, #11402: scans cannot recover a missing or obsolete comparison key.
-  // The journal survives restarts and still admits independently identified incoming messages.
   it.each(['legacy', 'rotated-key'])('keeps unidentifiable self input pending with a %s receipt', async scenario => {
     const f = await fixture();
     const config = f.im.getEditableConfig();
@@ -1314,8 +1429,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox.ambiguous.state).toBe('pending');
   });
 
-  // Tier 1, #11402: a verified error echo identifies the outgoing GUID before
-  // the POST returns. It must free the waiting human input without reporting success.
   it.each(['lookup', 'callback'])('releases manual input on a correlated error echo from %s', async source => {
     const f = await fixture();
     const config = f.im.getEditableConfig();
@@ -1339,8 +1452,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.im.health().uncertainSends).toBe(0);
   });
 
-  // Tier 1, #11402: permission requests and ordinary questions may share a DM.
-  // Only a verified owner may consume an owner-scoped answer in that chat.
   it('keeps an owner-scoped reply pending for the verified speaker', async () => {
     const f = await fixture();
     await f.im.updateCredentials({ ...f.im.getEditableConfig(),
@@ -1356,8 +1467,6 @@ describe('BlueBubbles local ingress', () => {
     await expect(answer).resolves.toBe('sample owner reply');
   });
 
-  // Tier 1, #11402: a transport-agnostic chat GUID and missing handle cannot
-  // establish iMessage service by themselves. The authenticated chat lookup can.
   it.each(['SMS', undefined, 'iMessage'])('checks the verified service for handle-less self input (%s)', async service => {
     const f = await fixture();
     const config = f.im.getEditableConfig();
@@ -1369,7 +1478,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.map(event => event.messageId)).toEqual(service === 'iMessage' ? ['mapped'] : []);
   });
 
-  // Tier 1: a verified webhook can arrive before a failing POST returns.
   it('retains a matching outgoing receipt after a late transport failure', async () => {
     const f = await fixture(null, undefined, true);
     f.send.mockImplementationOnce(async (_chat, _body, id) => {
@@ -1414,8 +1522,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.map(row => row.messageId)).toEqual(['question']);
   });
 
-  // Tier 1, #9250/r4501143428/r4501238066: delivery can precede the prompt's
-  // HTTP response or timeout. Immediate sends cannot expose lost accepted answers.
   it.each([[false, false], [true, false], [false, true]])('preserves an answered waiter before its prompt HTTP response (shared=%s, sendFails=%s)', async (useShared, sendFails) => {
     const f = await fixture();
     let finishSend!: (value: { guid: string }) => void;
@@ -1445,8 +1551,6 @@ describe('BlueBubbles local ingress', () => {
     }
   });
 
-  // Tier 1, #9250/r4501238061: async preparation holds the per-chat handler lock
-  // while stop and later work arrive. Existing stop cases only queue work before stop.
   it('cancels work preceding stop without losing a later request after restart', async () => {
     const f = await fixture();
     let finishPreparation!: () => void;
@@ -1484,8 +1588,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['work-after-stop'].state).toBe('accepted');
   });
 
-  // Tier 1, #9250/r4501143430: a busy result followed by a free session in one
-  // catch-up batch must not let a newer instruction overtake the durable pending input.
   it.each([false, true])('keeps newer chat inputs behind a deferred input (restart=%s)', async restart => {
     const f = await fixture(null, undefined, true);
     let busy = true;
@@ -1494,7 +1596,7 @@ describe('BlueBubbles local ingress', () => {
       event.delivery!.awaitPersistence();
       if (event.messageId === 'older' && busy) {
         event.delivery!.defer();
-        busy = false; // The preceding model turn finishes before the next dispatch.
+        busy = false;
         return;
       }
       executed.push(event.messageId);
@@ -1515,8 +1617,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox.newer.state).toBe('accepted');
   });
 
-  // Tier 1, #9250: queued text cannot authorize a question created after its arrival.
-  // Existing confirmation test only covers a new reply following the prompt.
   it('does not consume a deferred yes as permission for a later request', async () => {
     const f = await fixture();
     f.im.onMessage(event => { event.delivery!.awaitPersistence(); event.delivery!.defer(); });
@@ -1531,7 +1631,6 @@ describe('BlueBubbles local ingress', () => {
     await f.im.reconcile();
     expect(shared.decide).not.toHaveBeenCalled();
     expect(f.state().inbox['old-yes'].state).toBe('pending');
-    // Even a late first delivery of a historical message is not a new answer.
     f.message('delayed-yes', { text: 'yes', dateCreated: 1000 });
     await f.webhook('delayed-yes');
     await f.im.reconcile();
@@ -1543,7 +1642,6 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['new-yes'].state).toBe('accepted');
   });
 
-  // Tier 1, #9250: arbitrary-text question parsers must not swallow control commands.
   it.each(['/stop', '!stop'])('passes owner %s to the handler and cancels its waiting question', async text => {
     const f = await fixture();
     const parse = vi.fn((value: string) => value.trim() || null);
@@ -1561,7 +1659,6 @@ describe('BlueBubbles local ingress', () => {
     await expect(next).resolves.toBe('fresh');
   });
 
-  // Tier 1, #9250: host cancellation must release only its correlated text slot.
   it('releases a cancelled request before the next HTTP message without cancelling another request', async () => {
     const f = await fixture();
     const abandoned = f.im.requestTextReply(f.chat.guid, 'Old question?', text => text, undefined, undefined, 'old-request');
@@ -1580,7 +1677,6 @@ describe('BlueBubbles local ingress', () => {
     await expect(fresh).resolves.toBe('new answer');
   });
 
-  // Tier 1, #9250: two group confirmations share an owner chat but retain independent decisions.
   it('keeps an occupied owner slot on its original request while a second permission waits for Desktop', async () => {
     const f = await fixture();
     let finishFirst!: (value: string) => void, finishSecond!: (value: string) => void;
@@ -1639,8 +1735,6 @@ it('does not follow credential-bearing redirects or expose failed request URLs',
   expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe('error');
 });
 
-// Tier 1: live 1.9.9 rejected uploads without the separate required `name` field.
-// Serialize the production request: a multipart filename alone must not pass validation.
 it('sends the required attachment name and preserves the uploaded bytes', async () => {
   const bytes = new Uint8Array([0, 137, 80, 78, 71, 255]);
   const fetcher: typeof fetch = async (input, init) => {
@@ -1681,4 +1775,35 @@ it('registers and removes only its exact callback while preserving an existing b
   await api.unregisterWebhook(callback);
   expect(rows.map(row => row.id)).toEqual([1]);
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+});
+
+it.each(['text', 'attachment'] as const)('reports a denied Apple event during final %s delivery without replay', async kind => {
+  const f = await fixture();
+  const fetcher = vi.fn(async () => Response.json({ status: 500, message: kind === 'text' ? 'Message Send Error' : 'Attachment Send Error',
+    error: { type: 'iMessage Error', message: 'Command failed: osascript (synthetic)\n12:19: execution error: Not authorized to send Apple events to Messages. (-1743)\n' } }, { status: 500 }));
+  const api = new BlueBubblesApi(f.api.origin, 'test-only', fetcher);
+  f.send.mockImplementation(api.sendText.bind(api));
+  vi.spyOn(f.api, 'sendFile').mockImplementation(api.sendFile.bind(api));
+  const output = { userId: f.chat.guid, terminal: 'done' as const, text: kind === 'text' ? 'sample' : '',
+    mediaAbsPaths: kind === 'attachment' ? [fileURLToPath(new URL('./api.ts', import.meta.url))] : [] };
+  await expect(f.im.commitFinal(output)).rejects.toThrow('BLUEBUBBLES_AUTOMATION_DENIED');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const reopened = await fixture(f.state());
+  expect(reopened.im.health()).toMatchObject({ uncertainSends: 1, automationDenied: true });
+  expect(reopened.send).not.toHaveBeenCalled();
+});
+
+it('keeps a generic attachment failure uncertain even when the command quotes a denial', async () => {
+  const f = await fixture();
+  const response = { status: 500, error: { type: 'iMessage Error',
+    message: 'Command failed: osascript -e "execution error: sample (-1743)"\nexecution error: timed out (-1712)' } };
+  const fetcher = vi.fn(async () => Response.json(response, { status: 500 }));
+  const api = new BlueBubblesApi(f.api.origin, 'test-only', fetcher);
+  vi.spyOn(f.api, 'sendFile').mockImplementation(api.sendFile.bind(api));
+  await expect(f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text: 'sample',
+    mediaAbsPaths: [fileURLToPath(new URL('./api.ts', import.meta.url))] })).rejects.toThrow('BLUEBUBBLES_SEND_UNKNOWN');
+  expect(f.im.health().automationDenied).toBeUndefined();
+  expect(f.im.health().uncertainSends).toBe(1);
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

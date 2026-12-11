@@ -13,18 +13,35 @@ type StatusRequest = <T>(
   opts: { timeoutMs: number },
 ) => Promise<T>;
 
-/**
- * Read one MCP server's tools from this thread's own MCP status. The shared
- * app-server's process-level list is not evidence for a thread, so `threadId`
- * is always sent. Read-only: never starts a server or calls its tools.
- */
 export async function readCodexThreadMcpServerTools(
   request: StatusRequest,
   threadId: string,
   serverName: string,
   timeoutMs = 5_000,
 ): Promise<AgentMcpServerToolsReport> {
+  return readCodexThreadMcpServerToolsBeforeDeadline(request, threadId, serverName, Date.now() + timeoutMs);
+}
+
+export async function readCodexThreadMcpServersTools(
+  request: StatusRequest,
+  threadId: string,
+  serverNames: readonly string[],
+  timeoutMs = 5_000,
+): Promise<Map<string, AgentMcpServerToolsReport>> {
   const deadline = Date.now() + timeoutMs;
+  const reports = await Promise.all([...new Set(serverNames)].map(async serverName => [
+    serverName,
+    await readCodexThreadMcpServerToolsBeforeDeadline(request, threadId, serverName, deadline),
+  ] as const));
+  return new Map(reports);
+}
+
+async function readCodexThreadMcpServerToolsBeforeDeadline(
+  request: StatusRequest,
+  threadId: string,
+  serverName: string,
+  deadline: number,
+): Promise<AgentMcpServerToolsReport> {
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
   for (let page = 0; page < MAX_STATUS_PAGES; page++) {
@@ -32,10 +49,10 @@ export async function readCodexThreadMcpServerTools(
     if (remainingMs <= 0) throw new Error('Codex MCP status timed out');
     const status: CodexMcpServerStatusListResponse = await request<CodexMcpServerStatusListResponse>(
       Method.McpServerStatusList,
-      { cursor, limit: 100, detail: 'toolsAndAuthOnly', threadId },
+      { cursor, limit: 100, detail: 'toolsAndAuthOnly', threadId, serverName },
       { timeoutMs: remainingMs },
     );
-    const server = status.data.find((entry) => entry.name === serverName);
+    const server = status.data.find(entry => entry.name === serverName);
     if (server) return reportFromCodexStatus(server);
     cursor = status.nextCursor;
     if (cursor === null) return { state: 'not-mounted', tools: [] };
@@ -54,12 +71,8 @@ function reportFromCodexStatus(server: CodexMcpServerStatus): AgentMcpServerTool
     return { name, ...(typeof description === 'string' && description ? { description } : {}),
       ...(inputSchema && typeof inputSchema === 'object' && !Array.isArray(inputSchema) ? { inputSchema: inputSchema as Record<string, unknown> } : {}) };
   });
-  // A catalog probe may successfully discover tools even though this thread's
-  // exact client failed startup. Only the native thread state proves readiness.
   switch (server.runtimeStatus) {
     case 'failed': return { state: 'failed', tools: [] };
-    // Explicit null means the current configuration has no runtime yet;
-    // only an absent field may use the older-runtime catalog fallback.
     case null:
     case 'notStarted':
     case 'starting': return { state: 'pending', tools: [] };
@@ -69,6 +82,5 @@ function reportFromCodexStatus(server: CodexMcpServerStatus): AgentMcpServerTool
   }
   if (Object.hasOwn(server, 'runtimeStatus') && server.runtimeStatus !== 'connected') return { state: 'pending', tools: [] };
   if (tools.length > 0) return { state: 'connected', tools };
-  // Old runtimes have no thread state; an empty map stays ambiguous.
   return { state: server.authStatus === 'notLoggedIn' ? 'needs-auth' : 'no-tools', tools: [] };
 }

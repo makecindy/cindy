@@ -123,7 +123,6 @@ describe('controller display-name directory freshness', () => {
     let displayedName = '旧名称';
     let persistedName = '旧名称';
 
-    // 请求在途时先收到新 presence：内存提示与 last-known 都已更新。
     const setDisplayName = vi.fn((_deviceId: string, name: string) => {
       displayedName = name;
     });
@@ -162,7 +161,6 @@ describe('controller display-name directory freshness', () => {
     expect(persistedName).toBe('新名称');
     expect(forgetName).not.toHaveBeenCalled();
 
-    // 下一次 relay 连接走真实种入 helper，仍从 last-known 得到新名称。
     displayedName = '';
     seedControllerDisplayNamesFromCache(
       { 'dev-1': persistedName },

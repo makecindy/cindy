@@ -8,13 +8,20 @@ export type AppRpc = {
   [key: string]: unknown;
 };
 export type AppInvoker = (sessionId: string | null, input: Record<string, unknown>) => Promise<unknown>;
+export type McpAppResourceSource = {
+  instanceId: string;
+  viewId: string;
+  composerAction?: { id: string; contributionId: string };
+};
+export { McpAppViewSlots, McpAppWindowLimitError, confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation } from './mcpAppViewSlots.js';
+
 let nextOpenId = 0;
 const closeSafeMethods = new Set(['cindy/view-state/set', 'ui/set-view-state']);
 
-/** The UI is a transport only; official negotiation, schemas and permissions live on the Host. */
 export class McpAppController {
   document?: McpAppOpenResult;
   private after = 0;
+  private pendingOpenContext?: Record<string, unknown>;
   private stopped = false;
   private closing = false;
   private teardownId?: string;
@@ -24,6 +31,7 @@ export class McpAppController {
   private ready = false;
   private generation = 0;
   private initialized = false;
+  private sessionReady = false;
   private handshakeDelivery?: Promise<void>;
   private outbound: AppRpc[] = [];
   private initializeId?: string | number;
@@ -36,25 +44,38 @@ export class McpAppController {
     private readonly post: (message: AppRpc) => void,
     private readonly onState: (message: AppRpc) => void,
     private readonly onError: (error: unknown) => void,
-    private readonly openLink?: (url: string) => Promise<void>,
-    private readonly resourceSource?: { instanceId: string; viewId: string },
+    private readonly openLink?: (url: string, isCurrent?: () => boolean) => Promise<void>,
+    private readonly resourceSource?: McpAppResourceSource | 'session',
+    private readonly onSessionReady?: (ready: boolean) => void,
   ) {}
 
-  async open(context: Record<string, unknown>): Promise<McpAppOpenResult | undefined> {
-    const document = (await this.invoke(this.sessionId, {
-      op: this.resourceSource ? 'open-resource' : 'open',
-      ...(this.resourceSource ? { source: this.resourceSource } : {}),
-      openId: this.openId,
-      clientId: this.clientId,
-      context,
-    })) as McpAppOpenResult;
+  async open(context: Record<string, unknown>, onViewLimit?: (waiting: boolean) => boolean | Promise<boolean>): Promise<McpAppOpenResult | undefined> {
+    const request = this.resourceSource === 'session'
+      ? { op: 'open-session', openId: this.openId }
+      : { op: this.resourceSource ? 'open-resource' : 'open', openId: this.openId,
+          clientId: this.clientId, ...(this.resourceSource ? { source: this.resourceSource } : {}) };
+    let document: McpAppOpenResult;
+    while (true) {
+      try {
+        document = await this.invoke(this.sessionId, {
+          ...request, context: this.pendingOpenContext ?? context,
+        }) as McpAppOpenResult;
+        break;
+      } catch (error) {
+        if (this.closing || !onViewLimit || !/\bMCP_APP_VIEW_LIMIT\b/.test(String(error))) throw error;
+        if (!await onViewLimit(true) || this.closing) { await this.close(); return; }
+        const granted = await this.invoke(this.sessionId, { op: 'wait-for-view-slot', openId: this.openId });
+        if (this.closing) return;
+        if (granted !== true) throw new Error('MCP_APP_LINK_CLOSED');
+        if (!await onViewLimit(false) || this.closing) { await this.close(); return; }
+      }
+    }
     this.document = document;
+    this.pendingOpenContext = undefined;
     if (this.closing) {
       await this.invoke(this.sessionId, { op: 'teardown', viewId: document.viewId });
       return;
     }
-    // Resource loading has its own Host/remote budget. Give the App a complete
-    // initialization window after the document reaches this controller.
     this.armInitializationTimeout();
     if (document.transport !== 'sandbox') void this.poll();
     return document;
@@ -84,16 +105,22 @@ export class McpAppController {
 
   receive(message: AppRpc): void {
     if (this.stopped || !this.document || !message || message.jsonrpc !== '2.0') return;
+    if (message.method === 'ui/notifications/sandbox-resource-loaded') {
+      if (!this.closing && this.waitsForDocumentLoad) this.completeStartup();
+      return;
+    }
     if (this.document.transport === 'sandbox') {
-      if (message.method === 'ui/notifications/sandbox-failed')
-        this.fail(new Error('MCP_APP_SANDBOX_FAILED'));
+      if (message.method === 'ui/notifications/sandbox-failed') {
+        const code = message.params?.code;
+        this.fail(new Error(code === 'MCP_PLUGIN_UNAVAILABLE' || code === 'MCP_APP_SERVER_CHANGED' ? code : 'MCP_APP_SANDBOX_FAILED'));
+      }
       if (this.closing) return;
       if (message.method === 'ui/notifications/sandbox-escape')
         void this.displayMode('inline').catch((error) => this.fail(error));
-      if (message.method === 'ui/notifications/initialized') {
-        clearTimeout(this.startupTimer);
-        this.startupTimer = undefined;
-      }
+      if (message.method === 'ui/notifications/sandbox-handshake-started' && !this.waitsForDocumentLoad)
+        this.setSessionReady(false);
+      if (message.method === 'ui/notifications/initialized' && !this.waitsForDocumentLoad)
+        this.completeStartup();
       if (['ui/notifications/initialized', 'ui/notifications/size-changed', 'ui/notifications/host-context-changed',
         'ui/notifications/sandbox-handshake-started', 'ui/notifications/sandbox-result-delivered',
         'ui/notifications/sandbox-escape'].includes(message.method ?? ''))
@@ -113,18 +140,18 @@ export class McpAppController {
     if (message.method?.startsWith('ui/notifications/sandbox-')) return;
     if (this.closing && message.method && !closeSafeMethods.has(message.method)) return;
     if (message.method === 'ui/initialize') {
+      if (!this.waitsForDocumentLoad) this.setSessionReady(false);
       if (this.initialized) {
         this.generation++;
         this.initialized = false;
         this.outbound = [];
-        this.armInitializationTimeout();
+        if (!this.waitsForDocumentLoad) this.armInitializationTimeout();
       }
       this.initializeId = message.id;
     }
     if (message.method === 'ui/notifications/initialized') {
       this.initialized = true;
-      clearTimeout(this.startupTimer);
-      this.startupTimer = undefined;
+      if (!this.waitsForDocumentLoad) this.completeStartup();
     }
     this.onState(message);
     const viewId = this.document.viewId;
@@ -135,8 +162,6 @@ export class McpAppController {
       if (!handshake && this.generation !== generation) return;
       await this.invoke(this.sessionId, { op: 'message', viewId, message });
     };
-    // device-link invokes may arrive out of order. Finish each handshake delivery
-    // before sending the next; pending tools must not block document replacement.
     const delivery = this.handshakeDelivery ? this.handshakeDelivery.then(send) : send();
     if (handshake) {
       this.handshakeDelivery = delivery;
@@ -147,7 +172,24 @@ export class McpAppController {
     void delivery.catch((error) => this.fail(error));
   }
 
+  private get waitsForDocumentLoad(): boolean {
+    return this.resourceSource === 'session' && this.document?.readyWhen === 'document-load';
+  }
+
+  private completeStartup(): void {
+    clearTimeout(this.startupTimer);
+    this.startupTimer = undefined;
+    this.setSessionReady(true);
+  }
+
+  private setSessionReady(ready: boolean): void {
+    if (this.resourceSource !== 'session' || this.sessionReady === ready) return;
+    this.sessionReady = ready;
+    this.onSessionReady?.(ready);
+  }
+
   async context(context: Record<string, unknown>): Promise<void> {
+    if (!this.document && !this.closing) this.pendingOpenContext = context;
     if (this.document && !this.closing && !this.suspended)
       await this.invoke(this.sessionId, { op: 'context', viewId: this.document.viewId, context });
   }
@@ -157,7 +199,6 @@ export class McpAppController {
   }
   private suspended = false;
   private visibilityDelivery: Promise<void> = Promise.resolve();
-  /** Same-computer Renderer control; never issue this operation over device-link. */
   suspend(): Promise<void> {
     if (this.document?.transport !== 'sandbox' || this.closing || this.suspended) return this.visibilityDelivery;
     this.suspended = true;
@@ -209,8 +250,6 @@ export class McpAppController {
         for (const event of events) {
           if (!Number.isSafeInteger(event.seq) || event.seq <= this.after) continue;
           this.after = event.seq;
-          // Replies already in transit cannot be recalled by the execution Host.
-          // Legacy Hosts omit generation and keep their original unfenced behavior.
           if (event.generation !== undefined && event.generation !== this.generation) continue;
           if (event.openLink) {
             const viewId = this.document.viewId;
@@ -229,14 +268,16 @@ export class McpAppController {
                     !isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt)
                   )
                     throw new Error('MCP_APP_LINK_NOT_AUTHORIZED');
-                  // Closing can win while the execution Host checks the current card.
-                  if (!this.closing && !this.stopped && this.document?.viewId === viewId && currentDocument()) {
-                    await this.openLink(event.openLink.url);
+                  const isCurrent = () => !this.closing && !this.stopped && this.document?.viewId === viewId && currentDocument();
+                  if (isCurrent()) {
+                    const { url } = event.openLink;
+                    if (url.startsWith('cindy://')) await this.openLink(url, () =>
+                      isCurrent() && isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt));
+                    else await this.openLink(url);
                     success = true;
                   }
                 }
               } catch {
-                /* Report the failed link action to the Host so its RPC can finish. */
               }
               if (!this.stopped && this.document?.viewId === viewId && currentDocument())
                 await this.invoke(this.sessionId, {
@@ -258,7 +299,6 @@ export class McpAppController {
           if (this.ready) this.post(event.message);
           else this.outbound.push(event.message);
         }
-        // Broken/legacy hosts must not cause a hot empty-poll loop.
         if (!events.length && !this.stopped)
           await new Promise((resolve) => setTimeout(resolve, 250));
       }
@@ -267,7 +307,6 @@ export class McpAppController {
     }
   }
 
-  /** Notify before native disposal; close() waits at most one second for the response. */
   prepareNativeClose(): void {
     if (!this.ready || this.document?.transport === 'sandbox' || this.closing || this.teardownId) return;
     this.teardownId = `cindy-teardown:${Date.now()}:${this.clientId}`;
@@ -289,12 +328,10 @@ export class McpAppController {
 
   private async closeView(): Promise<void> {
     this.closing = true;
+    this.setSessionReady(false);
     clearTimeout(this.startupTimer);
     this.startupTimer = undefined;
     if (!this.document) {
-      // Correlate cancellation even if transport timeout lost the View response.
-      // Older v1 hosts may reject this additive operation; their idle lease still
-      // reclaims the orphan, and a late successful response is closed by open().
       await this.invoke(this.sessionId, { op: 'cancel-open', openId: this.openId }).catch(() => {});
       return;
     }
@@ -312,7 +349,12 @@ export class McpAppController {
     }
   }
 }
-export function mcpAppFailureKey(error: unknown): 'mcpApps.updateRequired' | 'mcpApps.loadFailed' {
+export function mcpAppFailureKey(error: unknown):
+  'mcpApps.updateRequired' | 'mcpApps.loadFailed' | 'mcpApps.viewLimit' | 'mcpApps.sessionDisabled' | 'mcpApps.sessionUninstalled' | 'mcpApps.openOnPluginComputer' {
+  if (/\bMCP_APP_PACKAGE_ASSETS_LOCAL_ONLY\b/.test(String(error))) return 'mcpApps.openOnPluginComputer';
+  if (/MCP_APP_PLUGIN_DISABLED/.test(String(error))) return 'mcpApps.sessionDisabled';
+  if (/MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) return 'mcpApps.sessionUninstalled';
+  if (/\bMCP_APP_VIEW_LIMIT\b/.test(String(error))) return 'mcpApps.viewLimit';
   return /CHANNEL_NOT_ALLOWED|UNKNOWN_CHANNEL|CHANNEL_NOT_FOUND/.test(String(error))
     ? 'mcpApps.updateRequired'
     : 'mcpApps.loadFailed';
@@ -320,8 +362,6 @@ export function mcpAppFailureKey(error: unknown): 'mcpApps.updateRequired' | 'mc
 export { MCP_APPS_INVOKE };
 
 export const MCP_APP_MAX_HEIGHT = 5_000;
-/** Bound oscillating layouts; ordinary content growth uses only the height cap.
- * A width change starts a new layout; a lock otherwise lasts for this View. */
 export class McpAppHeightGuard {
   private samples: Array<{ height: number; at: number }> = [];
   private locked?: number;
@@ -330,6 +370,9 @@ export class McpAppHeightGuard {
   resize(width: number): void {
     if (this.width === width) return;
     this.width = width;
+    this.reset();
+  }
+  reset(): void {
     this.samples = [];
     this.locked = undefined;
   }
@@ -352,3 +395,5 @@ export class McpAppHeightGuard {
     return height;
   }
 }
+
+export { McpAppMeasuredHeights, parseMcpAppMeasurements } from './mcpAppMeasuredHeights.js';

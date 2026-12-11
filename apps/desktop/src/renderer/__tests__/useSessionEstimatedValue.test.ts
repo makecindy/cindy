@@ -8,7 +8,7 @@ import {
 import { combineSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails';
-import type { RegionalMoney } from '../../shared/regionalMoney';
+import { asValueEstimateMoney, type RegionalMoney } from '../../shared/regionalMoney';
 
 function usdEstimate(amount: number): RegionalMoney {
   return {
@@ -55,7 +55,7 @@ if (!GPT_DETAILS) {
 
 describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
   it('preserves DB-backed costs before chat history has loaded', () => {
-    const current = new Map([['persisted', usdEstimate(0.12)]]);
+    const current = new Map([['persisted', [usdEstimate(0.12)]]]);
     const result = syncEstimatedValueCostsFromStoreSnapshot(current, [], {
       messages: [],
       historyLoaded: false,
@@ -68,8 +68,8 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
   it('clears all costs when /clear leaves an authoritative empty transcript', () => {
     const result = syncEstimatedValueCostsFromStoreSnapshot(
       new Map([
-        ['persisted', usdEstimate(0.12)],
-        ['visible', usdEstimate(0.03)],
+        ['persisted', [usdEstimate(0.12)]],
+        ['visible', [usdEstimate(0.03)]],
       ]),
       ['visible'],
       { messages: [], historyLoaded: true, hasMoreMessages: false },
@@ -79,10 +79,6 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
     expect(result?.storeClientIds).toHaveLength(0);
   });
 
-  // Regression: a long task's "本对话" total jumped between the full history
-  // value and only the loaded page whenever the chat window trimmed or reseeded
-  // its oldest rows. Rows leaving the top of the window still exist in the DB;
-  // only rows removed from inside the window (delete / rewind / edit) are gone.
   it.each([
     {
       name: 'keeps history costs for rows that only scrolled out of the loaded window',
@@ -108,10 +104,10 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
     );
     const result = syncEstimatedValueCostsFromStoreSnapshot(
       new Map([
-        ['hidden-history', usdEstimate(0.12)],
-        ['oldest', usdEstimate(0.03)],
-        ['middle', usdEstimate(0.03)],
-        ['latest', usdEstimate(0.03)],
+        ['hidden-history', [usdEstimate(0.12)]],
+        ['oldest', [usdEstimate(0.03)]],
+        ['middle', [usdEstimate(0.03)]],
+        ['latest', [usdEstimate(0.03)]],
       ]),
       ['oldest', 'middle', 'latest'],
       { messages: [...messages, assistantMessage('visible-no-cost')], historyLoaded: true, hasMoreMessages: true },
@@ -124,6 +120,22 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
 });
 
 describe('resolveEstimatedValueTurnCostEntry', () => {
+  it('preserves the other native estimate without counting the primary model twice', () => {
+    const dollars = usdEstimate(2);
+    const yuan = { ...usdEstimate(7), currency: 'CNY' as const };
+    const payload = { clientId: 'mixed', turnMoney: dollars, turnCostIsEstimate: true,
+      turnUsageDetails: buildTurnUsageDetails({ inputTokens: 2, perModelCost: [
+        { model: 'model-a', money: dollars }, { model: 'model-b', money: yuan },
+      ] })! };
+    expect(resolveEstimatedValueTurnCostEntry(payload)).toEqual({
+      clientId: 'mixed', money: dollars, additionalEstimates: [yuan],
+    });
+    const snapshot = { messages: [{ ...assistantMessage('mixed'), ...payload }], historyLoaded: true, hasMoreMessages: false };
+    const first = syncEstimatedValueCostsFromStoreSnapshot(new Map(), [], snapshot)!;
+    const replay = syncEstimatedValueCostsFromStoreSnapshot(first.costs, first.storeClientIds, snapshot)!;
+    expect(replay.costs.get('mixed')).toEqual([dollars, yuan]);
+  });
+
   it('corrects realtime stale full-cache estimates before merging session value', () => {
     expect(
       resolveEstimatedValueTurnCostEntry({
@@ -133,6 +145,19 @@ describe('resolveEstimatedValueTurnCostEntry', () => {
         turnUsageDetails: GPT_DETAILS,
       })?.money.amount,
     ).toBeCloseTo(2.011);
+  });
+
+  it('preserves an explicit ACP reference estimate that matches the stale Codex formula', () => {
+    const money: RegionalMoney = { ...usdEstimate(8.76), estimateReasons: ['reference-price'] };
+    const payload = { clientId: 'acp', turnMoney: money, turnCostIsEstimate: true, turnUsageDetails: GPT_DETAILS };
+    const expected = asValueEstimateMoney(money);
+    expect(resolveEstimatedValueTurnCostEntry(payload)?.money).toEqual(expected);
+    const snapshot = {
+      messages: [{ ...assistantMessage('acp'), ...payload }],
+      historyLoaded: true,
+      hasMoreMessages: false,
+    };
+    expect(syncEstimatedValueCostsFromStoreSnapshot(new Map(), [], snapshot)?.costs.get('acp')).toEqual([expected]);
   });
 
   it('corrects stale legacy estimates after their CN fixed-FX projection', () => {

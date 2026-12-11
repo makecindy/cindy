@@ -1,8 +1,3 @@
-/**
- * 目录模型来源偏好(纯本地)的行为锁:键语义(channel + teamId + workspace)、
- * teamId 的 null 兜底(与 prefsFor 的 multi-team 宽松语义一致)、null 写清除、
- * 损坏文件宽容为空表。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tmp = vi.hoisted(() => ({ dir: '' }));
 
-// owner-scoped 路径打桩到临时目录(真实实现依赖 electron app 与登录态)。
-vi.mock('../../im/ownerScopedStorage.js', () => ({
-  ownerScopedImUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
+vi.mock('../../appSessionState.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
 }));
 
 import {
@@ -22,6 +17,8 @@ import {
   getWorkspaceProviderRoute,
   listWorkspaceProviderSources,
   setWorkspaceProviderSource,
+  getHostWorkspaceProviderSourceStore,
+  commitHostWorkspaceProviderSources,
 } from '../workspaceProviderSourceStore';
 
 describe('workspaceProviderSourceStore', () => {
@@ -39,11 +36,23 @@ describe('workspaceProviderSourceStore', () => {
     fs.rmSync(tmp.dir, { recursive: true, force: true });
   });
 
+  it('Host CAS preserves source row metadata and unrelated keys while resetting only source preferences', async () => {
+    const file=path.join(tmp.dir,'hook-workspace-provider-source.json');
+    const row={channel:'slack' as const,teamId:'team-a',workspace:'repo',providerId:'original',future:'keep'};
+    fs.writeFileSync(file,JSON.stringify({entries:[row],futureRoot:true}));
+    const before=getHostWorkspaceProviderSourceStore().inspect(); if(before.status!=='ready')throw new Error('fixture');
+    const saved=await commitHostWorkspaceProviderSources([{...row,providerId:'updated'}],{expectedRevision:before.revision});
+    expect(getWorkspaceProviderSource('slack','team-a','repo')).toBe('updated');
+    expect(JSON.parse(fs.readFileSync(file,'utf8'))).toEqual({entries:[{...row,providerId:'updated'}],futureRoot:true});
+    await expect(commitHostWorkspaceProviderSources([],{expectedRevision:before.revision})).rejects.toMatchObject({code:'CONFLICT'});
+    await commitHostWorkspaceProviderSources([],{expectedRevision:saved.revision});
+    expect(getWorkspaceProviderSource('slack','team-a','repo')).toBeNull();
+    expect(JSON.parse(fs.readFileSync(file,'utf8'))).toEqual({entries:[],futureRoot:true});
+  });
   it('写读一条来源偏好;不同渠道/目录互不串', () => {
     setWorkspaceProviderSource('telegram', null, 'chat', 'anthropic');
     setWorkspaceProviderSource('slack', null, 'chat', 'openai');
     setWorkspaceProviderSource('x', null, 'chat', 'google');
-    // 读侧白名单漏了渠道时, 写进去的条目会在读回时被静默过滤(X 接入时踩过)。
     setWorkspaceProviderSource('feishu', null, 'chat', 'deepseek');
     expect(getWorkspaceProviderSource('telegram', null, 'chat')).toBe('anthropic');
     expect(getWorkspaceProviderSource('slack', null, 'chat')).toBe('openai');

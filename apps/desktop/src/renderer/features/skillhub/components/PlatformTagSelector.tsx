@@ -18,7 +18,6 @@ interface PlatformTagSelectorProps {
   placeholder: string;
 }
 
-/** Dropdown multi-select over the Platform-managed tags returned by SkillHub. */
 export function PlatformTagSelector({
   categories,
   value,
@@ -67,18 +66,15 @@ export function PlatformTagSelector({
         side="bottom"
         align="start"
         onWheel={(event) => {
-          // The parent Dialog's scroll lock otherwise cancels wheel input from this portal.
           event.stopPropagation();
         }}
-        // Above the publish Dialog; as wide as the trigger; long tag lists scroll.
-        className="z-[10010] max-h-52 w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto overscroll-contain"
+        className="max-h-52 w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto overscroll-contain"
       >
         {categories.map((category) => (
           <DropdownMenuCheckboxItem
             key={category.slug}
             checked={selected.has(category.slug)}
             onCheckedChange={() => toggle(category.slug)}
-            // Multi-select: keep the menu open while ticking several tags.
             onSelect={(event) => event.preventDefault()}
           >
             <span className="min-w-0 truncate">{category.name}</span>

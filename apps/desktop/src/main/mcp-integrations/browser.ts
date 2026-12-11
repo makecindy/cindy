@@ -21,7 +21,11 @@ import {
   type UserBrowserBackendOptions,
 } from './browser-backend/user-browser-backend.js';
 import { artifactSessionRoot } from './browser-backend/rsb-webview-artifacts.js';
-import { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
+import {
+  extractBrowserAvailability,
+  resolveBrowserAvailability,
+  type BrowserAvailability,
+} from './browser-availability.js';
 import { browserExperienceStore } from '../browser-recipes/experience.js';
 import {
   buildManagedConfig,
@@ -42,13 +46,17 @@ import {
   probeOsSourceProfileReadAccess,
   readCopiedLoginsCdpPort,
   resolveSourceBrowserFromOs,
+  resolveSourceBrowserFromOsAsync,
   wrapRuntimeWithRealProfile,
   wrapRuntimeWithProfileLifecycleQueue,
   activeManagedProfileName,
 } from './browser-real-profile/index.js';
 import { createBrowserBackendIpcHandlers } from './browser-backend/settings-ipc.js';
 import { readCdpBrowserCommandLine, terminateManagedChromePortOwner } from './browser-backend/proxy-auth.js';
-import { openExtensionStoreInUserBrowser, startUserBrowser } from './browser-backend/open-extension-store.js';
+import {
+  createUserBrowserLauncher,
+  openExtensionStoreInUserBrowser,
+} from './browser-backend/open-extension-store.js';
 import { ExternalLinkHandoff } from './browser-backend/external-link-handoff.js';
 import { resolveBrowserScreenshot } from './browserScreenshotResolver.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
@@ -63,21 +71,64 @@ export { extractBrowserAvailability, type BrowserAvailability } from './browser-
 import { BrowserBackendController, resolveBackendProfile } from './browser-backend/controller.js';
 import { BrowserBackendHealthService } from './browser-backend/health-service.js';
 import { ExternalChromeBackend } from './browser-backend/external-chrome-backend.js';
-import type { BackendKind, BrowserBackend } from './browser-backend/types.js';
+import type { BackendKind, BrowserBackend, BrowserBackendCallOptions } from './browser-backend/types.js';
 import type { createBrowserBackendSettingsStore } from '../browser-backend-settings-store.js';
 import type { createUserRecipeLoader, UserRecipesResult } from '../browser-recipes/loader.js';
 import type { createUserRecipeWriter, WriteUserRecipeResult } from '../browser-recipes/writer.js';
 
 export interface BrowserRuntimePorts {
   tempDir(): string;
-  /** Assembly-owned launch defaults; isolated hosts must not claim Desktop's port. */
   managedLaunch?: Pick<ManagedBrowserConfigOptions, 'cdpPort' | 'executablePath' | 'headless' | 'useMockKeychain'>;
   settings: ReturnType<typeof createBrowserBackendSettingsStore>;
   recipes: ReturnType<typeof createUserRecipeLoader> & ReturnType<typeof createUserRecipeWriter>;
   secretIo: { readStrict(key: string): string | null; write(key: string, value: string): boolean };
   createEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>): BrowserBackend;
 }
-/** Own browser state in the execution host, never in a disposable UI attachment. */
+export async function openManagedBrowserForLogin(
+  externalBackend: {
+    call: (
+      request: Parameters<BrowserControlRuntime['call']>[0],
+      options?: BrowserBackendCallOptions,
+    ) => ReturnType<BrowserControlRuntime['call']>;
+  },
+  options?: { assertBeforeStart?: () => void },
+): Promise<void> {
+  options?.assertBeforeStart?.();
+  const status = await externalBackend.call({ action: 'status' });
+  if (!status.ok) {
+    throw new Error(
+      status.message === FOREIGN_AGENT_BROWSER_ERROR || status.message?.includes('Another Cindy')
+        ? FOREIGN_AGENT_BROWSER_ERROR
+        : (status.message ?? `browser status failed (HTTP ${status.status ?? '?'})`),
+    );
+  }
+  const running = (status.data as { running?: unknown } | undefined)?.running;
+  if (running !== true && running !== false) {
+    throw new Error('browser status did not report whether the managed browser is running');
+  }
+  const proxyMode = (status.data as { proxy?: { mode?: unknown } } | undefined)?.proxy?.mode;
+  if (!running || proxyMode === 'unknown') {
+    options?.assertBeforeStart?.();
+    const started = await externalBackend.call(
+      { action: 'start' },
+      options?.assertBeforeStart ? { assertBeforeStart: options.assertBeforeStart } : undefined,
+    );
+    if (!started.ok) {
+      const reason = browserOpenForLoginErrorCodeFromData(started.data);
+      if (reason) throw new BrowserOpenForLoginError(reason);
+      if (
+        started.message === FOREIGN_AGENT_BROWSER_ERROR ||
+        started.message?.includes('Another Cindy')
+      ) {
+        throw new BrowserOpenForLoginError(FOREIGN_AGENT_BROWSER_ERROR);
+      }
+      throw new Error('Agent browser failed to start.');
+    }
+  }
+  options?.assertBeforeStart?.();
+  await raiseAgentBrowserWindow(externalBackend);
+}
+
 export function createBrowserRuntime(ports: BrowserRuntimePorts) {
 const app = { getPath: (_: 'temp') => ports.tempDir() };
 const genericOAuthSecretIo = ports.secretIo;
@@ -90,19 +141,11 @@ const createRsbBackend = () => ports.createEmbeddedBackend(id => resolveSessionU
 
 const logger = createLogger('mcp/cindy_browser');
 
-/** 翻转前(≤2026-07-17)创建的受管 profile 目录名,仅用于就地改名自愈。 */
 const LEGACY_MANAGED_PROFILE = 'XDMaker';
 
-/**
- * 就地改名自愈:同一 userData 下存在翻转前的 `browser/XDMaker` 而无 `browser/Cindy`
- * 时,整目录 rename(同卷原子、瞬时)——覆盖「身份翻转后、本次改名前」跑过 agent
- * 浏览器的 dev 实例。mToc 迁移直接落到新名,不依赖这里。必须在 runtime 首次
- * launch(创建 profile 目录)之前执行;rename 失败(如旧 Chrome 进程持锁)只 warn,
- * 后果是该实例从空 profile 重新开始,不阻塞。
- */
 function healLegacyManagedProfileDir(): void {
   const runtimeDir = process.env.XDT_BROWSER_RUNTIME_DIR;
-  if (!runtimeDir) return; // 非 Electron 上下文(单测):runtime 走自身默认目录,不动
+  if (!runtimeDir) return;
   try {
     const legacy = nodePath.join(runtimeDir, 'browser', LEGACY_MANAGED_PROFILE);
     const current = nodePath.join(runtimeDir, 'browser', MANAGED_PROFILE);
@@ -132,13 +175,11 @@ const browserRuntimeLogSink = (
   fn(`[${scope}]`, ...args);
 };
 
-/** Last proxy launch options, so real-profile applyConfig cannot drop them. */
 let lastProxyLaunch: {
   proxyServer?: string;
   proxyAllowedHostnames?: readonly string[];
 } = {};
 
-/** Last applied profile identity, so the CDP guard follows Cindy-real / relocated ports. */
 let lastManagedIdentity = {
   useRealProfile: false,
   cdpPort: managedPort,
@@ -203,7 +244,6 @@ function wrapManagedRuntime(inner: BrowserControlRuntime) {
   });
 }
 
-/** Create an immutable-config runtime for one managed-browser launch route. */
 function createManagedRuntime(route: BrowserProxyRoute): BrowserControlRuntime {
   lastProxyLaunch = {
     proxyServer: route.mode === 'proxied' ? route.server : undefined,
@@ -249,16 +289,7 @@ const externalChromeBackend = new ExternalChromeBackend(
     createRuntime: createManagedRuntime,
     cdpHttpUrl: () => currentGuardIdentity().cdpHttpUrl,
     managedUserDataDir: () => currentGuardIdentity().managedUserDataDir,
-    // The failed-stop teardown may only run for a request that targeted this
-    // browser: the MCP stop tool threads a resolved profile name, and a stale
-    // one 404s before dispatch — that error must never kill the active browser.
     managedProfileName: () => activeManagedProfileName(readBrowserBackendSettings().useRealProfile),
-    // The vendored stop can only signal a process it launched. On Windows the
-    // spawned browser is a short-lived launcher, so once it exits the runtime
-    // has no PID left while the real browser keeps the CDP port — every later
-    // stop then fails to verify and every later launch is refused. Terminating
-    // the port owner at the OS level (after re-proving profile and port) is the
-    // only way to reclaim it.
     terminateManagedPortOwner: async ({ cdpHttpUrl, cdpPort, userDataDir }) =>
       await terminateManagedChromePortOwner({
         cdpHttpUrl,
@@ -279,14 +310,6 @@ const externalChromeBackend = new ExternalChromeBackend(
   },
 );
 
-/**
- * Real-profile consent switches (`setBrowserUseRealProfile`, reset, quit) must
- * be serialized with every external-browser call. The backend serializes its
- * own calls, but a consent switch stops the browser and swaps directories, so
- * it must not interleave with a call the backend has already admitted: the
- * queue wraps the backend from outside. Code that already runs inside the
- * queue talks to `externalChromeBackend` directly (re-entering would deadlock).
- */
 const browserProfileLifecycleQueue = createBrowserProfileLifecycleQueue();
 const externalBackend: BrowserBackend = {
   kind: 'external',
@@ -302,29 +325,8 @@ function setBrowserSessionUploadRootResolver(resolver: SessionUploadRootResolver
   resolveSessionUploadRoots = resolver;
 }
 
-/**
- * Initial backend selection — driven by the persisted settings file. On first
- * launch (no override) the system default from `browser-backend-settings-store`
- * is applied; that default is `'external'` (the managed Chrome below). Users
- * who explicitly picked a backend keep their choice — see the DEFAULT HISTORY
- * note in that store for the override semantics behind the two flips.
- */
 const initialKind = readBrowserBackendSettings().kind;
 
-/**
- * Process-wide lifecycle controller. Phase 5 wires it to the persisted backend kind. All
- * downstream consumers (MCP deps, login helper, availability probe, quit
- * disposer) go through the controller so switching and same-kind recovery are
- * serialized.
- *
- * The controller implements `BrowserControlRuntime` (its `.call` matches the
- * contract verbatim) so @cindy/mcps consumes it as the runtime with no adapter.
- */
-/**
- * Page-control provider for the user's own browser: the browserExtension plugin
- * slot owns the bridge; bootstrap wires the accessor so this module never
- * imports cindy-brain. Default = no page-control plugin installed.
- */
 let userBrowserPageControlProvider: () => UserBrowserPageControl | null = () => null;
 
 let userBrowserUnavailableReason: UserBrowserBackendOptions['getUnavailableReason'];
@@ -337,7 +339,6 @@ function setUserBrowserPageControlProvider(
 }
 
 let currentUserBrowserBackend: UserBrowserBackend | null = null;
-/** A task's turn ended: clear the activity marks it left in the user's browser. */
 function clearUserBrowserMarksForSession(sessionId: string): void {
   if (backendController.kind !== 'user-browser') return;
   void currentUserBrowserBackend?.clearSessionMarks(sessionId).catch(() => undefined);
@@ -346,9 +347,8 @@ function clearUserBrowserMarksForSession(sessionId: string): void {
 function createUserBrowserBackend(): UserBrowserBackend {
   return (currentUserBrowserBackend = new UserBrowserBackend({
     getPageControl: () => userBrowserPageControlProvider(),
-    startBrowser: () => startUserBrowser({ resolveBrowser: () => resolveSourceBrowserFromOs() }),
+    getLauncher: control => createUserBrowserLauncher(control.bridge),
     getUnavailableReason: () => userBrowserUnavailableReason?.() ?? 'plugin-missing',
-    // Same upload roots as the sidebar browser: the session's own folders plus its artifacts.
     resolveUploadRoots: async (sessionId) => [
       artifactSessionRoot(nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'), sessionId),
       ...(await resolveSessionUploadRoots(sessionId)),
@@ -371,24 +371,10 @@ const browserBackendHealthService = new BrowserBackendHealthService(
   () => listInstalledChromium({ platform: process.platform, home: os.homedir() }).length > 0,
 );
 
-/**
- * Switch the active backend. Shared by Settings and browser MCP mode changes.
- * Persists the new kind to disk and disposes the outgoing backend (per
- * lifecycle controller contract).
- */
 async function setActiveBrowserBackendKind(kind: BackendKind): Promise<void> {
-  // The controller performs the same-kind check inside its serialized queue.
-  // Doing it here would race two Settings actions: a request for the current
-  // kind could return early while an earlier queued request is about to switch
-  // away from it.
   await backendController.setKind(kind);
 }
 
-/**
- * Whether the Chrome on the managed CDP port was started with a profile outside this Cindy's
- * browser runtime, i.e. another Cindy (another edition or a dev build) shares the port. Only
- * used to explain a failed stop; it never decides whether a browser may be closed.
- */
 async function managedPortHeldByAnotherCindy(): Promise<boolean> {
   const runtimeDir = realProfileRuntimeDir();
   if (!runtimeDir) return false;
@@ -396,6 +382,10 @@ async function managedPortHeldByAnotherCindy(): Promise<boolean> {
     () => null,
   );
   return commandLine !== null && !commandLine.includes(`--user-data-dir=${runtimeDir}${nodePath.sep}`);
+}
+
+function commitHostBrowserBackendKind(kind: BackendKind, persist: () => Promise<void>): Promise<boolean> {
+  return backendController.setKind(kind, persist);
 }
 
 async function stopExternalRuntimeIfUsed(): Promise<void> {
@@ -406,17 +396,7 @@ async function stopExternalRuntimeIfUsed(): Promise<void> {
   if (patch) {
     applyManagedConfig({ ...lastProxyLaunch, ...patch });
   }
-  // Inside the lifecycle queue: talk to the inner backend. It verifies process
-  // absence and resets the proxy route, which a raw runtime stop would skip.
   const status = await externalChromeBackend.call({ action: 'status' });
-  // Do NOT gate the stop on the vendored `running` flag. That flag is CDP
-  // readiness, and an inherited Cindy-real Chrome (Cindy restarted while it
-  // stayed up) reports `running: false` with a null pid, because vendored
-  // status fills pid only from in-process state. Skipping the stop there lets
-  // the caller delete the copied-logins directory under a live browser: on
-  // POSIX the unlink succeeds while Chrome keeps writing cookies and passwords
-  // into the now-unlinked files. The backend's stop is idempotent and proves
-  // absence itself, so always issue it and require it to succeed.
   const stop = await externalChromeBackend.call({ action: 'stop' });
   try {
     assertManagedBrowserStopped({ status, stop });
@@ -437,13 +417,6 @@ async function stopExternalRuntimeIfUsed(): Promise<void> {
   }
 }
 
-/**
- * Persist consent, stop the managed Chrome so the next start can switch
- * directories, and delete the snapshot when consent is revoked. Disable only
- * persists after the Cindy-real copy is gone; a cleanup failure keeps the
- * switch on so the user can retry. An unsuccessful or unverifiable stop also
- * aborts so POSIX open handles cannot keep copied cookies after unlink.
- */
 async function applyBrowserUseRealProfile(enabled: boolean): Promise<boolean> {
   await stopExternalRuntimeIfUsed();
   if (!enabled) {
@@ -463,13 +436,6 @@ function setBrowserUseRealProfile(enabled: boolean): Promise<boolean> {
   );
 }
 
-/**
- * Browser automation deps for cindy_browser MCP.
- *
- * The concrete runtime is intentionally hidden behind the neutral
- * BrowserControlRuntime contract so the desktop host does not depend on an
- * upstream product API or product-facing name.
- */
 function browserRecipeSecretId(key: string): string {
   if (!['spotify', 'xiaoyuzhou'].includes(key)) throw new Error('Unknown browser recipe credential');
   return `browser-recipe-${key}`;
@@ -502,8 +468,6 @@ function getBrowserMcpDeps(): {
         artifactSessionRoot(nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'), sessionId),
         ...sessionRoots,
       ] : [];
-      // Both backends keep invocation copies under their existing upload root.
-      // A checked path grants metadata inspection, never subsequent writes.
       return createRecipeFileBroker(roots, sessionRoots, sessionId ? (backendController.kind === 'external'
         ? artifactSessionRoot(browserUploadDirectory, sessionId) : roots[0]) : undefined);
     },
@@ -515,14 +479,8 @@ function getBrowserMcpDeps(): {
       await setActiveBrowserBackendKind(kind);
       return backendController.getCurrentBackendKind();
     },
-    // L2 user-recipe layer (userData/browser-recipes); merged over the bundled
-    // L1 catalog inside the MCP. Empty/missing dir → bundled-only (== before).
     getUserRecipes: () => loadUserBrowserRecipes(),
-    // Self-grow: persist an agent/user-authored recipe into L2 (validated by the MCP).
     saveUserRecipe: (input) => writeUserRecipe(input),
-    // Controller implements `BrowserControlRuntime` — the MCP tool layer never sees
-    // the backend split. Swapping the active backend (Phase 5) is invisible from
-    // @cindy/mcps' perspective.
     getRuntime: () => backendController,
     resolveProfile: (profile) => resolveBackendProfile(backendController.kind, profile, () =>
       activeManagedProfileName(readBrowserBackendSettings().useRealProfile)),
@@ -535,18 +493,13 @@ function getBrowserMcpDeps(): {
     compressInlineImage,
     supportsResourceDownloads: () => backendController.kind === 'rsb-webview',
     supportsSemanticQueries: () => backendController.kind === 'rsb-webview',
-    // The user's browser matches the dedicated one from extension 0.4.42 on, except what needs the
-    // debugger (PDF, trusted input). Older extensions only read and do basic input; the MCP layer
-    // refuses the rest before dispatch instead of letting a page job fail opaquely.
     backendCapabilities: () =>
       backendController.kind === 'user-browser' ? userBrowserCapabilities(userBrowserPageControlProvider()) : {},
-    // 代输入: pause page-state reads on a tab still showing a page where the owner typed a secret.
     pageReadsRestricted: async ({ profile, targetId }) => {
       if (!hasSecretPages()) return false;
       const listed = await backendController.call({ action: 'tabs', ...(profile ? { profile } : {}) });
       if (!listed.ok) return true;
       const tabs = (listed.data as { tabs?: Array<Record<string, unknown>> } | undefined)?.tabs ?? [];
-      // The backend also accepts a tab's short alias, label or an unambiguous id prefix, so match those too.
       const named = targetId
         ? tabs.filter(
             (tab) =>
@@ -557,9 +510,6 @@ function getBrowserMcpDeps(): {
               (typeof tab.targetId === 'string' && tab.targetId.startsWith(targetId)),
           )
         : [];
-      // A target the (possibly truncated) tab list does not show may still be the page the owner typed
-      // into: while any secret page is remembered, fail closed. Without a target the runtime acts on its
-      // last tab, so every listed tab is checked.
       if (targetId && named.length === 0) return true;
       return (targetId ? named : tabs).some((tab) => typeof tab.url === 'string' && isSecretPage(tab.url));
     },
@@ -567,41 +517,23 @@ function getBrowserMcpDeps(): {
   };
 }
 
-/**
- * Probe whether a local browser is available (drives the Settings UI's
- * "未检测到本机浏览器 / 下载 Chrome" cell).
- *
- * **Always** goes to the external managed-browser backend, NOT the active controller — this probe asks
- * "did the user install Chrome on their machine?", which is purely a property
- * of the EXTERNAL backend. The RSB-webview backend uses Electron's bundled
- * Chromium and is always available; routing through the active controller would make the
- * Settings card lie ("未检测到 Chrome") whenever the user has the internal
- * backend selected, even on a machine with Chrome installed.
- */
 async function getBrowserAvailability(): Promise<BrowserAvailability> {
   const res = await externalBackend.call({ action: 'status' });
-  return extractBrowserAvailability(res.data);
+  const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
+  return resolveBrowserAvailability(res.data, {
+    useRealProfile,
+    resolveRealProfileSource: () => resolveSourceBrowserFromOsAsync().catch(() => null),
+  });
 }
 
-/**
- * Read the currently-active backend kind. Reflects the Settings-driven toggle
- * (persisted override) merged over the system default, not a fixed value.
- */
 function getActiveBrowserBackendKind(): BackendKind {
   return backendController.getCurrentBackendKind();
 }
 
-/**
- * Rebuild the active embedded control backend and verify the replacement before
- * reporting success. The controller swaps first, so every existing MCP runtime
- * reference immediately delegates to the fresh instance; no Agent-side cache
- * needs to be invalidated separately.
- */
 function recoverActiveBrowserBackend() {
   return browserBackendHealthService.recover();
 }
 
-/** Probe once, then automatically replace a failed embedded backend. */
 function getBrowserBackendHealth() {
   return browserBackendHealthService.getHealth();
 }
@@ -627,7 +559,6 @@ function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => v
       return setBrowserUseRealProfile(enabled);
     },
     reset: async () => {
-      // Keep controller -> profile queue ordering, matching external disposal.
       await backendController.setKind(
         readBrowserBackendSettingsState().defaults.kind,
         () => browserProfileLifecycleQueue.run(async () => {
@@ -648,101 +579,13 @@ function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => v
 }
 
 
-/**
- * Launch the (headed) automation browser so the user can log into the sites they
- * want the agent to operate. Drives the Settings →「自动操作」"打开 Agent 专用浏览器"
- * action. Logins persist in the managed profile's user-data-dir.
- */
-async function openBrowserForLogin(): Promise<void> {
-  // `start` launches the headed managed Chrome (idempotent: no-op if already running).
-  // It already provides a window + new-tab page, so we NEVER open another tab here:
-  // doing so raced with Chrome's own initial tab on a cold start and produced a
-  // duplicate tab on the first open.
-  //
-  // **Always** goes to the external managed-browser backend, NOT the active controller — "打开 Agent 专用浏
-  // 览器" is the external Chrome workflow: user clicks it to log into sites in
-  // the dedicated `Cindy` profile. If the user picked the rsb-webview backend
-  // they don't need this button at all (logins go through the sidebar webview);
-  // routing through the active controller would either no-op (rsb backend's `start` is a
-  // no-op) or open the wrong thing.
-  // `start` without proxyServer is an explicit request for direct mode. Probe
-  // first so opening the login browser never tears down an already-running
-  // caller-selected proxy route just to raise its window.
-  const status = await externalBackend.call({ action: 'status' });
-  if (!status.ok) {
-    throw new Error(
-      status.message === FOREIGN_AGENT_BROWSER_ERROR || status.message?.includes('Another Cindy')
-        ? FOREIGN_AGENT_BROWSER_ERROR
-        : (status.message ?? `browser status failed (HTTP ${status.status ?? '?'})`),
-    );
-  }
-  const running = (status.data as { running?: unknown } | undefined)?.running;
-  if (running !== true && running !== false) {
-    throw new Error('browser status did not report whether the managed browser is running');
-  }
-  // A running browser whose route is unknown — Cindy restarted and inherited a
-  // Chrome from a previous launch — cannot be driven: ordinary actions are
-  // refused until the route is re-established, so skipping `start` here would
-  // make this return success while raise below silently failed and the window
-  // never came forward. `start` is the only path that adopts or replaces such a
-  // process and reinstates its request guard, so run it in that case too.
-  const proxyMode = (status.data as { proxy?: { mode?: unknown } } | undefined)?.proxy?.mode;
-  if (!running || proxyMode === 'unknown') {
-    const started = await externalBackend.call({ action: 'start' });
-    if (!started.ok) {
-      const reason = browserOpenForLoginErrorCodeFromData(started.data);
-      if (reason) throw new BrowserOpenForLoginError(reason);
-      if (
-        started.message === FOREIGN_AGENT_BROWSER_ERROR ||
-        started.message?.includes('Another Cindy')
-      ) {
-        throw new BrowserOpenForLoginError(FOREIGN_AGENT_BROWSER_ERROR);
-      }
-      throw new Error('Agent browser failed to start.');
-    }
-  }
-  // Occupancy is handled inside start (relocate CDP instead of attaching).
-  // Do not re-probe status.running here: vendored `running` means "CDP is
-  // reachable", and pid/userDataDir can still be missing or point at a
-  // leftover Chrome on 18800 after a successful start of *this* window.
-  await raiseAgentBrowserWindow(externalBackend);
+async function openBrowserForLogin(options?: { assertBeforeStart?: () => void }): Promise<void> {
+  return openManagedBrowserForLogin(externalBackend, options);
 }
 
-/**
- * App-quit cleanup: stop the managed Chrome so it doesn't outlive the app.
- *
- * Registered into the lifecycle disposer chain (bootstrap-electron.ts
- * `onQuit('browser-runtime', …, 'async')`). The managed browser is a lazily
- * spawned process owned by the external managed-browser backend; nothing else sends `stop`, so
- * without this the headed Chrome + its locked user-data-dir survive app
- * quit / crash / dev-reload, and the next launch has to recover a stale
- * SingletonLock. Goes through the external backend's serialized disposer,
- * which swallows errors.
- *
- * NOTE (Windows): the managed runtime stop sends SIGTERM→SIGKILL to the launched Chrome
- * process. Chromium's child renderer/GPU processes normally exit with their
- * parent, but full process-tree teardown on win32 is not yet verified — if
- * orphans are observed, add a host-side `taskkill /F /T /PID <pid>` fallback here
- * (requires surfacing the pid; the vendored runtime does not expose it today).
- * NOTE: updater force-quit (updateService.ts) bypasses `before-quit`, so this may
- * not run on the auto-update relaunch path; stale-lock recovery covers that case.
- */
 function disposeBrowserRuntime(): Promise<void> {
-  // Always stop the external managed Chrome directly, NOT through the active controller.
-  // The controller may currently point at RsbWebviewBackend, whose dispose only
-  // releases control listeners and does not own the external Chrome process. If
-  // we only dispose through the active backend, a user who switched to external Chrome and back
-  // leaves a headed Chrome process surviving app quit (the external backend
-  // doesn't know about the swap and Phase 5 swap-time dispose already ran;
-  // a stale-lock recovery on next launch is the symptom).
-  //
-  // The external backend tracks whether its runtime was used and skips an
-  // unnecessary stop for a browser-less session. If it was used, stop is
-  // idempotent and safe even when the active backend is the embedded webview.
-  // `externalBackend.dispose` runs under the profile lifecycle queue so quit
-  // cannot interleave with an in-flight consent switch.
   externalChromeBackend.beginQuiescence();
   return backendController.dispose().finally(() => externalBackend.dispose());
 }
-return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime };
+return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
 }

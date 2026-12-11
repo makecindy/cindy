@@ -1,8 +1,9 @@
-import { FeishuBotSection } from '../../../src/renderer/components/settings/FeishuBotSection';
+import { FeishuBotSettings } from '../../../src/renderer/components/settings/FeishuBotSection';
+import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 
-// Exercise the real hook, host subscriptions and connection card without a live bot.
 void mountPage({
+  route: '/settings?tab=im-bot',
   host: (ctx) => ({
     maker: {
       imDefaultSettingsGet: async () => ({
@@ -14,10 +15,10 @@ void mountPage({
       getState: async () => ({
         status: ctx.data.status ?? 'error',
         error: ctx.data.error,
-        appId: 'cli_example1234567890',
+        appId: ctx.data.appId ?? 'cli_example1234567890',
         appSecret: null,
-        hasSecret: true,
-        ownerOpenId: 'ou_example1234567890',
+        hasSecret: ctx.data.hasSecret ?? true,
+        ownerOpenId: ctx.data.ownerOpenId ?? 'ou_example1234567890',
         lifecycleAnnouncement: false,
         service: 'feishu',
       }),
@@ -28,8 +29,10 @@ void mountPage({
     },
   }),
   render: () => (
-    <div className="min-h-screen bg-[var(--surface)] p-4 text-[var(--text-primary)]">
-      <FeishuBotSection expanded onToggle={() => {}} />
-    </div>
+    <ConfirmDialogProvider>
+      <div className="min-h-screen bg-[var(--surface)] p-4 text-[var(--text-primary)]">
+        <FeishuBotSettings />
+      </div>
+    </ConfirmDialogProvider>
   ),
 });

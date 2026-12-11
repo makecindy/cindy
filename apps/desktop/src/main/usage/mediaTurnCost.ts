@@ -1,8 +1,7 @@
 import type { DbClient } from '../localDb/client/DbClient.js';
-import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import { readPriorUserRoundCost } from '../localDb/ipc/messages.js';
 import {
-  addCompatibleRegionalMoney,
+  userRoundCostProjection,
   asValueEstimateMoney,
   legacyUsdMoney,
   normalizeRegionalMoney,
@@ -13,7 +12,6 @@ import { buildTurnUsageDetails, normalizeTurnUsageDetails } from '../../shared/t
 const realUser = `m.role = 'user' AND CASE WHEN json_valid(m.agent_meta)
   THEN json_extract(m.agent_meta, '$.autoResume') END IS NOT 1`;
 
-/** Run in the message persistence FIFO before dispatch, while this turn owns the tool call. */
 export async function captureMediaUserTurn(db: DbClient, sessionId: string) {
   const row = await db.queryOne<{ clientId: string; agentMeta: string | null }>(
     `SELECT m.client_id AS clientId, m.agent_meta AS agentMeta FROM messages m
@@ -31,12 +29,10 @@ export async function captureMediaUserTurn(db: DbClient, sessionId: string) {
       scheduleId = origin.scheduleId;
     }
   } catch {
-    /* metadata without a scheduler origin */
   }
   return { clientId: row.clientId, scheduleId };
 }
 
-/** Refresh an already finished response too, without moving a late fee into the next user turn. */
 export async function refreshMediaUserTurnCost(
   db: DbClient,
   sessionId: string,
@@ -61,7 +57,6 @@ export async function refreshMediaUserTurnCost(
   try {
     meta = JSON.parse(row.agentMeta ?? '{}') ?? {};
   } catch {
-    /* legacy metadata */
   }
   const prior = await readPriorUserRoundCost(sessionId, row.clientId, db);
   const raw =
@@ -72,21 +67,14 @@ export async function refreshMediaUserTurnCost(
       ? legacyUsdMoney(meta.turnCostUsd)
       : null);
   const current = raw && meta.turnCostIsEstimate === true ? asValueEstimateMoney(raw) : raw;
-  const money = addCompatibleRegionalMoney(
-    [...(prior.money ? [prior.money] : []), ...(current ? [current] : []), ...supplementalConversationEstimates(meta)],
-    current?.currency,
-  );
-  if (!money) return null;
-  const isEstimate = money.kind === 'value-estimate' ||
-    supplementalConversationEstimates(meta).some(value => value.currency === money.currency) ||
-    (prior.money?.currency === money.currency && prior.hasEstimatedValue) ||
-    (current?.currency === money.currency && current.kind === 'value-estimate');
+  const round = userRoundCostProjection(prior, current, meta.turnUsageDetails);
+  if (!round) return null;
+  const { money, isEstimate, userTurnAmounts } = round;
   const patch = {
     turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(meta.turnUsageDetails),
-      additionalCosts: prior.additionalCosts }),
+      additionalCosts: prior.additionalCosts, userTurnAmounts }),
     userTurnCost: money,
     userTurnCostIsEstimate: isEstimate,
-    // JSON merge patch removes a stale USD compatibility projection for CNY.
     userTurnCostUsd: money.currency === 'USD' ? money.amount : null,
   };
   await db.exec(

@@ -6,15 +6,12 @@ export default {
   cases: Object.fromEntries(['default', 'running', 'stopped', 'viewer', 'legacy', 'busy', 'waiting', 'no-reply'].map(name => [name, { about: `Talk card: ${name}` }])),
   async ready(page) { await page.getByTestId('bot-group-plan').waitFor(); },
   async check(page, ui) {
-    // Regression: inline-size containment must not collapse the actual timeline's auto-width column.
-    // The previous direct-to-main fixture never exercised the shrink-to-fit ancestors.
     const card = await page.getByTestId('bot-group-plan').boundingBox();
     const row = await page.locator('[data-bot-group-message-id="queue-message"]').boundingBox();
     assert.ok(card && row && card.width > row.width / 2, 'Talk queue collapsed inside the timeline');
     assert.ok(card.x + card.width <= row.x + row.width, 'Talk queue exceeds its timeline row');
     const skip = page.getByRole('button', { name: await ui.t('bots.groupChat.plan.skipTurnLabel', { name: 'Engineering Delivery Teammate' }), exact: true });
     assert.equal(await skip.count(), ['default', 'busy', 'no-reply'].includes(ui.case) ? 1 : 0);
-    // #9909: a turn that answered NO_REPLY must read as skipped, not as one that spoke.
     if (ui.case === 'no-reply') {
       const first = page.getByTestId('bot-group-plan-step').first();
       await first.getByText(await ui.t('bots.groupChat.plan.stepSkipped'), { exact: true }).waitFor();

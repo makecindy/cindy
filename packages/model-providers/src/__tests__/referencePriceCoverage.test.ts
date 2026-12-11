@@ -8,8 +8,6 @@ import {
 const registry = BUNDLED_CATALOG.modelRegistry;
 const at = "2026-09-23";
 
-// Server #1384: exercise the shared price consumer, including the intentionally
-// unpublished USD high-input band. Unit tier; no account or billing writes.
 describe("November 12 merged catalog prices", () => {
   const options = { at: "2026-11-12", officialOnly: true };
   it.each([
@@ -59,8 +57,6 @@ describe("November 12 merged catalog prices", () => {
   });
 });
 
-// Unit: real shared price selectors previously returned unknown for K3 Batch.
-// Cover both markets, XD's official copy, cache TTLs and standard/date isolation.
 describe("Kimi K3 Batch tariffs adopted on November 7", () => {
   it.each([
     ["moonshot-kimi-cn", "kimi-k3", "kimi-k3", "cn", "CNY", 12, 60, 1.2, 24, 20],
@@ -84,8 +80,6 @@ describe("Kimi K3 Batch tariffs adopted on November 7", () => {
     });
 });
 
-// Production price resolution: the existing CN route previously had no quote.
-// Unit tier; also protects currency/date/variant boundaries for all consumers.
 describe("MiniMax M3.1 Flash verified China tariff", () => {
   const options = { at: "2026-11-05", officialOnly: true };
   const model = "MiniMax-M3.1-Flash";
@@ -106,9 +100,6 @@ describe("MiniMax M3.1 Flash verified China tariff", () => {
   });
 });
 
-// Production price selectors are shared by Desktop and Mobile. Missing Haiku
-// prices previously resolved to unknown. Test the official 100,000-token boundary
-// (half-open catalog ranges), five cache/token rates and date/variant isolation.
 describe("Haiku 5.5 official prompt-length pricing", () => {
   it.each([
     [99_999, 0.1, 0.5, 0.01, 0.125, 0.2],
@@ -143,9 +134,6 @@ describe("Haiku 5.5 official prompt-length pricing", () => {
   });
 });
 
-// Unit regression: an explicit Batch quote was unknown despite the official
-// absolute prices. Keep the integer-token boundary and do not inherit caches
-// or historical dates from the existing Standard rows.
 describe("Haiku 5.5 Batch reference prices adopted on November 6 UTC", () => {
   it.each([[100_000, 0.05, 0.25], [100_001, 0.25, 1.25], [1_000_000, 0.25, 1.25]])(
     "resolves Batch at %i prompt tokens without guessing cache rates", (inputTokens, input, output) => {
@@ -194,8 +182,6 @@ describe("Kimi K3 one-hour cache writes adopted on November 5", () => {
     });
 });
 
-// Unit: production price resolution from the complete bundled Registry. K3.1 had no
-// prices; cover both models/markets, historical unknowns and channel isolation.
 describe("Kimi K3.1 official API reference prices", () => {
   it.each([
     ["kimi-k3.1-pro", "cn", "CNY", 13, 68, 1.3, 13, 26],
@@ -295,8 +281,6 @@ describe("verified September reference-price coverage", () => {
     ).toBe(false);
   });
 
-  // Server #1558: direct google-gemini-api routes publish full Gemini 4/3.x/2.5 tariffs
-  // across Standard, Batch, Priority, scheduled price changes, >200K tiers and 2.5 deprecation cutoffs.
   it("resolves complete Google Gemini API direct routes, variants, tiers and cutoffs", () => {
     expect(
       resolveModelReferencePrice(registry, "google-gemini-api", "gemini-4-neon", {
@@ -397,8 +381,6 @@ describe("Sonnet 5.5 adopted official reference price", () => {
   });
 });
 
-// Unit: explicit Batch lookup must preserve official cache prices, unknown fields,
-// adoption history and 200K boundaries. Existing tests did not cover these PDF SKUs.
 describe("Anthropic Batch reference prices vendor-effective 2026-10-22 and adopted 2026-11-06", () => {
   it.each([
   ["claude-opus-5-5", 2, 10, 0.1, 2.5, 4, undefined],
@@ -444,9 +426,6 @@ describe("Anthropic Batch reference prices vendor-effective 2026-10-22 and adopt
   });
 });
 
-// Server #1497 / #1498: GPT-6.2 Sol and Astra shipped 2026-11-17 without a catalog price, so
-// subscription value could not be estimated. Sol works in a 500K window, so the price must
-// also resolve above the 272K boundary. Unit tier; shared price consumer, no account access.
 describe("GPT-6.2 official reference prices", () => {
   it.each([
     ["gpt-6.2-sol", "standard", 272000, 2, 10, 0.1, 2.5],
@@ -460,7 +439,6 @@ describe("GPT-6.2 official reference prices", () => {
     expect(resolveModelReferencePrice(registry, "openai", model, options)?.price).toMatchObject({
       currency: "USD", variant, inputPerMtok: input, outputPerMtok: output, cacheReadPerMtok: read, cacheWritePerMtok: write,
     });
-    // Released 2026-11-17: no tariff is invented for earlier usage.
     expect(resolveBaseModelReferencePrice(registry, model, { ...options, at: "2026-11-16" })).toBeUndefined();
   });
 });

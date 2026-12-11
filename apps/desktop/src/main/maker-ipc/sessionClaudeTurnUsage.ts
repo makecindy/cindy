@@ -1,7 +1,3 @@
-// The desktop's sessionClaudeTurnUsage: its core (sessionClaudeTurnUsageCore.ts, shared with the Node Host), with the desktop
-// functions it imported before bound to its ports (turnUsagePorts.ts), each resolved when called.
-// The core calls no port while its module loads (export * evaluates it before the binding below runs);
-// each port is resolved when it is called. This module's imports are the ones sessionClaudeTurnUsage.ts had.
 import './turnUsageContext.js';
 import '../usage/referenceModelPricing.js';
 import '../usage/usageHistory.js';
@@ -11,6 +7,8 @@ import { recordSessionTurnSpend } from '../sessionSpendBroadcaster.js';
 import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
 import { recordModelMismatchOnMessage } from '../modelMismatchBroadcaster.js';
 import { triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
+import { recordProviderAccountActivity } from '../maker-host/provider-account-usage.js';
+import { recordSubscriptionCapacityTurn } from '../usage/subscriptionCapacityRuntime.js';
 import { getGatewayAccountCurrency, getGatewayModelPricingForModel } from '../usage/modelPricing.js';
 import { triggerClaudeSubscriptionUsageRefresh, triggerCodexAccountUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './usage.js';
 import { rebroadcastTodaySpend, recordModelTurnUsage, recordTurnSpend } from '../usageBroadcaster.js';
@@ -25,6 +23,8 @@ bindTurnUsagePorts({
   recordTurnUsageOnMessage: (...args) => recordTurnUsageOnMessage(...args),
   recordModelMismatchOnMessage: (...args) => recordModelMismatchOnMessage(...args),
   triggerClaudeAccountUsageRefresh: (...args) => triggerClaudeAccountUsageRefresh(...args),
+  recordProviderAccountActivity: (...args) => recordProviderAccountActivity(...args),
+  recordSubscriptionCapacityTurn: (...args) => recordSubscriptionCapacityTurn(...args),
   getGatewayAccountCurrency: (...args) => getGatewayAccountCurrency(...args),
   getGatewayModelPricingForModel: (...args) => getGatewayModelPricingForModel(...args),
   triggerClaudeSubscriptionUsageRefresh: (...args) => triggerClaudeSubscriptionUsageRefresh(...args),

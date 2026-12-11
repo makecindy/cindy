@@ -17,20 +17,14 @@ import type { PurchasedGiftCards } from './usePurchasedGiftCards';
 
 interface GiftCardPurchasedDialogProps {
   open: boolean;
-  /** null 表示还在取回这一单的卡；空数组表示付款已确认、卡还没出现在列表里。 */
   cards: BillingPurchasedGiftCard[] | null;
   giftCards: Pick<PurchasedGiftCards, 'copy'>;
   onRedeemSelf: (card: BillingPurchasedGiftCard) => void;
-  /** 服务端支持发信时传入：「⋯」里多一项「发送到邮箱」。 */
   onSendEmail?: (card: BillingPurchasedGiftCard) => void;
   onViewAll: () => void;
   onClose: () => void;
 }
 
-/**
- * 付款成功后：这一单的卡叠放展示，逐张复制领取链接，「⋯」里发送到邮箱、复制兑换码或兑换给自己。
- * 关掉也不会丢，卡一直在「我买的礼品卡」里。
- */
 export function GiftCardPurchasedDialog({
   open,
   cards,
@@ -48,11 +42,11 @@ export function GiftCardPurchasedDialog({
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
           className={cn(
-            'modal-panel fixed left-1/2 top-1/2 z-[10001] flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[500px] flex-col',
+            'modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[500px] flex-col',
             '-translate-x-1/2 -translate-y-1/2 overflow-hidden',
             'text-[var(--text-primary)] focus:outline-none',
           )}
@@ -94,7 +88,7 @@ export function GiftCardPurchasedDialog({
             {first && (
               <>
                 <GiftCardStack
-                  className="mx-[22px]"
+                  className="mx-5"
                   faceCode={first.faceCode}
                   face={first.face}
                   amount={first.amount}

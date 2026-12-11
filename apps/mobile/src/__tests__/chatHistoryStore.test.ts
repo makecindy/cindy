@@ -25,7 +25,6 @@ const state: ChatHistoryState = { generation: 'a', cursor: '12', metadataDirty: 
 const store = (owner = 'owner', realm = 'global', endpoint = 'https://chat.example', human = 'human', current = () => true) =>
   createMobileChatHistoryStore(owner, realm, endpoint, human, current);
 beforeEach(() => { disk.clear(); files.clear(); vi.clearAllMocks(); });
-// Unit: actual mobile storage entry points, not native mocks of the cache algorithm.
 it('restores data and cursor together and partitions owner, region, server and verified identity', async () => {
   const first = store(); await first.read('room'); await first.write('room', state);
   expect(await store().read('room')).toEqual(state);
@@ -39,7 +38,6 @@ it('restores data and cursor together and partitions owner, region, server and v
 it('prevents concurrent mounts from overwriting a newer durable cursor', async () => {
   const a = store(), b = store(); await a.read('room'); await b.read('room');
   await a.write('room', state);
-  // A stale revocation/cleanup cannot erase another mount's newer commit.
   await expect(b.write('room', null)).rejects.toThrow('CHAT_CACHE_CONFLICT');
   await expect(b.write('room', { ...state, cursor: '3' })).rejects.toThrow('CHAT_CACHE_CONFLICT');
   expect(await store().read('room')).toEqual(state);
@@ -51,7 +49,6 @@ it('prevents concurrent mounts from overwriting a newer durable cursor', async (
   await a.write('room', null); expect(await b.read('room')).toBeUndefined();
 });
 
-// Unit, group-open latency: every commit used to read and parse the whole room file first.
 it('checks a room it already knows without reading the file again, and still detects another mount', async () => {
   const a = store(); await a.read('room');
   io.read.mockClear();
@@ -62,8 +59,6 @@ it('checks a room it already knows without reading the file again, and still det
   expect(await store().read('room')).toMatchObject({ cursor: '14' });
 });
 
-// Unit regression: each room is below the old per-value cap, but their total exceeds
-// Android AsyncStorage's shared budget and used to break unrelated draft/outbox writes.
 it('persists many room histories without consuming the preferences database', async () => {
   const cache = store();
   const large = { ...state, messages: { m: { ...state.messages.m, text: 'x'.repeat(250_000) } } };
@@ -72,8 +67,6 @@ it('persists many room histories without consuming the preferences database', as
   expect(disk.size).toBe(0);
 });
 
-// Unit: logout must drain a native write already in flight before deleting files,
-// and revoke its old instance even when its caller has not rerendered yet.
 it('drains a delayed write on account cleanup and fences old and queued instances', async () => {
   const old = store(); await old.write('room', state);
   let finish!: () => void;

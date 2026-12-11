@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
 
+import { isReviewPdfTextProcessResult } from './reviewPdfProcessProtocol.js';
 import type {
   ReviewPdfInspectProcessResult,
   ReviewPdfPageInspection,
@@ -29,7 +30,6 @@ export interface ReviewPdfTextProcessOptions {
   timeoutMs: number;
   maxPages: number;
   maxInputBytes: number;
-  /** Test seam; production always forks the packaged Electron utility entry. */
   fork?: () => ReviewPdfUtilityChildLike;
 }
 
@@ -56,26 +56,6 @@ function forkReviewPdfUtilityProcess(): ReviewPdfUtilityChildLike {
   });
 }
 
-function isReviewPdfTextProcessResult(
-  value: unknown,
-  maxChars: number,
-  maxPages: number,
-): value is ReviewPdfTextProcessResult {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return (
-    Array.isArray(record.sections) &&
-    record.sections.every((section) => typeof section === 'string') &&
-    record.sections.join('\n\n').length <= maxChars &&
-    Number.isSafeInteger(record.pagesInspected) &&
-    Number(record.pagesInspected) >= 0 &&
-    Number(record.pagesInspected) <= maxPages &&
-    Number.isSafeInteger(record.numPages) &&
-    Number(record.numPages) >= Number(record.pagesInspected) &&
-    typeof record.clipped === 'boolean'
-  );
-}
-
 function parseResponse(value: unknown, expectedId: string): ReviewPdfUtilityResponse | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const response = value as Partial<ReviewPdfUtilityResponse>;
@@ -90,15 +70,8 @@ function parseResponse(value: unknown, expectedId: string): ReviewPdfUtilityResp
     : null;
 }
 
-/**
- * 一次性子进程作业的公共骨架:fork → 发一条请求 → 收一条匹配响应 → 无论成败都 kill。
- * extract 与 inspect 共用它,超时/崩溃/退出的处理只此一份,不会两边走样。
- */
 function runPdfUtilityJob<T>(
   buildRequest: (id: string) => ReviewPdfUtilityRequest,
-  // 这里刻意用 boolean 而不是类型谓词:两种作业的响应是一个联合类型,谓词只会把它
-  // 交叉成 `Union & T`,反而推不回调用方要的 T。真正的保证在运行期 —— validate 不
-  // 通过就 reject,下面那次断言只在校验成功之后发生。
   validate: (result: unknown) => boolean,
   options: { timeoutMs: number; fork?: () => ReviewPdfUtilityChildLike },
 ): Promise<T> {
@@ -118,8 +91,6 @@ function runPdfUtilityJob<T>(
       try {
         child.kill();
       } catch {
-        // The request already has an authoritative result. The utility process
-        // is one-shot, and Electron may report it as gone before kill returns.
       }
       complete();
     };
@@ -155,10 +126,11 @@ function runPdfUtilityJob<T>(
 }
 
 export async function extractReviewPdfTextInChild(
-  data: Uint8Array,
+  input: Uint8Array | (() => Promise<Uint8Array>),
   maxChars: number,
   options: ReviewPdfTextProcessOptions,
 ): Promise<ReviewPdfTextProcessResult> {
+  const data = typeof input === 'function' ? await input() : input;
   if (
     !Number.isSafeInteger(maxChars) ||
     maxChars <= 0 ||
@@ -192,9 +164,7 @@ export interface ReviewPdfInspectProcessOptions {
   maxPages: number;
   maxInputBytes: number;
   previewChars: number;
-  /** 要检查的页码(1 起);空数组 = 从头顺序取 maxPages 页。 */
   pages?: readonly number[];
-  /** Test seam; production always forks the packaged Electron utility entry. */
   fork?: () => ReviewPdfUtilityChildLike;
 }
 
@@ -241,10 +211,6 @@ function isReviewPdfInspectResult(
   );
 }
 
-/**
- * 读一份 PDF 的结构快照(页数/尺寸/文本量/空白判定),供 cindy_docs 的 inspect_pdf
- * 做产出自检。与文本抽取共用同一个一次性 utility process。
- */
 export async function inspectPdfPagesInChild(
   data: Uint8Array,
   options: ReviewPdfInspectProcessOptions,

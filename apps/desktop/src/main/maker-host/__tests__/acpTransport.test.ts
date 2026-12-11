@@ -1,16 +1,3 @@
-/**
- * Plugin engine process ↔ ACP line transport (docs/plans/acp-plugin-bridge.md).
- *
- * 测试价值
- * - 生产入口与可观察结果：createAcpProcessTransport（每个插件引擎任务的 stdio 通道）；断言写入插件
- *   入口 stdin 的字节、收到的协议行、断链原因，以及 close() 只在进程确认退出后才 resolve。
- * - 规则依据：设计稿「引擎进程」约定（原样 stdio 子进程，stdin 为 base64 分块）；Maker 启动失败清理
- *   契约（close 成功即退出证明，见 docs/dev-rules/maker-core-and-agent-behavior.md「启动失败与工作目录占用」）。
- * - 现有覆盖缺口：新模块。
- * - 最小失败输入：被切开的多字节字符；进程不响应 stdin 关闭。
- * - tier：unit（内存假进程，fake timers，无真实子进程）。
- */
-
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createConsoleLogger } from '@cindy/maker-core';
@@ -64,9 +51,26 @@ describe('createAcpProcessTransport', () => {
     expect(Buffer.from(fake.stdinWrites[0]!, 'base64').toString('utf8')).toBe('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
 
     const bytes = Buffer.from('{"text":"你好"}\r\n{"b":1}\n', 'utf8');
-    fake.stdout.emit('data', bytes.subarray(0, 11)); // cuts inside a multi-byte character
+    fake.stdout.emit('data', bytes.subarray(0, 11));
     fake.stdout.emit('data', bytes.subarray(11));
     expect(lines).toEqual(['{"text":"你好"}', '{"b":1}']);
+  });
+
+  it('splits an oversized ACP line into base64 frames the worker accepts', () => {
+    const fake = fakeProcess();
+    const transport = createAcpProcessTransport(fake.proc, logger);
+    const line = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/prompt',
+      params: { content: [{ type: 'image', data: 'A'.repeat(1_800_000) }] },
+    });
+    transport.write(line);
+
+    expect(fake.stdinWrites.length).toBeGreaterThan(1);
+    for (const frame of fake.stdinWrites) expect(frame.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+    const decoded = Buffer.concat(fake.stdinWrites.map((frame) => Buffer.from(frame, 'base64')));
+    expect(decoded.equals(Buffer.from(`${line}\n`, 'utf8'))).toBe(true);
   });
 
   it('reports an endpoint exit as peer-exited and refuses later writes', async () => {
@@ -80,14 +84,41 @@ describe('createAcpProcessTransport', () => {
     expect(() => transport.write('{}')).toThrow('not running');
   });
 
+  it.each([
+    ['timeout', 'service_unavailable: 连接共享服务超时，请稍后重试', 3, true],
+    ['unknown exit 3', '', 3, false],
+    ['permissions', 'service_unavailable: permission denied', 3, false],
+    ['working directory', 'working directory is missing', 3, false],
+    ['stale diagnostic', 'service_unavailable: 连接共享服务超时，请稍后重试\npermission denied', 3, false],
+    ['ordinary exit', 'service_unavailable: 连接共享服务超时，请稍后重试', 0, false],
+    ['plugin update', 'service_unavailable: 连接共享服务超时，请稍后重试', 3, false],
+    ['another harness', 'service_unavailable: 连接共享服务超时，请稍后重试', 3, false],
+    ['redacted', 'service_unavailable: 连接共享服务超时，请稍后重试', 3, false],
+  ] as const)('classifies the terminating Doubao shared-service diagnostic: %s', async (mode, line, code, marked) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fake = fakeProcess();
+    if (mode === 'plugin update') fake.proc.hostStopReason = 'plugin-update';
+    fake.proc.redactStderr = mode === 'redacted';
+    const key = mode === 'another harness' ? 'other:acp' : '_root__doubao-cindy-acp:doubao';
+    const transport = createAcpProcessTransport(fake.proc, logger, key);
+    const closed = vi.fn();
+    transport.onClose(closed);
+    const bytes = Buffer.from(line + '\r\n');
+    fake.stderr.emit('data', bytes.subarray(0, 22));
+    fake.stderr.emit('data', bytes.subarray(22));
+    fake.exit(code);
+    expect(closed.mock.calls[0]?.[0]?.startupFailure).toBe(marked ? 'shared-service-timeout' : undefined);
+  });
+
   it('close() ends stdin and resolves only after the endpoint exited', async () => {
     const fake = fakeProcess({ exitOnStdinEnd: true });
+    fake.proc.hostStopReason = 'plugin-update';
     const transport = createAcpProcessTransport(fake.proc, logger);
     const closed = new Promise((resolve) => transport.onClose(resolve));
     await transport.close();
     expect(fake.controls).toEqual([{ type: 'stdin-end' }]);
     expect(fake.kills).toEqual([]);
-    await expect(closed).resolves.toMatchObject({ reason: 'closed-by-client' });
+    await expect(closed).resolves.toEqual({ reason: 'closed-by-client', detail: 'exit 0' });
   });
 
   it('escalates to terminate and force-kill, and fails when no exit is ever confirmed', async () => {

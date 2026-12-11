@@ -1,63 +1,58 @@
-/**
- * Generic route for registered desktop IPC channels: `POST /api/ipc/<channel>`.
- *
- * The registry (`@cindy/maker-shared/host-ipc-registry`) is the contract; this
- * module binds it to Node handlers and enforces admission in a fixed order:
- * caller audience, Host instance, registration, contract fingerprint, owner,
- * arguments. Results are dropped when the owner changes while a handler runs.
- * A result that does not match the registered shape is still returned but
- * logged as `result_mismatch`, so a handler that quietly grows a field shows up.
- * The log detail is the checker's position string, which names object property
- * keys (`result[0].title is not part of the contract`) but never values. That
- * is safe only while no registered schema has an object keyed by user data
- * (ids, paths, names as keys); an entry that adds one must log the position
- * without those keys.
- *
- * Handlers get the checked arguments only; a proxy timeout does not cancel
- * them. Add a handler context before binding writes or long reads.
- *
- * Deliberately served by the HTTP server only. Device Link dispatches through
- * `service.mjs` and never reaches this table, so remote callers stay out of it
- * until remote admission exists on the Host.
- */
-
+import { isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
+  HOST_IPC_FOCUS_CHANNEL,
+  HOST_IPC_FOCUS_HEADER,
   HOST_IPC_ENTRIES,
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
+  PROFILE_UPDATE_CHANNEL,
   checkHostIpcArgs,
   checkHostIpcValue,
+  hostIpcAccessForArgs,
+  isOwnerLocationChooser,
   hostIpcFingerprint,
   isHostIpcOwnerStamp,
+  isHostIpcFocusTicket,
+  readHostIpcFocusRequest,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
+import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
 
-/** Caller category from the credential, never from the request. */
 function callerAudience(caller) {
   return typeof caller === 'string' && caller.startsWith('local-api:') ? 'local' : 'other';
 }
 
 const sameOwner = (a, b) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
 
-/** Typed `[CODE] message` errors keep their contract; anything else is not serialised. */
-function handlerFailure(error) {
+function handlerFailure(error, signal) {
   const typed = parseTypedError(error);
-  if (typed) return reject(typedErrorStatus(typed.code) ?? 500, typed.code, typed.message);
+  if (typed) return { status: typedErrorStatus(typed.code) ?? 500, body: { ok: false, error: typed } };
+  if (signal?.aborted) return reject(499, 'ABORTED', 'Request aborted');
   return reject(500, 'INTERNAL', 'Host handler failed');
 }
 
 /**
+ * `captureReplyScope` is the registry from assembly/manifest.ts createHostReplyScopes: the scope a
+ * family registered for the channel, captured on admission and checked with the owner right before
+ * the reply is written (finalizeReply).
+ *
  * @param {{
  *   instanceId?: string,
- *   bindings: Record<string, (args: unknown[]) => unknown>,
+ *   bindings: Record<string, import('./ipc-bindings/index.js').HostIpcBinding>,
  *   unsupported?: readonly string[],
+ *   nativeOnlyChannels?: readonly string[],
  *   entries?: readonly import('@cindy/maker-shared/host-ipc-registry').HostIpcEntry[],
  *   readOwnerStamp: () => { dataOwnerId: string | null, ownerGeneration: number },
  *   isOwnerBoundaryPending?: () => boolean,
+ *   assertWritable?: () => void,
+ *   silentChannels?: readonly string[],
+ *   captureReplyScope?: (channel: string) => (() => boolean) | undefined,
  *   log?: (event: { channel: string, caller: string, outcome: string, ms: number, detail?: string }) => void,
  *   now?: () => number,
  * }} deps
@@ -66,8 +61,8 @@ export function createHostIpcRoute(deps) {
   const entries = deps.entries ?? HOST_IPC_ENTRIES;
   const byChannel = new Map(entries.map(entry => [entry.channel, entry]));
   const unsupported = new Set(deps.unsupported ?? []);
-  // Every registered entry is either bound here or declared unsupported (and
-  // answers UNSUPPORTED); an empty success is never an option.
+  const nativeOnly = new Set(deps.nativeOnlyChannels ?? []);
+  const silentChannels = new Set(deps.silentChannels ?? []);
   for (const entry of entries) {
     const bound = Object.prototype.hasOwnProperty.call(deps.bindings, entry.channel);
     if (bound === unsupported.has(entry.channel)) {
@@ -77,14 +72,21 @@ export function createHostIpcRoute(deps) {
   for (const channel of [...Object.keys(deps.bindings), ...unsupported]) {
     if (!byChannel.has(channel)) throw new Error(`Host IPC binding ${channel} is not a registered entry`);
   }
+  const hasBoundWrites = entries.some(entry => entry.access !== 'read' && !unsupported.has(entry.channel));
+  if (hasBoundWrites && typeof deps.assertWritable !== 'function') {
+    throw new Error('Host IPC route with write entries requires assertWritable');
+  }
   const fingerprints = new Map(entries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
   const now = deps.now ?? Date.now;
   const ownerStamp = () => (deps.isOwnerBoundaryPending?.() ? null : deps.readOwnerStamp());
+  const ownerIsCurrent = expected => {
+    const current = ownerStamp();
+    return current !== null && sameOwner(expected, current);
+  };
 
-  async function admit({ channel, caller, headers, body }) {
-    // Before any lookup: a caller outside every audience learns nothing about
-    // which channels exist.
-    if (callerAudience(caller) !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, onReplyFinished, assertCallerAuthorized }) {
+    const audience = callerAudience(caller);
+    if (audience !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     const instance = headers[HOST_INSTANCE_HEADER];
     if (typeof instance !== 'string' || !instance) {
       return reject(428, HOST_IPC_REJECTION.instanceRequired, 'Host instance header is required');
@@ -92,9 +94,15 @@ export function createHostIpcRoute(deps) {
     if (!deps.instanceId || instance !== deps.instanceId) {
       return reject(409, HOST_IPC_REJECTION.instanceChanged, 'Host instance changed');
     }
+    if (channel === PROFILE_UPDATE_CHANNEL && !trustedNativeClient) {
+      return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    }
     const entry = byChannel.get(channel);
     if (!entry) return reject(404, HOST_IPC_REJECTION.channelUnknown, 'Channel is not registered');
-    if (!entry.audience.includes('local')) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    if (!entry.audience.includes(audience)) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    if ((entry.nativeOnly || isOwnerLocationChooser(channel) || nativeOnly.has(channel)) && !trustedNativeClient) {
+      return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    }
     if (unsupported.has(channel)) return reject(501, HOST_IPC_REJECTION.channelUnsupported, 'Channel is not served by this Host');
     if (headers[HOST_IPC_CONTRACT_HEADER] !== fingerprints.get(channel)) {
       return reject(409, HOST_IPC_REJECTION.contractMismatch, 'Channel contract differs on this Host');
@@ -106,45 +114,126 @@ export function createHostIpcRoute(deps) {
     }
     const problem = checkHostIpcArgs(entry, body.args);
     if (problem) return reject(400, 'INVALID_PARAMS', problem);
-    let result;
-    try {
-      result = await deps.bindings[channel](body.args);
-    } catch (error) {
-      return handlerFailure(error);
+    const signal = callerSignal ?? new AbortController().signal;
+    if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
+    const callerDocument = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+    if (callerDocument !== undefined && (typeof callerDocument !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(callerDocument))) {
+      return reject(400, 'INVALID_PARAMS', 'Invalid caller document');
     }
-    // A read that straddled an account switch belongs to neither account.
-    const egress = ownerStamp();
-    if (!egress || !sameOwner(ingress, egress)) {
+    const focusHeader = headers[HOST_IPC_FOCUS_HEADER];
+    const focus = channel === HOST_IPC_FOCUS_CHANNEL && focusHeader !== undefined
+      ? readHostIpcFocusRequest(focusHeader) : undefined;
+    if (channel === HOST_IPC_FOCUS_CHANNEL && focusHeader !== undefined && (!focus || !callerDocument || !trustedNativeClient)) {
+      return reject(400, 'INVALID_PARAMS', 'Invalid focus confirmation');
+    }
+    const clearsDocumentFocus = focus && !focus.ticket && body.args[0] === null;
+    let checkReply;
+    const paging = isModelPageChannel(channel) && trustedNativeClient
+      ? { clientVersion: headers[MODEL_CLIENT_VERSION_HEADER], connection: headers[MODEL_CONNECTION_HEADER], sequence: Number(headers[MODEL_SEQUENCE_HEADER]) } : undefined;
+    if (paging && (!callerDocument || typeof paging.clientVersion !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/.test(paging.clientVersion)
+      || typeof paging.connection !== 'string'
+      || !Number.isSafeInteger(paging.sequence) || paging.sequence < 1)) return reject(400, 'INVALID_PARAMS', 'Invalid model page');
+    const uiLocale = trustedNativeClient && (paging || usesGhostDisplayLocale(channel))
+      ? readGhostDisplayLocale(headers['accept-language']) : undefined;
+    const requestReplyChecks = [];
+    const ctx = Object.freeze({
+      caller: audience,
+      ...(callerDocument !== undefined ? { callerDocument } : {}),
+      ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
+        && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
+        ? { pickedProject: body.pickedProject } : {}),
+      ...(focus ? { focus } : {}),
+      ...(paging ? { paging } : {}),
+      ...(uiLocale !== undefined ? { uiLocale } : {}),
+      owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
+      signal,
+      registerReplyCheck(check) { requestReplyChecks.push(check); },
+      checkBeforeReply: check => { checkReply = check; },
+      onReplyFinished,
+      ...(assertCallerAuthorized ? { assertCallerAuthorized } : {}),
+    });
+    let result;
+    let isReplyCurrent;
+    const replyScopeIsCurrent = () => {
+      try {
+        const replyChecks = getHostIpcReplyChecks(ctx);
+        return ownerIsCurrent(ctx.owner) && (!isReplyCurrent || isReplyCurrent())
+          && requestReplyChecks.every(check => check())
+          && (!replyChecks || [...replyChecks].every(check => check()));
+      } catch {
+        return false;
+      }
+    };
+    try {
+      assertCallerAuthorized?.();
+      if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
+      isReplyCurrent = deps.captureReplyScope?.(channel);
+      result = await deps.bindings[channel](body.args, ctx);
+    } catch (error) {
+      if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
+        return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+      }
+      return {
+        ...handlerFailure(error, signal),
+        ...(isReplyCurrent || checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+        ...(requestReplyChecks.length ? { replyScopeIsCurrent } : {}),
+        checkReply,
+      };
+    }
+    if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
+    if (!ownerIsCurrent(ctx.owner)) {
       return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
     }
-    // Names the field, never the value.
-    const mismatch = checkHostIpcValue(entry.result, result, 'result');
-    return { status: 200, body: { ok: true, result }, ...(mismatch ? { mismatch } : {}) };
+    const mismatch = focus && !focus.ticket && isHostIpcFocusTicket(result)
+      ? undefined : checkHostIpcValue(entry.result, result, 'result');
+    return {
+      status: 200, body: { ok: true, result }, mismatch, checkReply,
+      replyScopeIsCurrent: isReplyCurrent || requestReplyChecks.length || getHostIpcReplyChecks(ctx)
+        ? replyScopeIsCurrent : undefined,
+      ...(checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+    };
   }
 
   return {
-    /** Negotiation only: Host-side admission still applies to every call. */
     manifest() {
       return {
         protocol: HOST_IPC_PROTOCOL,
         instanceId: deps.instanceId ?? '',
+        ...(byChannel.has(HOST_IPC_FOCUS_CHANNEL) && !unsupported.has(HOST_IPC_FOCUS_CHANNEL)
+          ? { focusConfirmation: true } : {}),
         entries: entries
           .filter(entry => !unsupported.has(entry.channel) && entry.audience.includes('local'))
           .map(entry => ({ channel: entry.channel, fingerprint: fingerprints.get(entry.channel) })),
       };
     },
-    /** Never logs arguments or results. */
     async handle(request) {
       const started = now();
-      const { mismatch, ...response } = await admit(request);
-      deps.log?.({
+      const { mismatch, replyScopeIsCurrent, replyOwnerIsCurrent, checkReply, ...admitted } = await admit(request);
+      const finalizeReply = (replyScopeIsCurrent || replyOwnerIsCurrent) && (check => {
+        if (request.ownerRuntimeIsCurrent?.() === false) {
+          return reject(409, 'owner_runtime_unavailable', 'The Host account is not ready');
+        }
+        if ((replyOwnerIsCurrent && !replyOwnerIsCurrent()) || (replyScopeIsCurrent && !replyScopeIsCurrent())) {
+          return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+        }
+        try { check?.(); } catch (error) { return handlerFailure(error, request.signal); }
+        return admitted;
+      });
+      const prepareReply = finalizeReply && (async () => {
+        let check;
+        try { check = await checkReply?.(); } catch (error) { check = () => { throw error; }; }
+        return () => finalizeReply(check);
+      });
+      const response = prepareReply ? (await prepareReply())() : admitted;
+      if (!silentChannels.has(request.channel)) deps.log?.({
         channel: byChannel.has(request.channel) ? request.channel : '(unregistered)',
         caller: callerAudience(request.caller),
-        outcome: mismatch ? 'result_mismatch' : response.body.ok ? 'ok' : response.body.error.code,
+        outcome: response.body.ok ? (mismatch ? 'result_mismatch' : 'ok') : response.body.error.code,
         ms: now() - started,
-        ...(mismatch ? { detail: mismatch } : {}),
+        ...(response.body.ok && mismatch ? { detail: mismatch } : {}),
       });
-      return response;
+      return prepareReply && (response.body.ok || replyOwnerIsCurrent || (!admitted.body.ok && replyScopeIsCurrent))
+        ? { ...response, prepareReply } : response;
     },
   };
 }

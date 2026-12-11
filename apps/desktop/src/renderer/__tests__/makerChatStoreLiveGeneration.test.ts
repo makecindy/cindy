@@ -40,9 +40,6 @@ function applyStatus(
 }
 
 describe('makerChatStore live generation at turn start', () => {
-  // Removal compatibility, unit tier: the real event reducer previously treated
-  // late legacy notices as recoverable errors and could restart an idle turn.
-  // Existing generation tests cover ordinary errors, not this old wire source.
   it.each([false, true])('ignores a retired host notice while running=%s without swallowing a terminal error', (running) => {
     const sessionId = `retired-notice-${running}`;
     try {
@@ -120,7 +117,6 @@ describe('makerChatStore live generation at turn start', () => {
       expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toEqual(tokenSpeed);
       applyStatus(sessionId, { isRunning: true, tokenSpeed: { rate: 'fast' } });
       expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toEqual(tokenSpeed);
-      // The host withdrew the speed (suspended mid-generation): the stale reading goes too.
       applyStatus(sessionId, { isRunning: true, generationReliable: false });
       expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toBeUndefined();
       applyStatus(sessionId, { isRunning: false, status: 'Done' });
@@ -137,12 +133,6 @@ describe('makerChatStore turn clock used by alert ids', () => {
     vi.useRealTimers();
   });
 
-  // #9317 review / unit: lastStartedAt is the start clock of the turn that is
-  // current. It used to survive the previous turn and get copied into the next
-  // one, so two turns that each failed produced the same alert id and main
-  // dropped the second toast. One turn keeps one clock; the next turn gets
-  // another. The clock stays after the turn stops, which is what a following
-  // error or needs-reply reads.
   it('gives consecutive turns different clocks and keeps one clock inside a turn', () => {
     const sessionId = `turn-clock-${Math.random().toString(36).slice(2, 8)}`;
     vi.useFakeTimers();
@@ -175,10 +165,6 @@ describe('makerChatStore turn clock used by alert ids', () => {
     }
   });
 
-  // #9575 review: the previous turn already failed and was alerted. The next
-  // attempt never gets a running status frame, and its clock sample lands on
-  // that same millisecond. Reusing the stamp rebuilds the alert id main already
-  // saw, so the new failure must get its own clock.
   it('alerts a new failure after the previous turn was already alerted, even without a running frame', () => {
     const sessionId = `turn-clock-retry-${Math.random().toString(36).slice(2, 8)}`;
     vi.useFakeTimers();
@@ -195,8 +181,6 @@ describe('makerChatStore turn clock used by alert ids', () => {
       );
       expect(alreadyAlerted).toBe('turn:1000:error');
 
-      // Same millisecond as the turn that was already alerted. Keeping that
-      // stamp would rebuild `turn:1000:error` and main would drop the toast.
       now.mockReturnValue(1_000);
       makerChatStore.__applyStreamEventForTest(sessionId, {
         sessionId, type: 'error', data: { message: 'still trying', isTerminal: false },

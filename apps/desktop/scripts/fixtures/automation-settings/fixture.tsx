@@ -2,9 +2,16 @@ import { ComputerUseSection } from '../../../src/renderer/components/settings/Co
 import { mountPage, subscription } from '../../ui-page/harness';
 
 void mountPage({
-  // The section links to the plugin page, so it renders inside the app router.
   route: '/settings',
   host: (ctx) => ({
+    ...(ctx.case === 'mac-control-permission' && {
+      platform: 'darwin',
+      osRelease: '27.3.0',
+      openExternal: async (url: string) => {
+        document.documentElement.dataset.openedSettings = url;
+        return { success: true };
+      },
+    }),
     maker: {
       plugins: {
         getState: async (id: string) => {
@@ -20,8 +27,8 @@ void mountPage({
       },
       computer: {
         status: async () => {
-          // driver-rate-limited 需要一个已安装的 macOS driver:更新行只在装上后渲染。
-          if (ctx.case === 'driver-rate-limited') {
+          if (['driver-rate-limited', 'driver-auto-updated', 'mac-control-permission'].includes(ctx.case)) {
+            const control = ctx.case === 'mac-control-permission' ? 'missing' : 'granted';
             return {
               installed: true,
               executablePath: '/Applications/CuaDriver.app',
@@ -33,8 +40,8 @@ void mountPage({
                 platform: 'macos',
                 required: true,
                 canGrant: true,
-                status: 'granted',
-                accessibility: 'granted',
+                status: control,
+                accessibility: control,
                 screenRecording: 'granted',
                 screenRecordingCapturable: 'granted',
               },
@@ -47,9 +54,20 @@ void mountPage({
             daemonRunning: false,
           };
         },
-        // issue #8916:GitHub 匿名限额打满时 main 下发 checkError,面板要说「限流」而不是「检查失败」。
-        checkUpdate: async () =>
-          ctx.case === 'driver-rate-limited'
+        grantPermissions: async () => ({ ok: false, status: await window.electronAPI.maker.computer.status() }),
+        checkUpdate: async () => {
+          if (ctx.case === 'driver-auto-updated') {
+            return {
+              currentVersion: '0.28.2',
+              latestVersion: '0.28.2',
+              updateAvailable: false,
+              updating: false,
+              checkStatus: 'ok',
+              checkedAt: Date.now(),
+              autoUpdated: { fromVersion: '0.27.0', version: '0.28.2', at: Date.now(), permissionsNeedAttention: false },
+            };
+          }
+          return ctx.case === 'driver-rate-limited'
             ? {
                 currentVersion: '0.28.2',
                 latestVersion: null,
@@ -64,7 +82,8 @@ void mountPage({
                 latestVersion: null,
                 updateAvailable: false,
                 updating: false,
-              },
+              };
+        },
         updateDriver: async () => {
           throw new Error('updateDriver is not wired in the automation-settings fixture');
         },
@@ -97,9 +116,9 @@ void mountPage({
       }),
     },
   }),
-  render: () => (
+  render: (ctx) => (
     <div className="p-4">
-      <ComputerUseSection workingDir="/project" />
+      <ComputerUseSection workingDir={ctx.case === 'local-default' ? undefined : '/project'} />
     </div>
   ),
 });

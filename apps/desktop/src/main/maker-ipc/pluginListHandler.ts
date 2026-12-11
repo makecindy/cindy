@@ -11,7 +11,6 @@ const botContextSchema = z.object({
   remoteHostId: z.string().nullish(),
 });
 
-/** Preserve the settings catalog, adding actual mount availability only for Bot queries. */
 export function registerPluginListHandler(registry: IpcHandlerRegistry, deps: {
   getPluginRegistry: () => Pick<PluginRegistry, 'listPlugins'>;
   isBotToolsetAvailable: (input: BotToolsetContext & { toolsetId: string }) => boolean;

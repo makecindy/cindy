@@ -1,5 +1,3 @@
-/** Device-neutral input actions and capability cards for hardware adapters. */
-
 export const INPUT_DEVICE_COMMAND_IDS = [
   'composer.toggleFastMode',
   'approval.approve',
@@ -74,15 +72,8 @@ export interface InputDevicePublishedTask {
   id: string;
   title: string | null;
   pinnedAt: number | null;
-  /** Last time the user sent a message, in unix ms. Null if they never have. */
   userSendAt: number | null;
-  /** 0-based order among currently visible sidebar rows. Absent when hidden. */
   sidebarOrder?: number;
-  /**
-   * False when this row is only a visible projection (for example an archived
-   * task in the current sidebar filter) and must not occupy last-sent /
-   * priority / custom catalogs.
-   */
   catalogEligible?: boolean;
 }
 

@@ -1,18 +1,22 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import type { ReactNode } from 'react';
 import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@cindy/plugin-protocol';
 
-import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent';
+import { evaluateGhostInstallConsent, type GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent';
 import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostInstallConsentHost';
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
-import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, type GhostManifest } from '../../../shared/ghost';
+import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn(), toastError: vi.fn() }));
+
+vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
-  useConfirmDialog: () => ({ confirm: mocks.confirm }),
+  useConfirmDialog: () => ({ confirm: mocks.confirm, confirmThree: mocks.confirmThree }),
 }));
 
 vi.mock('react-i18next', async () => {
@@ -22,12 +26,20 @@ vi.mock('react-i18next', async () => {
   await localized.init({ lng: 'en', interpolation: { escapeValue: false }, resources: { en: { translation: common } } });
   return ({
   useTranslation: () => ({
+    i18n: localized,
     t: (key: string, args?: Record<string, unknown>) =>
-      key.startsWith('settings.ghosts.perm.hostUi.') ? localized.t(key, args) :
+      (key.startsWith('settings.ghosts.perm.hostUi.') || key.startsWith('settings.ghosts.installConsent.permissionGroups.') ||
+        key.startsWith('settings.ghosts.installConsent.riskConsequences.') || key === 'settings.ghosts.perm.itemCount' ||
+        key === 'settings.ghosts.perm.networkHosts') ? localized.t(key, args) :
         args && Object.keys(args).length > 0 ? `${key}:${JSON.stringify(args)}` : key,
   }),
   });
 });
+
+function openFullPermissions() {
+  const summary = screen.getByText('settings.ghosts.detail.permissionsTitle').closest('summary')!;
+  if (!summary.closest('details')?.open) fireEvent.click(summary);
+}
 
 type Push = (payload: GhostInstallConsentRequest, ownerStamp?: unknown) => void;
 
@@ -38,7 +50,6 @@ const HOST = {
   labelArgs: { host: 'upload.weather.test' },
 };
 
-// Use the real manifest projection so new supported fields cannot disappear in copy.
 function hostPermissionText(host: GhostHostUi, subject: string): string {
   const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
     tools: [{ name: 'refresh', description: 'Refresh items' }],
@@ -49,6 +60,7 @@ function hostPermissionText(host: GhostHostUi, subject: string): string {
   expect(item).toBeDefined();
   const before = JSON.stringify(item);
   const view = render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions: [item!] }} />);
+  openFullPermissions();
   const text = view.container.textContent ?? '';
   expect(text).not.toContain(subject);
   expect(text).not.toMatch(/\{"|perm\.hostUi\./);
@@ -86,8 +98,33 @@ describe('GhostInstallConsentHost', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // Node Host can retract a dialog when its controller disconnects or plugin
-  // stops. A late UI promise must answer false, even after it yielded true.
+  it('shows failure of a scheduled update only for the current desktop owner', () => {
+    type Listener = Parameters<typeof window.electronAPI.pluginMarket.onInstallProgress>[0];
+    let listener: Listener | undefined;
+    const unsubscribe = vi.fn();
+    const onInstallProgress = (callback: Listener) => {
+      listener = callback;
+      return unsubscribe;
+    };
+    Object.assign(window.electronAPI, { pluginMarket: { onInstallProgress } });
+    mocks.toastError.mockClear();
+    setDataOwnerGeneration('owner', 3);
+    try {
+      const view = render(<GhostInstallConsentHost />);
+      const push = { pluginId: 'demo', download: initialDownloadProgress('failed'), deferredFailurePluginName: 'Demo' };
+      listener?.(push);
+      listener?.(push, { dataOwnerId: 'owner', ownerGeneration: 2 });
+      listener?.({ pluginId: 'other', download: push.download }, { dataOwnerId: 'owner', ownerGeneration: 3 });
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      listener?.(push, { dataOwnerId: 'owner', ownerGeneration: 3 });
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('settings.ghosts.toast.scheduledUpdateFailed:{"name":"Demo"}');
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      ownerTesting.reset();
+    }
+  });
+
   it('retracts a pending Host tool dialog and rejects a late affirmative UI result', async () => {
     let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
     let dismiss: ((payload: { requestId: string }) => void) | undefined;
@@ -104,8 +141,6 @@ describe('GhostInstallConsentHost', () => {
     });
     mocks.confirm.mockImplementation(() => new Promise<boolean>(resolve => { finish = resolve; }));
     render(<GhostConfirmDialogHost />);
-    // Performance regression: mounting the app without any dialog must not add
-    // the new dismissal subscription. Keep it only for an actual pending answer.
     expect(subscribeDismiss).not.toHaveBeenCalled();
     await act(async () => request?.({ requestId: 'command', ghostId: 'demo', ghostName: 'Demo',
       body: 'Run terminal_start', confirmText: null, cancelText: null, danger: false }));
@@ -119,9 +154,40 @@ describe('GhostInstallConsentHost', () => {
     expect(unsubscribeDismiss).toHaveBeenCalledOnce();
   });
 
-  // #9825 / 4560074079: a disconnected browser cannot receive the Host's
-  // dismissal. Existing dismissal tests miss this. Unit: real dialog hosts,
-  // two pending requests (visible/queued), late answers and a fresh connection.
+  it('renders custom host confirm title, multiline body spacing, and destructive button variant', async () => {
+    let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
+    const resolveConfirm = vi.fn(async () => ({ handled: true }));
+    Object.assign(window.electronAPI.ghosts, {
+      onConfirmRequest: (callback: typeof request) => { request = callback; return () => {}; },
+      onConfirmDismissed: () => () => {},
+      resolveConfirm,
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostConfirmDialogHost />);
+    await act(async () => request?.({
+      requestId: 'library-reattach',
+      ghostId: 'xd-feishu',
+      ghostName: 'XD Feishu',
+      title: '接回以前的作品数据？',
+      body: '第一段说明\n\n未知来源提醒',
+      confirmText: '接回',
+      cancelText: '取消',
+      danger: true,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '接回以前的作品数据？',
+        description: '第一段说明\n\n未知来源提醒',
+        textClassName: 'whitespace-pre-line',
+        confirmText: '接回',
+        cancelText: '取消',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('library-reattach', true));
+  });
+
   it.each(['operation', 'permission'] as const)('cancels browser %s dialogs on disconnect without retaining idle observers', async kind => {
     type ConnectionListener = Parameters<NonNullable<typeof window.electronAPI.hostConnection>['onStateChanged']>[0];
     let connection: ConnectionListener | undefined;
@@ -163,9 +229,31 @@ describe('GhostInstallConsentHost', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(2);
   });
 
-  // #9496 exposed protocol subjects/JSON in consent. Existing tests only cover
-  // ordinary permissions. Unit: render real consent with one host declaration;
-  // presentation must change without mutating the exact approval projection.
+  it.each([
+    ['custom-market', undefined, 'settings.ghosts.installConsent.customMarketSourceNotice'],
+    ['local-file', undefined, 'settings.ghosts.installConsent.localFileSourceNotice'],
+    ['market', true, 'settings.ghosts.market.communityDisclaimer'],
+    ['market', undefined, null],
+    ['forge', undefined, null],
+  ] as const)('shows only the relevant %s source notice (community: %s) above permissions', async (origin, communityMarket, key) => {
+    render(<GhostInstallConsentHost />);
+    await act(async () => push?.({
+      requestId: origin, initiator: 'user', origin, communityMarket,
+      facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '1', permissions: [HOST] },
+    }));
+    const { content } = mocks.confirm.mock.calls[0][0];
+    const view = render(content);
+    openFullPermissions();
+    const permissions = screen.getByRole('heading', {
+      name: /^settings\.ghosts\.installConsent\.grantsTitle\s*1 total$/,
+    });
+    const notices = view.queryAllByText(/settings\.ghosts\.(installConsent\..*SourceNotice|market\.communityDisclaimer)/);
+    expect(notices.map(notice => notice.textContent)).toEqual(key ? [key] : []);
+    if (notices[0]) {
+      expect(notices[0].compareDocumentPosition(permissions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
   it('explains host permissions without exposing or changing approval subjects', () => {
     const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
       tools: [], mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'page.html' }], tools: {} },
@@ -177,14 +265,49 @@ describe('GhostInstallConsentHost', () => {
       'uiHostAccess', [['access', 'draft'], ['subject', 'capability:draft']]]));
     const view = render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board',
       version: '1', permissions: ghostHostUiPermissionItems(manifest) }} />);
+    openFullPermissions();
     expect(screen.getByText('Read and edit the message draft')).toBeTruthy();
     expect(view.container.textContent).toContain('message action bar');
     expect(view.container.textContent).not.toMatch(/capability:|contribution:|\{"|"position"/);
     expect(ghostHostUiPermissionItems(manifest).map(ghostPermissionProjectionKey)).toEqual(before);
   });
 
+  it.each(['install', 'update'] as const)('groups interface permissions and keeps exact details available on %s', kind => {
+    const manifest: GhostManifest = {
+      schemaVersion: 3, id: 'board', name: 'Board', version: '2', kind: 'chip', entry: 'main.js',
+      tools: [{ name: 'read_prompt', description: 'Read a saved prompt' }],
+      network: { hosts: ['board.example'] }, mcpApps: {
+        ui: { resources: [{ uri: 'ui://board', file: 'page.html', csp: { connectDomains: ['https://board.example'] } }],
+          tools: { read_prompt: { visibility: ['app'] } } },
+        host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' }],
+          contributions: [{ id: 'append', title: 'Add prompt', position: 'composer.header', composerAction: 'inline', view: 'board' }],
+          capabilities: ['draft'] },
+      },
+    };
+    const items = ghostPermissionItems(manifest).filter(item => item.key.startsWith('ui:'));
+    const ui = { conversationPage: false, inlineButtons: [{ id: 'append', position: 'composer.header' as const }], backingViews: ['board'] };
+    const base = { ghostId: 'board', name: 'Board', version: '2',
+      uiPresentation: { next: ui, previous: { ...ui, conversationPage: true } } };
+    render(<GhostInstallConsentContent facts={kind === 'install'
+      ? { ...base, kind, permissions: items }
+      : { ...base, kind, previousVersion: '1', added: items, removed: items.filter(item => item.key === 'ui:pages'),
+        unchangedCount: 0, builtinOauthClientChanged: false }} />);
+    openFullPermissions();
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(kind === 'install' ? 1 : 2);
+    expect(within(rows[0]!).getByText('Read and edit the message draft')).toBeTruthy();
+    expect(rows[0]!.textContent).toContain('Show a button in the area above the input box');
+    const details = rows[0]!.querySelector('details')!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain('read_prompt');
+    expect(details.textContent).toContain('ui://board');
+    expect(rows[0]!.querySelector('p')?.textContent).toBe('settings.ghosts.perm.uiHost');
+    expect(rows[0]!.textContent).toContain('https://board.example');
+    if (kind === 'update') expect(rows[1]!.querySelector('p')?.textContent).toBe('settings.ghosts.perm.mcpUi');
+  });
+
   it.each([
-    ['capability:context', 'context', 'Read the current task and selected text'],
+    ['capability:context', 'context', 'Read the current session and selected text'],
     ['contribution:header', '{"position":"composer.header","kind":"button","tool":"refresh"}', 'Show a button in the area above the input box'],
     ['capability:appearance', 'appearance', 'Change the declared appearance settings'],
     ['capability:visibility', 'visibility', 'Show or hide the window and declared interface regions'],
@@ -196,6 +319,7 @@ describe('GhostInstallConsentHost', () => {
   ])('keeps the meaning of %s readable in permission consent', (subject, access, expected) => {
     const view = render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1',
       permissions: [{ key: `ui:host:${subject}`, kind: 'panel', labelKey: 'uiHost', detailKey: 'uiHostAccess', detailArgs: { subject, access } }] }} />);
+    openFullPermissions();
     expect(view.container.textContent).toContain(expected);
     expect(view.container.textContent).not.toContain(subject);
     expect(view.container.textContent).not.toMatch(/\{"|"position"|perm\.hostUi\./);
@@ -208,7 +332,6 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
-  // Tool arguments with different types must not look identical when approved.
   it('preserves parameter types and grouping in the readable permission text', () => {
     const values: unknown[] = [
       ['a', 'b'], ['a, b'], 'a, b', { a: { b: 'c' } }, { 'a: b': 'c' }, null, '—',
@@ -220,6 +343,7 @@ describe('GhostInstallConsentHost', () => {
         detailArgs: { subject: 'command:refresh', access: JSON.stringify({ tool: 'refresh', arguments: { tags } }) } }];
       const before = JSON.stringify(permissions);
       const view = render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions }} />);
+      openFullPermissions();
       const text = view.container.textContent;
       expect(JSON.stringify(permissions)).toBe(before);
       view.unmount();
@@ -284,22 +408,27 @@ describe('GhostInstallConsentHost', () => {
   });
 
   it('shows the added permissions of an update and returns the answer to Main', async () => {
+    const request: GhostInstallConsentRequest = {
+      requestId: 'consent-1',
+      initiator: 'user',
+      origin: 'custom-market',
+      originLabel: 'Team market',
+      originSource: { kind: 'git', repository: 'github.com/acme/plugins', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' },
+      facts: {
+        kind: 'update', ghostId: 'weather-chip', name: 'Weather', version: '2.0.0',
+        previousVersion: '1.0.0', added: [
+          HOST,
+          { ...HOST, key: 'network:host:forecast.weather.test', labelArgs: { host: 'forecast.weather.test' } },
+        ], removed: [], unchangedCount: 1,
+        builtinOauthClientChanged: false,
+      },
+    };
+    const original = structuredClone(request.facts);
+    let accept!: (value: boolean) => void;
+    mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { accept = resolve; }));
     render(<GhostInstallConsentHost />);
-    await act(async () => {
-      push?.({
-        requestId: 'consent-1',
-        initiator: 'user',
-        origin: 'custom-market',
-        originLabel: 'Team market',
-        facts: {
-          kind: 'update', ghostId: 'weather-chip', name: 'Weather', version: '2.0.0',
-          previousVersion: '1.0.0', added: [HOST], removed: [], unchangedCount: 1,
-          builtinOauthClientChanged: false,
-        },
-      });
-    });
+    await act(async () => { push?.(request); });
 
-    await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('consent-1', true));
     const options = mocks.confirm.mock.calls[0][0] as {
       title: string;
       description: string;
@@ -309,10 +438,166 @@ describe('GhostInstallConsentHost', () => {
     expect(options.title).toBe('settings.ghosts.installConsent.updateTitle:{"name":"Weather"}');
     expect(options.description).toContain('"from":"1.0.0"');
     expect(options.description).toContain('originCustomMarket');
+    expect(options.description).toMatch(/originCustomMarket.* · settings\.ghosts\.installConsent\.originRepository:.*github\.com\/acme\/plugins/);
     expect(options.confirmText).toBe('settings.ghosts.installConsent.confirmUpdate');
     render(<>{options.content}</>);
-    expect(screen.getByText('settings.ghosts.perm.networkHost:{"host":"upload.weather.test"}')).toBeTruthy();
+    const overview = screen.getByRole('heading', { name: 'settings.ghosts.contribution.releaseNotes' }).closest('section')!;
+    expect(within(overview).getByText(/upload\.weather\.test.*forecast\.weather\.test/)).toBeTruthy();
+    openFullPermissions();
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]).getByText('Network targets')).toBeTruthy();
+    expect(within(rows[0]).getByText('upload.weather.test, forecast.weather.test')).toBeTruthy();
     expect(screen.getByText('settings.ghosts.installConsent.addedBadge')).toBeTruthy();
+    expect(resolveInstallConsent).not.toHaveBeenCalled();
+    await act(async () => { accept(true); });
+    expect(resolveInstallConsent.mock.calls).toEqual([['consent-1', true]]);
+    expect(request.facts).toEqual(original);
+  });
+
+  it('presents mixed capabilities by what users grant and preserves exact scope', () => {
+    const manifest: GhostManifest = {
+      schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
+      fs: true, notify: true, launch: 'resident', network: { hosts: ['api.example.test'] },
+      systemPrompt: [{ id: 'style', text: 'Keep titles brief.', scope: 'selected-task', order: 3, agentKinds: ['codex'] }],
+    };
+    const permissions = ghostPermissionItems(manifest).filter(item => item.kind !== 'tool');
+    const snapshot = structuredClone(permissions);
+    render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions }} />);
+    openFullPermissions();
+    for (const title of ['Device and files', 'Accounts and network', 'Sessions and AI', 'Code and background activity', 'Interface and notifications']) {
+      expect(screen.getByRole('heading', { name: title })).toBeTruthy();
+    }
+    expect(screen.getByText('settings.ghosts.perm.networkHost:{"host":"api.example.test"}')).toBeTruthy();
+    expect(screen.getAllByText('settings.ghosts.installConsent.taskFilesAccess').length).toBeGreaterThan(0);
+    const details = screen.getAllByText(/Keep titles brief/)[0]!.closest('details')!;
+    expect(details.open).toBe(false);
+    fireEvent.click(details.querySelector('summary')!);
+    expect(details.textContent).toContain('Codex');
+    expect(details.textContent).not.toContain('"agentKinds"');
+    expect(details.textContent).not.toContain('"selected-task"');
+    expect(permissions).toEqual(snapshot);
+  });
+
+  it('prioritizes verified purpose and consequences with the full list collapsed', () => {
+    const manifest: GhostManifest = {
+      schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
+      fs: true, notify: true, node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' },
+    };
+    render(<GhostInstallConsentContent facts={{ ...evaluateGhostInstallConsent(null, manifest)!,
+      summary: 'Turn selected notes into a project summary.' }} />);
+    const summary = screen.getByText('Turn selected notes into a project summary.');
+    const risks = screen.getByRole('heading', { name: 'settings.ghosts.installConsent.risksTitle' });
+    expect(summary.compareDocumentPosition(risks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(risks.closest('section')!).getByText('settings.ghosts.installConsent.riskOutcomes.localProgram')).toBeTruthy();
+    const riskSection = within(risks.closest('section')!);
+    expect(riskSection.getByText(/your system account/i)).toBeTruthy();
+    expect(riskSection.queryByText('settings.ghosts.perm.nodeRuntimeDetail')).toBeNull();
+    expect(riskSection.queryByText('settings.ghosts.installConsent.taskFilesAccess')).toBeNull();
+    const permissions = screen.getByText('settings.ghosts.detail.permissionsTitle').closest('details');
+    const riskToggle = riskSection.getByRole('button', { name: 'settings.ghosts.installConsent.risksTitle' });
+    expect(riskToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(permissions?.open).toBe(false);
+    expect(riskSection.getAllByRole('listitem')).toHaveLength(1);
+
+    fireEvent.click(riskToggle);
+    expect(riskToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(riskSection.queryByRole('listitem')).toBeNull();
+    openFullPermissions();
+    expect(permissions?.open).toBe(true);
+    expect(riskToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(riskToggle);
+    expect(riskToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(riskSection.getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it.each(['install', 'update'] as const)('explains a notification capability without author copy on %s', kind => {
+    const previous: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1.0.0',
+      kind: 'chip', entry: 'main.js', node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } };
+    const facts = evaluateGhostInstallConsent(kind === 'install' ? null : {
+      manifest: previous, dir: '/fixture/board', enabled: true, approval: { state: 'approved', revision: 'board-v1' },
+    }, { ...previous, version: '2.0.0', notify: true })!;
+    render(<GhostInstallConsentContent facts={facts} />);
+
+    const notice = screen.getByText('settings.ghosts.perm.notify');
+    const risks = screen.getByRole('heading', { name: 'settings.ghosts.installConsent.risksTitle' });
+    expect(notice.compareDocumentPosition(risks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.closest('details')).toBeNull();
+    expect(screen.getByText('settings.ghosts.detail.permissionsTitle').closest('details')?.open).toBe(false);
+    expect(screen.queryByRole('heading', { name: 'settings.ghosts.installConsent.retainedRisks' }) !== null).toBe(kind === 'update');
+  });
+
+  it.each(['install', 'update', 'update with existing startup'] as const)('states each high-risk consequence once and explains browser access on %s', kind => {
+    const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1.0.0', kind: 'chip', entry: 'main.js',
+      node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' }, agent: { hostTools: ['terminal', 'browser'] },
+      browserExtension: { protocol: 'cindy-browser-extension/3', extensionIds: ['a'.repeat(32)], pageControl: true,
+        nativeHost: { name: 'com.example.board', binary: 'native-host' } },
+    };
+    const previous: GhostManifest = { ...manifest, version: '0.9.0', node: {
+      entry: 'worker.cjs', protocol: 'json-rpc-stdio', ...(kind === 'update with existing startup' ? { lifecycle: 'resident' } : {}),
+    },
+      agent: { hostTools: ['browser'] }, browserExtension: undefined };
+    render(<GhostInstallConsentContent facts={evaluateGhostInstallConsent(kind === 'install' ? null : {
+      manifest: previous, dir: '/fixture/board', enabled: true, approval: { state: 'approved', revision: 'board-v1' },
+    }, manifest)!} />);
+    const risks = within(screen.getByRole('heading', { name: 'settings.ghosts.installConsent.risksTitle' }).closest('section')!);
+    expect(risks.getAllByRole('listitem')).toHaveLength(2);
+    expect(risks.getByText(/start.*automatically.*enabled/i)).toBeTruthy();
+    expect(risks.queryByText(/could already run programs/i) !== null).toBe(kind === 'update');
+    expect(risks.queryByText(/existing background program still starts/i) !== null).toBe(kind === 'update with existing startup');
+    expect(risks.getByText(/select “My browser”/i)).toBeTruthy();
+    expect(risks.queryByText(/com\.example\.board/)).toBeNull();
+    expect(risks.queryByRole('heading', { name: 'settings.ghosts.installConsent.retainedRisks' })).toBeNull();
+    expect(risks.queryAllByText('settings.ghosts.installConsent.riskScopeExpanded')).toHaveLength(kind === 'install' ? 0 : 1);
+  });
+
+  it('keeps the account and destination readable and the exact scope available on demand', () => {
+    render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1',
+      permissions: [{ key: 'network:secret:cloud', kind: 'network', labelKey: 'networkSecretOauth',
+        labelArgs: { name: 'Cloud', host: 'cloud.example.test' }, detailKey: 'networkSecretOauthDetail', detail: 'files.read' }],
+    }} />);
+    openFullPermissions();
+    const row = screen.getByRole('listitem');
+    expect(row.textContent).toContain('Cloud');
+    expect(row.textContent).toContain('cloud.example.test');
+    const details = within(row).getByText('files.read').closest('details');
+    expect(details?.open).toBe(false);
+    fireEvent.click(details!.querySelector('summary')!);
+    expect(details?.open).toBe(true);
+  });
+
+  it('keeps retained page addresses inside the expanded permissions on update', () => {
+    const view = render(<GhostInstallConsentContent facts={{ kind: 'update', ghostId: 'board', name: 'Board',
+      version: '2', previousVersion: '1', added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,
+      unchangedPageBrowserFeatures: [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['worker', 'wasm'] }],
+    }} />);
+    expect(view.container.textContent).toContain('settings.ghosts.perm.pageBrowserFeatureSummary');
+    expect(view.container.textContent).not.toContain('ui://');
+    openFullPermissions();
+    expect(view.container.textContent).toContain('ui://filter');
+    expect(view.container.textContent).toContain('ui://report');
+    expect(screen.getByText('settings.ghosts.perm.pageBrowserFeatureDetail').closest('details')?.open).toBe(false);
+  });
+
+  it.each(['install', 'update'] as const)('keeps every permission available for %s consent', (kind) => {
+    const permissions = (group: string) => Array.from({ length: 6 }, (_, index) => ({
+      key: `${group}-${index}`,
+      kind: 'panel' as const,
+      labelKey: 'uiHost',
+      detail: `${group} permission ${index + 1}`,
+    }));
+    const base = { ghostId: 'board', name: 'Board', version: '2' };
+    const added = permissions('Added');
+    const removed = permissions('Removed');
+    const facts = kind === 'install'
+      ? { ...base, kind, permissions: added }
+      : { ...base, kind, previousVersion: '1', added, removed, unchangedCount: 0, builtinOauthClientChanged: false };
+    render(<GhostInstallConsentContent facts={facts} />);
+
+    openFullPermissions();
+    for (const permission of kind === 'install' ? added : [...added, ...removed]) {
+      expect(screen.getByText(permission.detail)).toBeTruthy();
+    }
   });
 
   it('shows first-use capability consent without claiming a package update or source', async () => {
@@ -333,8 +618,6 @@ describe('GhostInstallConsentHost', () => {
     await waitFor(()=>expect(resolveInstallConsent).toHaveBeenCalledWith('tasks',true));
   });
 
-  // Shared same-ID packages need a distinct replacement action and accurate
-  // state impact even with no added permissions (unit: real Host, fake Main).
   it.each([false, true])('explains shared replacement without changing source rules (sourceChanged=%s)', async sourceChanged => {
     render(<GhostInstallConsentHost />);
     await act(async () => push?.({
@@ -378,4 +661,98 @@ describe('GhostInstallConsentHost', () => {
     expect(seenSignal?.aborted).toBe(true);
     await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('consent-2', false));
   });
+
+  it('warns about active tasks and updates the confirm button when runningEngineTurnCount is positive', async () => {
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostInstallConsentHost />);
+    await act(async () => {
+      push?.({
+        requestId: 'running-engine-1',
+        initiator: 'user',
+        origin: 'market',
+        runningEngineTurnCount: 3,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.13',
+          previousVersion: '0.7.12',
+          added: [],
+          removed: [],
+          unchangedCount: 2,
+          builtinOauthClientChanged: false,
+        },
+      });
+    });
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    const options = mocks.confirm.mock.calls[0][0];
+    expect(options.confirmText).toBe('settings.ghosts.installConsent.confirmUpdateRunningEngine');
+    const contentView = render(options.content);
+    const text = contentView.container.textContent ?? '';
+    expect(text).toContain('settings.ghosts.installConsent.runningEngineTasksWarning');
+    expect(text).not.toContain('settings.ghosts.contribution.noReleaseNotes');
+    contentView.unmount();
+    await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('running-engine-1', true));
+  });
+
+  it.each([
+    ['confirm', true, { deferAfterEngineTurns: true }] as const,
+    ['tertiary', true, undefined] as const,
+    ['cancel', false, undefined] as const,
+  ])('offers three-button deferrable dialog and maps %s accurately', async (choice, expectedConfirmed, expectedOpts) => {
+    mocks.confirmThree.mockReset().mockResolvedValueOnce(choice);
+    render(<GhostInstallConsentHost />);
+    await act(async () => {
+      push?.({
+        requestId: `defer-engine-${choice}`,
+        initiator: 'user',
+        origin: 'market',
+        runningEngineTurnCount: 1,
+        allowDeferAfterEngineTurns: true,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.16',
+          previousVersion: '0.7.15',
+          added: [],
+          removed: [],
+          unchangedCount: 2,
+          builtinOauthClientChanged: false,
+        },
+      });
+    });
+    await waitFor(() => expect(mocks.confirmThree).toHaveBeenCalledTimes(1));
+    const options = mocks.confirmThree.mock.calls[0][0];
+    expect(options.confirmText).toBe('settings.ghosts.installConsent.deferUpdateAfterTasks');
+    expect(options.tertiaryText).toBe('settings.ghosts.installConsent.confirmUpdateRunningEngine');
+    const contentView = render(options.content);
+    expect(contentView.container.textContent).toContain('settings.ghosts.installConsent.runningEngineTasksWarningDeferrable');
+    contentView.unmount();
+    if (expectedOpts) {
+      await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith(`defer-engine-${choice}`, expectedConfirmed, expectedOpts));
+    } else {
+      await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith(`defer-engine-${choice}`, expectedConfirmed));
+    }
+  });
 });
+
+describe('source-change notice wording', () => {
+  const facts = { kind: 'install' as const, ghostId: 'weather', name: 'Weather', version: '2.0.0', permissions: [] };
+  it.each([
+    ['a shown repository', 'custom-market' as const, { kind: 'git' as const, repository: 'github.com/acme/plugins', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' }, 'originSourceChanged'],
+    ['a local folder', 'custom-market' as const, { kind: 'local' as const, sourceId: 'AbCdEfGhIjKlMnOpQrStUv' }, 'sourceChangedIsolated'],
+    ['no source identity', 'custom-market' as const, undefined, 'sourceChangedIsolated'],
+    ['a malformed identity', 'custom-market' as const, { kind: 'git' } as never, 'sourceChangedIsolated'],
+    ['the official market', 'market' as const, undefined, 'marketSourceChanged'],
+  ])('uses the right notice for %s', (_label, origin, originSource, expected) => {
+    const view = render(<GhostInstallConsentContent facts={facts} origin={origin} originSourceChanged originSource={originSource} />);
+    const text = view.container.textContent ?? '';
+    expect(text).toContain(`settings.ghosts.installConsent.${expected}`);
+    for (const other of ['originSourceChanged', 'sourceChangedIsolated', 'marketSourceChanged'].filter((key) => key !== expected)) {
+      expect(text).not.toContain(`settings.ghosts.installConsent.${other}`);
+    }
+    view.unmount();
+  });
+});
+

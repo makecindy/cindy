@@ -1,16 +1,3 @@
-/**
- * Plugin card clicks, wherever the card's task runs.
- *
- * A card of a task on this computer goes to the local dispatcher as before. A card of a task on
- * another computer goes to that computer through the same `plugin-results` action and interaction
- * page lease the phone uses: the click is checked and dispatched there, by the plugin installed
- * there. Confirmations and model pickers the plugin opens while handling the click are read from
- * that page for a short time after each click and answered from this window.
- *
- * Model routes: a card and its plugin describe a model's location relative to the plugin's own
- * computer (no `agentDeviceId` = that computer). This window's picker describes it relative to
- * this computer. `routeForPicker` / `routeForHost` translate between the two.
- */
 import {
   PLUGIN_COLLECTION,
   PLUGIN_PAGE_PRIMITIVE,
@@ -23,19 +10,16 @@ import {
 import { readGhostCardFormChange } from '@cindy/maker-shared/ghost-card-form';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { GhostCardModelSelection } from '../../shared/ghost';
-import { getGhostCardEntry, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
+import { getGhostCardEntry, isUnloadedRemoteCard, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
 
 export interface GhostCardActionInput {
   prompt?: string;
   formValues?: Record<string, string>;
   formChange?: boolean;
-  /** Relative to this computer, as the card's model menu shows it. */
   modelSelection?: GhostCardModelSelection;
-  /** Remote mail cards only: a file uploaded from this computer for `mail:attach`. */
   mailAttachment?: { url: string; name: string };
 }
 
-/** Route one card action to the computer that owns the card. Never throws. */
 export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
@@ -46,11 +30,10 @@ export async function dispatchGhostCardAction(
     if (entry?.status === 'ready' && entry.remote) {
       return await dispatchRemote(callId, entry.ghostId, entry.html, entry.remote, actionId, input);
     }
-    // Local attachments use this computer's native picker inside the dispatcher.
+    if (isUnloadedRemoteCard(callId)) return { ok: false };
     if (input.mailAttachment) return { ok: false };
     const api = window.electronAPI?.ghosts;
     if (!api?.dispatchCardAction) return { ok: false };
-    // Same IPC call as before this module existed: only the arguments a click actually has.
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
     return await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
@@ -59,54 +42,7 @@ export async function dispatchGhostCardAction(
   }
 }
 
-// ── Model route frames ────────────────────────────────────────────────────────
-
-let selfDeviceId: string | null = null;
-let selfDeviceRead: Promise<string | null> | null = null;
-
-function readSelfDeviceId(): Promise<string | null> {
-  if (selfDeviceId) return Promise.resolve(selfDeviceId);
-  selfDeviceRead ??= window.electronAPI.deviceLink.listDevices()
-    .then(({ devices }) => (selfDeviceId = devices.find((device) => device.isSelf)?.deviceId ?? null))
-    .catch(() => null)
-    .finally(() => { selfDeviceRead = null; });
-  return selfDeviceRead;
-}
-
-/** Prepare model-route translation before a remote card's model menu opens. */
-export function prepareRemoteModelRoutes(): void {
-  void readSelfDeviceId();
-}
-
-/** A route stored on the task's computer, as this computer's model menu shows it. */
-export function routeForPicker(
-  route: GhostCardModelSelection | null | undefined,
-  remote: Pick<GhostRemoteCardSource, 'deviceId'> | undefined,
-): GhostCardModelSelection | null {
-  if (!route) return null;
-  if (!remote) return route;
-  const { agentDeviceId, ...rest } = route;
-  if (!agentDeviceId) return { ...rest, agentDeviceId: remote.deviceId };
-  return agentDeviceId === selfDeviceId ? rest : route;
-}
-
-/** This computer's choice, as the task's computer understands it. Null when it cannot be expressed. */
-export async function routeForHost(
-  route: GhostCardModelSelection,
-  remote: Pick<GhostRemoteCardSource, 'deviceId'>,
-): Promise<GhostCardModelSelection | null> {
-  const { agentDeviceId, ...rest } = route;
-  if (agentDeviceId === remote.deviceId) return rest;
-  if (agentDeviceId) return route;
-  const self = await readSelfDeviceId();
-  return self ? { ...rest, agentDeviceId: self } : null;
-}
-
-// ── Remote dispatch ───────────────────────────────────────────────────────────
-
-/** The host closes an unused interaction page after two minutes; reopen well before that. */
 const LEASE_IDLE_MS = 90_000;
-/** Plugins ask for confirmation or a model right after a click; look for such requests this long. */
 const PROMPT_WINDOW_MS = 20_000;
 const POLL_INTERVAL_MS = 1_000;
 
@@ -165,8 +101,7 @@ async function dispatchRemote(
   actionId: string,
   input: GhostCardActionInput,
 ): Promise<{ ok: boolean }> {
-  const modelSelection = input.modelSelection ? await routeForHost(input.modelSelection, remote) : undefined;
-  if (modelSelection === null) return { ok: false };
+  const modelSelection = input.modelSelection;
   const key = leaseKey(remote.deviceId, pluginId);
   const lease = await acquireLease(remote.deviceId, pluginId);
   const formKey = input.formValues && !input.formChange ? readGhostCardFormChange(html) : null;
@@ -189,7 +124,6 @@ async function dispatchRemote(
       },
     }]);
   } catch {
-    // The card may have changed there, or the page lapsed: show the current card, start afresh next time.
     if ((await leases.get(key)?.catch(() => null)) === lease) dropLease(key, lease);
     refreshRemoteCard(callId);
     return { ok: false };
@@ -197,8 +131,6 @@ async function dispatchRemote(
   startPolling(key, lease, callId);
   return { ok: true };
 }
-
-// ── Requests the plugin makes while handling a click ──────────────────────────
 
 export type RemoteCardPrompt =
   | { kind: 'confirm'; callId: string; confirm: PluginPageConfirm }
@@ -210,7 +142,6 @@ interface Poller {
   until: number;
   timer?: ReturnType<typeof setTimeout>;
   prompt?: RemoteCardPrompt;
-  /** Answered requests still listed by the host until its next state change. */
   answered: Set<string>;
 }
 
@@ -271,14 +202,12 @@ function startPolling(key: string, lease: Lease, callId: string): void {
   poller.timer = setTimeout(() => void tick(), POLL_INTERVAL_MS / 2);
 }
 
-/** The pending request for a card, if its plugin is waiting for an answer from this window. */
 export function getRemoteCardPrompt(callId: string): RemoteCardPrompt | undefined {
   for (const poller of pollers.values()) if (poller.prompt?.callId === callId) return poller.prompt;
   return undefined;
 }
 
 const claimedPrompts = new WeakSet<RemoteCardPrompt>();
-/** The same card can be shown twice (task page and title bar); only one view answers a request. */
 export function claimRemoteCardPrompt(prompt: RemoteCardPrompt): boolean {
   if (claimedPrompts.has(prompt)) return false;
   claimedPrompts.add(prompt);
@@ -301,7 +230,6 @@ function settle(key: string, poller: Poller, answeredId: string): void {
     poller.prompt = undefined;
     notifyPrompts();
   }
-  // The answer usually continues the plugin's work, which may ask again.
   if (pollers.get(key) === poller) poller.until = Math.max(poller.until, Date.now() + PROMPT_WINDOW_MS);
 }
 
@@ -319,7 +247,6 @@ export async function answerRemoteCardConfirm(prompt: Extract<RemoteCardPrompt, 
   }
 }
 
-/** `route` is relative to this computer; null cancels. Accepted false keeps the menu open for another choice. */
 export async function answerRemoteCardModel(
   prompt: Extract<RemoteCardPrompt, { kind: 'model' }>,
   route: GhostCardModelSelection | null,
@@ -327,11 +254,9 @@ export async function answerRemoteCardModel(
   const found = pollerFor(prompt);
   if (!found) return { handled: false, accepted: false };
   const [key, poller] = found;
-  const hostRoute = route ? await routeForHost(route, prompt.remote) : null;
-  if (route && !hostRoute) return { handled: true, accepted: false };
   try {
     const result = await invokePlugin<{ handled?: boolean; accepted?: boolean }>(poller.lease.deviceId, poller.lease.pluginId, 'answer-model-picker',
-      { pageId: poller.lease.pageId, requestId: prompt.request.requestId, route: hostRoute });
+      { pageId: poller.lease.pageId, requestId: prompt.request.requestId, route });
     const answer = { handled: result?.handled === true, accepted: result?.accepted === true };
     if (answer.accepted || !answer.handled) settle(key, poller, prompt.request.requestId);
     return answer;
@@ -341,11 +266,8 @@ export async function answerRemoteCardModel(
   }
 }
 
-/** Test only. */
 export function __resetGhostCardActionsForTest(): void {
   for (const key of [...pollers.keys()]) stopPolling(key);
   leases.clear();
   promptListeners.clear();
-  selfDeviceId = null;
-  selfDeviceRead = null;
 }

@@ -3,7 +3,6 @@ import UIKit
 
 public class XdtIosActionSheetModule: Module {
   private var pendingPromise: Promise?
-  /// 每次 present 递增。旧 Sheet 的延迟回调必须对不上代次,不能结算后来的请求。
   private var requestGeneration = 0
   private weak var currentSheet: CindyBottomActionSheetController?
 
@@ -142,12 +141,9 @@ private final class CindyBottomActionSheetController: UIViewController, UITableV
   private let tableView = UITableView(frame: .zero, style: .insetGrouped)
   private var picked = false
 
-  /// 与 expo-glass-effect（SDK 57 上游）的 isLiquidGlassAvailable 同口径：只有 iOS 26 SDK
-  /// 编译、iOS 26+ 运行且未声明兼容模式时，系统 Sheet 才带 Liquid Glass 材质。
   private static let liquidGlassAvailable: Bool = {
     #if compiler(>=6.2)
     if #available(iOS 26.0, *) {
-      // iOS 27 SDK 编译的 App 在 iOS 27+ 上，系统忽略 UIDesignRequiresCompatibility。
       if #available(iOS 27.0, *), buildSDKMajorVersion() >= 27 {
         return true
       }
@@ -157,7 +153,6 @@ private final class CindyBottomActionSheetController: UIViewController, UITableV
     return false
   }()
 
-  /// 编译时 SDK 的主版本，取自 Xcode 写入的 DTPlatformVersion；缺失时视为旧 SDK。
   private static func buildSDKMajorVersion() -> Int {
     guard let platformVersion = Bundle.main.infoDictionary?["DTPlatformVersion"] as? String,
       let major = Int(platformVersion.prefix { $0.isNumber }) else {
@@ -191,8 +186,6 @@ private final class CindyBottomActionSheetController: UIViewController, UITableV
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    // 有 Liquid Glass 时透明，不透明 grouped 底会把材质盖掉；没有材质时 Sheet 本身
-    // 不画底，透明会让下层正文与菜单文字叠印（#5645），必须用系统分组底色。
     let sheetBackground: UIColor = Self.liquidGlassAvailable ? .clear : .systemGroupedBackground
     view.isOpaque = false
     view.backgroundColor = sheetBackground

@@ -1,7 +1,9 @@
+import { createHash, createHmac } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { CINDY_BRIDGE_EXTENSION_SOURCE } from '../cindy-bridge-source.js';
+import { completedPiResponsesMessage } from '../responses-completion.js';
+import { CINDY_BRIDGE_EXTENSION_SOURCE, CINDY_PI_RESPONSES_COMPLETION_PREFIX } from '../cindy-bridge-source.js';
 import { nativeProviderAdapterAliases, PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../native-provider-adapter-source.js';
 
 type RegisteredProvider = { id: string; auth: { apiKey?: unknown; oauth?: unknown }; getModels: () => unknown[]; filterModels?: () => unknown;
@@ -9,7 +11,7 @@ type RegisteredProvider = { id: string; auth: { apiKey?: unknown; oauth?: unknow
 
 type Alias = { id: string; name: string; provider: string; keyEnv?: string; remoteProviderId?: string; models?: Array<{ id: string; grant: string }> };
 
-function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; stream: RegisteredProvider['streamSimple']; guest?: boolean }) {
+function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; stream: RegisteredProvider['streamSimple']; guest?: boolean; local?: boolean }) {
   const env: Record<string, string> = {
     CINDY_PI_NATIVE_PROVIDER_ADAPTERS: JSON.stringify(initialAliases),
     CINDY_PI_KEY_OLD: 'old-secret',
@@ -21,7 +23,6 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
   const pi = {
     on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); },
     registerProvider(provider: RegisteredProvider) {
-      // Pi's native object registration dereferences auth even for host-authenticated proxies.
       void provider.auth.oauth;
       void provider.auth.apiKey;
       actions.push(`register:${provider.id}`);
@@ -33,6 +34,8 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
     ? ['allowed', 'denied'].map(id => ({ provider: alias.id, id })) : [{ provider: alias.id, id: 'old' }]);
   let nextModels = models;
   const ctx = {
+    ui: { notify: vi.fn() },
+    sessionManager: { getSessionId: () => 'native-session' },
     modelRegistry: {
       runtime: { async prepareRequest(model: any, options: any) { return { model, options, provider: ctx.modelRegistry.getProvider(model.provider) }; } },
       getAll: () => models,
@@ -54,7 +57,8 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
   }).outputText;
   const sandbox: Record<string, unknown> = {
     process: { env },
-    CINDY_HOSTED: { guest: network?.guest ?? true, url: 'http://127.0.0.1:9', token: 'run-token' },
+    CINDY_HOSTED: network?.local ? null : { guest: network?.guest ?? true, url: 'http://127.0.0.1:9', token: 'run-token' },
+    CINDY_PI_RESPONSES_COMPLETION_PREFIX, completedPiResponsesMessage, createHash, createHmac, Headers, URL,
     fetch: network?.fetch, AbortSignal,
     __loadPiAi: async (name: string) => name.endsWith('/compat')
       ? { getApiProvider: () => network ? { stream: network.stream, streamSimple: network.stream } : undefined }
@@ -74,6 +78,98 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
 }
 
 describe('Cindy native provider refresh bridge', () => {
+  it.each([false, true])('validates Responses arguments in the native stream (alias=%s)', async alias => {
+    const model = { provider: 'fixture', id: 'old', api: 'openai-responses', baseUrl: 'http://127.0.0.1:9/v1' };
+    let requestOptions: any;
+    const stream = (_model: unknown, _context: unknown, options: unknown) => {
+      requestOptions = options;
+      return (async function* () {})();
+    };
+    const h = loadAdapter(alias ? [{ id: 'fixture', name: 'Fixture', provider: 'openai' }] : [],
+      { stream, fetch: vi.fn(), local: true });
+    h.setModels([model]);
+    const adapter = await h.adapter.registerCindyNativeProviderAdapters(h.pi);
+    await adapter.refresh({ nonce: 'initial', env: {}, aliases: alias
+      ? [{ id: 'fixture', name: 'Fixture', provider: 'openai' }] : [] }, h.ctx, new Set());
+    await h.handlers.get('session_start')!({}, h.ctx);
+    const observed = vi.fn();
+    const prepared = await h.ctx.modelRegistry.runtime.prepareRequest(model, {});
+    const events = await prepared.provider.streamSimple(model, { messages: [] }, { onProviderStreamEvent: observed });
+    for await (const _event of events as AsyncIterable<unknown>) { }
+    const event = { type: 'response.function_call_arguments.done', output_index: 0 };
+    await requestOptions.onProviderStreamEvent(event, model);
+    await requestOptions.onProviderStreamEvent({ type: 'response.output_item.added', output_index: 0,
+      item: { type: 'custom_tool_call' } }, model);
+    await requestOptions.onProviderStreamEvent(event, model);
+    await requestOptions.onProviderStreamEvent({ type: 'response.output_item.added', output_index: 0,
+      item: { type: 'function_call' } }, model);
+    for (const argumentsValue of [undefined, null, 1, {}]) {
+      await expect(requestOptions.onProviderStreamEvent({ ...event, arguments: argumentsValue }, model))
+        .rejects.toThrow('response.function_call_arguments.done: arguments must be a string');
+    }
+    for (const argumentsValue of ['', '{}', '{"path":"sample.txt"}']) {
+      const valid = { ...event, arguments: argumentsValue };
+      await requestOptions.onProviderStreamEvent(valid, model);
+      expect(observed).toHaveBeenLastCalledWith(valid, model);
+    }
+    const unrelated = new TypeError('unrelated parser error');
+    observed.mockRejectedValueOnce(unrelated);
+    await expect(requestOptions.onProviderStreamEvent({ type: 'response.output_text.delta', delta: 'ok' }, model))
+      .rejects.toBe(unrelated);
+    expect(observed).toHaveBeenCalledTimes(8);
+  });
+
+  it('attests the native Responses request credential and only a real completed generation', async () => {
+    const official = 'https://api.openai.com/v1/responses';
+    const model = { provider: 'fixture', id: 'wire', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1' };
+    const completed = { role: 'assistant', api: model.api, stopReason: 'stop', rawStopReason: 'completed',
+      responseId: 'resp_unit', usage: { output: 1 }, content: [{ type: 'text', text: 'done' }] };
+    let message: unknown = completed;
+    let responseUrl = official;
+    const transport = vi.fn(async () => ({ url: responseUrl, ok: true, redirected: false }));
+    const preparedStream = (_model: unknown, _context: unknown, options: any) => {
+      const done = options.fetch(official, { method: 'POST', headers: {
+        authorization: 'Bearer actual-test-key', 'openai-project': 'fixture-project',
+      } }).then(() => message);
+      return { result: () => done, async *[Symbol.asyncIterator]() {} };
+    };
+    const h = loadAdapter([], { stream: preparedStream, fetch: transport, local: true });
+    h.env.CINDY_PI_TURN_TOOL_POLICY = 'instance';
+    h.setModels([model]);
+    await h.ctx.modelRegistry.refresh({ allowNetwork: false });
+    await h.adapter.registerCindyNativeProviderAdapters(h.pi, {
+      accepts: () => false,
+      ownRegistry: vi.fn(),
+    });
+    await h.handlers.get('session_start')!({}, h.ctx);
+    const dispatch = async (sessionId = 'native-session') => {
+      const prepared = await h.ctx.modelRegistry.runtime.prepareRequest(model, { sessionId,
+        apiKey: 'configured-but-overridden', fetch: transport });
+      const result = prepared.provider.streamSimple(prepared.model, { messages: [] }, prepared.options) as AsyncIterable<unknown> & {
+        result(): Promise<unknown>;
+      };
+      await result.result();
+    };
+    await dispatch();
+    const key = createHash('sha256').update('actual-test-key').digest('hex');
+    const scope = createHash('sha256').update(JSON.stringify([key, 'fixture-project', null])).digest('hex');
+    const proof = createHmac('sha256', 'instance').update(JSON.stringify(['fixture', 'wire', 'resp_unit', scope])).digest('hex');
+    expect(h.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(CINDY_PI_RESPONSES_COMPLETION_PREFIX + 'instance:' + proof, 'info');
+    h.ctx.ui.notify.mockClear();
+    for (const [negative, endpoint, sessionId] of [
+      [{ ...completed, rawStopReason: 'incomplete.max_output_tokens' }, official, 'native-session'],
+      [{ ...completed, content: [] }, official, 'native-session'],
+      [{ ...completed, stopReason: 'aborted' }, official, 'native-session'],
+      [completed, 'https://example.invalid/v1/responses', 'native-session'],
+      [completed, official, 'another-native-session'],
+    ] as const) {
+      message = negative;
+      responseUrl = endpoint;
+      await dispatch(sessionId);
+      expect(h.ctx.ui.notify).not.toHaveBeenCalled();
+    }
+  });
+
   it('wraps only managed cache routes and keeps the native serializer and payload hook', async () => {
     const stream = vi.fn(async function* () {});
     const h = loadAdapter([], { fetch: vi.fn(), stream });
@@ -89,7 +185,9 @@ describe('Cindy native provider refresh bridge', () => {
     expect(prepared.provider.auth).toEqual({ apiKey: 'preserved-auth' });
     await prepared.provider.streamSimple(prepared.model, { messages: [] }, prepared.options);
     expect(wrap).toHaveBeenCalledWith(model, options, expect.any(Function), 'managed');
-    expect(stream).toHaveBeenCalledWith(model, { messages: [] }, options);
+    expect(stream).toHaveBeenCalledWith(model, { messages: [] }, {
+      ...options, onProviderStreamEvent: expect.any(Function),
+    });
   });
   it.each(['original', 'newer', 'removed'])('preserves extension provider ownership across catalog refresh: %s', async owner => {
     const fallbackStream = vi.fn(async function* () {});
@@ -132,9 +230,6 @@ describe('Cindy native provider refresh bridge', () => {
     await h.handlers.get('session_start')!({}, h.ctx);
     expect(h.providers.size).toBe(0);
   });
-  // Review 4333949156 / sharing §12, unit: existing native-stream coverage only
-  // used guest=true. An owner-hosted BYOM provider must also query its real source
-  // before the SDK, including after refresh; revoked/failed checks cannot stream.
   it.each([undefined, 'native'] as const)('checks owner native streams with adapter=%s at startup and after refresh', async adapterProvider => {
     const aliases = nativeProviderAdapterAliases([{ id: 'runtime', sourceProviderId: 'catalog-provider',
       name: 'BYOM', adapterProvider, models: [{ id: 'old' }],
@@ -162,9 +257,6 @@ describe('Cindy native provider refresh bridge', () => {
     await expect(request()).rejects.toThrow('disconnected');
     expect(stream).toHaveBeenCalledTimes(1);
   });
-  // Unit, sharing §12: Pi API-key transports bypass the HTTP proxy. The existing
-  // refresh tests never opened a native stream. Execute the generated adapter:
-  // only A is listed; revocation/failure must stop before the native SDK opens.
   it('filters inherited models and authorizes each guest native stream before calling the SDK', async () => {
     let allowed = true;
     const fetchGrant = vi.fn(async () => ({ ok: true, json: async () => ({ allowed }) }));
@@ -226,9 +318,6 @@ describe('Cindy native provider refresh bridge', () => {
     expect(h.handlers.size).toBe(1);
   });
 
-  // #6454: existing refresh coverage only used API-key aliases. Execute the generated
-  // production extension (unit tier) with the minimal missing-keyEnv input, then
-  // transition both ways without losing the refreshed model or key resolver.
   it('registers proxy-authenticated providers at startup and after changing auth routes', async () => {
     const proxy = { id: 'minimax-oauth', name: 'MiniMax', provider: 'minimax-cn' };
     const keyed = { id: 'minimax-key', name: 'MiniMax key', provider: 'minimax-cn', keyEnv: 'CINDY_PI_KEY_NEXT' };
@@ -332,7 +421,7 @@ describe('Cindy native provider refresh bridge', () => {
       return title === 'cindy:provider-refresh'
         ? JSON.stringify({ nonce: 'abcdefghijklmnop', operation: 'inspect' }) : undefined;
     } } });
-    expect(applied).toHaveLength(1); // Inspection never refreshes providers or credentials.
+    expect(applied).toHaveLength(1);
     expect(calls.at(-1)?.payload).toMatchObject({ ok: true, runtimeSettings: { version: '1.0.0' } });
   });
 });

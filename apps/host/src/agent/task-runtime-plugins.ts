@@ -1,3 +1,4 @@
+import { holdError, type ProfileHold } from './profile-hold.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Maker } from '@cindy/maker-core';
 import type { createRuntimePluginHost } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
@@ -15,13 +16,14 @@ type PluginHost = ReturnType<typeof createRuntimePluginHost>;
 type RuntimeSelection = ReturnType<typeof createHostRuntimeSelection>;
 
 export function createHostTaskRuntimePlugins({
-  getMaker, pluginHost, selection, publish, log,
+  getMaker, pluginHost, selection, publish, log, readClaudeApiKey,
 }: {
   getMaker(): Pick<Maker, 'getSession' | 'createSession' | 'closeSession'>;
   pluginHost: PluginHost;
   selection: Pick<RuntimeSelection, 'readSessionRuntimeProfiles' | 'applyPluginRoute'>;
   publish(event: Record<string, unknown>): void;
   log: Pick<Logger, 'info'>;
+  readClaudeApiKey?(): string | null;
 }) {
   const maker: ReturnType<typeof getMaker> = {
     getSession: id => getMaker().getSession(id),
@@ -32,7 +34,7 @@ export function createHostTaskRuntimePlugins({
   const turnGuard = new AsyncLocalStorage<() => void>();
   const prepare = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles: selection.readSessionRuntimeProfiles,
-    isPluginModelRouteAvailableNow: pluginHost.isPluginModelRouteAvailableNow, log,
+    isPluginModelRouteAvailableNow: pluginHost.isPluginModelRouteAvailableNow, log, readClaudeApiKey,
     applyRoute(id, route, assertVerdict) {
       const assertTurn = turnGuard.getStore();
       if (!assertTurn) throw new Error('Plugin route has no originating Host turn');
@@ -47,8 +49,6 @@ export function createHostTaskRuntimePlugins({
     ...createRuntimePluginInputHooks({
       getStableSessionForTurnBoundary: maker.getSession,
       screenGhostUserMessage: pluginHost.screenGhostUserMessage,
-      // Agent Island only previews input on the desktop. A rewritten steer can
-      // still carry a previously restored local command receipt, so revoke it.
       rollbackAgentIslandUserPrompt() {}, revokeTrustedDesktopQueueOrigin: revokeTrustedDesktopQueuedOrigin,
       broadcastGhostMessageBlocked: payload => publish({ type: 'plugin_push', channel: 'ghosts:user-message-blocked', payload }),
       broadcastGhostMessageRewritten: payload => publish({ type: 'plugin_push', channel: 'ghosts:user-message-rewritten', payload }),
@@ -65,7 +65,7 @@ export function createHostRuntimePluginSettings(deps: {
   maker: Pick<Maker, 'getSessionMeta'>;
   selection: Pick<RuntimeSelection, 'assertReviewSettingsUnlocked'>;
   resolveGhostControlPointPlugin: PluginHost['resolveGhostControlPointPlugin'];
-  profileHold(): string | null;
+  profileHold(): ProfileHold | null;
   holdGeneration(): number;
   publish(event: Record<string, unknown>): void;
 }) {
@@ -75,7 +75,7 @@ export function createHostRuntimePluginSettings(deps: {
     const assertCurrent = () => {
       const held = deps.profileHold();
       if (held || hold !== deps.holdGeneration())
-        throwIpcError('PRECONDITION_FAILED', held ?? 'HOST_PROFILE_IN_USE_BY_DESKTOP: Profile ownership changed');
+        throw holdError(held ?? 'HOST_PROFILE_IN_USE_BY_DESKTOP: Profile ownership changed');
       if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed');
     };
     return createRuntimePluginSettingsHandler({

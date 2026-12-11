@@ -1,25 +1,72 @@
-/**
- * AwayFromComputerSection —— 设置 → 通用 →「离开电脑时」(docs/product-rules/privacy-screen.md)。
- *
- * 本机决定“怎么保护”:
- *  - 保持电脑唤醒(keepAwake,全平台):电脑不休眠,屏幕照常熄屏锁屏。
- *  - 用隐私屏代替锁屏(awayGuard,支持的平台):AI 需要屏幕时不熄屏不锁屏,隐私屏遮住,
- *    有人碰就锁屏;远程结束后也用它保护。开着时「保持电脑唤醒」显示为已包含。
- *  - 离开多久后打开隐私屏:上一项开着才出现;Cindy 自己的选项加「跟随系统」。
- * 遥控端只决定这一次连接什么时候保护,不在这里设置。
- */
-
-import { Fragment, type ReactNode } from 'react';
+import type { KeyboardEvent } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { ErrorNotice } from '@/components/ui/error-notice';
+import { toast } from '@/lib/toast';
+import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { cn } from '@/lib/utils';
 import { useAwayGuardSetting } from '@/hooks/useAwayGuardSetting';
 import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
 import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
+import { AwayGuardShortcutRow, useAwayGuardShortcutAvailable } from './AwayGuardShortcutRow';
 import { BehaviorRow } from './BehaviorRow';
+
+type AwayMode = 'system' | 'awake' | 'privacy';
+
+function selectAdjacentMode(event: KeyboardEvent<HTMLDivElement>): void {
+  const forward = event.key === 'ArrowDown' || event.key === 'ArrowRight';
+  const backward = event.key === 'ArrowUp' || event.key === 'ArrowLeft';
+  if (!forward && !backward) return;
+  const options = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not([disabled])')];
+  if (options.length === 0) return;
+  const current = options.findIndex((option) => option === document.activeElement);
+  const from = current >= 0 ? current : Math.max(0, options.findIndex((option) => option.getAttribute('aria-checked') === 'true'));
+  const next = options[(from + (forward ? 1 : -1) + options.length) % options.length];
+  event.preventDefault();
+  next.focus();
+  next.click();
+}
+
+function ModeOption({ selected, disabled, title, hint, onSelect, ...rest }: {
+  id: string;
+  'data-setting-id': string;
+  selected: boolean;
+  disabled?: boolean;
+  title: string;
+  hint: string;
+  onSelect: () => void;
+}) {
+  return (
+    <SettingsRow
+      {...rest}
+      role="radio"
+      aria-checked={selected}
+      tabIndex={selected ? 0 : -1}
+      disabled={disabled}
+      onClick={() => { if (!selected) onSelect(); }}
+      lead={
+        <span
+          aria-hidden
+          className={cn(
+            'mt-0.5 flex h-5 w-5 items-center justify-center self-start rounded-full border transition-colors',
+            selected
+              ? 'border-[var(--settings-menu-border-selected)] bg-[var(--settings-menu-bg-selected)] text-[var(--settings-menu-text-selected)]'
+              : 'border-[var(--border-default)] text-transparent',
+          )}
+        >
+          <Check size={12} />
+        </span>
+      }
+      title={title}
+      hint={hint}
+    />
+  );
+}
 
 export function AwayFromComputerSection() {
   const { t } = useTranslation();
@@ -27,129 +74,195 @@ export function AwayFromComputerSection() {
   const awayGuard = useAwayGuardSetting();
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
-  // Hyprland draws its cover in the compositor; there is no preview there yet.
   const canPreview = platform !== 'linux';
+  const shortcutAvailable = useAwayGuardShortcutAvailable() && awayGuard.available && platform === 'darwin';
 
-  const rows: { key: string; node: ReactNode }[] = [
-    {
-      key: 'keep-awake',
-      node: (
-        <BehaviorRow
-          id={awayFromComputerSettings.devicesKeepAwake.targetId}
-          data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
-          label={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
-          hint={t(
-            privacyOn
-              ? 'settings.devices.keepAwakeIncluded'
-              : awayFromComputerSettings.devicesKeepAwake.descriptionKey,
-          )}
-          // The privacy screen keeps the computer awake; the user's own choice returns
-          // when it is turned off.
-          checked={keepAwake || privacyOn}
-          disabled={privacyOn}
-          onCheckedChange={(v) => void setKeepAwake(v)}
-          ariaLabel={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
-        />
-      ),
-    },
-  ];
+  const idle = awayGuard.preview === 'idle';
+  const permissionUnknown = awayGuard.preview === 'checkFailed' ||
+    (idle && (awayGuard.readFailed || (privacyOn && awayGuard.state?.permission === 'unknown')));
+  const permissionMissing = awayGuard.preview === 'permission' ||
+    (idle && !awayGuard.readFailed && privacyOn && awayGuard.state?.permission === 'missing');
+  const canTryNow = privacyOn && canPreview && !permissionMissing;
+  const failed = awayGuard.preview === 'unavailable' || (idle && !!awayGuard.state?.backgroundFailure);
+  const appPath = awayGuard.state?.permissionAppPath;
+  const modernPermissions = usesMacProtectionOverride(platform, window.electronAPI?.osRelease);
+  const openPermission = async () => {
+    try {
+      await window.electronAPI.remoteDesktop.openPermission('accessibility');
+      await awayGuard.refresh();
+    } catch {
+      toast.error(t('settings.computerUse.directControl.toast.openPermissionSettingsFailed'));
+    }
+  };
 
-  if (awayGuard.available) {
-    rows.push({
-      key: 'away-guard',
-      node: (
-        <BehaviorRow
-          id={awayFromComputerSettings.awayGuard.targetId}
-          data-setting-id={awayFromComputerSettings.awayGuard.id}
-          label={t(awayFromComputerSettings.awayGuard.titleKey)}
-          hint={t(
-            platform === 'win32'
-              ? 'settings.windowBehavior.awayGuard.hintWindows'
-              : platform === 'linux'
-                ? 'settings.windowBehavior.awayGuard.hintLinux'
-                : awayFromComputerSettings.awayGuard.descriptionKey,
-          )}
-          checked={privacyOn}
-          disabled={awayGuard.busy}
-          onCheckedChange={(enabled) => void awayGuard.setEnabled(enabled)}
-          ariaLabel={t(awayFromComputerSettings.awayGuard.titleKey)}
-          note={
-            <div className="flex flex-col items-start gap-2 pt-1">
-              {awayGuard.preview === 'permission' ||
-              (privacyOn && awayGuard.state?.permission === 'missing') ? (
-                <p className={SETTINGS_HINT} role="status">
-                  {t('settings.windowBehavior.awayGuard.permission')}
-                </p>
-              ) : null}
-              {canPreview && (
-              <div className="flex flex-wrap items-center gap-2" aria-live="polite">
-                <Button
-                  data-settings-search-action="Shows the privacy screen now so the owner can check locking and unlocking"
-                  variant="secondary"
-                  size="sm"
-                  type="button"
-                  disabled={awayGuard.preview === 'starting'}
-                  onClick={() => void awayGuard.startPreview()}
-                >
-                  {t('settings.windowBehavior.awayGuard.preview')}
-                </Button>
-                {awayGuard.preview === 'starting' ? (
-                  <p className={SETTINGS_HINT}>
-                    {t('settings.windowBehavior.awayGuard.previewStarting')}
-                  </p>
-                ) : awayGuard.preview === 'unavailable' ? (
-                  <p className={SETTINGS_HINT} role="alert">
-                    {t('settings.windowBehavior.awayGuard.previewUnavailable')}
-                  </p>
-                ) : null}
-              </div>
-              )}
-            </div>
-          }
-        />
-      ),
-    });
+  const permissionNotice = permissionMissing ? (
+    <ErrorNotice
+      className="min-w-0 max-w-full break-words"
+      role="alert"
+      message={t('settings.windowBehavior.awayGuard.permissionMissing')}
+      description={<span className="whitespace-pre-line">{modernPermissions
+        ? t('macControlPermission.review', { app: appPath?.split('/').pop() ?? 'Cindy' })
+        : t('settings.windowBehavior.awayGuard.permission')}</span>}
+      actions={
+        <Button
+          data-settings-search-action="Opens macOS System Settings for the privacy screen control permission"
+          variant="secondary"
+          size="sm"
+          onClick={() => void openPermission()}
+        >
+          {t('regionScreenshot.permission.openSettings')}
+        </Button>
+      }
+    >
+      {appPath && (
+        <p className={`${SETTINGS_HINT} mt-1 select-all font-mono [overflow-wrap:anywhere]`}>{appPath}</p>
+      )}
+    </ErrorNotice>
+  ) : permissionUnknown || failed ? (
+    <ErrorNotice
+      role="alert"
+      message={t(permissionUnknown ? 'settings.windowBehavior.awayGuard.checkFailed' : 'settings.windowBehavior.awayGuard.previewUnavailable')}
+      actions={permissionUnknown && (
+        <Button
+          data-settings-search-action="Checks the current system permission again after a failed read"
+          variant="secondary"
+          size="sm"
+          onClick={() => void awayGuard.refresh()}
+        >
+          {t('remoteDesktop.recheckPermissions')}
+        </Button>
+      )}
+    />
+  ) : null;
+
+  const modeAvailable = awayGuard.available || awayGuard.readFailed;
+  const mode: AwayMode = privacyOn ? 'privacy' : keepAwake ? 'awake' : 'system';
+  const chooseMode = async (next: AwayMode) => {
+    if (next === 'privacy') return awayGuard.setEnabled(true);
+    if (next === 'awake' && !keepAwake && !(await setKeepAwake(true, { announce: false }))) return;
+    if (next === 'system' && keepAwake && !(await setKeepAwake(false, { announce: false }))) return;
+    if (privacyOn) await awayGuard.setEnabled(false);
+  };
+  const privacyHint = t(
+    platform === 'win32'
+      ? 'settings.windowBehavior.awayGuard.hintWindows'
+      : platform === 'linux'
+        ? 'settings.windowBehavior.awayGuard.hintLinux'
+        : awayFromComputerSettings.awayGuard.descriptionKey,
+  );
+
+  const tryNow = canTryNow && (
+    <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+      <Button
+        data-settings-search-action="Shows the privacy screen now so the owner can check locking and unlocking"
+        variant="secondary"
+        size="sm"
+        type="button"
+        disabled={awayGuard.preview === 'starting' || !awayGuard.available}
+        onClick={() => void awayGuard.startPreview()}
+      >
+        {t('settings.windowBehavior.awayGuard.preview')}
+      </Button>
+      {awayGuard.preview === 'starting' ? (
+        <p className={SETTINGS_HINT}>{t('settings.windowBehavior.awayGuard.previewStarting')}</p>
+      ) : null}
+    </div>
+  );
+
+  const privacySettings = privacyOn && awayGuard.state ? (
+    <>
+      <SettingsRow
+        flush
+        className="cindy-segmented-row"
+        title={
+          <span id={awayFromComputerSettings.awayGuardDelay.targetId}>
+            {t(awayFromComputerSettings.awayGuardDelay.titleKey)}
+          </span>
+        }
+        trailing={
+          <SegmentedControl
+            data-setting-id={awayFromComputerSettings.awayGuardDelay.id}
+            aria-label={t(awayFromComputerSettings.awayGuardDelay.titleKey)}
+            value={String(awayGuard.state.delaySeconds ?? 'system')}
+            onValueChange={(value) => {
+              const seconds = Number(value);
+              void awayGuard.setDelay(isAwayGuardDelaySeconds(seconds) ? seconds : null);
+            }}
+            options={awayFromComputerSettings.awayGuardDelay.options.map((option) => ({
+              value: option.value,
+              label: t(option.labelKey),
+            }))}
+          />
+        }
+      />
+      {shortcutAvailable && <AwayGuardShortcutRow flush />}
+    </>
+  ) : null;
+
+  if (!modeAvailable) {
+    return (
+      <SettingsSection title={t('settings.awayFromComputer.title')}>
+        <SettingsCard>
+          <BehaviorRow
+            id={awayFromComputerSettings.devicesKeepAwake.targetId}
+            data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
+            label={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+            hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
+            checked={keepAwake}
+            onCheckedChange={(v) => void setKeepAwake(v)}
+            ariaLabel={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+          />
+        </SettingsCard>
+      </SettingsSection>
+    );
   }
 
-  if (privacyOn && awayGuard.state) {
-    const state = awayGuard.state;
-    rows.push({
-      key: 'away-guard-delay',
-      node: (
-        <SettingsRow
-          className="cindy-segmented-row"
-          title={
-            <span id={awayFromComputerSettings.awayGuardDelay.targetId}>
-              {t(awayFromComputerSettings.awayGuardDelay.titleKey)}
-            </span>
-          }
-          hint={t(awayFromComputerSettings.awayGuardDelay.descriptionKey)}
-          trailing={
-            <SegmentedControl
-              data-setting-id={awayFromComputerSettings.awayGuardDelay.id}
-              aria-label={t(awayFromComputerSettings.awayGuardDelay.titleKey)}
-              value={String(state.delaySeconds ?? 'system')}
-              onValueChange={(value) => {
-                const seconds = Number(value);
-                void awayGuard.setDelay(isAwayGuardDelaySeconds(seconds) ? seconds : null);
-              }}
-              options={awayFromComputerSettings.awayGuardDelay.options.map((option) => ({
-                value: option.value,
-                label: t(option.labelKey),
-              }))}
-            />
-          }
-        />
-      ),
-    });
-  }
-
+  const nested = permissionNotice || tryNow || privacySettings;
   return (
     <SettingsSection title={t('settings.awayFromComputer.title')}>
       <SettingsCard>
-        {rows.map((row) => (
-          <Fragment key={row.key}>{row.node}</Fragment>
-        ))}
+        <div
+          role="radiogroup"
+          aria-label={t('settings.awayFromComputer.title')}
+          onKeyDown={selectAdjacentMode}
+        >
+          <ModeOption
+            id={awayFromComputerSettings.awayModeSystem.targetId}
+            data-setting-id={awayFromComputerSettings.awayModeSystem.id}
+            selected={mode === 'system'}
+            title={t(awayFromComputerSettings.awayModeSystem.titleKey)}
+            hint={t(awayFromComputerSettings.awayModeSystem.descriptionKey)}
+            onSelect={() => void chooseMode('system')}
+          />
+          <ModeOption
+            id={awayFromComputerSettings.devicesKeepAwake.targetId}
+            data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
+            selected={mode === 'awake'}
+            title={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+            hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
+            onSelect={() => void chooseMode('awake')}
+          />
+          <ModeOption
+            id={awayFromComputerSettings.awayGuard.targetId}
+            data-setting-id={awayFromComputerSettings.awayGuard.id}
+            selected={mode === 'privacy'}
+            disabled={awayGuard.busy || !awayGuard.available}
+            title={t(awayFromComputerSettings.awayGuard.titleKey)}
+            hint={privacyHint}
+            onSelect={() => void chooseMode('privacy')}
+          />
+        </div>
+        {nested && (
+          <div className="ml-12 mr-4 flex flex-col pb-1">
+            {(permissionNotice || tryNow) && (
+              <div className="flex flex-col items-start gap-2 pb-3">
+                {permissionNotice}
+                {tryNow}
+              </div>
+            )}
+            {privacySettings}
+          </div>
+        )}
       </SettingsCard>
     </SettingsSection>
   );

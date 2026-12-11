@@ -1,9 +1,14 @@
+import { acceptedAttachmentReplay } from '../attachmentReplay.js';
+import { replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
+import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON, CODEX_HISTORY_OVERSIZED_REASON, CONTEXT_OVERFLOW_REASON, UNSUPPORTED_REQUEST_OPTION_REASON } from '@cindy/maker-core';
 
 import {
   CODEX_HISTORY_CONTINUE_MESSAGE,
   canContinueContextRecovery,
+  SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
+  SharedMemoryScrubBlockedError,
   createContextOverflowRollover,
   effectiveContextWindow,
   effectivePiContextWindow,
@@ -76,8 +81,6 @@ describe('isContextOverflowErrorData', () => {
   });
 });
 
-// The broadcast hold the desktop's delivery and the Node Host share: only a terminal overflow-class
-// error of a local task is held for recovery; a remote task, a retried error or another error is not.
 describe('holdsContextRecoveryBroadcast', () => {
   const local = { remoteHostId: null };
   const error = (data: Record<string, unknown>) => ({ type: 'error', data } as never);
@@ -280,7 +283,6 @@ describe('planContextOverflowRollover', () => {
       reason: 'context-overflow',
     });
     expect(handoff).toContain('[User · 来自 Orca Worker「Backend」(session_id: ws-1)]\n报告完成');
-    // 溢出那一条留给 wire 重放, 不进交接。
     expect(handoff).not.toContain('每日早报');
   });
 
@@ -397,8 +399,24 @@ describe('createContextOverflowRollover', () => {
     };
   }
 
-  // Unit, PR #11352: a 200K BYOK display/default window in the row and live
-  // snapshot is not proof of route capacity. A restart must keep the 16K cap.
+  it.each([
+    ['recoverable context overflow', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }, true],
+    ['oversized Codex history', { reason: CODEX_HISTORY_OVERSIZED_REASON }, false],
+    ['remote compact', { reason: 'remote-compact-encrypted-content', message: 'context_length_exceeded' }, false],
+    ['unavailable compact model', { reason: CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON }, false],
+    ['unsupported option', { reason: UNSUPPORTED_REQUEST_OPTION_REASON }, false],
+    ['ordinary failure', { reason: 'provider-timeout' }, false],
+  ] as const)('classifies claimed recovery failures for notice eligibility: %s', async (_kind, errorData, shouldMark) => {
+    const deps = makeDeps([]);
+    const getRecoveryAbortSignal = vi.fn(() => AbortSignal.abort());
+    const rollover = createContextOverflowRollover({ ...deps, getRecoveryAbortSignal });
+    const turn = { instanceId: 'same-runtime', generation: 2, inputClientId: 'accepted' };
+    expect(rollover.claim('s', turn)).toBe('claimed');
+    expect(await rollover.tryRecover('s', errorData, turn)).toBe(true);
+    expect(getRecoveryAbortSignal).toHaveBeenCalledExactlyOnceWith('s', shouldMark ? turn : undefined);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
   it('does not enlarge rebuild history from an unverified snapshot window', async () => {
     const deps = makeDeps([
       msg('user', 'Keep the long reply', 'u1'),
@@ -415,8 +433,6 @@ describe('createContextOverflowRollover', () => {
     expect(commit[2].handoffCoverage).toBe('condensed');
   });
 
-  // Unit, 2026-11-11: a paused account needs handoff even with a healthy or
-  // empty context. Existing tests required overflow. Verify no replay/close while busy.
   it.each([false, true])('hands off a paused account before sending (empty=%s)', async empty => {
     const deps = makeDeps(empty ? [] : [msg('user', 'Keep this goal', 'u1'), msg('assistant', 'Finished step one', 'a1')]);
     const needsNativeSessionHandoff = vi.fn(async () => true);
@@ -439,6 +455,96 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).not.toHaveBeenCalled();
   });
 
+  it.each(['hot', 'cold'] as const)('rebuilds a shared %s ACP task via clean DB handoff to strip prior private account memory briefing', async (mode) => {
+    const deps = makeDeps([
+      msg('user', 'Summarize the public API design', 'u1'),
+      msg('assistant', 'Here is the API summary.', 'a1'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+      contextTokens: 500,
+    });
+    const liveRuntime = { isTurnRunning: () => false };
+    const getRuntimeSession = vi.fn(() => (mode === 'hot' ? liveRuntime : undefined));
+    const needsSharedAccountIndexRebuild = vi.fn(() => true);
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession,
+      needsSharedAccountIndexRebuild,
+    });
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(needsSharedAccountIndexRebuild).toHaveBeenCalledWith('s1', expect.objectContaining({ agentKind: 'acp', sdkSessionId: 'acp-private-native-1' }));
+    if (mode === 'hot') {
+      expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    } else {
+      expect(deps.closeSession).not.toHaveBeenCalled();
+    }
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('Here is the API summary.'),
+      expect.objectContaining({ reason: 'native-session-recovery', sourceAgentKind: 'acp' }),
+      expect.any(AbortSignal),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.setPendingHandoff.mock.calls[0][0]).toBe('s1');
+    expect(deps.setPendingHandoff.mock.calls[0][1]).toContain('Here is the API summary.');
+  });
+
+  it('fails closed instead of replaying full history when shared memory scrub cannot locate a pending user turn', async () => {
+    const deps = makeDeps([
+      msg('user', 'Earlier turn', 'u1'),
+      msg('assistant', 'Earlier reply', 'a1'),
+      msg('user', 'Pending turn missing from replay', 'u-missing'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+      contextTokens: 500,
+    });
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession: () => undefined,
+      needsSharedAccountIndexRebuild: () => true,
+      listReplayMessages: async () => [
+        msg('user', 'Earlier turn', 'u1'),
+        msg('assistant', 'Earlier reply', 'a1'),
+        msg('user', 'Later message that must not be copied', 'u-later'),
+      ],
+    });
+    await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+    await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a shared ACP session cannot be inspected or is busy during scrub', async () => {
+    const deps = makeDeps([
+      msg('user', 'Summarize', 'u1'),
+      msg('assistant', 'Done', 'a1'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+    });
+    const noRuntimeLookup = createContextOverflowRollover({
+      ...deps,
+      needsSharedAccountIndexRebuild: () => true,
+    });
+    await expect(noRuntimeLookup.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+
+    const busyRuntime = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession: () => ({ isTurnRunning: () => true }),
+      needsSharedAccountIndexRebuild: () => true,
+    });
+    await expect(busyRuntime.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it.each(['cc', 'pi'])('recovers a full %s companion through the ordinary Session guard, retaining outcomes without replay', async (agentKind) => {
     const deps = makeDeps([
       msg('user', 'Keep the game keyboard accessible', 'u1'),
@@ -454,21 +560,17 @@ describe('createContextOverflowRollover', () => {
     expect(handoff).toContain('Keep the game keyboard accessible');
     expect(handoff).toContain('Saved index.html; keyboard test passed');
     expect(handoff).toContain('Next: add touch controls');
-    // 伙伴主对话用"按需回忆"口径:宿主把自有会话 id 写进指引,第一步按 session_ids 限定。
     expect(withOwn.listCompanionSessionIds).toHaveBeenCalledWith('s1');
     expect(handoff).toContain('== Recalling earlier history (use when needed) ==');
     expect(handoff).toContain('{"query":"<keywords>","limit":10,"session_ids":["s1","s-old","s-bg"]}');
     expect(handoff).not.toContain('could list only your newest');
     expect(handoff.length).toBeLessThanOrEqual(16_000);
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
-    // Persisted reset prevents another checkpoint after a cold restart.
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), sdkSessionId: null, contextTokens: 0 });
     await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1')).resolves.toBe(false);
     expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
   });
 
-  // Product decision 2026-10-23: companion age / token checkpoints must not
-  // replace a healthy native session, regardless of the input channel.
   it.each(['cc', 'pi', 'codex'])('keeps healthy %s companion contexts for native compaction across repeated sends', async (agentKind) => {
     for (const botRole of ['canonical', 'thread', 'channel', 'group']) {
       const old = Date.now() - 48 * 60 * 60 * 1000;
@@ -526,7 +628,6 @@ describe('createContextOverflowRollover', () => {
     deps.getSessionRow.mockResolvedValue(row);
     await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1')).resolves.toBe(expected);
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
-    // The new policy is scoped to companions, not all ordinary/manual compaction.
     deps.getSessionRow.mockResolvedValue({ ...row, source: 'desktop', botRole: null });
     await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1')).resolves.toBe(false);
   });
@@ -604,8 +705,6 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
-  // 「消息平台」页对 IM 专线点「重新开始」走同一条显式重启: 交接要按伙伴对话口径(与空闲间隔
-  // 刷新一致)带按需回忆指引, 不能像普通任务那样退化成无回忆的交接。
   it('explicit restart of an IM channel lane writes the companion handoff with recall guidance', async () => {
     const deps = makeDeps([msg('user', 'group asked about the release', 'u1', 1), msg('assistant', 'Release is Friday', 'a1', 2)]);
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'channel' });
@@ -637,7 +736,6 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
-  // Unit: first dispatch can select another account before there is anything to hand off.
   it('keeps a first account selection out of empty task history', async () => {
     const deps = makeDeps([]);
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), sdkSessionId: null, contextTokens: 0 });
@@ -646,6 +744,37 @@ describe('createContextOverflowRollover', () => {
     expect(await rollover.prepareUnhealthySession('s1')).toBe(false);
     expect(deps.commitRebuild).not.toHaveBeenCalled();
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('does not rebuild a cold session with cleared sdkSessionId even when history exists', async () => {
+    const deps = makeDeps([
+      msg('user', 'Keep working on the PR', 'u1'),
+      msg('assistant', 'Checked CI status.', 'a1'),
+    ], 'codex');
+    deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), sdkSessionId: null, contextTokens: 0 });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const needsNativeSessionHandoff = vi.fn(async () => true);
+    const rollover = createContextOverflowRollover({ ...deps, needsNativeSessionHandoff });
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(needsNativeSessionHandoff).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('keeps full saved context but omits the exact input from its account retry handoff', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', content: 'phrase-in-prior-turn', createdAt: 1 },
+      { clientId: 'reply', role: 'assistant', content: 'prior-answer', createdAt: 2 },
+      { clientId: 'retry', role: 'user', content: 'exact-interrupted-input', createdAt: 3 },
+    ]);
+    const onHandoff = vi.fn();
+    await createContextOverflowRollover(deps).prepareNativeSessionRecovery('s1', 'retain-route', vi.fn(),
+      undefined, { userClientId: 'retry', onHandoff });
+    expect(onHandoff).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('exact-interrupted-input'), expect.stringContaining('prior-answer'));
+    expect(onHandoff.mock.calls[0]![1]).not.toContain('exact-interrupted-input');
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1',
+      expect.stringContaining('exact-interrupted-input'), expect.anything(), expect.any(AbortSignal));
   });
 
   it('can restart a Bot before a native handle was ever created', async () => {
@@ -682,15 +811,11 @@ describe('createContextOverflowRollover', () => {
     }));
     expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('already finished'), 3);
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
-    // A remote budget lookup can suspend the transaction after close. Recheck
-    // the selection between close and the durable route/history write.
     const closeAt = deps.closeSession.mock.invocationCallOrder[0]!;
     const commitAt = deps.commitRebuild.mock.invocationCallOrder[0]!;
     expect(assertCurrent.mock.invocationCallOrder.some(at => closeAt < at && at < commitAt)).toBe(true);
   });
 
-  // Unit: disabling an account carries ordinary task context, including completed
-  // tools, without replay; earlier recovery coverage only allowed Bot restart or a route change.
   it.each(['native-a', null])('retains ordinary task history for an account switch with native id %s', async sdkSessionId => {
     const deps = makeDeps([
       msg('user', 'continue building the game', 'u1'),
@@ -708,8 +833,6 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
-  // Regression #9964: an idle root turn can still own background builds/tests.
-  // Earlier recovery tests only covered foreground work; closing here kills that work.
   it.each(['retain-route', { model: 'new-model', providerId: 'openai', effort: null, fastMode: false }] as const)(
     'does not close background work during native recovery (%j)', async target => {
       const deps = makeDeps([msg('user', 'keep the build running', 'u1')]);
@@ -720,6 +843,23 @@ describe('createContextOverflowRollover', () => {
       expect(deps.commitRebuild).not.toHaveBeenCalled();
       expect(deps.setPendingHandoff).not.toHaveBeenCalled();
     });
+
+  it('retires a plugin engine runtime before committing an account handoff, and never a busy one', async () => {
+    const deps = makeDeps([msg('user', 'keep this context', 'u1')]);
+    deps.getLiveSession.mockReturnValue(undefined);
+    const idle = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
+    await createContextOverflowRollover({ ...deps, getRuntimeSession: () => idle })
+      .prepareNativeSessionRecovery('s1', 'retain-route', vi.fn());
+    expect(deps.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
+    expect(deps.closeSession.mock.invocationCallOrder[0]!).toBeLessThan(deps.commitRebuild.mock.invocationCallOrder[0]!);
+
+    const busy = makeDeps([msg('user', 'keep this context', 'u1')]);
+    busy.getLiveSession.mockReturnValue(undefined);
+    await expect(createContextOverflowRollover({ ...busy, getRuntimeSession: () => ({ isTurnRunning: () => true }) })
+      .prepareNativeSessionRecovery('s1', 'retain-route', vi.fn())).rejects.toThrow('running');
+    expect(busy.closeSession).not.toHaveBeenCalled();
+    expect(busy.commitRebuild).not.toHaveBeenCalled();
+  });
 
   it('does not commit an account handoff after the user stops recovery', async () => {
     const deps = makeDeps([msg('user', 'keep this context', 'u1')]);
@@ -760,8 +900,6 @@ describe('createContextOverflowRollover', () => {
   it.each(['cc', 'pi'] as const)(
     'rebuilds %s native context before a pressured 500K → 272K model switch',
     async (agentKind) => {
-      // #9973, unit: exercise the real smaller-window entry with an early long
-      // request; the former two short rows never exercised lossy early history.
       const initial = `${'background '.repeat(25)}Keep the production database read-only.${'context '.repeat(25)}`;
       const deps = makeDeps([
         msg('user', initial, 'initial', 0),
@@ -1028,6 +1166,23 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  it.each([10_000, 300_000])('continues a Claude switch with unknown old window and %s tokens', async contextTokens => {
+    const deps = makeDeps([msg('user', 'Keep the migration plan and continue', 'u1')]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()),
+      agentKind: 'cc', contextWindow: 0, contextTokens, model: 'uncatalogued-model' });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareModelWindowSwitch('s1', {
+      contextWindow: 200_000, recheckTargetPressure: true, confirmedTargetPressure: true,
+    })).resolves.toBe(contextTokens > 200_000 ? 'rebuilt' : 'not-needed');
+    if (contextTokens > 200_000) {
+      expect(deps.commitRebuild).toHaveBeenCalledWith('s1',
+        expect.stringContaining('Keep the migration plan and continue'),
+        expect.objectContaining({ reason: 'model-window-switch' }));
+    } else expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
   it('fails closed for a pressured cold SSH session without closing or rebuilding it', async () => {
     const deps = makeDeps([msg('user', '继续', 'u1')]);
     deps.getSessionRow.mockResolvedValue({
@@ -1279,6 +1434,114 @@ describe('createContextOverflowRollover', () => {
     );
   });
 
+  function recoveryReplayPorts(engine: ReturnType<typeof vi.fn>, pi = false) {
+    const restoredIntent = { text: 'previously authored intent' };
+    const replayPorts = {
+      getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: () => ({
+        limit: async () => [{ workingDir: '/fixture', agentKind: pi ? 'pi' : 'cc' }],
+      }) }) }) } }),
+      sessions: {}, eq: vi.fn(), dbToMakerAgentKind: () => pi ? 'pi' : 'claude-code',
+      buildCreateOptsWithStderr: () => ({ extraDirs: [], writableDirs: [] }),
+      withCindyMakeProjectUse: (_home: string, _dir: string, run: () => Promise<unknown>) => run(),
+      app: { getPath: () => '/fixture' }, persistedUserContentToWireMessage,
+      readAutoReviewHistory: vi.fn(async () => []), restoreAutoReviewUserIntent: vi.fn(() => restoredIntent),
+      readContextRecoverySession: async () => ({ status: 'active' }), canContinueContextRecovery: () => true,
+      isHeadlessGhostSetupTurn: () => false, bindingStore: { findByTarget: () => null },
+      PI_CACHE_RECOVERY_EXPECTATION: Symbol(), INHERITED_CAPABILITY_SELECTION: Symbol(),
+      AUTO_REVIEW_SOURCE_CONTENT: Symbol(), AUTO_REVIEW_USER_INTENT: Symbol(),
+      readAutoReviewUserText: () => 'retained text',
+      sendToAgentAcceptedUnlocked: vi.fn(async (id: string, wire: Parameters<typeof normalizeUserMessage>[1], _create: unknown, opts: unknown) => {
+        engine(await normalizeUserMessage(id, wire, acceptedAttachmentReplay(opts)));
+        return { accepted: true };
+      }),
+    };
+    return { replayPorts, restoredIntent };
+  }
+
+  it('replays surviving text once after a cached history image has been cleaned', async () => {
+    const url = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+    const deps = makeDeps([msg('user', JSON.stringify({ text: 'retained text', images: [{ url }] }), 'accepted')]);
+    const engine = vi.fn();
+    const { replayPorts } = recoveryReplayPorts(engine);
+    const rollover = createContextOverflowRollover({ ...deps, replayUserMessage: (...args) =>
+      replayContextRecoveryWithPorts(replayPorts as unknown as ReplayContextRecoveryPorts, ...args) });
+    expect(rollover.claim('s1')).toBe('claimed');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(engine).toHaveBeenCalledExactlyOnceWith({ type: 'user', content: [{ type: 'text', text: 'retained text' }] });
+  });
+
+  const PLUGIN_PROVIDER = 'acp-plugin:dsh-acp:dsh';
+  function pluginEngineOverflow() {
+    const deps = makeDeps([msg('user', 'retained text', 'accepted')], 'acp');
+    deps.getSessionRow.mockResolvedValue({ ...deps.getSessionRow.getMockImplementation()!(), agentKind: 'acp',
+      providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', contextWindow: 0 } as never);
+    deps.getLiveSession.mockReturnValue(undefined);
+    const engine = vi.fn();
+    const { replayPorts } = recoveryReplayPorts(engine);
+    const buildCreateOptsWithStderr = vi.fn((opts: Record<string, unknown>) => ({ ...opts, extraDirs: [], writableDirs: [] }));
+    const ports = {
+      ...replayPorts,
+      getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: () => ({
+        limit: async () => [{ workingDir: '/fixture', agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', fastMode: false }],
+      }) }) }) } }),
+      buildCreateOptsWithStderr,
+    };
+    const replayUserMessage: ContextOverflowRolloverDeps['replayUserMessage'] = (...args) =>
+      replayContextRecoveryWithPorts(ports as unknown as ReplayContextRecoveryPorts, ...args);
+    return { deps, engine, buildCreateOptsWithStderr, replayUserMessage };
+  }
+
+  it('continues an overflowed plugin engine task in a fresh session on the same engine', async () => {
+    const { deps, engine, buildCreateOptsWithStderr, replayUserMessage } = pluginEngineOverflow();
+    const runtime = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
+    const rollover = createContextOverflowRollover({ ...deps, replayUserMessage, getRuntimeSession: () => runtime });
+    expect(rollover.claim('s1')).toBe('claimed');
+
+    await expect(rollover.tryRecover('s1', { reason: 'acp-request-failed', message: 'prompt is too long' })).resolves.toBe(true);
+
+    expect(deps.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
+    expect(deps.closeSession.mock.invocationCallOrder[0]!).toBeLessThan(deps.commitRebuild.mock.invocationCallOrder[0]!);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.any(String), expect.objectContaining({
+      reason: 'context-overflow', sourceAgentKind: 'acp', sourceProviderId: PLUGIN_PROVIDER,
+    }), expect.any(AbortSignal));
+    expect(buildCreateOptsWithStderr).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', fastMode: false,
+    }));
+    expect(engine).toHaveBeenCalledOnce();
+  });
+
+  it('prepares a fresh plugin session for the IM owner to retry', async () => {
+    const { deps, engine, replayUserMessage } = pluginEngineOverflow();
+    deps.listMessages.mockResolvedValue([{
+      ...msg('user', 'from IM', 'accepted'),
+      agentMeta: { imSource: { im: 'feishu' } },
+    }]);
+    const runtime = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
+    const rollover = createContextOverflowRollover({ ...deps, replayUserMessage, getRuntimeSession: () => runtime });
+    rollover.claim('s1');
+
+    await expect(rollover.tryRecover('s1', { reason: 'acp-request-failed', message: 'prompt is too long' })).resolves.toBe(true);
+
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(engine).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a busy plugin engine runtime', { getRuntimeSession: () => ({ isTurnRunning: () => true }) }],
+    ['no any-engine runtime lookup', {}],
+  ])('leaves a plugin engine task untouched with %s', async (_case, extra) => {
+    const { deps, engine, replayUserMessage } = pluginEngineOverflow();
+    const rollover = createContextOverflowRollover({ ...deps, replayUserMessage, ...extra });
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'acp-request-failed', message: 'prompt is too long' })).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(engine).not.toHaveBeenCalled();
+  });
+
   it('keeps coordinator recovery when replay is rejected', async () => {
     const deps = makeDeps([msg('user', '再做 B', 'u2')]);
     deps.replayUserMessage.mockResolvedValue({ accepted: false });
@@ -1315,6 +1578,25 @@ describe('createContextOverflowRollover', () => {
       return deps;
     }
 
+    it('replays accepted Pi history with a cleaned image after a provider compatibility repair', async () => {
+      const source = JSON.stringify({ text: 'retained text', images: [{ url: 'cindy-media://blobs/' + 'd'.repeat(64) + '.png' }] });
+      const deps = makePiDeps([msg('user', source, 'accepted', 1)]);
+      const engine = vi.fn();
+      const { replayPorts, restoredIntent } = recoveryReplayPorts(engine, true);
+      const rollover = createContextOverflowRollover({ ...deps, replayUserMessage: (...args) =>
+        replayContextRecoveryWithPorts(replayPorts as unknown as ReplayContextRecoveryPorts, ...args) });
+      expect(rollover.claim('s1')).toBe('claimed');
+      await expect(rollover.tryRecover('s1', { ...receipt, reason: 'unsupported-request-option', message: rejection })).resolves.toBe(true);
+      expect(engine).toHaveBeenCalledExactlyOnceWith({ type: 'user', content: [{ type: 'text', text: 'retained text' }] });
+      expect(replayPorts.restoreAutoReviewUserIntent).toHaveBeenCalledExactlyOnceWith([], { clientId: 'accepted', content: source });
+      expect(replayPorts.sendToAgentAcceptedUnlocked.mock.calls[0][3]).toMatchObject({
+        [replayPorts.PI_CACHE_RECOVERY_EXPECTATION]: receipt.piCacheCompatibility, retryUserClientId: 'accepted',
+        [replayPorts.INHERITED_CAPABILITY_SELECTION]: 'retained text', [replayPorts.AUTO_REVIEW_USER_INTENT]: restoredIntent,
+        [replayPorts.AUTO_REVIEW_SOURCE_CONTENT]: 'retained text',
+      });
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+    });
+
     it('does not stack legacy rebuild or learning on a native cache recovery decision', async () => {
       const deps = makePiDeps([msg('user', 'Reply OK', 'u1', 1)]);
       const rollover = createContextOverflowRollover(deps);
@@ -1323,6 +1605,16 @@ describe('createContextOverflowRollover', () => {
         piCacheRecoveryHandled: true })).toBe(false);
       expect(deps.recordPiNativeCompatOverride).not.toHaveBeenCalled();
       expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    });
+
+    it('leaves a Responses cache-options rejection to native recovery without persisting a legacy override', async () => {
+      const deps = makePiDeps([msg('user', 'Reply OK', 'u1', 1)]);
+      const rollover = createContextOverflowRollover(deps);
+      rollover.claim('s1');
+      const message = '400: {"error":{"param":"prompt_cache_options","message":"Unsupported parameter: prompt_cache_options"}}';
+      expect(await rollover.tryRecover('s1', { ...receipt, message })).toBe(false);
+      expect(deps.recordPiNativeCompatOverride).not.toHaveBeenCalled();
       expect(deps.replayUserMessage).not.toHaveBeenCalled();
     });
 
@@ -1351,7 +1643,6 @@ describe('createContextOverflowRollover', () => {
         'a'.repeat(64),
       );
       expect(deps.closeSession).toHaveBeenCalledWith('s1');
-      // 重建用的 models.json 已去掉被拒收字段，重放同一轮用户消息即重试。
       expect(deps.replayUserMessage).toHaveBeenCalledWith(
         's1',
         '再跑一遍',
@@ -1363,7 +1654,6 @@ describe('createContextOverflowRollover', () => {
         }),
       );
       expect(deps.onRebuilt).toHaveBeenCalledWith('s1');
-      // 不发布 context-overflow 式的手递手重建文案。
       expect(deps.commitRebuild).not.toHaveBeenCalled();
       expect(deps.setPendingHandoff).not.toHaveBeenCalled();
     });
@@ -1434,7 +1724,6 @@ describe('createContextOverflowRollover', () => {
         instanceId: scenario === 'late-instance' ? 'old' : 'i1',
         generation: scenario === 'late-generation' ? 0 : 1,
       });
-      // Cancellation is consumed by the existing recovery abort handler.
       await expect(result).resolves.toBe(scenario === 'cancel');
       expect(deps.closeSession).not.toHaveBeenCalled();
       expect(deps.replayUserMessage).not.toHaveBeenCalled();
@@ -1465,8 +1754,6 @@ describe('createContextOverflowRollover', () => {
     });
 
     it('applies an already-learned override to a runtime that never had it', async () => {
-      // 同一 provider/model 的另一个会话先学到并重建；本会话启动时的 models.json 还没
-      // 有该覆盖，普通发送也不会刷新模型配置 —— 这里必须让它应用覆盖并重建一次。
       const deps = makePiDeps([
         msg('user', '继续修这个 bug', 'u1', 1),
         msg('assistant', '改完了，正在跑测试', 'a1', 2),
@@ -1502,15 +1789,12 @@ describe('createContextOverflowRollover', () => {
       rollover.claim('s1');
       const failure = { ...receipt, reason: 'unsupported-request-option', message: rejection };
 
-      // 第一次：旧 runtime 应用磁盘上的覆盖并重建、重放。
       await expect(
         rollover.tryRecover('s1', failure, { instanceId: 'i1', generation: 1 }),
       ).resolves.toBe(true);
       expect(deps.closeSession).toHaveBeenCalledTimes(1);
       expect(deps.replayUserMessage).toHaveBeenCalledTimes(1);
 
-      // 重建后的新一轮仍然收到同一类 400：覆盖没解决问题，直接交常规错误面，
-      // 绝不再次 close/重放（否则同一条 400 会无限重建）。
       await expect(
         rollover.tryRecover('s1', failure, { instanceId: 'i2', generation: 2 }),
       ).resolves.toBe(false);
@@ -1538,7 +1822,6 @@ describe('createContextOverflowRollover', () => {
         msg('user', '再跑一遍', 'u2', 3),
       ]);
       deps.getSessionRow.mockResolvedValue(row);
-      // 两个 pair 的覆盖都已被学到（另一个会话先学到的），唯一差别是本会话的重建历史。
       deps.readPiNativeCompatOverride.mockReturnValue({ supportsLongCacheRetention: false });
       const rollover = createContextOverflowRollover(deps);
       rollover.claim('s1');
@@ -1549,8 +1832,6 @@ describe('createContextOverflowRollover', () => {
       ).resolves.toBe(true);
       expect(deps.closeSession).toHaveBeenCalledTimes(1);
 
-      // 用户切到同 provider 的另一个模型：它的覆盖是别的会话后来学到的，本会话的
-      // runtime 还没应用过 —— 不能被 glm 那次重建的记录挡住。
       row.model = 'other-model';
       failure.piCacheCompatibility = { ...receipt.piCacheCompatibility, modelId: 'other-model', wireModelId: 'other-model' };
       deps.listMessages.mockResolvedValue([msg('user', 'new input', 'u3', 4)]);
@@ -1562,8 +1843,6 @@ describe('createContextOverflowRollover', () => {
     });
 
     it('learns the fix but does not replay when the plan cannot replay', async () => {
-      // 零产出守卫（无用户消息/已有副作用）不阻止学习：关掉旧 runtime 并把修正落盘，
-      // 下一次发送重建时就生效。
       const deps = makePiDeps([
         msg('assistant', '已经改了文件', 'a1', 1),
         msg('error', { ...receipt, reason: 'unsupported-request-option', message: rejection }, 'e1', 2),
@@ -1585,8 +1864,6 @@ describe('createContextOverflowRollover', () => {
     });
 
     it('learns the fix but leaves replay to an external dispatcher turn', async () => {
-      // Orca/scheduler 派单轮次：正文经 wire 投影可能退化，且 owner 有自己的重试语义，
-      // 不能代它重放（会双跑或空转）；仍要学习并关掉旧 runtime。
       const dispatched = { ...msg('user', '{"orcaSource":"lead","content":"do it"}', 'u1', 1),
         agentMeta: { origin: { kind: 'orca' } } };
       const deps = makePiDeps([dispatched]);
@@ -1605,7 +1882,6 @@ describe('createContextOverflowRollover', () => {
       expect(deps.closeSession).toHaveBeenCalledWith('s1');
       expect(deps.replayUserMessage).not.toHaveBeenCalled();
       expect(deps.onRebuilt).not.toHaveBeenCalled();
-      // Persist before retiring the runtime: failed writes must leave it intact.
       expect(deps.recordPiNativeCompatOverride.mock.invocationCallOrder[0]).toBeLessThan(
         deps.closeSession.mock.invocationCallOrder[0],
       );
@@ -1643,7 +1919,6 @@ describe('createContextOverflowRollover', () => {
     });
 
     it('does not replay when the learned override never reached disk', async () => {
-      // 存储返回 false（键不合法/磁盘失败）时不能重放：闩锁永远为假，会无限重试同一个 400。
       const deps = makePiDeps([msg('user', '再跑一遍', 'u2', 1)]);
       deps.recordPiNativeCompatOverride.mockResolvedValue(false);
       const rollover = createContextOverflowRollover(deps);
@@ -1681,8 +1956,6 @@ describe('createContextOverflowRollover', () => {
       ).resolves.toBe(true);
       expect(deps.replayUserMessage).toHaveBeenCalledTimes(1);
 
-      // 同一轮重复终态 error（此时历史里已有重放产出的 assistant）：直接丢弃，
-      // 不再 surface —— 否则已自动续跑的任务里会挂一张 400 错误卡。
       deps.listMessages.mockResolvedValue([
         msg('user', '再跑一遍', 'u2', 1),
         msg('assistant', '已经回复过了', 'a1', 2),
@@ -1700,7 +1973,6 @@ describe('createContextOverflowRollover', () => {
     });
 
     it('surfaces a same-signature failure from the replayed turn (new turn identity)', async () => {
-      // 重放产生的新一轮失败必须如实上报：不能因为 clientId 相同就被当成旧终态的重复投递。
       const deps = makePiDeps([msg('user', '再跑一遍', 'u2', 1)]);
       const rollover = createContextOverflowRollover(deps);
       rollover.claim('s1');
@@ -1804,8 +2076,6 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
-  // Regression: the empty model-switch divider used to count as a side effect.
-  // Exercise the recovery entry point: only metadata may be ignored, never output.
   it.each([
     ['', { modelChange: { fromModel: 'gpt-6-sol', toModel: 'gpt-6-astra', modelOnly: true } }, true],
     ['Already sent the approval.', { modelChange: { fromModel: 'gpt-6-sol', toModel: 'gpt-6-astra', modelOnly: true } }, false],
@@ -1987,8 +2257,6 @@ describe('createContextOverflowRollover', () => {
     }
   });
 
-  // Unit: the direct/Orca switch path must not bypass the native-first gate.
-  // Both persisted and live usage can exceed the target without any native error.
   it.each([false, true])('preserves Codex history through shrink and send preflight (companion=%s)', async (companion) => {
     const deps = makeDeps([msg('user', 'Continue the task', 'u1'), msg('assistant', 'Progress', 'a1')]);
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), agentKind: 'codex',
@@ -2586,6 +2854,28 @@ describe('withReplaySourceNotes', () => {
     expect(withReplaySourceNotes(wire, null)).toBe(wire);
     const withNote = withReplaySourceNotes(wire, { sourcePlugin: { pluginId: 'p' } });
     expect(typeof withNote).toBe('object');
+  });
+
+  it('rebuilds the voice dictation input note after the client note, only for dictated rows', () => {
+    const dictated = withReplaySourceNotes('帮我查下天气', {
+      voiceDictation: true,
+      sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' },
+    });
+    const text = (dictated as { content: string }).content;
+    expect(text.startsWith('[客户端说明]')).toBe(true);
+    expect(text.endsWith('[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
+      + '本条消息全部或部分由语音转写而来，可能有同音字、专有名词或标点识别错误，请按上下文理解用户意图；'
+      + '不必指出转写错误，关键内容拿不准时再向用户确认。\n\n帮我查下天气')).toBe(true);
+    const typed = '手打的';
+    expect(withReplaySourceNotes(typed, { voiceDictation: 'yes' })).toBe(typed);
+  });
+
+  it('rebuilds the live reply hint with the same session capability on replay', () => {
+    const replayed = withReplaySourceNotes('reply body', {
+      origin: { kind: 'session', senderSessionId: 'studio::source', senderSessionTitle: 'Source' },
+    }, { agentKind: 'pi', supportsRemote: true });
+    expect(JSON.stringify(replayed)).toContain('cindy_mcp_call_tool');
+    expect(JSON.stringify(replayed)).toContain('studio::source');
   });
 
   it('adds no source note to hidden host instructions or auto-resume rows', () => {

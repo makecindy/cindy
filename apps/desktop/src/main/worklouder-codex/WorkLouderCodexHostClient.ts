@@ -17,7 +17,6 @@ import type { WorkLouderCodexLightingSink } from './WorkLouderCodexLightingContr
 const MAX_CONSECUTIVE_CRASHES = 5;
 
 export interface WorkLouderCodexChildLike {
-  /** Native adapters may prepare/build before spawning; this time is not HID connection time. */
   readonly whenReady?: Promise<void>;
   postMessage(message: unknown): void;
   on(event: 'message', listener: (message: unknown) => void): void;
@@ -45,18 +44,12 @@ export interface WorkLouderCodexHostClientDeps {
   resolveSdk(): WorkLouderSdkLocation | null;
   fork(sdkEntry: string): WorkLouderCodexChildLike;
   log: WorkLouderCodexLoggerLike;
-  /** Owner-scoped directory for a Creator Micro 2 keymap backup. */
   keymapBackupDir?: () => string | null;
   connectTimeoutMs?: number;
   disposeTimeoutMs?: number;
-  /** How long a connection must stay up before the crash budget resets. */
   stableConnectionMs?: number;
 }
 
-/**
- * Lazy main-process proxy for the Work Louder utility process. The native HID
- * SDK is never loaded into Electron main and an idle Cindy never forks it.
- */
 export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
   private child: WorkLouderCodexChildLike | null = null;
   private latestFrame: WorkLouderCodexLightingFrame | null = null;
@@ -96,9 +89,7 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
   private wantsHidInput = false;
   private deviceEnabled = true;
   private wantsPresence = false;
-  /** Permission failures are user-actionable; stop automatic recovery until an explicit retry or toggle. */
   private permissionBlocked = false;
-  /** True while the current host is stopping so re-enable cannot talk to it. */
   private hostStopping = false;
 
   constructor(private readonly deps: WorkLouderCodexHostClientDeps) {}
@@ -136,9 +127,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
     if (enabled) {
       this.updateHidListeningIntent();
       if (this.latestFrame) this.update(this.latestFrame);
-      // Occupancy can turn the device on after the host already posted
-      // `connected`. Lighting drops that status while disabled, and
-      // lastStatus === connected prevents a resend — replay it.
       if (this.lastStatus === 'connected' || this.connectionStatus === 'connected') {
         this.connectionStatusHandler?.('connected');
       }
@@ -202,7 +190,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
       try {
         child.kill();
       } catch {
-        // A failed message channel commonly means the child already exited.
       }
       this.handleExit(child, 1);
     }
@@ -253,8 +240,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
 
   private ensureChild(): WorkLouderCodexChildLike | null {
     if (this.hostStopping) return null;
-    // A scheduled recycle owns recovery; work/presence callers must not
-    // recreate the host early and bypass its exponential backoff.
     if (this.restartTimer) return null;
     if (this.permissionBlocked) return null;
     if (this.isCrashBudgetExhausted()) return null;
@@ -311,7 +296,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
           try {
             startedChild.kill();
           } catch {
-            /* Preparation failed; release best effort. */
           }
           this.handleExit(startedChild, 1);
         });
@@ -325,7 +309,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
         try {
           child.kill();
         } catch {
-          // Startup already failed; teardown is best effort.
         }
         if (this.child === child) this.child = null;
       }
@@ -341,26 +324,12 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
     }
   }
 
-  /**
-   * Ask the host to re-check the device.
-   *
-   * Used while something is showing connection state: the SDK never reports a
-   * disconnect, so an unplugged device otherwise keeps reading as connected
-   * until the next lighting write.
-   *
-   * Reuses the running host only — probing must not spin one up on its own,
-   * or merely opening settings would start the process on a machine that has
-   * no such keyboard.
-   */
   probe(): void {
     if (this.disposed || this.permissionBlocked) return;
     if (!this.deviceEnabled) {
       this.discoverPresence();
       return;
     }
-    // A background probe is observational only. If the host is gone, either
-    // the restart backoff or the crash budget owns recovery; do not recreate
-    // it indirectly through requestHidListening/update.
     if (!this.child || this.restartTimer) return;
     try {
       const request: WorkLouderCodexHostRequest = { kind: 'probe' };
@@ -372,14 +341,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
     }
   }
 
-  /**
-   * Clear a permission breaker only for an explicit recovery signal.
-   *
-   * Background connection polling must stay observational: repeatedly
-   * recreating a host while macOS still denies HID access is the restart storm
-   * this client is designed to prevent. The settings toggle and system unlock
-   * paths call this method when a permission change may have happened.
-   */
   retryPermission(): void {
     if (this.disposed || !this.permissionBlocked) return;
     this.permissionBlocked = false;
@@ -404,7 +365,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
       try {
         child.kill();
       } catch {
-        // A failed message channel commonly means the child already exited.
       }
       this.handleExit(child, 1);
     }
@@ -477,9 +437,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
       this.lastStatus = message.status;
       this.updateConnectionStatus(message.status);
     }
-    // Permission errors own teardown even when a previous connection error
-    // already published the same coarse `error` status. The breaker must not
-    // leave a permission-blocked child alive and unable to honor retry.
     if (permissionRequired) {
       this.stopHostAfterPermission(child);
       return;
@@ -495,11 +452,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
     } else {
       this.deps.log.warn('Codex Micro lighting host could not apply the current frame');
     }
-    // Pairing / USB re-enumeration leaves the native SDK handle alive but
-    // unusable. ChatGPT recovers by opening a fresh transport; we do the same
-    // by recycling the utility process once the live session drops.
-    // Permission / HID contention is not a dropped cable — recycling it storms
-    // `0xE00002E2` and never lets Creator Micro 2 finish binding agent keys.
     if (
       previousStatus === 'connected' &&
       message.reason !== 'permission-required' &&
@@ -523,7 +475,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
     try {
       child.kill();
     } catch {
-      // Permission failure owns the stop; the host may already have exited.
     }
     this.handleExit(child, 0);
   }
@@ -537,7 +488,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
     try {
       child.kill();
     } catch {
-      // Recycle owns recovery even if the native host already disappeared.
     }
     this.handleExit(child, 0);
   }
@@ -629,7 +579,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
       try {
         child.kill();
       } catch {
-        // The watchdog owns recovery even if the native host already disappeared.
       }
       this.handleExit(child, 1);
     }, this.deps.connectTimeoutMs ?? 5_000);
@@ -673,7 +622,6 @@ export class WorkLouderCodexHostClient implements WorkLouderCodexLightingSink {
       try {
         child.kill();
       } catch {
-        // The utility process may already have exited after acknowledging stop.
       }
       this.child = null;
       this.hostStopping = false;

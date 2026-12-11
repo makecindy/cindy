@@ -5,6 +5,11 @@ import {
   StableOwnerPostCommitCoordinator,
   StableOwnerPostCommitStep,
 } from '../stableOwnerPostCommit';
+import {
+  PLUGIN_MARKET_PERIODIC_SYNC_JITTER_MS,
+  PLUGIN_MARKET_PERIODIC_SYNC_MS,
+  PluginMarketBackgroundSyncScheduler,
+} from '../plugin-market/backgroundSyncScheduler';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -65,14 +70,14 @@ describe('bounded owner background steps', () => {
   );
 });
 
-// Exercise the actual bootstrap pipeline and its timer/wakeup market entrypoint,
-// not a second copy of the orchestration used only by tests.
 function pipeline() {
   const source = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
-  const setup = source.slice(
-    source.indexOf('const ownerBackgroundLog ='),
-    source.indexOf('// ── Custom protocol registration'),
-  );
+  const setupStart = source.indexOf('const ownerBackgroundLog =');
+  const setupEnd = source.indexOf('protocol.registerSchemesAsPrivileged([', setupStart);
+  if (setupStart < 0 || setupEnd <= setupStart) {
+    throw new Error('ownerBackgroundLog setup block not found');
+  }
+  const setup = source.slice(setupStart, setupEnd);
   const sync = source.slice(
     source.indexOf('function syncPluginMarketForActiveOwner('),
     source.indexOf('function parseOptionalDeviceLinkDeviceId('),
@@ -85,7 +90,14 @@ function pipeline() {
   let owner: string | null = 'first';
   const market = deferred<'completed'>();
   const builtin = vi.fn(async () => 'completed' as const);
-  const syncMarket = vi.fn(() => market.promise);
+  const syncMarket = vi.fn<
+    (
+      trigger?: string,
+      options?: {
+        onRateLimited?: (info: { retryAt: number; suppressedByCooldown: boolean }) => void;
+      },
+    ) => Promise<'completed' | 'deferred' | 'failed'>
+  >(() => market.promise);
   const foreground = vi.fn(async () => 'completed' as const);
   const oauth = vi.fn(async () => true);
   const refreshUsage = vi.fn(async () => undefined);
@@ -96,6 +108,9 @@ function pipeline() {
   });
   const deps = {
     StableOwnerPostCommitStep,
+    PluginMarketBackgroundSyncScheduler,
+    PLUGIN_MARKET_PERIODIC_SYNC_MS,
+    PLUGIN_MARKET_PERIODIC_SYNC_JITTER_MS,
     createLogger: () => ({ warn }),
     authManager: {
       setStableOwnerPostCommitTask: (task: Parameters<typeof coordinator.setTask>[0]) =>
@@ -105,6 +120,7 @@ function pipeline() {
     activeOwnerScopeKey: () => scope,
     getActiveAppSession: () => ({ dataOwnerId: owner }),
     getMakerIfReady: () => null,
+    makerProviderRefreshConfigured: false,
     scheduleNativeHistoryBackupCleanup: () => {},
     runStableOwnerPostCommitTask: builtin,
     syncDefaultMarketPlugins: syncMarket,
@@ -117,7 +133,7 @@ function pipeline() {
     ${setup}
     ${scheduleState}
     ${sync}
-    return { syncPluginMarketForActiveOwner };
+    return { syncPluginMarketForActiveOwner, pluginMarketSyncScheduler };
   `,
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
@@ -135,14 +151,12 @@ function pipeline() {
     switchOwner: (next: string | null) => {
       owner = next;
       scope = `scope:${next}:2`;
+      entry.pluginMarketSyncScheduler.onOwnerScopeChange(next ? scope : null);
     },
   };
 }
 
 describe('production background pipeline', () => {
-  // PR #6667: foreground metadata checks must not reset the full-maintenance
-  // clock or take its writer slot. Fake time verifies the real bootstrap entry
-  // without waiting or introducing any plugin/disk work on focus.
   it('keeps periodic maintenance due during continuous foreground checks', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
@@ -160,7 +174,9 @@ describe('production background pipeline', () => {
     run.syncPluginMarketForActiveOwner(30 * 60_000, 'periodic');
     await vi.advanceTimersByTimeAsync(0);
     expect(run.syncMarket).toHaveBeenCalledTimes(2);
-    expect(run.syncMarket).toHaveBeenLastCalledWith('periodic');
+    expect(run.syncMarket).toHaveBeenLastCalledWith('periodic', expect.objectContaining({
+      onRateLimited: expect.any(Function),
+    }));
   });
 
   it.each(['resume', 'periodic'] as const)('does not let a pending foreground check suppress %s maintenance', async (trigger) => {
@@ -173,7 +189,9 @@ describe('production background pipeline', () => {
     run.syncPluginMarketForActiveOwner(30_000, trigger);
     run.syncPluginMarketForActiveOwner(30_000, trigger);
     await vi.advanceTimersByTimeAsync(0);
-    expect(run.syncMarket).toHaveBeenCalledExactlyOnceWith(trigger);
+    expect(run.syncMarket).toHaveBeenCalledExactlyOnceWith(trigger, expect.objectContaining({
+      onRateLimited: expect.any(Function),
+    }));
     expect(run.foreground).toHaveBeenCalledOnce();
     foreground.resolve('completed');
     run.market.resolve('completed');
@@ -240,5 +258,49 @@ describe('production background pipeline', () => {
     expect(run.refreshUsage).not.toHaveBeenCalled();
     expect(run.syncMarket).toHaveBeenCalledTimes(1);
     expect(run.oauth).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands off owner-ready 429 to one jittered retry after Retry-After and cancels it on owner switch', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const run = pipeline();
+      type RateLimitOptions = {
+        onRateLimited?: (info: { retryAt: number; suppressedByCooldown: boolean }) => void;
+      };
+      run.syncMarket
+        .mockImplementationOnce(async (_trigger: string | undefined, options?: RateLimitOptions) => {
+          options?.onRateLimited?.({ retryAt: 60_000, suppressedByCooldown: false });
+          return 'failed';
+        })
+        .mockResolvedValueOnce('completed');
+
+      await expect(run.coordinator.ensure('startup')).resolves.toBe('completed');
+      expect(run.syncMarket).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(run.syncMarket).toHaveBeenCalledTimes(1);
+      expect(run.builtin).toHaveBeenCalledTimes(1);
+      expect(run.oauth).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(run.syncMarket).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+
+      run.syncMarket.mockImplementationOnce(async (_trigger: string | undefined, options?: RateLimitOptions) => {
+        options?.onRateLimited?.({ retryAt: Date.now() + 60_000, suppressedByCooldown: false });
+        return 'failed';
+      });
+      run.syncPluginMarketForActiveOwner(0, 'resume');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run.syncMarket).toHaveBeenCalledTimes(3);
+      run.switchOwner('second');
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(run.syncMarket).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      randomSpy.mockRestore();
+    }
   });
 });

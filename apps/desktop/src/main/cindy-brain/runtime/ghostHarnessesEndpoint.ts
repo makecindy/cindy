@@ -1,10 +1,3 @@
-/**
- * /harnesses: where a plugin publishes whether its declared task engines can run right now.
- *
- * Same shape as /models: free of Electron, called from the cindy-ghost:// handler. The body replaces
- * the stored list as a whole; an unchanged list writes nothing and notifies nobody, so a plugin can
- * publish every time it starts or its settings page opens. Only metadata is stored — never a command.
- */
 import {
   parseGhostHarnessAvailability,
   storedGhostHarnessAvailability,
@@ -23,7 +16,6 @@ export async function handleGhostHarnessesRequest(args: {
   method: string;
   readBodyText: () => Promise<string>;
   isCurrent: () => boolean;
-  /** Null when the plugin is not installed; undefined when the manifest declares no harnesses. */
   declared: () => readonly GhostHarnessDecl[] | undefined | null;
   store: GhostHarnessesEndpointStore;
   onChanged: () => void;
@@ -35,8 +27,6 @@ export async function handleGhostHarnessesRequest(args: {
   if (method !== 'GET' && method !== 'PUT') return { status: 405 };
   if (!declared?.length) return json(403, { error: 'Declare "harnesses" in ghost.json before publishing availability' });
   const ids = declared.map((harness) => harness.id);
-  // Stored data is re-validated on read: an entry for an engine the current manifest no longer
-  // declares (or a damaged file) is not returned as if it were still published.
   const current = storedGhostHarnessAvailability(store.read(ghostId), ids);
   if (method === 'GET') return json(200, { harnesses: current });
   let raw: unknown;

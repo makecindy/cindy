@@ -1,17 +1,3 @@
-/**
- * imageCacheStoreResolve.test.ts
- * ---------------------------------------------------------------------------
- * Locks in the contract for `resolveSafe()` — the security-critical URL→path
- * resolver behind the `xdt-image://` protocol handler.
- *
- * Coverage:
- *   - Reserved host fast path (feishu-media-images / feishu-media-files)
- *     resolves to the right cache directory.
- *   - Reserved host rejects path-traversal in the filename.
- *   - Session-id path (existing behaviour) still works.
- *   - Unknown reserved-style hosts fall through to session-id validation.
- */
-
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
@@ -74,8 +60,6 @@ describe('resolveSafe — reserved hosts', () => {
   });
 
   it('lizi-confluence-attachments rejects subpath in filename', () => {
-    // Confluence-specific regression: early layout was {attId}/{name},
-    // which xdt-image:// scheme cannot resolve. Layout must stay flat.
     expect(() =>
       resolveSafe('xdt-image://lizi-confluence-attachments/att123%2Ffile.png'),
     ).toThrow(/path out of bounds/);
@@ -112,7 +96,6 @@ describe('resolveSafe — reserved hosts', () => {
     expect(() => resolveSafe('xdt-image://feishu-media-images/..%2Fevil.jpg')).toThrow(
       /path out of bounds/,
     );
-    // %2F decodes to "/", which is also rejected
     expect(() => resolveSafe('xdt-image://feishu-media-images/sub%2Ffile.jpg')).toThrow(
       /path out of bounds/,
     );
@@ -180,19 +163,16 @@ describe('resolveSessionImageLenient — ghost attachment grant forms', () => {
     expect(() =>
       resolveSessionImageLenient(path.join(userDataDir, 'somewhere-else', filename)),
     ).toThrow();
-    // sibling dir whose name shares the cache-root prefix must not slip through
     expect(() =>
       resolveSessionImageLenient(path.join(userDataDir, 'cc-agent', 'images-evil', 's', 'f.png')),
     ).toThrow();
   });
 
   it('absolute path at wrong depth or meta sidecar is rejected', () => {
-    // directly under cache root (1 level) / 3 levels deep
     expect(() => resolveSessionImageLenient(path.join(cacheRoot, filename))).toThrow();
     expect(() =>
       resolveSessionImageLenient(path.join(cacheRoot, sessionId, 'sub', filename)),
     ).toThrow();
-    // meta sidecar stays host-private
     expect(() =>
       resolveSessionImageLenient(path.join(cacheRoot, sessionId, `${filename}.xdt-meta.json`)),
     ).toThrow();

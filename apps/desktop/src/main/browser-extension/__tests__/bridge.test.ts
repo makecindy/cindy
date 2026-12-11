@@ -1,22 +1,18 @@
-/**
- * bridge.test — 浏览器扩展桥接的线协议回归(从插件时期的协议测试迁入宿主)。
- *
- * 测试价值
- * - 生产入口与可观察结果:BrowserExtensionBridge 的真实 HTTP 监听 + act/setTrustedClients/relay*
- *   方法;扩展看到的 /health、/poll、/ack、/authorize、/result、/learning/* 状态码与载荷。
- * - Bug/规则依据:插件 my-browser 0.4.x 的桥接合同(一次送达、unknown 不重投、结果脱敏、
- *   官方身份须 native 绑定);桥接迁入宿主后这些合同必须逐条保持。站点名单 2026-10-30 取消。
- * - 现有覆盖缺口:宿主此前没有这条链路。
- * - 最小失败输入:见各用例(重复 ack、旧插件推送的名单、带凭证的 tabs URL 等)。
- * - tier:unit(真实回环 socket,端口 0,无外部进程);实测耗时约 1 秒。
- */
-
 import crypto, { webcrypto } from 'node:crypto';
 import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { WebSocket } from 'ws';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { BrowserExtensionBridge, type BrowserExtensionRelayNotice } from '../bridge';
+import { BrowserExtensionBridge, type BrowserExtensionRelayNotice, type BrowserLaunchHint } from '../bridge';
+import { createBrowserRuntime } from '../../mcp-integrations/browser.js';
+import * as browserLaunch from '../../mcp-integrations/browser-backend/open-extension-store.js';
+import { createBrowserBackendSettingsStore } from '../../browser-backend-settings-store.js';
+import { createUserRecipeLoader } from '../../browser-recipes/loader.js';
+import { createUserRecipeWriter } from '../../browser-recipes/writer.js';
 import {
   checkBrowserExtensionTarget,
   normalizeBrowserExtensionHost,
@@ -29,7 +25,6 @@ const STORE_ID = 'b'.repeat(32);
 const WIRE = '0.4.13';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Job deadlines the test fires itself, so job expiry is ordered by the test, not by the wall clock. */
 function manualJobDeadlines() {
   const live = new Set<() => void>();
   return {
@@ -47,6 +42,7 @@ function manualJobDeadlines() {
 const bridges: BrowserExtensionBridge[] = [];
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((b) => b.close()));
+  vi.useRealTimers();
 });
 
 async function credential() {
@@ -69,6 +65,7 @@ async function credential() {
 }
 
 interface ClientOptions {
+  identity?: { id: string; key: Awaited<ReturnType<typeof credential>> };
   browser?: 'chrome' | 'edge' | 'safari';
   extensionId?: string;
   origin?: string;
@@ -104,8 +101,8 @@ async function fixture(
     const browser = opts.browser ?? 'chrome';
     const extensionId = opts.extensionId ?? EXT_ID;
     const origin = opts.origin ?? 'chrome-extension://' + extensionId;
-    const id = crypto.randomUUID();
-    const key = await credential();
+    const id = opts.identity?.id ?? crypto.randomUUID();
+    const key = opts.identity?.key ?? await credential();
     let session: string | undefined;
     const headers = (extra: Record<string, string> = {}) => ({
       'X-My-Browser-Extension': extensionId,
@@ -123,7 +120,6 @@ async function fixture(
         headers: headers(extra),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      // 线协议回复是松散 JSON,测试按字段断言;用 any 保留与扩展侧同样的读取方式。
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return { status: r.status, ...(await r.json()) } as { status: number; [key: string]: any };
     };
@@ -175,7 +171,6 @@ async function fixture(
     };
     return { id, origin, extensionId, request, health, pair, signed, useSession, key };
   }
-  /** 配对好的默认客户端:已 health、已 poll 一次(建立长轮询等待)。 */
   async function ready() {
     const c = await client({ paired: true });
     await c.health();
@@ -185,8 +180,70 @@ async function fixture(
   return { bridge, url, client, ready, relays, nativeToken };
 }
 
-// Regression: expired clients disappear from the live list, but must retain reconnect history.
-// Protocol tier, real bridge/HTTP with injected clock; also checks diagnostic deduplication/privacy.
+it('cold starts the authenticated Edge installation through the user-browser runtime with Firefox as default', async () => {
+  const changed = vi.fn<(hint: BrowserLaunchHint | null) => void>();
+  const paired = await fixture({ onLaunchHintChanged: changed });
+  const edge = await paired.client({ browser: 'edge' });
+  await edge.health();
+  const saved = changed.mock.lastCall?.[0];
+  expect(saved?.browser).toBe('edge');
+  await paired.bridge.close();
+  const cold = await fixture();
+  cold.bridge.restoreLaunchHint(saved);
+  const reconnect = await cold.client({ browser: 'edge', identity: edge });
+  const launch = vi.fn(async (file: string) => {
+    expect(path.basename(file)).toBe('msedge.exe');
+    await reconnect.health();
+  });
+  const listProcesses = vi.fn<NonNullable<browserLaunch.OpenExtensionStoreDeps['listProcesses']>>(async () => []);
+  const createLauncher = browserLaunch.createUserBrowserLauncher;
+  const launcher = vi.spyOn(browserLaunch, 'createUserBrowserLauncher').mockImplementation(bridge =>
+    createLauncher(bridge, {
+      platform: 'win32', env: { PROGRAMFILES: 'C:/PF' }, run: () => 'ProgId REG_SZ FirefoxURL',
+      exists: file => /[\\/](chrome|msedge)\.exe$/.test(file),
+    }, { listProcesses, launch }));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-edge-launch-'));
+  try {
+    const settings = createBrowserBackendSettingsStore(() => dir);
+    await settings.writeBrowserBackendKind('user-browser');
+    const loader = createUserRecipeLoader(() => dir);
+    const runtime = createBrowserRuntime({
+      tempDir: () => dir, settings, secretIo: { readStrict: () => null, write: () => true },
+      recipes: { ...loader, ...createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir, openPath: vi.fn() }) },
+      createEmbeddedBackend: () => { throw new Error('unexpected embedded backend'); },
+    });
+    runtime.setUserBrowserPageControlProvider(() => ({
+      bridge: cold.bridge, ghostId: 'my-browser', instanceId: 'my-browser', pluginName: 'Cindy Chrome',
+    }));
+    const browser = runtime.getBrowserMcpDeps().getRuntime();
+    expect(await browser.call({ action: 'status' })).toMatchObject({ data: { ready: false } });
+    expect(launcher).not.toHaveBeenCalled();
+    expect(await browser.call({ action: 'start' })).toMatchObject({ ok: true, data: { ready: true } });
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(listProcesses.mock.calls.length).toBeGreaterThan(0);
+    for (const [inspected] of listProcesses.mock.calls) {
+      expect(inspected).toMatchObject({ kind: 'edge', executablePath: launch.mock.calls[0][0] });
+    }
+    await runtime.disposeBrowserRuntime();
+  } finally {
+    launcher.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('uses a paired browser family only after a verified connection and while its pairing is valid', async () => {
+  const f = await fixture({ nativeToken: undefined });
+  const edge = await f.client({ browser: 'edge', native: false });
+  await edge.health();
+  expect(f.bridge.preferredLaunchBrowser()).toBeUndefined();
+  await edge.pair();
+  expect(f.bridge.preferredLaunchBrowser()).toBeUndefined();
+  await edge.health();
+  expect(f.bridge.preferredLaunchBrowser()).toBe('edge');
+  f.bridge.setTrustedClients([]);
+  expect(f.bridge.preferredLaunchBrowser()).toBeUndefined();
+});
+
 it('retains connection history and logs expiry/reconnection without credentials', async () => {
   let now = Date.now();
   const log = { info: vi.fn(), warn: vi.fn() };
@@ -232,17 +289,14 @@ describe('policy · 地址校验与 URL 脱敏', () => {
     for (const url of ['file:///etc/passwd', 'https://a:b@example.test', 'chrome://settings'])
       expect(checkBrowserExtensionTarget('text', url).ok, url).toBe(false);
     expect(checkBrowserExtensionTarget('nope', 'https://example.test')).toMatchObject({ error: 'INVALID_ACTION' });
-    // The tabs host filter still takes a plain domain.
     expect(normalizeBrowserExtensionHost(' WWW.Example.test ')).toBe('www.example.test');
     for (const bad of ['https://example.test', 'example.test/path', 'example.test:443', '*'])
       expect(() => normalizeBrowserExtensionHost(bad)).toThrow();
-    // Site recipes may send any DevTools method; there is no per-recipe allowlist (2026-10-30).
     expect(() =>
       validateBrowserExtensionJob('cdp', { url: 'https://example.test', tabId: 1, op: 'command', method: 'Storage.getCookies' }),
     ).not.toThrow();
   });
 
-  // 2026-10-30: any attribute can be extracted, as in Cindy's own browser; only the name is checked.
   it('提取任意属性名;载荷校验保留空文本与空选项', () => {
     for (const attr of ['href', 'role', 'data-csrf-token', 'value', 'xlink:href']) {
       expect(() =>
@@ -321,8 +375,6 @@ describe('bridge · 连接与身份', () => {
     expect(result).toMatchObject({ error: 'EXTENSION_DISCONNECTED', execution: 'not_executed' });
   });
 
-  // Review 2026-10-29: a caller still holding a closed bridge reopened an ownerless listener the
-  // extension could connect to after the plugin was disabled or replaced.
   it('关闭后的桥接不会被 status/act 重新拉起', async () => {
     const { bridge } = await fixture();
     await bridge.close();
@@ -368,7 +420,6 @@ describe('bridge · 连接与身份', () => {
     expect((await c.request('/act', { action: 'click' })).status).toBe(404);
   });
 
-  // Review 2026-10-30 (Codex P1): a plugin could pair any extension id it pushed.
   it('插件推送的配对只接受清单里钉死的扩展 id', async () => {
     const { bridge } = await fixture();
     bridge.setTrustedClients([
@@ -377,7 +428,6 @@ describe('bridge · 连接与身份', () => {
     ]);
     const status = await bridge.status();
     expect(status.extension_ids).toEqual([EXT_ID, STORE_ID]);
-    // Only the listed extension is kept as a pin: the unknown one never becomes trusted.
     expect((bridge as unknown as { pins: Array<{ extensionId: string }> }).pins.map((p) => p.extensionId)).toEqual([EXT_ID]);
   });
 
@@ -462,8 +512,6 @@ describe('bridge · 连接与身份', () => {
 });
 
 describe('bridge · 作业生命周期', () => {
-  // Update regression: accepted click completes once; new work is not dispatched while draining.
-  // Existing lifecycle cases cover disconnection, but not the plugin replacement boundary (integration).
   it('drains an accepted action before update without replaying or accepting another click', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -507,8 +555,6 @@ describe('bridge · 作业生命周期', () => {
     expect(status.ok && status.pending).toBe(0);
   });
 
-  // Re-review 2026-10-29: jobs queued while the browser restarted were delivered to whatever tab
-  // had the same number in the new session.
   it('浏览器重启(启动 id 变化)时结束它排队中的作业,不投递到新会话', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -520,9 +566,6 @@ describe('bridge · 作业生命周期', () => {
     expect((await c.request('/poll')).job ?? null).toBeNull();
   });
 
-  // #9243: this used to run on an 80ms real deadline while /poll and /ack crossed a real socket, so a
-  // slow Windows runner could expire the job before the extension fetched it (`job` was null).
-  // The deadline is now fired by the test, after the real HTTP handshake, so no timing can reorder it.
   it('已确认的交互超时记为 unknown 且绝不重投;未确认的过期作业不能再执行', async () => {
     const deadlines = manualJobDeadlines();
     const { bridge, ready } = await fixture({ scheduleJobDeadline: deadlines.schedule });
@@ -547,7 +590,6 @@ describe('bridge · 作业生命周期', () => {
     expect((await c.request('/ack', { id: delivered.id })).status).toBe(409);
   });
 
-  // The default scheduler is a real timer. Nothing polls this job, so only the deadline can end it.
   it('无人领取的排队作业由默认定时器到期,记为 not_executed', async () => {
     const { bridge, ready } = await fixture({ jobTimeout: 30 });
     await ready();
@@ -555,8 +597,6 @@ describe('bridge · 作业生命周期', () => {
     expect(result).toMatchObject({ ok: false, error: 'BROWSER_TIMEOUT', execution: 'not_executed' });
   });
 
-  // 2026-10-30: site lists are gone. A plugin of the site-list era still pushes one; it is acknowledged
-  // and blocks nothing. Addresses come back whole, as in Cindy's own browser.
   it('旧插件推送的站点名单不再生效;标签页地址原样返回', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -589,8 +629,6 @@ describe('bridge · 作业生命周期', () => {
     expect((await clicked).ok).toBe(true);
   });
 
-  // 2026-11-17 manual test: the side panel model list was rejected and the picked model dropped
-  // here, so webpage chat silently ran on the plugin default. Relays carry them to the plugin.
   it('侧边栏的模型名单、收藏修改与所选模型原样转交给插件', async () => {
     const { ready, relays } = await fixture();
     const c = await ready();
@@ -600,15 +638,12 @@ describe('bridge · 作业生命周期', () => {
     for (const request of [{ op: 'models' }, favorite, chat])
       expect((await c.signed('/learning/start', { id: crypto.randomUUID(), request })).ok).toBe(true);
     expect(relays.map((r) => r.request.op)).toEqual(['models', 'model-favorite', 'conversation']);
-    // Review 2026-11-17 (Codex P2): "Off" (`none`) is a picker effort and must pass validation.
     expect(relays[1].request.mutation).toEqual({ kind: 'add', item: { providerId: 'openai', modelId: 'gpt-5.5', agent: 'codex', effort: 'none' } });
     expect(relays[2].request.route).toEqual(route);
-    // Another computer's route, or a route outside webpage chat, never reaches the plugin.
     for (const request of [{ ...chat, route: { ...route, agentDeviceId: 'other' } }, { op: 'translate', text: 'x', route }])
       expect((await c.signed('/learning/start', { id: crypto.randomUUID(), request })).status).toBe(400);
   });
 
-  // Review 2026-10-30 (Codex P1): a relayed answer from a plugin is bounded before it is held.
   it('插件返回的转交结果过大时改为结构化失败', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -620,7 +655,6 @@ describe('bridge · 作业生命周期', () => {
     expect(answer.result).toMatchObject({ ok: false, error: 'RESULT_TOO_LARGE' });
   });
 
-  // Review 2026-10-30 (Codex P1): debugger events are [method, params] tuples and must stay arrays.
   it('cdp 事件列表保留元组形状并按数量封顶', async () => {
     const { bridge, ready } = await fixture();
     const c = await ready();
@@ -640,9 +674,7 @@ describe('bridge · 作业生命周期', () => {
     expect(result.truncated).toBe(true);
   });
 
-  // Review 2026-10-30 (Codex P2): every read result is bounded, not only extract records.
   it('requests / links / text 等读取结果也有数量与大小上限', async () => {
-    // The result body is about 31 MB; a loaded CI runner needs far longer than the default 200 ms.
     const { bridge, ready } = await fixture({ jobTimeout: 20000 });
     const c = await ready();
     const pending = bridge.act('requests', { url: 'https://example.test', tabId: 1 });
@@ -725,7 +757,6 @@ describe('bridge · 转交请求(翻译/字幕)', () => {
     const c = await ready();
     const job = {
       id: crypto.randomUUID(),
-      // view: the tab the request came from; per-tab subtitle state depends on it reaching the plugin.
       request: { op: 'translate', text: 'hello', view: 'tab:12', source: { url: 'https://example.test/' } },
     };
     expect(
@@ -740,7 +771,6 @@ describe('bridge · 转交请求(翻译/字幕)', () => {
       clientId: c.id,
       request: { op: 'translate', text: 'hello', view: 'tab:12' },
     });
-    // 改动请求体后旧证明失效。
     const challenge = await c.request('/learning/challenge');
     const body = { id: crypto.randomUUID(), request: { op: 'config' } };
     const digest = Buffer.from(
@@ -763,8 +793,6 @@ describe('bridge · 转交请求(翻译/字幕)', () => {
     expect(progress.prompt).toBeUndefined();
     bridge.relayProgress(job.id, { stage: 'untrusted arbitrary text' });
     expect((await c.signed('/learning/result', { id: job.id })).progress.stage).toBe('model');
-    // Side panel streaming (2026-11-17): the partial answer rides along with an allowed stage;
-    // oversized text is dropped (the stage still lands) and an unknown stage carries nothing.
     bridge.relayProgress(job.id, { stage: 'generating', text: '部分回答' });
     expect((await c.signed('/learning/result', { id: job.id })).progress).toMatchObject({ stage: 'generating', text: '部分回答' });
     for (const progress of [{ stage: 'validating', text: 'x'.repeat(32_769) }, { stage: 'not-a-stage', text: 'leak' }]) {
@@ -788,5 +816,316 @@ describe('bridge · 转交请求(翻译/字幕)', () => {
       (await c.signed('/learning/start', { id: crypto.randomUUID(), request: { op: 'nope' } }))
         .status,
     ).toBe(400);
+  });
+});
+
+describe('WebSocket keepalive and instant job wakeup', () => {
+  function openWs(url: string, headers: Record<string, string>) {
+    return new Promise<{ ws?: WebSocket; rejectedStatus?: number }>((resolve, reject) => {
+      const ws = new WebSocket(url, { headers });
+      let settled = false;
+      ws.once('open', () => {
+        if (settled) return;
+        settled = true;
+        resolve({ ws });
+      });
+      ws.once('unexpected-response', (_req, res) => {
+        if (settled) return;
+        settled = true;
+        res.resume();
+        resolve({ rejectedStatus: res.statusCode });
+      });
+      ws.once('error', (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      });
+    });
+  }
+
+  function nextWsMessage(ws: WebSocket) {
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const cleanup = () => {
+        ws.off('message', onMessage);
+        ws.off('close', onClose);
+        ws.off('error', onError);
+      };
+      const onMessage = (raw: Buffer) => {
+        cleanup();
+        try {
+          resolve(JSON.parse(raw.toString('utf8')) as Record<string, unknown>);
+        } catch (error) {
+          reject(error);
+        }
+      };
+      const onClose = (code: number) => {
+        cleanup();
+        reject(new Error(`WS_CLOSED:${code}`));
+      };
+      const onError = (error: Error) => {
+        cleanup();
+        reject(error);
+      };
+      ws.once('message', onMessage);
+      ws.once('close', onClose);
+      ws.once('error', onError);
+    });
+  }
+
+  it('rejects non-extension origins, missing tickets, bad tickets and ticket replay', async () => {
+    const f = await fixture({ wsPingIntervalMs: 0 });
+    const c = await f.client({ paired: true });
+    const health = await c.health();
+    expect(health.capabilities).toContain('ws-v1');
+    const wsUrl = f.url.replace(/^http:/, 'ws:') + '/ws';
+
+    expect((await openWs(wsUrl, { Origin: c.origin })).rejectedStatus).toBe(403);
+    const issued = await c.request('/ws/ticket', {});
+    expect(issued.status).toBe(200);
+    expect(typeof issued.ticket).toBe('string');
+    expect((await openWs(wsUrl, { Origin: 'https://evil.test' })).rejectedStatus).toBe(403);
+    expect((await openWs(f.url.replace(/^http:/, 'ws:') + '/other', { Origin: c.origin })).rejectedStatus).toBe(403);
+
+    const badConn = await openWs(wsUrl, { Origin: c.origin });
+    expect(badConn.ws).toBeDefined();
+    const badClosed = new Promise<number>((r) => badConn.ws!.once('close', (code) => r(code)));
+    badConn.ws!.send(JSON.stringify({ type: 'auth', clientId: c.id, session: health.session, ticket: 'wrong' }));
+    expect(await badClosed).toBe(4403);
+
+    const goodConn = await openWs(wsUrl, { Origin: c.origin });
+    expect(goodConn.ws).toBeDefined();
+    const authOk = nextWsMessage(goodConn.ws!);
+    goodConn.ws!.send(JSON.stringify({ type: 'auth', clientId: c.id, session: health.session, ticket: issued.ticket }));
+    expect(await authOk).toEqual({ type: 'auth_ok' });
+
+    expect((await openWs(wsUrl, { Origin: c.origin })).rejectedStatus).toBe(403);
+    goodConn.ws!.close();
+  });
+
+  it('keeps client alive via host-driven ping/pong, pushes job_available immediately, and detects sudden disconnect', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now = Date.now();
+    const f = await fixture({
+      now: () => now,
+      pollTimeout: 5000,
+    });
+    const c = await f.client({ paired: true });
+    const health = await c.health();
+    const { ticket } = await c.request('/ws/ticket', {});
+    const wsUrl = f.url.replace(/^http:/, 'ws:') + '/ws';
+    const { ws } = await openWs(wsUrl, { Origin: c.origin });
+    expect(ws).toBeDefined();
+
+    const authOk = nextWsMessage(ws!);
+    ws!.send(JSON.stringify({ type: 'auth', clientId: c.id, session: health.session, ticket }));
+    expect(await authOk).toEqual({ type: 'auth_ok' });
+
+    const idlePollStart = Date.now();
+    expect(await c.request('/poll?nowait=1')).toMatchObject({ status: 200, job: null });
+    expect(Date.now() - idlePollStart).toBeLessThan(1000);
+
+    for (let step = 0; step < 2; step++) {
+      now += 15_000;
+      const nextPing = nextWsMessage(ws!);
+      vi.advanceTimersByTime(15_000);
+      const ping = await nextPing;
+      expect(ping.type).toBe('ping');
+      ws!.send(JSON.stringify({ type: 'pong', ts: ping.ts }));
+      now += 20_000;
+      await vi.waitFor(async () => {
+        expect(await f.bridge.status()).toMatchObject({ extension_connected: true });
+      });
+    }
+
+    const wakePromise = new Promise<Record<string, unknown>>((resolve) => {
+      const onMsg = (raw: Buffer) => {
+        const msg = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+        if (msg.type === 'ping') {
+          ws!.send(JSON.stringify({ type: 'pong', ts: msg.ts }));
+          return;
+        }
+        if (msg.type === 'job_available') {
+          ws!.off('message', onMsg);
+          resolve(msg);
+        }
+      };
+      ws!.on('message', onMsg);
+    });
+    const pendingAct = f.bridge.act('tabs', { browser: c.id });
+    expect(await wakePromise).toEqual({ type: 'job_available' });
+    const polled = await c.request('/poll?nowait=1');
+    expect(polled.job?.action).toBe('tabs');
+    expect(await c.request('/poll?nowait=1')).toMatchObject({ status: 200, job: null });
+    expect((await c.request('/ack', { id: polled.job.id })).ok).toBe(true);
+    expect((await c.request('/result', { id: polled.job.id, result: { ok: true, tabs: [] } })).ok).toBe(true);
+    expect(await pendingAct).toMatchObject({ ok: true, tabs: [] });
+
+    ws!.terminate();
+    await vi.waitFor(async () => {
+      expect(await f.bridge.status()).toMatchObject({ extension_connected: false, clients: [] });
+    });
+  });
+
+  it.each(['pong timeout', 'pairing revoked'] as const)('closes the socket after %s', async (reason) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now = Date.now();
+    const f = await fixture({ now: () => now });
+    const c = await f.client({ paired: true, native: false });
+    const health = await c.health();
+    const { ticket } = await c.request('/ws/ticket', {});
+    const { ws } = await openWs(f.url.replace(/^http:/, 'ws:') + '/ws', { Origin: c.origin });
+    const authOk = nextWsMessage(ws!);
+    ws!.send(JSON.stringify({ type: 'auth', clientId: c.id, session: health.session, ticket }));
+    expect(await authOk).toEqual({ type: 'auth_ok' });
+    const closed = new Promise<number>((resolve) => ws!.once('close', resolve));
+    if (reason === 'pong timeout') {
+      now += 35_001;
+      vi.advanceTimersByTime(15_000);
+    } else {
+      f.bridge.setTrustedClients([]);
+    }
+    expect(await closed).toBe(reason === 'pong timeout' ? 1006 : 4403);
+    expect(await f.bridge.status()).toMatchObject({ extension_connected: false });
+  });
+
+  it('does not break an in-flight job /result when the WS drops mid-operation', async () => {
+    const f = await fixture({ wsPingIntervalMs: 0 });
+    const c = await f.client({ paired: true });
+    const health = await c.health();
+    const { ticket } = await c.request('/ws/ticket', {});
+    const { ws } = await openWs(f.url.replace(/^http:/, 'ws:') + '/ws', { Origin: c.origin });
+    const authOk = nextWsMessage(ws!);
+    ws!.send(JSON.stringify({ type: 'auth', clientId: c.id, session: health.session, ticket }));
+    expect(await authOk).toEqual({ type: 'auth_ok' });
+
+    const pendingAct = f.bridge.act('tabs', { browser: c.id });
+    const polled = await c.request('/poll?nowait=1');
+    expect((await c.request('/ack', { id: polled.job.id })).ok).toBe(true);
+    const closed = new Promise<void>((r) => ws!.once('close', () => r()));
+    ws!.terminate();
+    await closed;
+    expect((await c.request('/result', { id: polled.job.id, result: { ok: true, tabs: [] } })).status).toBe(200);
+    expect(await pendingAct).toMatchObject({ ok: true, tabs: [] });
+  });
+
+  it('delivers taskId on the job envelope and scopes POST /open-task to that browser client', async () => {
+    let now = Date.now();
+    let windowAvailable = true;
+    const opened: string[] = [];
+    const f = await fixture({
+      now: () => now,
+      onOpenTask: (taskId) => {
+        if (!windowAvailable) return false;
+        opened.push(taskId);
+        return true;
+      },
+    });
+    const c1 = await f.client({ paired: true });
+    const c2 = await f.client({ paired: true });
+    const health = await c1.health();
+    await c2.health();
+    expect(health.capabilities).toContain('open-task-v1');
+
+    expect(await c1.request('/open-task', { taskId: 'never-sent' })).toMatchObject({
+      status: 403,
+      ok: false,
+      error: 'FORBIDDEN',
+    });
+    expect(await c1.request('/open-task', { taskId: 'bad\nid' })).toMatchObject({
+      status: 400,
+      ok: false,
+      error: 'INVALID_TASK',
+    });
+
+    const pendingAct = f.bridge.act('open', { url: 'https://example.test/page', browser: c1.id }, { taskId: 'session-42' });
+    const polled = await c1.request('/poll?nowait=1');
+    expect(polled.job).toMatchObject({
+      action: 'open',
+      taskId: 'session-42',
+    });
+    expect('taskId' in polled.job.payload).toBe(false);
+    expect((await c1.request('/ack', { id: polled.job.id })).ok).toBe(true);
+    expect((await c1.request('/result', { id: polled.job.id, result: { ok: true, tabId: 9, url: 'https://example.test/page' } })).ok).toBe(true);
+    expect(await pendingAct).toMatchObject({ ok: true, tabId: 9 });
+
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({ status: 200, ok: true });
+    expect(opened).toEqual(['session-42']);
+    expect(await c2.request('/open-task', { taskId: 'session-42' })).toMatchObject({
+      status: 403,
+      ok: false,
+      error: 'FORBIDDEN',
+    });
+
+    windowAvailable = false;
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({
+      status: 503,
+      ok: false,
+      error: 'WINDOW_UNAVAILABLE',
+    });
+    windowAvailable = true;
+
+    const expiresAt = now + 10 * 60_000;
+    while (now < expiresAt - 1) {
+      now = Math.min(now + 120_000, expiresAt - 1);
+      expect((await c1.health()).session).toBe(health.session);
+    }
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({ status: 200, ok: true });
+    now = expiresAt;
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({
+      status: 403,
+      ok: false,
+      error: 'FORBIDDEN',
+    });
+  });
+
+  it('omits open-task-v1 and returns 501 UNSUPPORTED when onOpenTask is not wired (Node Host)', async () => {
+    const f = await fixture();
+    const c = await f.client({ paired: true });
+    const health = await c.health();
+    expect(health.capabilities).not.toContain('open-task-v1');
+    expect(await c.request('/open-task', { taskId: 'session-1' })).toMatchObject({
+      status: 501,
+      ok: false,
+      error: 'UNSUPPORTED',
+    });
+  });
+
+  it('revokes open-task authorization on browser restart (boot change) and does not authorize via unmark', async () => {
+    const opened: string[] = [];
+    const f = await fixture({
+      onOpenTask: (taskId) => {
+        opened.push(taskId);
+        return true;
+      },
+    });
+    const c = await f.client({ paired: true });
+    const bootA = crypto.randomUUID();
+    const bootB = crypto.randomUUID();
+    await c.health();
+    await c.request('/health', undefined, { 'X-My-Browser-Boot': bootA });
+
+    const pendingUnmark = f.bridge.act('unmark', { browser: c.id, tabId: 5 }, { taskId: 'unmark-only' });
+    const polledUnmark = await c.request('/poll?nowait=1');
+    expect(polledUnmark.job).toMatchObject({ action: 'unmark', taskId: 'unmark-only' });
+    await c.request('/ack', { id: polledUnmark.job.id });
+    await c.request('/result', { id: polledUnmark.job.id, result: { ok: true, tabId: 5 } });
+    await pendingUnmark;
+    expect(await c.request('/open-task', { taskId: 'unmark-only' })).toMatchObject({
+      status: 403,
+      error: 'FORBIDDEN',
+    });
+
+    const pendingOpen = f.bridge.act('open', { url: 'https://example.test/a', browser: c.id }, { taskId: 'session-boot' });
+    const polledOpen = await c.request('/poll?nowait=1');
+    await c.request('/ack', { id: polledOpen.job.id });
+    await c.request('/result', { id: polledOpen.job.id, result: { ok: true, tabId: 5, url: 'https://example.test/a' } });
+    await pendingOpen;
+    expect(await c.request('/open-task', { taskId: 'session-boot' })).toMatchObject({ status: 200, ok: true });
+    await c.request('/health', undefined, { 'X-My-Browser-Boot': bootB });
+    expect(await c.request('/open-task', { taskId: 'session-boot' })).toMatchObject({
+      status: 403,
+      error: 'FORBIDDEN',
+    });
+    expect(opened).toEqual(['session-boot']);
   });
 });

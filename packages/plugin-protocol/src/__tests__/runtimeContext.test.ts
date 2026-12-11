@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseGhostContextBlocks, parseGhostMemoryEntries, parseGhostSystemPromptFragments } from '../runtimeContext.js';
 
-// Protocol, unit: these parsers receive untrusted plugin replies. Unlike model
-// routing tests, they must bound inline material and discard forged origins.
 describe('runtime provider replies', () => {
   it('requires static task-scoped prompt fragments with unique identities and explicit order', () => {
     const fragment = { id: 'style', text: '{{literal}}', order: 10, scope: 'selected-task', agentKinds: ['pi'] };

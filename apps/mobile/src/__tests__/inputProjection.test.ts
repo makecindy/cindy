@@ -48,6 +48,14 @@ function session(patch: Partial<RemoteSession> = {}): RemoteSession {
 }
 
 describe('inputProjection', () => {
+  it('presents an exhausted nested overload without a retry-in-progress claim', () => {
+    const projection = normalizeInputProjection({ sessionId: 's1',
+      error: 'stream disconnected before completion', errorReason: 'UPSTREAM_OVERLOADED' });
+    expect(localizeAgentError(projection.errorReason, null, projection.error ?? '')).toBe(
+      i18n.t('interaction.contextSheet.goalStatus.capacityLimited'),
+    );
+  });
+
   it('queues the selected Pi package skill with its invocation and marked range', () => {
     const [selected] = filterSlashCommands([{
       kind: 'agent-skill', name: 'poteto-mode', source: 'skill', runtimeCommandName: 'skill:poteto-mode',
@@ -117,13 +125,18 @@ describe('inputProjection', () => {
     await i18n.changeLanguage('zh-CN');
   });
 
-  // #7119: only the host may identify a failed input as continuable. Older or
-  // malformed projections must not restart a completed historical task.
   it('normalizes explicit continuation eligibility without inferring legacy errors', () => {
     for (const flag of [undefined, false, 'true', 1, true]) {
       const projection = normalizeInputProjection({ error: 'capacity', errorCanContinue: flag });
       expect(projection.errorCanContinue).toBe(flag === true);
     }
+  });
+
+  it('keeps the host tail recovery only when it is well formed', () => {
+    expect(normalizeInputProjection({ error: 'x', tailRecovery: { id: 't1', action: 'retry', targetClientId: 'c1' } }).tailRecovery)
+      .toEqual({ id: 't1', action: 'retry', targetClientId: 'c1' });
+    expect(normalizeInputProjection({ error: 'x', tailRecovery: { id: 't1', action: 'later' } }).tailRecovery).toBeNull();
+    expect(normalizeInputProjection({ error: 'x' }).tailRecovery).toBeNull();
   });
 
   it('builds a text-only queued message that matches the desktop coordinator payload shape', () => {
@@ -154,7 +167,6 @@ describe('inputProjection', () => {
         displayReasoning: 'summarized',
       },
     });
-    // 新会话无 sdkSessionId / providerId / remoteHostId → createOpts 不携带对应键
     expect('resumeSessionId' in queued.createOpts).toBe(false);
     expect('providerId' in queued.createOpts).toBe(false);
     expect('remoteHostId' in queued.createOpts).toBe(false);
@@ -171,9 +183,6 @@ describe('inputProjection', () => {
   });
 
   it('carries resume / provider / remote-host identity into createOpts for lazy-create', () => {
-    // 被控端 lazy-create(桌面重启后)直接用 createOpts 起会话,不从 DB 兜底:
-    // 缺 resumeSessionId 会另起全新 SDK thread(上文全丢),缺 remoteHostId 会把
-    // 远端 workingDir 当本地路径(review P1,对齐桌面 buildQueuedMessage 构造)。
     const queued = buildQueuedTextMessage(session({
       sdkSessionId: 'sdk-abc',
       providerId: 'prov-1',
@@ -207,19 +216,39 @@ describe('inputProjection', () => {
     expect(queuedMessageHasEncodedQuotes({ persistedContent: '{broken' })).toBe(false);
   });
 
+  it('marks only dictated messages; typed queue items and outbox records stay byte-identical', () => {
+    const at = new Date('2026-12-07T00:00:00.000Z');
+    const typed = buildQueuedTextMessage(session(), 'same words', at, 'q-voice');
+    const typedFalse = buildQueuedTextMessage(session(), 'same words', at, 'q-voice', { voiceDictation: false });
+    const dictated = buildQueuedTextMessage(session(), 'same words', at, 'q-voice', { voiceDictation: true });
+
+    expect('voiceDictation' in typed).toBe(false);
+    expect(JSON.stringify(typedFalse)).toBe(JSON.stringify(typed));
+    expect(dictated.voiceDictation).toBe(true);
+    const { voiceDictation: _marker, ...dictatedWithoutMarker } = dictated;
+    expect(dictatedWithoutMarker).toEqual(typed);
+    expect(dictated.persistedContent).toBe(typed.persistedContent);
+    expect(JSON.stringify(dictated.chatMessage)).not.toContain('voiceDictation');
+
+    const outbox = (voiceDictation?: boolean) => buildOutboxItem({
+      clientId: 'q-voice', sessionId: 's1', text: 'same words', permissionModeAtSend: 'ask',
+      readyAttachments: [], claimedUploads: [], ...(voiceDictation === undefined ? {} : { voiceDictation }),
+    });
+    expect(JSON.stringify(outbox(false))).toBe(JSON.stringify(outbox()));
+    expect('voiceDictation' in outbox()).toBe(false);
+    expect(outbox(true).voiceDictation).toBe(true);
+  });
+
   it('carries a companion reply quote from the queued envelope to the rendered message', () => {
     const replyQuote = { clientId: 'reply-1', role: 'assistant' as const, excerpt: 'Ship it on Friday.' };
     const queued = buildQueuedTextMessage(session(), 'Why Friday?', new Date('2026-01-01T00:00:05.000Z'), 'q-reply', { replyQuote });
 
-    // Desktop reads this envelope field to give the companion the quoted original.
     expect(JSON.parse(queued.persistedContent).replyQuote).toEqual(replyQuote);
-    // A queue edit rebuilds the message and must keep the quote that belongs to it.
     expect(queuedMessageReplyQuote(queued)).toEqual(replyQuote);
     expect(queuedMessageReplyQuote({ persistedContent: '{broken' })).toBeUndefined();
     const [rendered] = normalizeRemoteMessages([{ id: 'm-1', clientId: 'q-reply', sessionId: 'session-1', role: 'user',
       content: queued.persistedContent, createdAt: '2026-01-01T00:00:05.000Z' } as RemoteMessage]);
     expect(rendered.replyQuote).toEqual(replyQuote);
-    // Anything malformed is no quote, not a broken block.
     const [malformed] = normalizeRemoteMessages([{ id: 'm-2', clientId: 'q-bad', sessionId: 'session-1', role: 'user',
       content: JSON.stringify({ text: 'x', images: [], files: [], replyQuote: { clientId: 'reply-1', role: 'system', excerpt: '' } }),
       createdAt: '2026-01-01T00:00:06.000Z' } as RemoteMessage]);
@@ -402,8 +431,6 @@ describe('inputProjection', () => {
     expect(parseAttachmentOssRef(queued.files?.[0]?.url ?? '')).toMatchObject({
       ossKey: 'cindy/device-link/user-1/photo.png',
     });
-    // originalName(而非 name)是桌面 ImageRef schema 的字段;写错字段名
-    // 会让桌面 renderer 静默丢弃图片引用(手机贴图桌面不显示,2026-07 实踩)。
     expect(persisted.images).toEqual([
       {
         url: attachment!.url,
@@ -707,6 +734,23 @@ describe('inputProjection', () => {
     });
     expect(locked.hint).toBe('这条消息正在编辑中，电脑端会暂停自动发送。');
     expect(locked.actions.edit.disabledReason).toBe('这条队列消息正在编辑中，完成后再操作。');
+
+    expect(projection.steerUnsupported).toBe(false);
+    const unsupported = normalizeInputProjection({
+      sessionId: 's1',
+      pendingQueue: [first],
+      steerUnsupported: true,
+    });
+    expect(unsupported.steerUnsupported).toBe(true);
+    const unsupportedRow = buildQueueRowPresentation({
+      item: first,
+      originalIndex: 0,
+      projection: unsupported,
+      queueLength: unsupported.pendingQueue.length,
+    });
+    expect(unsupportedRow.actions.steer.disabled).toBe(true);
+    expect(unsupportedRow.actions.edit.disabled).toBe(false);
+    expect(unsupportedRow.actions.remove.disabled).toBe(false);
   });
 
   it('strips trusted session-reference bodies from every mobile projection', () => {
@@ -750,8 +794,6 @@ describe('normalizeInputProjection — credentialSwitchWait', () => {
   });
 
   it('treats an empty or missing blockedBySessionIds list as no wait', () => {
-    // 退化载荷({clientId} 无挡路列表)若返回 truthy 对象,会渲染出无法消除的
-    // 常驻等待横幅——空列表必须归一化为 null。
     expect(
       normalizeInputProjection({ sessionId: 's1', credentialSwitchWait: { clientId: 'c1' } }).credentialSwitchWait,
     ).toBeNull();
@@ -771,5 +813,84 @@ describe('normalizeInputProjection usageLimitWait', () => {
     expect(normalizeInputProjection({ sessionId: 's1' }).usageLimitWait).toBeNull();
     expect(normalizeInputProjection({ sessionId: 's1', usageLimitWait: { resumeAt: 'soon' } }).usageLimitWait)
       .toBeNull();
+  });
+});
+
+describe('normalizeInputProjection networkRecoveryWait', () => {
+  it('reads the wait with optional reason and treats legacy or malformed values as no wait', () => {
+    expect(normalizeInputProjection({
+      sessionId: 's1',
+      networkRecoveryWait: { expiresAt: 456, reason: 'network' },
+    }).networkRecoveryWait).toEqual({ expiresAt: 456, reason: 'network' });
+    expect(normalizeInputProjection({
+      sessionId: 's1',
+      networkRecoveryWait: { expiresAt: 789, reason: 'remote-device' },
+    }).networkRecoveryWait).toEqual({ expiresAt: 789, reason: 'remote-device' });
+    expect(normalizeInputProjection({
+      sessionId: 's1',
+      networkRecoveryWait: { expiresAt: 999, reason: 'unknown' },
+    }).networkRecoveryWait).toEqual({ expiresAt: 999 });
+    expect(normalizeInputProjection({ sessionId: 's1' }).networkRecoveryWait).toBeNull();
+    expect(normalizeInputProjection({
+      sessionId: 's1',
+      networkRecoveryWait: { expiresAt: 0 },
+    }).networkRecoveryWait).toBeNull();
+  });
+});
+
+describe('plugin engine steerUnsupported and acp skill queue handling', () => {
+  it('preserves steerUnsupported in projection and disables the queue row steer action', () => {
+    const queued = buildQueuedTextMessage(session({ agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh' }), 'follow up', new Date(), 'q-acp');
+    const projection = normalizeInputProjection({
+      sessionId: 's-acp',
+      pendingQueue: [queued],
+      steerUnsupported: true,
+    });
+    expect(projection.steerUnsupported).toBe(true);
+    expect(normalizeInputProjection({ sessionId: 's-legacy' }).steerUnsupported).toBe(false);
+
+    const row = buildQueueRowPresentation({
+      item: queued,
+      originalIndex: 0,
+      projection,
+      queueLength: 1,
+    });
+    expect(row.actions.steer.disabled).toBe(true);
+    expect(row.actions.steer.disabledReason).toBe(i18n.t('message.queue.steerUnsupportedNotice'));
+  });
+
+  it('resolves acp skills on local plugin engines and degrades gracefully on older hosts or remote engines', async () => {
+    const acpSession = session({ agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh' });
+    const maker = {
+      listAgentSkills: vi.fn().mockResolvedValue({
+        success: true,
+        skills: [{ kind: 'agent-skill', name: 'review', runtimeCommandName: 'review' }],
+      }),
+    };
+    const queued = await buildQueuedMessageForEngine(maker, acpSession, '/skill:review check', undefined, 'q-skill', {
+      slashCommandRanges: [{ start: 0, end: 13 }],
+    });
+    expect(maker.listAgentSkills).toHaveBeenCalledWith('acp', { workingDir: '/repo' });
+    expect(queued.text).toBe('/review check');
+
+    const oldHostMaker = {
+      listAgentSkills: vi.fn().mockRejectedValue(new Error('[INVALID_PARAMS] unsupported agentKind')),
+    };
+    const degraded = await buildQueuedMessageForEngine(oldHostMaker, acpSession, '/skill:review check', undefined, 'q-old', {
+      slashCommandRanges: [{ start: 0, end: 13 }],
+    });
+    expect(degraded.text).toBe('/review check');
+
+    const remoteMaker = { listAgentSkills: vi.fn() };
+    const remoteQueued = await buildQueuedMessageForEngine(
+      remoteMaker,
+      session({ agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', agentDeviceId: 'studio' }),
+      '/skill:review check',
+      undefined,
+      'q-remote',
+      { slashCommandRanges: [{ start: 0, end: 13 }] },
+    );
+    expect(remoteMaker.listAgentSkills).not.toHaveBeenCalled();
+    expect(remoteQueued.text).toBe('/review check');
   });
 });

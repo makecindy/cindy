@@ -1,32 +1,22 @@
-/**
- * Builds Cindy `Capabilities` for an ACP agent from what it actually negotiated.
- *
- * Nothing is assumed from the agent's name: model switching, reasoning effort,
- * image input and resume are declared only when `initialize` / `session/new`
- * advertised them, so the UI hides what the agent cannot do instead of failing
- * later.
- */
-
 import type { Capabilities, CapabilityStatus, EffortDescriptor, ModelDescriptor, PermissionModeDescriptor } from '../../types/capabilities.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
 import type { AcpConfigOption, AcpInitializeResult } from './protocol.js';
 
-const NOT_IMPLEMENTED: CapabilityStatus = { supported: false, reason: 'not-implemented' };
 const SDK_MISSING: CapabilityStatus = { supported: false, reason: 'sdk-missing', upstreamRef: 'Agent Client Protocol v1' };
 const SUPPORTED: CapabilityStatus = { supported: true };
 
-/** Cindy efforts an ACP option value can map to, compared case-insensitively by value id. */
 const MAPPABLE_EFFORTS: readonly Effort[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-/**
- * Permission policy Cindy applies to `session/request_permission`. The agent
- * decides which actions ask at all; Cindy cannot gate an action it is not asked about.
- */
 export const ACP_PERMISSION_MODES: readonly PermissionModeDescriptor[] = [
   {
     id: 'ask',
-    displayName: 'Ask each time',
+    displayName: 'Default permissions',
     description: 'Every permission request from the agent is shown to you for a decision.',
+  },
+  {
+    id: 'auto',
+    displayName: 'Auto-review',
+    description: 'Permission requests from the agent are reviewed by an AI model; you confirm when needed.',
   },
   {
     id: 'bypassPermissions',
@@ -37,11 +27,31 @@ export const ACP_PERMISSION_MODES: readonly PermissionModeDescriptor[] = [
 
 export const ACP_SUPPORTED_PERMISSION_MODES: ReadonlySet<PermissionMode> = new Set(ACP_PERMISSION_MODES.map((mode) => mode.id));
 
-/**
- * Cindy permission modes an agent's own `mode` option can stand for. A value maps when it names
- * the same mode ignoring case, '-', '_' and spaces (`accept-edits` → acceptEdits); other values
- * stay agent-only, like reasoning levels Cindy cannot name.
- */
+export function supportsAcpAutoReview(modes: readonly PermissionMode[]): boolean {
+  return modes.some((mode) => mode === 'auto' || mode === 'default' || mode === 'ask')
+    || !modes.some((mode) => mode === 'plan' || mode === 'acceptEdits');
+}
+
+function ensureAcpAutoPermissionMode(modes: readonly PermissionModeDescriptor[]): PermissionModeDescriptor[] {
+  if (modes.some((mode) => mode.id === 'auto') || !supportsAcpAutoReview(modes.map((mode) => mode.id))) {
+    return [...modes];
+  }
+  const auto = ACP_PERMISSION_MODES.find((mode) => mode.id === 'auto')!;
+  const out = [...modes];
+  const planIndex = out.findIndex((mode) => mode.id === 'plan');
+  if (planIndex >= 0) {
+    out.splice(planIndex, 0, auto);
+    return out;
+  }
+  const bypassIndex = out.findIndex((mode) => mode.id === 'bypassPermissions');
+  if (bypassIndex >= 0) {
+    out.splice(bypassIndex, 0, auto);
+    return out;
+  }
+  out.push(auto);
+  return out;
+}
+
 const MAPPABLE_MODES: readonly PermissionMode[] = ['ask', 'default', 'acceptEdits', 'auto', 'plan'];
 
 function modeKey(value: string): string {
@@ -59,7 +69,6 @@ export interface MappedAcpMode {
   name: string;
 }
 
-/** The agent's modes Cindy can name, in the agent's order. */
 export function mapModeValues(option: AcpConfigOption | undefined): MappedAcpMode[] {
   if (!option) return [];
   const out: MappedAcpMode[] = [];
@@ -70,16 +79,14 @@ export function mapModeValues(option: AcpConfigOption | undefined): MappedAcpMod
   return out;
 }
 
-/**
- * Permission modes offered for an ACP task. An agent that publishes modes Cindy can name offers
- * those (the agent switches its own mode; Cindy still asks you about every permission request),
- * followed by Full access; any other agent offers Ask each time / Full access.
- */
 export function acpPermissionModes(options: readonly AcpConfigOption[]): PermissionModeDescriptor[] {
   const agentModes = mapModeValues(findModeOption(options));
   if (agentModes.length === 0) return [...ACP_PERMISSION_MODES];
   const fullAccess = ACP_PERMISSION_MODES.find((mode) => mode.id === 'bypassPermissions')!;
-  return [...agentModes.map((mapped) => ({ id: mapped.mode, displayName: mapped.name })), fullAccess];
+  return ensureAcpAutoPermissionMode([
+    ...agentModes.map((mapped) => ({ id: mapped.mode, displayName: mapped.name })),
+    fullAccess,
+  ]);
 }
 
 export function findModelOption(options: readonly AcpConfigOption[]): AcpConfigOption | undefined {
@@ -98,7 +105,6 @@ export interface AcpEffortMapping {
   name: string;
 }
 
-/** Only option values whose id equals a Cindy effort are mapped; others stay agent-only. */
 export function mapEffortValues(option: AcpConfigOption | undefined): AcpEffortMapping[] {
   if (!option) return [];
   const out: AcpEffortMapping[] = [];
@@ -115,11 +121,6 @@ export function currentEffort(option: AcpConfigOption | undefined): Effort | nul
   return mapEffortValues(option).find((mapped) => mapped.value === value)?.effort ?? null;
 }
 
-/**
- * Models come from the agent's own `model` config option. Effort levels are only
- * known for the currently selected model (agents republish the thought option
- * per model), so other models are marked `effortsUnknown`.
- */
 export function describeAcpModels(options: readonly AcpConfigOption[]): ModelDescriptor[] {
   const modelOption = findModelOption(options);
   if (!modelOption) return [];
@@ -133,7 +134,6 @@ export function describeAcpModels(options: readonly AcpConfigOption[]): ModelDes
       displayName: entry.name,
       ...(entry.description ? { description: entry.description } : {}),
       ...(entry.group ? { group: entry.group } : {}),
-      // ACP does not publish context windows; 0 means unknown everywhere in Cindy.
       contextWindow: 0,
       efforts,
       defaultEffort: isSelected ? currentEffort(findEffortOption(options)) : null,
@@ -143,10 +143,18 @@ export function describeAcpModels(options: readonly AcpConfigOption[]): ModelDes
   });
 }
 
-export function buildAcpCapabilities(init: AcpInitializeResult, options: readonly AcpConfigOption[]): Capabilities {
+export const ACP_COMPACT_COMMAND = 'compact';
+
+export function buildAcpCapabilities(
+  init: AcpInitializeResult,
+  options: readonly AcpConfigOption[],
+  agentCommands: ReadonlySet<string> = new Set(),
+): Capabilities {
   const modelOption = findModelOption(options);
   const effortLevels: EffortDescriptor[] = mapEffortValues(findEffortOption(options))
     .map((mapped) => ({ id: mapped.effort, displayName: mapped.name }));
+  const permissionModes = acpPermissionModes(options);
+  const hasPlanMode = permissionModes.some((mode) => mode.id === 'plan');
   const { promptCapabilities } = init.agentCapabilities;
   return {
     switchModel: modelOption && modelOption.options.length > 0 ? SUPPORTED : SDK_MISSING,
@@ -155,26 +163,27 @@ export function buildAcpCapabilities(init: AcpInitializeResult, options: readonl
     effort: effortLevels.length > 0 ? SUPPORTED : SDK_MISSING,
     effortLevels,
     reasoningDisplay: ['full'],
-    permissionModes: acpPermissionModes(options),
+    permissionModes,
     setPermissionModeMidSession: SUPPORTED,
-    planMode: SDK_MISSING,
+    planMode: hasPlanMode ? SUPPORTED : SDK_MISSING,
     multimodal: {
       text: SUPPORTED,
-      // Without image support the attachment is still passed as a resource link.
       image: promptCapabilities.image ? SUPPORTED : SDK_MISSING,
-      // `resource_link` is mandatory in ACP v1, so files can always be referenced.
       file: SUPPORTED,
     },
     fork: SDK_MISSING,
     rewind: SDK_MISSING,
     sessionTree: SDK_MISSING,
     abort: SUPPORTED,
-    // One prompt per session at a time; follow-ups wait for the next turn.
-    sameTurnSteer: SDK_MISSING,
+    sameTurnSteer: init.steering ? SUPPORTED : SDK_MISSING,
     memory: { supported: SDK_MISSING },
-    extraDirs: NOT_IMPLEMENTED,
-    writableDirs: NOT_IMPLEMENTED,
+    extraDirs: SUPPORTED,
+    writableDirs: SUPPORTED,
     sessionHtmlExport: SDK_MISSING,
-    manualCompact: SDK_MISSING,
+    manualCompact: agentCommands.has(ACP_COMPACT_COMMAND) ? SUPPORTED : SDK_MISSING,
+    turnPermissionPolicy: {
+      supported: init.permissionGate ? SUPPORTED : SDK_MISSING,
+      unsupportedPermissionModes: ['bypassPermissions'],
+    },
   };
 }

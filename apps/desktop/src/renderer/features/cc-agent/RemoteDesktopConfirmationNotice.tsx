@@ -1,13 +1,12 @@
 import { MonitorSmartphone } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-/** Read-only projection for confirmations that can only be resolved on the Host Desktop. */
 export function RemoteDesktopConfirmationNotice() {
   const { t } = useTranslation();
 
   return (
     <div
-      className="flex w-full max-w-[914px] items-start gap-3 rounded-[12px] border border-[var(--chat-input-border)] bg-[var(--chat-input-bg)] px-4 py-3"
+      className="flex w-full max-w-[914px] items-start gap-3 rounded-xl border border-[var(--chat-input-border)] bg-[var(--chat-input-bg)] px-4 py-3"
       data-testid="remote-desktop-confirmation-notice"
       role="status"
     >

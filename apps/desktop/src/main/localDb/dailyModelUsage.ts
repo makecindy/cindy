@@ -1,4 +1,6 @@
+import { decodePluginUsageModel, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
 import type { UsageAttribution } from './worker/opHandlers/modelUsageTx.js';
+import type { EngineKind } from '@cindy/maker-core';
 import { sql } from 'drizzle-orm';
 
 import {
@@ -11,14 +13,12 @@ import {
 import { dailyModelUsage } from './schema.js';
 import { localDayKey } from './dailySpend.js';
 import { getDbClient } from './client/current.js';
-import { createLogger } from '../logger.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 
-const log = createLogger('localDb/dailyModelUsage');
 
-export interface DailyModelUsageDelta {
+export interface DailyModelUsageDelta extends UsagePluginEngine {
   attribution?: UsageAttribution;
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: EngineKind;
   model: string;
   money?: RegionalMoney | null;
   inputTokensDelta: number;
@@ -30,9 +30,11 @@ export interface DailyModelUsageDelta {
 export interface DailyModelUsageRow {
   day: string;
   agentKind: string;
+  acpMissingPrice?: boolean;
   requestCount?: number;
   source?: string;
   providerId?: string;
+  engineName?: string;
   model: string;
   money: RegionalMoney;
   inputTokens: number;
@@ -49,24 +51,16 @@ export async function incrementDailyModelUsage(
   delta: DailyModelUsageDelta,
   ts: number = Date.now(),
 ): Promise<void> {
-  // 每 (天, agent, 模型, 币种) 一行,各币种各自累加。异币种金额不再被丢弃,也不再覆盖
-  // 当天该模型的已有累计 —— 账本币种会因为换号、跨租户、上游漏发币种而切换,那两种
-  // 做法都会静默丢账。
   const money = delta.money ? normalizeRegionalMoney(delta.money) : undefined;
   const ledgerCurrency = currentLedgerCurrency();
-  if (money && money.currency !== ledgerCurrency) {
-    log.warn(
-      `daily model usage currency differs from ledger: ${money.currency} != ${ledgerCurrency}; ` +
-        'recording into its own currency row',
-    );
-  }
-  // 纯 token 行(无金额)归到当前账本币种,让它和同轮的金额落在同一行。
+
   const rowCurrency = money?.currency ?? ledgerCurrency;
   const inputTokens = sanitizeTokens(delta.inputTokensDelta);
   const outputTokens = sanitizeTokens(delta.outputTokensDelta);
   const cacheReadTokens = sanitizeTokens(delta.cacheReadTokensDelta);
   const cacheCreateTokens = sanitizeTokens(delta.cacheCreateTokensDelta);
   if (
+    delta.agentKind !== 'acp' &&
     !money?.amount &&
     inputTokens === 0 &&
     outputTokens === 0 &&
@@ -82,7 +76,7 @@ export async function incrementDailyModelUsage(
     day, agentKind: delta.agentKind, model, currency: rowCurrency,
     amount: money?.amount ?? 0, approximate: money?.approximate ?? false,
     inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens,
-    recordedAt: ts, attribution: delta.attribution,
+    recordedAt: ts, attribution: delta.attribution, providerId: delta.providerId, engineName: delta.engineName,
   });
 }
 
@@ -93,6 +87,7 @@ export async function getModelUsageSince(sinceDayKey: string): Promise<DailyMode
       day: dailyModelUsage.day,
       agentKind: dailyModelUsage.agentKind,
       model: dailyModelUsage.model,
+      acpMissingPrice: dailyModelUsage.acpMissingPrice,
       costUsd: dailyModelUsage.costUsd,
       costAmount: dailyModelUsage.costAmount,
       costCurrency: dailyModelUsage.costCurrency,
@@ -114,26 +109,27 @@ export async function getModelUsageSince(sinceDayKey: string): Promise<DailyMode
   );
   return [
     ...rows.map((row) => {
-      const isSubscriptionValue = row.model.endsWith('#billing=subscription');
-      const isExplicitUnpricedSubscription =
-        isSubscriptionValue && row.costAmount === 0 && Boolean(row.costIsApproximate);
+      const isEstimate = row.agentKind === 'acp' ? row.costIsApproximate : row.model.endsWith('#billing=subscription');
+      const explicitZeroEstimate =
+        isEstimate && row.costAmount === 0 && Boolean(row.costIsApproximate);
       const legacy = legacyUsdMoney(row.costUsd);
       const current =
-        row.costCurrency && (row.costAmount > 0 || isExplicitUnpricedSubscription)
+        row.costCurrency && (row.costAmount > 0 || explicitZeroEstimate)
           ? normalizeRegionalMoney({
               amount: row.costAmount,
               currency: row.costCurrency,
-              approximate: isSubscriptionValue || row.costIsApproximate,
-              kind: isSubscriptionValue ? 'value-estimate' : 'actual-cost',
-              ...(isSubscriptionValue
+              approximate: isEstimate || row.costIsApproximate,
+              kind: isEstimate ? 'value-estimate' : 'actual-cost',
+              ...(isEstimate
                 ? { estimateReasons: ['subscription-value', 'reference-price'] }
                 : {}),
             })
           : undefined;
       return {
+        ...(row.agentKind === 'acp' && row.acpMissingPrice !== false ? { acpMissingPrice: true } : {}),
         day: row.day,
         agentKind: row.agentKind,
-        model: row.model,
+        ...(row.agentKind === 'acp' ? decodePluginUsageModel(row.model) : { model: row.model }),
         money:
           legacy.amount > 0 && current
             ? legacy.currency === current.currency

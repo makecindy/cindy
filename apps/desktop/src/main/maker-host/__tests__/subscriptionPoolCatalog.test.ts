@@ -1,16 +1,7 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：projectSubscriptionPoolCatalog 返回的目录里 `openai` 的模型表。桌面的
- *   getDesktopSelectableCatalog 与 Node Host 的 model-context 都经它投影订阅账号池。
- * - 规则依据：只把「属于 OpenAI 账号池、未暂停、已登录」的导入 Codex 账号的模型并进 `openai`，
- *   不覆盖 `openai` 已有的同名模型；池断开或没有别名时保留相同目录内容。
- * - 最小失败输入：并入了暂停或未登录账号的模型；覆盖了 `openai` 自己的同名模型；池断开仍投影。
- * - tier：unit（纯函数，端口全部是假实现）。
- */
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel } from '@cindy/model-providers';
 
-import { projectSubscriptionPoolCatalog, type SubscriptionPoolCatalogPorts } from '../subscriptionPoolCatalog.js';
+import { projectSubscriptionPoolCatalog, publishSubscriptionPoolProviders, type SubscriptionPoolCatalogPorts } from '../subscriptionPoolCatalog.js';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { getActiveCatalogWithClaudeModels, getActiveCatalogWithCodexModels } from '../active-catalog.js';
 import { createProviderService } from '../provider-service.js';
@@ -47,10 +38,6 @@ const pool = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('projectSubscriptionPoolCatalog', () => {
-  // #11865: the public production projection combines connection catalogs, so a
-  // retained public marker must not conceal imported account evidence or claim
-  // the eventual executor was checked. Existing tests cover members/capabilities,
-  // not this metadata boundary. Unit: fake ports, conflicting same-ID Pi entries.
   it.each(['lender', 'legacy'] as const)('keeps combined Pi membership evidence unknown at the %s merge boundary', (boundary) => {
     const targetModels: CatalogModel[] = [
       { ...model('shared', 1), membershipSource: 'public-catalog' },
@@ -84,7 +71,6 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(models.find(entry => entry.id === 'own-explicit'))
       .toMatchObject({ contextWindow: 2, membershipSource: 'user-configured' });
     expect(models.find(entry => entry.id === 'only-target')!.membershipSource).toBeUndefined();
-    // Projection does not rewrite the individual account catalogs.
     expect(targetModels[0]!.membershipSource).toBe('public-catalog');
     expect(sourceModels[0]!.membershipSource).toBe('account-catalog');
   });
@@ -106,8 +92,6 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(projected.providers[0]!.models.pi).toEqual([discovered, model(builtinExplicit.id)]);
   });
 
-  // Unit: local send, remote guest recovery and scheduling all consume provider views.
-  // Discovery must retain the native metadata those existing tasks used before the upgrade.
   it.each([{ discovered: null }, { discovered: [] }, { discovered: [model('claude-current')] }])('retains historical Claude routing metadata with discovery $discovered', async ({ discovered }) => {
     const base = BUNDLED_CATALOG.providers.find(provider => provider.id === 'anthropic')!;
     const historical = model('claude-historical', 123_456);
@@ -144,8 +128,6 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(isSelectedSourceDisconnected({ providers: await service.listProviders({ snapshotOnly: true }), agent: 'claude-code',
       modelId: historical.id, selectedProviderId: 'anthropic', providersLoading: false })).toBe(true);
   });
-  // Unit: real catalog metadata and shared projection, with renamed/same-name sources.
-  // New account discoveries stay with their provider; existing native metadata stays available.
   it.each(['anthropic', 'openai'] as const)('isolates %s membership by id even when display names are swapped', (kind) => {
     const base = BUNDLED_CATALOG.providers.find(provider => provider.id === kind)!;
     const agent = kind === 'anthropic' ? 'claude-code' : 'codex';
@@ -183,7 +165,6 @@ describe('projectSubscriptionPoolCatalog', () => {
       expect(pending.providers[0]!.models.pi).toEqual([
         model(builtinExplicit.id), model('chatgpt/builtin-account'), model('chatgpt/builtin-public'),
       ]);
-      // A created pool mirrors builtin models, not that connection's explicit configuration.
       expect(output.providers[0]!.models.pi?.find(entry => entry.id === builtinExplicit.id)).toEqual(builtinExplicit);
       expect(output.providers[1]!.models.pi?.find(entry => entry.id === builtinExplicit.id))
         .toMatchObject({ id: builtinExplicit.id, contextWindow: builtinExplicit.contextWindow });
@@ -212,10 +193,84 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(projected.providers.find((provider) => provider.id === 'openai')!.models.codex!.map((entry) => entry.id)).toEqual(['shared']);
   });
 
+  it.each([
+    { other: 'serving', listed: ['newer', 'shared'], blocked: false },
+    { other: 'paused', listed: [], blocked: true },
+    { other: 'signed-out', listed: [], blocked: true },
+  ] as const)('lists a paused connection\'s own models while another imported login is $other', async ({ other, listed, blocked }) => {
+    const base = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
+    const imported = (id: string, models: string[]) => ({ ...base, id, name: id,
+      auth: { ...base.auth, native: 'codex' as const }, models: { codex: models.map(entry => model(entry)) } });
+    const input = { ...BUNDLED_CATALOG, providers: [{ ...base, models: { codex: [] } },
+      imported('own-connection', ['newer', 'shared']), imported('merged-connection', ['shared'])] };
+    const ports: SubscriptionPoolCatalogPorts = { ...basePorts,
+      readPool: () => ({ legacyCodexAccounts: { 'own-connection': 'own', 'merged-connection': 'merged' },
+        accounts: [{ id: 'own', paused: true }, { id: 'merged', paused: other === 'paused' }] }) as never,
+      codexAccountState: id => ({ authenticated: id !== 'merged-connection' || other !== 'signed-out' }),
+      readSubscriptionPoolCodexModels: () => [],
+      getActiveCatalogWithCodexModels: () => ({ ...input, providers: [input.providers[0]!] }),
+      accountProviderId: () => 'own-connection',
+      readMergedProviderAccount: id => id === 'merged-connection' ? 'merged' : undefined,
+    };
+    const ids = (routing: boolean) => projectSubscriptionPoolCatalog(input, ports, routing)
+      .providers.find(provider => provider.id === 'own-connection')!.models.codex!.map(entry => entry.id);
+    expect(ids(false)).toEqual(listed);
+    expect(ids(true)).toEqual(['newer', 'shared']);
+    const service = createProviderService({ getCatalog: () => input,
+      projectCatalog: (source, full) => projectSubscriptionPoolCatalog(source, ports, full),
+      connection: { xd: () => false, anthropic: () => false, openai: () => false, xai: () => false },
+      codexAccountConnected: () => true,
+    });
+    expect(isSelectedSourceDisconnected({ providers: await service.listProviders({ snapshotOnly: true }), agent: 'codex',
+      modelId: 'newer', selectedProviderId: 'own-connection', providersLoading: false })).toBe(blocked);
+  });
+
   it('preserves catalog content when the pool is disconnected or has no aliases', () => {
     const input = catalog();
     const signedIn = { ...basePorts, codexAccountState: () => ({ authenticated: true }) };
     expect(projectSubscriptionPoolCatalog(input, { ...signedIn, readPool: () => pool({ disconnected: true }) as never })).toEqual(input);
     expect(projectSubscriptionPoolCatalog(input, { ...signedIn, readPool: () => null })).toEqual(input);
+  });
+
+  it('publishes multi-account created providers with clean brand names while keeping single-account and custom names', async () => {
+    let published: readonly { id: string; kind: string; name: string }[] = [];
+    publishSubscriptionPoolProviders({
+      readCreatedSubscriptionProvidersIfReadable: () => ({
+        'openai-sub-multi001': { kind: 'openai', name: 'OpenAI · sub1@huang.co', account: 'a1' },
+        'anthropic-sub-multi2': { kind: 'anthropic', name: 'Claude · alice-workspace', account: 'a4' },
+        'openai-sub-single01': { kind: 'openai', name: 'OpenAI · only@huang.co', account: 'a2' },
+        'openai-sub-custom01': { kind: 'openai', name: '工作池', account: 'a3' },
+      }),
+      setSubscriptionPoolProviders: (entries) => { published = entries; },
+      poolMembership: (_kind, id) => (
+        id === 'openai-sub-single01'
+          ? { count: 1, identities: ['only@huang.co'] }
+          : id === 'anthropic-sub-multi2'
+            ? { count: 2, identities: ['alice-workspace', 'bob@example.com'] }
+            : { count: 2, identities: ['sub1@huang.co', 'dashhuang@gmail.com'] }
+      ),
+      log: { warn: () => undefined },
+    });
+    expect(published).toEqual([
+      { id: 'openai-sub-multi001', kind: 'openai', name: 'OpenAI' },
+      { id: 'anthropic-sub-multi2', kind: 'anthropic', name: 'Claude' },
+      { id: 'openai-sub-single01', kind: 'openai', name: 'OpenAI · only@huang.co' },
+      { id: 'openai-sub-custom01', kind: 'openai', name: '工作池' },
+    ]);
+
+    const baseOpenAi = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
+    const legacyMulti = { ...baseOpenAi, id: 'openai-legacy-1', name: 'OpenAI · sub1@huang.co', source: 'user' as const };
+    const service = createProviderService({
+      getCatalog: () => ({ ...BUNDLED_CATALOG, providers: [legacyMulti] }),
+      connection: { xd: () => false, anthropic: () => false, openai: () => false, xai: () => false },
+      codexAccountConnected: () => true,
+      projectProvider: (provider) => ({
+        ...provider,
+        subscriptionAccountPool: 'openai',
+        subscriptionAccountKeys: ['k1', 'k2'],
+      }),
+    });
+    const projected = await service.listProviders({ snapshotOnly: true });
+    expect(projected.find((p) => p.id === 'openai-legacy-1')?.name).toBe('OpenAI');
   });
 });

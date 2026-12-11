@@ -1,0 +1,48 @@
+const syncErrors = {
+  SYNC_INVOKE_TIMEOUT: ['INVOKE_TIMEOUT'],
+  SYNC_PEER_RESET: ['PEER_RESET'],
+  SYNC_LINK_NOT_OPEN: ['LINK_NOT_OPEN'],
+  SYNC_NOT_CONNECTED: ['NOT_CONNECTED'],
+  SYNC_BACKPRESSURE: ['BACKPRESSURE', 'AGENT_NET_SESSION_BACKLOG'],
+  SYNC_DEVICE_OFFLINE: ['DEVICE_OFFLINE'],
+  SYNC_ACCESS_REVOKED: ['ACCESS_REVOKED'],
+  SYNC_REMOTE_DISABLED: ['REMOTE_DISABLED'],
+  SYNC_AUTH_EXPIRED: ['TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_EXPIRED', 'UNAUTHORIZED', 'FORBIDDEN', 'HTTP_401', 'HTTP_403'],
+  SYNC_ABORTED: ['AbortError', 'ABORT_ERR', 'ABORTED', 'CANCELLED', 'CANCELED', 'ERR_CANCELED', 'ERR_REQUEST_CANCELED', 'aborted', 'cancelled'],
+  SYNC_FAILED: [],
+} as const;
+
+export type SyncErrorCode = keyof typeof syncErrors;
+const bySourceCode = new Map<string, SyncErrorCode>();
+for (const code of Object.keys(syncErrors) as SyncErrorCode[]) {
+  for (const source of syncErrors[code]) bySourceCode.set(source, code);
+}
+
+export function isSyncErrorCode(value: unknown): value is SyncErrorCode {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(syncErrors, value);
+}
+
+export function classifySyncErrorCode(error: unknown): SyncErrorCode {
+  try {
+    const record = error && typeof error === 'object' ? error as Record<string, unknown> : undefined;
+    const structured = typeof record?.code === 'string' ? bySourceCode.get(record.code) : undefined;
+    if (structured === 'SYNC_DEVICE_OFFLINE' || structured === 'SYNC_PEER_RESET' || structured === 'SYNC_LINK_NOT_OPEN') {
+      const message = record?.message;
+      if (typeof message === 'string') {
+        const inner = /^Agent-Net session (?:lost: )?(UNAUTHORIZED|AGENT_NET_SESSION_BACKLOG)$/.exec(message.slice(0, 80));
+        if (inner) return bySourceCode.get(inner[1]) ?? structured;
+      }
+    }
+    if (structured) return structured;
+    if (record?.status === 401 || record?.status === 403 || record?.statusCode === 401 || record?.statusCode === 403) return 'SYNC_AUTH_EXPIRED';
+    if (record?.name === 'AbortError') return 'SYNC_ABORTED';
+    const message = typeof error === 'string' ? error : record?.message;
+    if (typeof message === 'string') {
+      const prefix = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_0-9]+)\]/.exec(message.slice(0, 80));
+      return bySourceCode.get(prefix?.[1] ?? message.slice(0, 80)) ?? 'SYNC_FAILED';
+    }
+  } catch {
+    return 'SYNC_FAILED';
+  }
+  return 'SYNC_FAILED';
+}

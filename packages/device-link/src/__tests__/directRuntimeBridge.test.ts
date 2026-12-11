@@ -1,13 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDirectRuntimeBridge, type DirectRuntimeCommand } from '../directRuntimeBridge.js';
-import { DirectLinkNegotiator, parseDirectSignal, type DirectRuntimeEvents, type DirectRuntime,
-  type DirectDiagnostic, type DirectSignal } from '../directNegotiation.js';
+import { DirectLinkNegotiator, parseDirectSignal, DIRECT_LINK_SHARE_IDLE_MS, DIRECT_LINK_SHARE_STANDBY_IDLE_MS,
+  type DirectRuntimeEvents, type DirectRuntime, type DirectDiagnostic, type DirectSignal } from '../directNegotiation.js';
 import { createDirectRuntimeHost } from '../directRuntimeBridge.js';
 import { createDirectRtcRuntime } from '../directRtcRuntime.js';
 
-// Production bridge/negotiator lifetimes absent from #6825: native queue pressure,
-// stale callbacks, pending handshake cancellation and authenticated stream binding.
-// Unit tier: in-memory native messages, fake time, no sockets or platform processes.
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const observers = () => ({ open: vi.fn(), message: vi.fn(), drained: vi.fn(), closed: vi.fn() });
 
@@ -87,10 +84,6 @@ it('binds incoming negotiation to both current transport streams', async () => {
   controller.clear();
 });
 
-// Direct-link recovery contract (protocol-compatibility.md): failed LAN attempts
-// retry independently without blocking relay traffic. Existing tests fence stale
-// offers but do not cover retry timing, cancellation or stable-connection reset.
-// Unit tier: virtual time and an in-memory runtime, with no sockets or real waits.
 function negotiationFixture(identity = 'a', isBusy?: () => boolean) {
   const sessions: Array<{ events: DirectRuntimeEvents; close: ReturnType<typeof vi.fn> }> = [];
   const create = vi.fn((_id: string, events: DirectRuntimeEvents) => {
@@ -110,8 +103,6 @@ function negotiationFixture(identity = 'a', isBusy?: () => boolean) {
   return { controller, create, signal, sessions };
 }
 
-// Capacity regression: the old map limit retained failed/closed peers forever and
-// silently discarded the 17th ready hint. Exercise admission/recovery, not constants.
 it('admits a waiting peer when another peer leaves without another ready hint', async () => {
   vi.useFakeTimers();
   const fixture = negotiationFixture();
@@ -147,9 +138,6 @@ function capacityFixture(maxPeers: number, reservedPeers = 0) {
   return { bridge, sessions, diagnostics, makeController, dispose() { detach(); host.dispose(); } };
 }
 
-// Capacity recovery/fairness contract: class reservations apply across clients,
-// queues are FIFO within a class and alternating between classes. Unit tier;
-// real bridge and browser host, virtual time, no external signaling or model calls.
 it('reserves group capacity across clients and fairly drains both queues without displacing healthy channels', async () => {
   vi.useFakeTimers();
   const f = capacityFixture(4, 1), shares = f.makeController('share'), devices = f.makeController('device');
@@ -165,7 +153,7 @@ it('reserves group capacity across clients and fairly drains both queues without
     devices.forget('b-d1');
     await vi.advanceTimersByTimeAsync(0);
     expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1, share: 3, device: 1 });
-    shares.forget('b-s5'); // Cancellation must remove a queued candidate, not consume a slot.
+    shares.forget('b-s5');
     shares.forget('b-s4');
     await vi.advanceTimersByTimeAsync(0);
     expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 3, queued: 0 });
@@ -240,7 +228,7 @@ it('reclaims only long-idle channels under pressure and wakes them on later busi
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('keeps an idle reserved channel when releasing it cannot admit the waiting class', async () => {
+  it('keeps an idle reserved channel when releasing it cannot admit the waiting class', async () => {
   vi.useFakeTimers();
   const f = capacityFixture(4, 1), devices = f.makeController('device', 'a', undefined, () => true), shares = f.makeController('share');
   try {
@@ -251,6 +239,129 @@ it('keeps an idle reserved channel when releasing it cannot admit the waiting cl
     expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1 });
     expect(f.diagnostics.filter(e => e.reason === 'idle-retired')).toEqual([]);
   } finally { devices.clear(); shares.clear(); f.dispose(); }
+});
+
+it('reclaims standby share slots before post-workload share slots on demand while protecting busy channels and reserved device slots', async () => {
+  vi.useFakeTimers();
+  const f = capacityFixture(4, 1);
+  const busyPeers = new Set(['b-s-busy']);
+  const shares = f.makeController('share', 'a', undefined, id => busyPeers.has(id));
+  const devices = f.makeController('device', 'a');
+  try {
+    shares.ready('b-s-busy');
+    shares.ready('b-s-workload');
+    shares.ready('b-s-standby');
+    devices.ready('b-d-reserved');
+    await vi.advanceTimersByTimeAsync(0);
+    for (const events of f.sessions.values()) events.open();
+    shares.activity('b-s-busy');
+    shares.activity('b-s-workload');
+
+    await vi.advanceTimersByTimeAsync(DIRECT_LINK_SHARE_STANDBY_IDLE_MS - 1);
+    shares.activity('b-s-new1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1, share: 3, device: 1 });
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired')).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s-standby']);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 0, share: 3, device: 1 });
+    for (const events of f.sessions.values()) events.open();
+
+    await vi.advanceTimersByTimeAsync(DIRECT_LINK_SHARE_IDLE_MS - DIRECT_LINK_SHARE_STANDBY_IDLE_MS);
+    shares.ready('b-s-catalog-only');
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s-standby']);
+    shares.forget('b-s-catalog-only');
+
+    shares.activity('b-s-new2');
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s-standby', 'b-s-workload']);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 0, share: 3, device: 1 });
+    for (const events of f.sessions.values()) events.open();
+
+    busyPeers.add('b-s-new1');
+    busyPeers.add('b-s-new2');
+    busyPeers.add('b-s-blocked');
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    shares.activity('b-s-blocked');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s-standby', 'b-s-workload']);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1, share: 3, device: 1 });
+  } finally { shares.clear(); devices.clear(); f.dispose(); }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reclaims an idle share slot immediately for an active incoming offer and suppresses stale retired-share retries', async () => {
+  vi.useFakeTimers();
+  const f = capacityFixture(2);
+  const controller = f.makeController('share', 'z');
+  const offer = (id: string): DirectSignal => ({ action: 'offer', id, stream: 'remote', targetStream: 'local', sdp: 'sdp' });
+  try {
+    controller.receive('a-idle1', offer('idle-1'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.receive('a-idle2', offer('idle-2'));
+    await vi.advanceTimersByTimeAsync(0);
+    for (const events of f.sessions.values()) events.open();
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    controller.receive('a-active', offer('active-offer'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 2, queued: 1 });
+    expect(f.sessions.has('active-offer')).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(50);
+    controller.activity('a-active');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['a-idle1']);
+    expect(f.sessions.has('active-offer')).toBe(true);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 2, queued: 0 });
+    f.sessions.get('active-offer')!.open();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const fullBefore = f.diagnostics.filter(e => e.reason === 'capacity-full').length;
+    controller.receive('a-idle1', offer('stale-retry'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.sessions.has('stale-retry')).toBe(false);
+    expect(f.sessions.has('idle-2')).toBe(true);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 2, queued: 0 });
+    expect(f.diagnostics.filter(e => e.reason === 'capacity-full')).toHaveLength(fullBefore);
+
+    controller.activity('a-idle1');
+    controller.receive('a-idle1', offer('resumed-workload'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['a-idle1', 'a-idle2']);
+    expect(f.sessions.has('resumed-workload')).toBe(true);
+  } finally { controller.clear(); f.dispose(); }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reclaims an idle share slot across shared-pool clients for a same-account device without breaking share reservations', async () => {
+  vi.useFakeTimers();
+  const f = capacityFixture(4, 1);
+  const shares = f.makeController('share', 'a');
+  const devices = f.makeController('device', 'a');
+  try {
+    shares.ready('b-s1');
+    shares.ready('b-s2');
+    shares.ready('b-s3');
+    devices.ready('b-d1');
+    await vi.advanceTimersByTimeAsync(0);
+    for (const events of f.sessions.values()) events.open();
+
+    await vi.advanceTimersByTimeAsync(DIRECT_LINK_SHARE_STANDBY_IDLE_MS);
+    devices.ready('b-d2');
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s1']);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 0, share: 2, device: 2 });
+
+    devices.ready('b-d3');
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 0, share: 1, device: 3 });
+    for (const events of f.sessions.values()) events.open();
+
+    devices.ready('b-d4');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1, share: 1, device: 3 });
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s1', 'b-s2']);
+  } finally { shares.clear(); devices.clear(); f.dispose(); }
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('admits the desktop budget through the browser host while retaining a bounded mobile default', async () => {
@@ -333,16 +444,14 @@ it('spreads simultaneous failed peers across the first retry window', async () =
   } finally { fixture.controller.clear(); }
 });
 
-// Keep retries bounded at one minute: receiver-side network changes cannot wake
-// the initiator through the existing protocol, so a larger cap delays recovery.
-it.each([0, 0.999999])('bounds jittered exponential retries through the capped stage (random=%s)', async random => {
+it.each([0, 0.999999])('bounds jittered exponential retries through the extended ceiling (random=%s)', async random => {
   vi.useFakeTimers();
   vi.spyOn(Math, 'random').mockReturnValue(random);
   const fixture = negotiationFixture('a', () => true);
   fixture.create.mockImplementation(() => { throw new Error('runtime unavailable'); });
   try {
     fixture.controller.ready('b');
-    for (const base of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000, 60_000]) {
+    for (const base of [5_000, 10_000, 20_000, 40_000, 60_000, 160_000, 320_000, 600_000, 600_000]) {
       const before = fixture.create.mock.calls.length;
       const delay = Math.floor(base * (0.8 + random * 0.2));
       await vi.advanceTimersByTimeAsync(delay - 1);
@@ -435,8 +544,6 @@ it.each([59_999, 60_000])('resets retry backoff only after a connection stays op
 
 it.each(['small-then-large', 'progress-under-pressure'])('reports native RTC drain through the real bridge (%s)', async mode => {
   vi.useFakeTimers();
-  // A real DataChannel only fires bufferedamountlow when it crosses its threshold.
-  // Model that contract rather than unconditionally notifying on drain.
   class Channel {
     label = 'device-link-v1'; ordered = true; maxRetransmits = null; maxPacketLifeTime = null;
     readyState = 'open'; bufferedAmount = 0; bufferedAmountLowThreshold = 0;

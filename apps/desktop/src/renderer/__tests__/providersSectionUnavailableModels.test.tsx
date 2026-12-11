@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * ProvidersSection(双栏重构)关键不变量:
- *   1. 首个可见供应商默认选中;Cindy AI 实时模型清单为空时仍保留手动刷新入口。
- *   2. 未连接的内置渠道不再常驻占行(入口在向导目录 + 检测建议)。
- *   3. 本机 CLI 检测命中且渠道未连接时,左栏出现建议行,点击直达向导授权步。
- */
-
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -16,7 +9,10 @@ import { remoteProviderDisableKey } from '@cindy/model-providers';
 import type { CustomProviderConfig, ModelRegistry, ProviderView } from '@cindy/model-providers';
 import { createIpcError } from '../../shared/ipc-errors';
 import { toast } from '@/lib/toast';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
+import type { ProviderShareReceived } from '@cindy/device-link';
+import type { ProviderShareCommand } from '../../shared/providerShare';
 import { evictDeviceProviders, prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 
 const {
@@ -44,7 +40,6 @@ const {
     mediaReady: false,
     customOverride: null as ProviderView | null,
     legacyGemini: null as ProviderView | null,
-    /** The run location the user chose for Anthropic on this computer's provider page. */
     anthropicRunLocation: undefined as string | undefined,
     loading: false,
     error: null as { reason: 'storage-quota' } | null,
@@ -52,7 +47,15 @@ const {
   wizardSpy: vi.fn(),
 }));
 
+vi.mock('@/components/settings/useProviderTasksInUse', () => ({
+  useProviderTasksInUse: () => ({
+    rows: [],
+    summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
+  }),
+}));
+
 vi.mock('react-i18next', () => ({
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
     t: (key: string, options?: { count?: number }) =>
       key === 'settings.providers.models.manage.selected' || key === 'settings.providers.models.modelCount'
@@ -62,7 +65,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// 同账号的其他电脑及其供应商目录。缺省没有其他电脑，与测试环境里真实 hook 的结果相同。
 const ownDevicesState = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; name: string; platform: string | null }>,
   catalogs: new Map<string, unknown>(),
@@ -166,7 +168,9 @@ vi.mock('@/hooks/useProviders', () => ({
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
   useOptionalDataOwnerGeneration: () => 0,
+  useOptionalAuthDeviceId: () => null,
   useAuth: () => ({
     mode: 'cloud',
     dataOwnerId: authState.dataOwnerId,
@@ -194,6 +198,7 @@ vi.mock('@/hooks/useModelAccessStatus', () => ({
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmSpy }),
+  useOptionalConfirmDialog: () => ({ confirm: confirmSpy }),
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -207,7 +212,8 @@ vi.mock('@/lib/customProviders', async (importOriginal) => ({
   updateCustomProvider: vi.fn(),
 }));
 
-vi.mock('@/lib/providerModels', () => ({
+vi.mock('@/lib/providerModels', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/providerModels')>(),
   providerMonogram: () => 'X',
   isDeviceModelVisible: () => true,
 }));
@@ -217,7 +223,8 @@ vi.mock('@/lib/providerSubtitle', () => ({
   providerSubtitleForDisplay: () => 'XD Gateway',
 }));
 
-vi.mock('@/state/modelVisibilityPrefs', () => ({
+vi.mock('@/state/modelVisibilityPrefs', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/state/modelVisibilityPrefs')>(),
   isModelEnabled: () => true,
   resetModelVisibilities: vi.fn(async () => true),
   setModelVisibilities: vi.fn(),
@@ -240,6 +247,7 @@ import { resetModelVisibilities, setModelVisibilities } from '@/state/modelVisib
 import { readCustomProviderKey, updateCustomProvider } from '@/lib/customProviders';
 import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
 
+import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
 
 type ScanResult = { detections: unknown[] };
@@ -266,14 +274,18 @@ beforeEach(() => {
   confirmSpy.mockReset().mockResolvedValue(false);
   vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
   (window as unknown as { electronAPI: unknown }).electronAPI = {
+    providerGroup: {
+      command: vi.fn(async ({ action }: { action: string }) => action === 'account-detail' ? { accounts: [] } : {}),
+      onChanged: vi.fn(() => () => undefined),
+    },
+    modelAccess: { getByokStatus: vi.fn(async () => ({ providers: [] })) },
     subscriptionAccounts: {
       command: vi.fn(async ({ providerId }: { providerId: string }) => ({
-        providerId, configured: false, strategy: 'least', accounts: [],
+        providerId, configured: false, strategy: 'expiring', accounts: [],
       })),
       onChanged: vi.fn(() => () => undefined),
     },
     maker: {
-      // Providers a subscription account may move to (2026-11-13); none here.
       listProviders: vi.fn(async () => ({ providers: [] })),
       scanLocalCli: vi.fn(async () => scanResult),
       refreshBuiltinProviderModels: refreshBuiltinModelsSpy,
@@ -290,7 +302,59 @@ afterEach(() => {
 });
 
 describe('ProvidersSection — 双栏管理', () => {
-  // Reuse receiver-side disable, retaining the settings row for re-enabling.
+  it('offers a retry for the selected received share after its list fails', async () => {
+    const owner = getDataOwnerGeneration();
+    const ownerStamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+    const share: ProviderShareReceived = {
+      shareId: 'settings-retry', memberId: 'member', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'host', deviceName: 'Host', status: 'active', hostOnline: true, hostCapable: true,
+      owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+    };
+    let snapshot = { ownerStamp, confirmedRegions: ['global'], received: [share], unavailableShareIds: [] as string[] };
+    const listeners = new Set<(received: ProviderShareReceived[]) => void>();
+    const push = (received: ProviderShareReceived[]) => listeners.forEach(listener => listener(received));
+    const deviceId = 'share:settings-retry';
+    const command = vi.fn(async (request: ProviderShareCommand) => {
+      if (request.action === 'received-snapshot') return snapshot;
+      if (request.action === 'get-credential-consent') return { skip: false };
+      if (request.action === 'retry-model-catalog') return { ok: true };
+      throw new Error('Unexpected provider-share command');
+    });
+    window.electronAPI.providerShare = {
+      command,
+      onReceivedChanged: (listener: typeof push) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    } as unknown as Window['electronAPI']['providerShare'];
+    resetProviderShareStoreForTests();
+    try {
+      render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+      fireEvent.click(await screen.findByTestId('provider-share-received-row'));
+      expect(await screen.findByTestId('provider-share-received-detail')).toBeTruthy();
+
+      await act(async () => {
+        snapshot = { ...snapshot, received: [], unavailableShareIds: [share.shareId] };
+        push([]);
+      });
+      expect(screen.queryByTestId('provider-share-received-row')).toBeNull();
+      expect(screen.queryByTestId('provider-share-received-detail')).toBeNull();
+      const retry = screen.getByRole('button', { name: 'providerShare.received.retryModels' });
+      expect(command.mock.calls.filter(([request]) => request.action === 'retry-model-catalog')).toHaveLength(0);
+      await act(async () => fireEvent.click(retry));
+      expect(command).toHaveBeenCalledWith({ action: 'retry-model-catalog', agentDeviceId: deviceId });
+
+      await act(async () => {
+        snapshot = { ...snapshot, unavailableShareIds: [] };
+        push([]);
+      });
+      expect(screen.queryByRole('button', { name: 'providerShare.received.retryModels' })).toBeNull();
+    } finally {
+      cleanup();
+      resetProviderShareStoreForTests();
+    }
+  });
+
   it('disables an extra remote provider and re-enables it from the same action menu after reopening', async () => {
     ownDevicesState.devices = [{ deviceId: 'peer', name: 'Other computer', platform: 'darwin' }];
     ownDevicesState.catalogs = new Map([['peer', { providers: [{
@@ -319,6 +383,8 @@ describe('ProvidersSection — 双栏管理', () => {
     expect((ownDevicesState.catalogs.get('peer') as { providers: ProviderView[] }).providers[0]?.remoteInvocationEnabled).toBe(true);
     view.unmount();
     const reopened = render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    expect(screen.queryByRole('button', { name: 'settings.providers.remote.rowLabel' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.pill\.suspended/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.remote.rowLabel' }));
     expect(await screen.findByText('settings.providers.detail.suspendedBanner')).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'ArrowDown' });
@@ -330,19 +396,97 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(updateCustomProvider).not.toHaveBeenCalled();
   });
 
-  // Unit: an opaque enterprise UUID has no inferred brand. The settings rail
-  // must still render the host-supplied artwork instead of a name initial.
-  it('renders explicit organization artwork in the provider list', async () => {
+  it.each([undefined, '<svg/>'])('renders organization artwork in the provider list (custom icon %s)', async (customIcon) => {
     providerSnapshotState.customOverride = {
       id: 'byok-test', name: 'Enterprise Codex', source: 'organization',
       auth: { method: 'managed' }, agents: ['codex'], routing: {}, models: { codex: [] },
-      connected: true, logoKind: 'openai-spectrum',
+      connected: true, logoKind: 'openai-spectrum', customIcon,
     };
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     const row = await screen.findByRole('button', { name: /Enterprise Codex/ });
+    if (customIcon) {
+      const image = row.querySelector('img')!;
+      expect(image.getAttribute('src')).toBe('data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E');
+      fireEvent.error(image);
+    }
     const gradient = row.querySelector('linearGradient');
     expect(gradient).not.toBeNull();
     expect(row.querySelector('path[fill^="url"]')?.getAttribute('fill')).toBe(`url(#${gradient!.id})`);
+  });
+
+  it('replaces only the positions where organization provider artwork would appear', async () => {
+    const makeModel = (id: string, name: string, icon?: string) => ({
+      id, name, icon, mode: 'chat' as const, contextWindow: 128000,
+      efforts: [], defaultEffort: null, defaultEnabled: true,
+    });
+    const provider: ProviderView = {
+      id: 'byok-test', name: 'Enterprise Codex', source: 'organization', logoKind: 'openai-spectrum',
+      auth: { method: 'managed' }, agents: ['codex'],
+      routing: { codex: { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+      connected: true,
+      models: { codex: [
+        makeModel('gpt-test', 'Named Model Brand', 'codex'),
+        makeModel('gpt-inferred', 'Inferred Model Brand'),
+        makeModel('voyage/test', 'Model Brand Initial'),
+        makeModel('test-model', 'Supplier Fallback'),
+      ] },
+    };
+    providerSnapshotState.order = [provider.id];
+    const picture = 'data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E';
+    const content = (value: ProviderView) => {
+      providerSnapshotState.customOverride = value;
+      return <MemoryRouter>
+        <section aria-label="Settings"><ProvidersSection /></section>
+        <section aria-label="Picker">
+          <ModelSelectorContent purpose="chat" modelId="test-model" currentProviderId={value.id} vendorKey="codex"
+            effort="high" remoteAgent={undefined} providersOverride={[value]} onModelChange={() => {}} onEffortChange={() => {}} />
+        </section>
+      </MemoryRouter>;
+    };
+    const view = render(content(provider));
+    const positions = async () => {
+      const settings = within(screen.getByRole('region', { name: 'Settings' }));
+      const picker = within(screen.getByRole('region', { name: 'Picker' }));
+      const source = await settings.findByRole('button', { name: /Enterprise Codex/ });
+      const namedSetting = await settings.findByText('Named Model Brand');
+      const fallbackSetting = await settings.findByText('Supplier Fallback');
+      const inferredSetting = await settings.findByText('Inferred Model Brand');
+      const initialSetting = await settings.findByText('Model Brand Initial');
+      const rail = screen.getByRole('region', { name: 'Picker' }).querySelector('[data-rail-item="provider:byok-test"]');
+      const namedPicker = await picker.findByRole('option', { name: /Named Model Brand/ });
+      const fallbackPicker = await picker.findByRole('option', { name: /Supplier Fallback/ });
+      const inferredPicker = await picker.findByRole('option', { name: /Inferred Model Brand/ });
+      return {
+        source,
+        header: settings.getByTestId('provider-detail-identity'),
+        namedSetting: namedSetting.parentElement,
+        initialSetting: initialSetting.parentElement,
+        inferredSetting: inferredSetting.parentElement,
+        fallbackSetting: fallbackSetting.parentElement,
+        rail,
+        namedPicker,
+        fallbackPicker,
+        inferredPicker,
+      };
+    };
+    const marks = (locations: Awaited<ReturnType<typeof positions>>, selector: string) =>
+      Object.entries(locations).filter(([, node]) => node?.querySelector(selector)).map(([site]) => site);
+
+    const original = await positions();
+    const spectrum = marks(original, 'path[fill^="url("]');
+    expect(spectrum).toEqual(['source', 'header', 'fallbackSetting', 'rail', 'fallbackPicker', 'inferredPicker']);
+    const modelMarks = (locations: Awaited<ReturnType<typeof positions>>) =>
+      (['namedSetting', 'inferredSetting', 'namedPicker'] as const)
+        .map((location) => locations[location]?.querySelector('svg path')?.getAttribute('d'));
+    const originalModelMarks = modelMarks(original);
+    expect(originalModelMarks.every(Boolean)).toBe(true);
+
+    view.rerender(content({ ...provider, customIcon: '<svg/>' }));
+    const uploaded = await positions();
+    expect(marks(uploaded, `img[src="${picture}"]`)).toEqual(spectrum);
+    expect(marks(uploaded, 'path[fill^="url("]')).toEqual([]);
+    expect(modelMarks(uploaded)).toEqual(originalModelMarks);
+    expect(uploaded.initialSetting?.firstElementChild?.textContent).toBe('V');
   });
 
   it('batches a saved Hinoki refresh before waiting and preserves manual models', async () => {
@@ -389,9 +533,6 @@ describe('ProvidersSection — 双栏管理', () => {
     }
     expect(refetchProvidersSpy).toHaveBeenCalledOnce();
   });
-  // #11298: refresh may offer to remove models upstream stopped listing, but only
-  // after a complete catalog, never for manual models, and only what the user keeps checked.
-  // Before this change refresh only appended, so stale models could not be cleared at all.
   const withdrawnConfig = (): CustomProviderConfig => ({
     id: 'gateway', name: 'Gateway', runtimes: {
       codex: { baseUrl: 'https://gateway.example/v1', models: [
@@ -400,8 +541,6 @@ describe('ProvidersSection — 双栏管理', () => {
         { id: 'keep-2', name: 'Keep 2', discoveredMetadata: { name: 'Keep 2' }, listedUpstream: true },
         { id: 'keep-3', name: 'Keep 3', discoveredMetadata: { name: 'Keep 3' }, listedUpstream: true },
         { id: 'manual', name: 'Manual' },
-        // Add-provider wizard rows (typed ID, preset, speech reference) save `{}` metadata
-        // without the listing marker; review P1: they must never be offered.
         { id: 'wizard-typed', name: 'Wizard typed', discoveredMetadata: {} },
       ] },
     },
@@ -415,7 +554,6 @@ describe('ProvidersSection — 双栏管理', () => {
     return provider;
   }
   const current = ['keep-1', 'keep-2', 'keep-3'].map(id => ({ id, name: id }));
-  // Main owns the removal against the latest saved config; the mock answers with what it removed.
   const answerRemoval = (removed: { agent: 'codex' | 'pi'; modelId: string }[], gone: string[]) =>
     vi.mocked(updateCustomProvider).mockImplementation(async (_config, _keys, options) =>
       options?.removeWithdrawnModels ? { ok: true, withdrawnRemoved: removed, withdrawnGoneIds: gone } : { ok: true });
@@ -433,9 +571,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(toast.info).not.toHaveBeenCalled();
   });
 
-  // PR #11550 review P1: a stale absence receipt must not survive a refresh whose
-  // catalog was incomplete on any runtime, or an old review could delete a model that
-  // merely sits on an unread page. Receipts are written only for a fully complete batch.
   it.each([
     ['single runtime incomplete', false],
     ['one of two runtimes incomplete', true],
@@ -459,8 +594,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(toast.info).not.toHaveBeenCalled();
   });
 
-  // PR #11550 review P1: preference cleanup belongs to the account that removed the
-  // models; after a switch, the new account's same-ID choices must stay untouched.
   it('skips preference cleanup when the account changes before it starts', async () => {
     selectWithdrawnProvider();
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
@@ -482,8 +615,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(disable).not.toHaveBeenCalled();
   });
 
-  // OAuth discovery stays additions-only even with a complete catalog (review P2);
-  // cleanup is scoped to API key connections, so local no-auth ones are excluded too.
   it.each(['oauth', 'none'] as const)('does not offer removal for a %s connection', async (method) => {
     selectWithdrawnProvider(method === 'oauth' ? { method, oauth: providerPresetOAuth('openrouter')! } : { method });
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
@@ -502,13 +633,11 @@ describe('ProvidersSection — 双栏管理', () => {
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
     await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
     expect(vi.mocked(toast.info).mock.lastCall![0]).toBe('settings.providers.models.withdrawn.refreshFound');
-    // The refresh save carries the absence receipt Main later requires for removal.
     expect(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes.codex!.models
       .filter(model => model.missingUpstream).map(model => model.id)).toEqual(['old-a']);
     await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
     const dialog = await screen.findByRole('alertdialog');
     const boxes = within(dialog).getAllByRole('checkbox');
-    // Select-all plus exactly one candidate: manual and still-listed models are never offered.
     expect(boxes).toHaveLength(2);
     expect(within(dialog).getByText('Old A')).toBeTruthy();
     expect(within(dialog).queryByText('Manual')).toBeNull();
@@ -524,8 +653,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(toast.success).toHaveBeenLastCalledWith('settings.providers.models.withdrawn.removed');
   });
 
-  // Runtimes may use different catalogs: a withdrawal seen by one runtime must not
-  // remove the model from, or re-enable it on, a runtime that still lists it.
   it('removes a model only from the runtime whose catalog stopped listing it', async () => {
     const config = withdrawnConfig();
     config.runtimes.pi = structuredClone(config.runtimes.codex!);
@@ -552,8 +679,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(disable).not.toHaveBeenCalled();
   });
 
-  // PR #11550 review: the disable IPC accepts at most 512 IDs, and a stale review
-  // (Main removed nothing) must not report success.
   it.each([
     ['batches provider-wide cleanup', 600, 2],
     ['reports a stale review', 0, 0],
@@ -592,9 +717,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(updateCustomProvider).toHaveBeenCalledOnce();
   });
 
-  // Renderer unit: click the real provider refresh/menu, inspect the persisted
-  // config and visible dialog. Earlier refresh cases only used chat-only proxies;
-  // a MiniMax API connection with no speech is the minimal missing-default case.
   const miniMaxConfig = () => ({
     id: 'minimax-api', name: 'My MiniMax', runtimes: {
       codex: { baseUrl: 'https://api.minimax.io/v1', wireProtocol: 'openai-chat' as const,
@@ -625,13 +747,10 @@ describe('ProvidersSection — 双栏管理', () => {
       window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: [
         { id: 'MiniMax-M3', name: 'Upstream name' }, ...discovered,
       ] }));
-      // Reference persistence is covered by the real Main handler tests. The
-      // renderer must display Main's result and send only the discovery merge.
       if (kind === 'missing') vi.mocked(updateCustomProvider).mockResolvedValueOnce({
         ok: true, speechReferenceAdded: true,
       });
       const view = render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-      // Opening Settings only schedules discovery, never writes reference models.
       expect(updateCustomProvider).not.toHaveBeenCalled();
       await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
       const saved = vi.mocked(updateCustomProvider).mock.lastCall![0];
@@ -646,7 +765,6 @@ describe('ProvidersSection — 双栏管理', () => {
         .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
       if (kind === 'missing') {
         expect(toast.success).toHaveBeenLastCalledWith('settings.providers.models.refreshSpeechAdded');
-        // A second click sees the saved reference; it does not add HD/other defaults.
         const persisted = structuredClone(saved);
         persisted.runtimes.codex!.models.push({ id: 'speech-2.8-turbo', name: 'Speech 2.8 Turbo', defaultEnabled: true });
         selectSpeechProvider(persisted);
@@ -657,8 +775,6 @@ describe('ProvidersSection — 双栏管理', () => {
       }
     },
   );
-  // #6928: a newly discovered ID has no pre-refresh projection or reported mode.
-  // The active Registry must classify it before a reference can be persisted.
   it('does not append a reference beside newly discovered Server-only speech', async () => {
     const config = miniMaxConfig();
     const discovered = { id: 'server-only-new-speech', name: 'New speech' };
@@ -680,8 +796,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(saved.runtimes.codex!.models.find(model => model.id === 'MiniMax-M3'))
       .toMatchObject(config.runtimes.codex.models[0]);
   });
-  // Keep raw saved settings through refresh. Main's real handler regression
-  // separately proves classification and reference persistence for these modes.
   it.each([
     ['codex', true, 'audio_speech'],
     ['codex', false, 'audio_speech'],
@@ -743,9 +857,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(await screen.findByRole('checkbox', { name: /speech-2.8-turbo/ })).toBeTruthy();
     expect(updateCustomProvider).not.toHaveBeenCalled();
   });
-  // #6928 P2, renderer unit: the empty-connection case above never suspended
-  // its provider. Exercise the real menu and next snapshot so the enable entry
-  // cannot disappear along with the speech setup action.
   it('keeps an empty speech connection visible through suspend and resume', async () => {
     const config = miniMaxConfig();
     config.runtimes.codex.models = [];
@@ -817,10 +928,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(toast.error).toHaveBeenCalledWith('settings.providers.models.refreshFailed');
     expect(toast.success).not.toHaveBeenCalled();
   });
-  // #6928 P1, renderer unit: real refresh -> existing confirmation -> save/retry.
-  // Earlier chat-only cases did not protect a busy Responses image Host from
-  // a speech-only addition. Cancel must stay silent; retry must retain discovery
-  // options and use the final save result, even if Main no longer adds a model.
   it.each(['cancel', 'interrupt', 'idle', 'no-add-on-retry'] as const)(
     'confirms speech refresh Host changes: %s', async action => {
       const config: CustomProviderConfig = { id: 'openai-api', name: 'My OpenAI', runtimes: {
@@ -882,10 +989,33 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(screen.queryByRole('switch', { name: 'Custom model' })).toBeNull();
   });
 
-  // #9619: saved connection refresh must consume structured failures instead of
-  // losing them in continue. Real component/button, in-memory IPC responses (unit).
-  // Minimal failure: all configured runtimes reject discovery. Existing coverage
-  // checked retry/saving but not the reason or OAuth recovery shown to the user.
+  it.each(['unavailable', 'unknown'] as const)('handles %s Flash access independently of a failed chat refresh', async access => {
+    const chat = { id: 'glm-5', name: 'My chat', defaultEnabled: false };
+    selectSpeechProvider({
+      id: 'glm', name: 'GLM', runtimes: { codex: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+        catalogPresetId: 'zhipu-glm-cn', models: [chat, { id: 'glm-realtime-flash', name: 'My Flash', nameExplicit: true,
+          discoveredMetadata: { mode: 'realtime', modalities: { input: ['audio'], output: ['audio'] } } }] } },
+    });
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({
+      ok: false, code: 'AUTH_INVALID' as const, glmFlashProbe: access,
+    }));
+    vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    expect(toast.error).toHaveBeenCalledWith('providerError.AUTH_INVALID');
+    expect(toast.success).not.toHaveBeenCalled();
+    if (access === 'unknown') {
+      expect(updateCustomProvider).not.toHaveBeenCalled();
+    } else {
+      expect(updateCustomProvider).toHaveBeenCalledOnce();
+      const models = vi.mocked(updateCustomProvider).mock.calls[0][0].runtimes.codex!.models;
+      expect(models).toContainEqual(expect.objectContaining(chat));
+      const flash = models.find(m => m.id === 'glm-realtime-flash');
+      expect(flash).toMatchObject({ name: 'My Flash', discoveredMetadata: { mode: 'realtime' } });
+      expect(flash!.discoveredMetadata).not.toHaveProperty('modalities');
+    }
+  });
+
   it.each([
     ['oauth', 'AUTH_INVALID', 'settings.providers.models.refreshReconnect'],
     ['apiKey', 'AUTH_INVALID', 'providerError.AUTH_INVALID'],
@@ -998,8 +1128,6 @@ describe('ProvidersSection — 双栏管理', () => {
       ]) }) }),
     }), {}, { source: 'manual-settings' });
     const saved = vi.mocked(updateCustomProvider).mock.calls[0]![0];
-    // Refresh adds membership without freezing a visibility choice. Codex speaks the
-    // Responses API the supplier serves, so a Chat-native model is not local conversion.
     for (const modelId of ['new-model', 'chat-model']) {
       const model = saved.runtimes.codex?.models.find(model => model.id === modelId);
       expect(model).toBeDefined();
@@ -1011,8 +1139,6 @@ describe('ProvidersSection — 双栏管理', () => {
     if (hasModels) expect(projected.find(model => model.id === 'old-model')?.defaultEnabled).toBe(false);
     expect(refetchProvidersSpy).toHaveBeenCalled();
   });
-  // Renderer unit: a saved binding must expose the original image preferences under
-  // the new connection, even when no legacy API key has ever been configured.
   it.each(['first setup', 'old key retained', 'old row removed while suspended'])(
     'manages bound Gemini images after %s', async state => {
       const legacyConnected = state === 'old key retained';
@@ -1048,9 +1174,12 @@ describe('ProvidersSection — 双栏管理', () => {
 
       const imageSwitch = await screen.findByRole('switch', { name: 'Gemini image test' });
       fireEvent.click(imageSwitch);
-      expect(setModelVisibilities).toHaveBeenCalledWith(
-        'gemini', [expect.objectContaining({ modelId: 'gemini-image-test' })], expect.any(Boolean),
-      );
+      expect(setModelDisable).toHaveBeenCalledWith({
+        kind: 'model',
+        providerId: 'gemini',
+        modelIds: ['gemini-image-test'],
+        disabled: true,
+      });
       if (legacyConnected) {
         fireEvent.click(screen.getByRole('button', { name: /^My old Gemini/ }));
         expect(screen.queryByText('Gemini image test')).toBeNull();
@@ -1147,24 +1276,35 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(setModelVisibilities).not.toHaveBeenCalled();
   });
 
+  it('says the key may be missing when the Host stopped a disconnect part way', async () => {
+    providerSnapshotState.order = ['custom', 'xd'];
+    confirmSpy.mockResolvedValue(true);
+    const disconnect = vi.fn(async () => {
+      throw new Error("Error invoking remote method 'maker:provider:custom:disconnect': Error: [PRECONDITION_FAILED] credentials-not-written");
+    });
+    window.electronAPI.maker.disconnectCustomProvider = disconnect;
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+    });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.providers.custom.toast.credentialsNotWritten'));
+    expect(disconnect).toHaveBeenCalledWith('custom', expect.anything(), expect.anything());
+    expect(toast.error).toHaveBeenCalledOnce();
+  });
+
   it('首个可见供应商默认选中;未连接内置渠道不占行;零模型仍可手动刷新', async () => {
-    // ProvidersSection 内部消费 useSearchParams(深链定位),测试需要 Router 上下文。
     render(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));
     expect(requestAutoRefreshSpy).toHaveBeenCalledWith('providers-open');
 
-    // 左栏保留品牌翻译，详情头使用连接的实际显示名。
     expect(
       (await screen.findAllByText('settings.providers.xd.title')).length,
     ).toBeGreaterThanOrEqual(1);
-    // 详情标题的模型数/订阅标签必须在可用宽度内折行，不能溢出覆盖右侧连接操作。
     const identity = screen.getByTestId('provider-detail-identity');
     const metadata = screen.getByTestId('provider-detail-metadata');
     expect(identity.contains(metadata)).toBe(true);
     expect(identity.classList.contains('flex-auto')).toBe(true);
     expect(metadata.classList.contains('flex-wrap')).toBe(true);
-    // 未连接的 Anthropic 不出现在左栏(无检测建议时整页不出现)。
     expect(screen.queryByText('Anthropic')).toBeNull();
-    // xd 实时模型为空 → 详情仍渲染模型工具行与刷新入口，避免用户无从恢复。
     expect(screen.getByText('settings.providers.detail.emptyModels')).not.toBeNull();
     expect(screen.getByText('settings.providers.models.manage.title')).not.toBeNull();
     await act(async () => {
@@ -1175,16 +1315,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(refreshBuiltinModelsSpy).toHaveBeenCalledWith('xd');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ProvidersSection；本机没登录 Claude、由同账号另一台电脑运行时，
-  //   详情列出那台电脑开放的模型，刷新重新读取那台电脑的目录，不再调用本机 Claude Code。
-  // - Bug／规则依据：PR #9740(0.1.133)把另一台电脑的供应商合进本机条目后，模型区仍读本机空目录、
-  //   刷新走本机 CLI 必然失败；provider-sharing.md「同账号借用与运行于」要求整页按能用显示。
-  // - 现有覆盖缺口：本文件只覆盖本机目录；借用状态此前没有任何设置页用例。
-  // - 最小失败输入：本机 Anthropic 未连接 + 一台在线电脑提供已连接、开放远程调用的 Anthropic，
-  //   用户把「运行于」改成那台(2026-11-18 起不再自动换过去，见 provider-sharing.md)。
-  // - tier：unit(jsdom，内存 fake)。
-  // 失败分支：真实目录预取吞掉请求异常时仍提示失败，模型区卸载后提示中的重试仍指向原电脑。
   it.each(['success', 'prefetch-error'])(
     '本机没登录、借用另一台电脑时，模型清单与刷新都按那台电脑（%s）', async (outcome) => {
     providerSnapshotState.anthropicRunLocation = 'starforce';
@@ -1211,7 +1341,6 @@ describe('ProvidersSection — 双栏管理', () => {
     }]]);
     const view = render(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));
 
-    // 左栏这一项按那台电脑的模型计数。
     const row = (await screen.findAllByText('Anthropic'))
       .map((label) => label.closest('button[aria-current]'))
       .find((button): button is HTMLButtonElement => button !== null)!;
@@ -1305,23 +1434,18 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(toast.error).toHaveBeenLastCalledWith('settings.providers.models.refreshFailed');
   });
 
-  it('检测到本机 CLI 且渠道未连接 → 建议行出现,点击直达向导授权步', async () => {
+  it('检测到本机 CLI 时左栏不显示建议，仍可打开添加供应商', async () => {
     scanResult = {
-      detections: [
-        { cli: 'claude-cli', providerId: 'anthropic', installed: true, loggedIn: true },
-        { cli: 'codex-cli', providerId: 'openai', installed: false, loggedIn: false },
-      ],
+      detections: [{ cli: 'claude-cli', providerId: 'anthropic', installed: true, loggedIn: true }],
     };
     render(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));
 
-    // 建议组标签 + Anthropic 建议行(codex 未安装不出现)。
-    expect(await screen.findByText('settings.providers.detect.groupLabel')).not.toBeNull();
-    const action = screen.getByText('settings.providers.detect.action');
-    fireEvent.click(action.closest('button')!);
-
-    // 向导以 entry 直达 anthropic。
-    expect(screen.getByTestId('wizard-stub')).not.toBeNull();
-    expect(wizardSpy).toHaveBeenCalledWith({ kind: 'builtin', providerId: 'anthropic' });
+    const add = await screen.findByRole('button', { name: 'settings.providers.addProvider' });
+    expect(window.electronAPI.maker.scanLocalCli).not.toHaveBeenCalled();
+    expect(screen.queryByText('settings.providers.detect.groupLabel')).toBeNull();
+    expect(screen.queryByText('settings.providers.detect.action')).toBeNull();
+    fireEvent.click(add);
+    expect(await screen.findByTestId('wizard-stub')).not.toBeNull();
   });
 
   it('首次记录可见项，并用方向键提交新的可见顺序', async () => {
@@ -1338,7 +1462,6 @@ describe('ProvidersSection — 双栏管理', () => {
       fireEvent.keyDown(handles[0]!, { key: 'ArrowDown' });
       await Promise.resolve();
     });
-    // Renderer 只提交左栏顺序；Main 负责保留曾出现但当前隐藏的供应商槽位。
     expect(setProviderOrderSpy).toHaveBeenLastCalledWith('owner-1', 1, ['custom', 'xd']);
     const selectedRows = screen
       .getAllByRole('button')
@@ -1347,8 +1470,6 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(selectedRows[0]?.textContent).toContain('settings.providers.xd.title');
     expect(screen.queryByRole('button', { name: 'settings.providers.order.reset' })).toBeNull();
 
-    // Main 对未观察隐藏项的权威结果会把它放到末尾。pending 只比较左栏可见顺序，
-    // 收到该快照后应清除；后续 Main 顺序变化不得再被旧乐观状态覆盖。
     await act(async () => {
       providerSnapshotState.order = ['custom', 'xd', 'anthropic'];
       view.rerender(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));
@@ -1403,7 +1524,6 @@ describe('ProvidersSection — 双栏管理', () => {
     });
     expect(refetchProvidersSpy).toHaveBeenCalledOnce();
 
-    // B 窗口后写成为 Main 最终顺序；目录成员没变，但新快照必须结束 A 的 pending。
     await act(async () => {
       providerSnapshotState.order = ['anthropic', 'xd', 'custom'];
       view.rerender(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));

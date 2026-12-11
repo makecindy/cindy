@@ -1,10 +1,3 @@
-/**
- * REST 错误:响应体沿用官方 relay 的 `{error:{code,message}}`。
- *
- * 凭证无效用专属的 `RELAY_CREDENTIAL_INVALID`,刻意不用 `UNAUTHORIZED` / `INVALID_TOKEN` /
- * `TOKEN_EXPIRED`:Desktop `serverApiFetch` 收到这三种 401 会刷新并可能登出 Cindy 账号,
- * 自建中转的凭证失效不能牵连官方登录态。
- */
 export type RelayErrorCode =
   | 'BAD_REQUEST'
   | 'RELAY_CREDENTIAL_INVALID'

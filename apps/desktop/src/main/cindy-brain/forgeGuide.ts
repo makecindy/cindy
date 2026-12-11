@@ -1,6 +1,3 @@
-/** Compatibility view for ghost_forge_guide. Authoring docs live only in the built-in Skill.
- * Raw imports embed the same shipped Markdown in dev, tests and packaged builds.
- */
 import overview from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-overview.md?raw';
 import sourceVerification from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-source-verification.md?raw';
 import routineEvents from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-routine-events.md?raw';
@@ -12,6 +9,7 @@ import toolDiscovery from '../../../resources/system-skills/cindy-plugin-creator
 import manual from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-manual.md?raw';
 import runtime from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-runtime.md?raw';
 import agentModels from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-agent-models.md?raw';
+import decisionsRerank from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-decisions-rerank.md?raw';
 import media from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-media.md?raw';
 import hostContext from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-context.md?raw';
 import agentCallContext from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-agent-call-context.md?raw';
@@ -22,25 +20,30 @@ import messageHooks from '../../../resources/system-skills/cindy-plugin-creator/
 import controlPoints from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-control-points.md?raw';
 import pluginModels from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-models.md?raw';
 import pluginHarnesses from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md?raw';
+import forgeSimulation from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-forge-simulation.md?raw';
 import network from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-network.md?raw';
 import settings from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-settings.md?raw';
 import notifications from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-notifications.md?raw';
 import filesAndLibrary from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-files-and-library.md?raw';
 import agentTasks from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-agent-tasks.md?raw';
 import hostTools from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-tools.md?raw';
+import hostToolOperations from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-tool-operations.md?raw';
 import queueControl from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-queue-control.md?raw';
 import nativeToolCatalog from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-native-tool-catalog.md?raw';
 import historyAndHttp from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-history-and-http.md?raw';
 import interactivePages from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-interactive-pages.md?raw';
 import hostUi from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md?raw';
+import hostUiSdk from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-ui-sdk.md?raw';
 import nodeWorker from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-node-worker.md?raw';
 import sessionContext from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-session-context.md?raw';
 import directoryPicker from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-directory-picker.md?raw';
 import panelPreview from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-panel-preview.md?raw';
+import fileOpener from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-file-opener.md?raw';
 import browserExtension from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-browser-extension.md?raw';
 import bundledSkills from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-bundled-skills.md?raw';
 import workspaceSessions from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-workspace-sessions.md?raw';
 import confirmDialog from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-confirm-dialog.md?raw';
+import formDialog from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-form-dialog.md?raw';
 import mainView from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-main-view.md?raw';
 import taskView from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-task-view.md?raw';
 import recommendations from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-recommendations.md?raw';
@@ -64,6 +67,7 @@ export const FORGE_GUIDE = [
   manual,
   runtime,
   agentModels,
+  decisionsRerank,
   media,
   hostContext,
   agentCallContext,
@@ -74,12 +78,14 @@ export const FORGE_GUIDE = [
   controlPoints,
   pluginModels,
   pluginHarnesses,
+  forgeSimulation,
   network,
   settings,
   notifications,
   filesAndLibrary,
   agentTasks,
   hostTools,
+  hostToolOperations,
   queueControl,
   nativeToolCatalog,
   historyAndHttp,
@@ -87,15 +93,18 @@ export const FORGE_GUIDE = [
   sessionContext,
   directoryPicker,
   panelPreview,
+  fileOpener,
   browserExtension,
   bundledSkills,
   workspaceSessions,
   confirmDialog,
+  formDialog,
   mainView,
   taskView,
   recommendations,
   interactivePages,
   hostUi,
+  hostUiSdk,
   panels,
   mobilePages,
   sandbox,
@@ -104,5 +113,4 @@ export const FORGE_GUIDE = [
   compatibility,
 ].join('\n');
 
-/** ghost_forge_guide section "pages": the same PAGE-GENERATION.md the MCP Apps manual header hashes. */
 export const FORGE_PAGE_MANUAL = pageGeneration;

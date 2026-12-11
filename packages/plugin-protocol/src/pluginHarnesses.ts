@@ -1,14 +1,3 @@
-/**
- * Task engines ("harnesses") a plugin provides to Cindy.
- *
- * The manifest declares each engine (`harnesses`, schemaVersion 3 only): a name, a protocol and a
- * packaged Node entry from `node.entries`. Cindy starts that entry itself and speaks the protocol
- * over its stdio; the plugin never supplies a command. Whether the engine can run right now (for
- * example, whether an external CLI is installed) is published at runtime through `PUT /harnesses`,
- * so the model picker reads stored metadata and never waits on the plugin.
- */
-
-/** Protocols this Host can run. Other values stay in the declaration as data and never start. */
 export const GHOST_HARNESS_PROTOCOLS = ['acp'] as const;
 export type GhostHarnessProtocol = (typeof GHOST_HARNESS_PROTOCOLS)[number];
 
@@ -30,12 +19,12 @@ export interface GhostHarnessDecl {
   id: string;
   name: string;
   description?: string;
-  /** Only `acp` runs today; any other well-formed value is kept but inactive. */
   protocol: string;
-  /** Exactly one of `node.entries` (never the main `node.entry`). */
   entry: string;
   locales?: Record<string, GhostHarnessText>;
-  /** Future per-engine fields are preserved as data and never interpreted. */
+  hostModelRouting?: GhostHarnessHostModelRouting;
+  standaloneProvider?: boolean;
+  byokModelRelay?: { protocol: 'anthropic-messages' };
   [key: string]: unknown;
 }
 
@@ -58,14 +47,10 @@ export type GhostHarnessesParse =
   | { ok: true; harnesses: GhostHarnessDecl[] }
   | { ok: false; reason: string };
 
-/**
- * Validate the manifest declaration. `node` is the already validated `node` section; a harness
- * entry must name one of its extra `entries` exactly, because Cindy starts it in raw stdio mode,
- * while the main entry speaks the plugin host protocol.
- */
 export function parseGhostHarnesses(
   raw: unknown,
   node: { entry: string; entries?: readonly string[] } | undefined,
+  preserveHistorical = false,
 ): GhostHarnessesParse {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > GHOST_HARNESSES_MAX) {
     return { ok: false, reason: `harnesses must be an array of 1–${GHOST_HARNESSES_MAX} engines` };
@@ -103,22 +88,37 @@ export function parseGhostHarnesses(
         locales[locale] = text;
       }
     }
+    const hostModelRouting = parseHarnessHostModelRouting(item.hostModelRouting);
+    if (!hostModelRouting.ok) return { ok: false, reason: `Harness ${id} ${hostModelRouting.reason}` };
+    if (item.standaloneProvider !== undefined && typeof item.standaloneProvider !== 'boolean') {
+      return { ok: false, reason: `Harness ${id} standaloneProvider must be a boolean` };
+    }
+    const relay = item.byokModelRelay;
+    const byokModelRelay = item.protocol === 'acp' && isRecord(relay)
+      && relay.protocol === 'anthropic-messages' && Object.keys(relay).length === 1
+      ? { protocol: 'anthropic-messages' as const } : undefined;
+    if (relay !== undefined && !byokModelRelay && !preserveHistorical) {
+      return { ok: false, reason: `Harness ${id} must declare byokModelRelay.protocol as anthropic-messages on an ACP engine` };
+    }
     const extensions = Object.fromEntries(Object.entries(item).filter(([key]) =>
-      !['id', 'name', 'description', 'protocol', 'entry', 'locales'].includes(key) && !RESERVED_KEYS.has(key)));
+      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'hostModelRouting', 'standaloneProvider', 'byokModelRelay'].includes(key)
+      && !RESERVED_KEYS.has(key)));
     harnesses.push({
       ...extensions,
+      ...(byokModelRelay ? { byokModelRelay } : {}),
       id,
       name: item.name,
       ...(item.description !== undefined ? { description: item.description as string } : {}),
       protocol: item.protocol,
       entry: item.entry,
       ...(locales ? { locales } : {}),
+      ...(hostModelRouting.routing ? { hostModelRouting: hostModelRouting.routing } : {}),
+      ...(item.standaloneProvider !== undefined ? { standaloneProvider: item.standaloneProvider } : {}),
     });
   }
   return { ok: true, harnesses };
 }
 
-/** Declared engines this Host can run (protocol known). */
 export function activeGhostHarnesses(
   manifest: { harnesses?: readonly GhostHarnessDecl[]; node?: unknown },
 ): GhostHarnessDecl[] {
@@ -127,7 +127,12 @@ export function activeGhostHarnesses(
     (GHOST_HARNESS_PROTOCOLS as readonly string[]).includes(harness.protocol));
 }
 
-/** Text for a locale: exact match, then the same language, then the declared default. */
+export function isPureHostRoutedHarnessDecl(
+  harness: Pick<GhostHarnessDecl, 'hostModelRouting' | 'standaloneProvider'>,
+): boolean {
+  return harness.standaloneProvider !== true && Boolean(harness.hostModelRouting?.protocols.length);
+}
+
 export function ghostHarnessText(
   harness: Pick<GhostHarnessDecl, 'name' | 'description' | 'locales'>,
   locale: string,
@@ -141,61 +146,77 @@ export function ghostHarnessText(
   return { name: text?.name ?? harness.name, ...(description !== undefined ? { description } : {}) };
 }
 
-/* ── Runtime availability (`PUT /harnesses`) ─────────────────────────────── */
-
-/**
- * Host-authored argument of an engine entry started for a task whose files and commands are on
- * another computer (`process.argv` of the entry). The plugin never supplies it. An entry started
- * with it must switch off the agent's own file and command tools for that one process, without
- * writing the agent's user-level configuration, and leave all file and command work to the MCP
- * servers Cindy passes in `session/new`.
- */
 export const GHOST_HARNESS_REMOTE_WORKSPACE_ARG = '--cindy-remote-workspace';
 
+export const GHOST_HARNESS_GUEST_WORKSPACE_ARG = '--cindy-guest-workspace';
+export const GHOST_HARNESS_HOST_TOOLS_ONLY_ARG = '--cindy-host-tools-only';
+
+export const GHOST_HARNESS_ACCOUNT_DIR_ARG = '--cindy-account-dir';
+export const GHOST_HARNESS_MODEL_PROTOCOLS = [
+  'openai-responses',
+  'openai-chat',
+  'anthropic-messages',
+  'google-generative-ai',
+] as const;
+export type GhostHarnessModelProtocol = (typeof GHOST_HARNESS_MODEL_PROTOCOLS)[number];
+
+export const GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV = 'CINDY_HOST_MODEL_PROXY_URL';
+export const GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV = 'CINDY_HOST_MODEL_PROXY_TOKEN';
+export const GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV = 'CINDY_HOST_MODEL_PROTOCOL';
+export const GHOST_HARNESS_HOST_MODEL_ID_ENV = 'CINDY_HOST_MODEL_ID';
+export const GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV = 'CINDY_HOST_MODEL_PROFILE_DIR';
+export const GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV = 'CINDY_HOST_MODEL_CONTEXT_WINDOW';
+export const GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV = 'CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS';
+
+const HOST_MODEL_PROTOCOLS_MAX = 8;
+const HOST_MODEL_PROVIDERS_MAX = 16;
+const HOST_MODEL_PROVIDER_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+export interface GhostHarnessHostModelRouting {
+  protocols: GhostHarnessModelProtocol[];
+  providers?: string[];
+}
+
+export const GHOST_HARNESS_ACCOUNT_METHOD_KINDS = ['browser', 'secret'] as const;
+export type GhostHarnessAccountMethodKind = (typeof GHOST_HARNESS_ACCOUNT_METHOD_KINDS)[number];
+export const GHOST_HARNESS_ACCOUNT_METHODS_MAX = 4;
+
+export interface GhostHarnessAccountMethod {
+  id: string;
+  label: string;
+  kind: GhostHarnessAccountMethodKind;
+  secretLabel?: string;
+}
+
+export interface GhostHarnessAccounts {
+  methods: GhostHarnessAccountMethod[];
+}
+
 export interface GhostHarnessAvailability {
-  /** The main JSON-RPC worker can answer usage({harnessId}) for this engine. */
   reportsUsage?: true;
-  /**
-   * The entry honours {@link GHOST_HARNESS_REMOTE_WORKSPACE_ARG}: this engine can run a task whose
-   * files and commands are on another computer of the same account. Absent = this computer only.
-   */
+  accounts?: GhostHarnessAccounts;
   remoteWorkspace?: true;
+  guestWorkspace?: true;
+  hostToolsOnly?: true;
+  hostModelRouting?: GhostHarnessHostModelRouting;
   id: string;
   available: boolean;
-  /** Short machine-readable slug, e.g. `not-installed`. */
   reason?: string;
-  /** Plugin-written text shown as-is, e.g. an install hint. */
   message?: string;
-  /** Version of the external agent the plugin detected. */
   version?: string;
-  /**
-   * The engine's models as its plugin lists them (the picker shows them like a provider's models).
-   * `id` is the value the engine itself accepts when a task picks that model. Absent = the plugin
-   * does not list models; Cindy then shows what the engine reported the last time a task ran.
-   */
   models?: GhostHarnessModel[];
-  /**
-   * The agent's own working modes, as Cindy permission mode ids, in the agent's order. For an ACP
-   * engine these are its `mode` option values that name a Cindy mode (`accept-edits` → acceptEdits).
-   * Cindy shows them in the permission menu followed by its own Full access. Absent = Cindy's
-   * generic Ask each time / Full access.
-   */
   modes?: GhostHarnessMode[];
-  /** The mode the agent starts in; must be one of `modes`. */
   defaultMode?: GhostHarnessMode;
 }
 
-/** Cindy permission modes an agent's own mode can stand for (Full access is always Cindy's). */
 export const GHOST_HARNESS_MODES = ['default', 'acceptEdits', 'auto', 'plan'] as const;
 
 export type GhostHarnessMode = (typeof GHOST_HARNESS_MODES)[number];
 const HARNESS_MODES_MAX = 16;
 
-/** A private account snapshot returned on demand by the plugin worker. */
 export interface GhostHarnessUsage {
-  /** Unix epoch milliseconds at which the source was checked. */
   updatedAt: number;
-  windows?: { label: string; remainingPercent: number; resetsAt?: number }[];
+  windows?: { label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number; models?: string[] }[];
   balances?: { currency: string; amount: string }[];
 }
 
@@ -203,7 +224,6 @@ function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
 }
 
-/** Only normalized display values may cross the worker, IPC or device-link boundary. */
 export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefined {
   if (!isRecord(raw) || !validTimestamp(raw.updatedAt)) return undefined;
   const usage: GhostHarnessUsage = { updatedAt: raw.updatedAt };
@@ -215,8 +235,13 @@ export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefi
         || typeof row.remainingPercent !== 'number' || !Number.isFinite(row.remainingPercent)
         || row.remainingPercent < 0 || row.remainingPercent > 100
         || (row.resetsAt !== undefined && !validTimestamp(row.resetsAt))) return undefined;
+      const models = parseModelIdList(row.models);
+      if (models === null || (row.windowMinutes !== undefined && (!Number.isSafeInteger(row.windowMinutes)
+        || (row.windowMinutes as number) < 1 || (row.windowMinutes as number) > 527_040))) return undefined;
       usage.windows.push({ label: row.label, remainingPercent: row.remainingPercent,
-        ...(row.resetsAt !== undefined ? { resetsAt: row.resetsAt as number } : {}) });
+        ...(row.resetsAt !== undefined ? { resetsAt: row.resetsAt as number } : {}),
+        ...(row.windowMinutes !== undefined ? { windowMinutes: row.windowMinutes as number } : {}),
+        ...(models ? { models } : {}) });
     }
   }
   if (raw.balances !== undefined) {
@@ -231,23 +256,122 @@ export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefi
   return usage.windows?.length || usage.balances?.length ? usage : undefined;
 }
 
+function parseModelIdList(raw: unknown): string[] | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > GHOST_HARNESS_MODELS_MAX) return null;
+  const ids: string[] = [];
+  for (const id of raw) {
+    if (!plainText(id, GHOST_HARNESS_MODEL_ID_MAX)) return null;
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+const ACCOUNT_METHOD_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const ACCOUNT_LABEL_MAX = 64;
+const ACCOUNT_EMAIL_MAX = 254;
+const ACCOUNT_TEXT_MAX = 80;
+const ACCOUNT_PLAN_MAX = 64;
+const ACCOUNT_FINGERPRINT_MAX = 128;
+export const GHOST_HARNESS_ACCOUNT_SECRET_MAX = 4096;
+
+function parseHarnessAccounts(raw: unknown): { ok: true; accounts?: GhostHarnessAccounts } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true };
+  if (!isRecord(raw) || !Array.isArray(raw.methods) || raw.methods.length > GHOST_HARNESS_ACCOUNT_METHODS_MAX) {
+    return { ok: false, reason: `accounts must be { methods: [...] } with at most ${GHOST_HARNESS_ACCOUNT_METHODS_MAX} methods` };
+  }
+  const methods: GhostHarnessAccountMethod[] = [];
+  for (const entry of raw.methods) {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || !ACCOUNT_METHOD_ID_RE.test(entry.id)
+      || !plainText(entry.label, ACCOUNT_LABEL_MAX) || typeof entry.kind !== 'string'
+      || (entry.secretLabel !== undefined && !plainText(entry.secretLabel, ACCOUNT_LABEL_MAX))) {
+      return { ok: false, reason: 'each account method needs a slug id, a label and a kind' };
+    }
+    if (methods.some((method) => method.id === entry.id)) return { ok: false, reason: `duplicate account method ${entry.id}` };
+    const kind = GHOST_HARNESS_ACCOUNT_METHOD_KINDS.find((value) => value === entry.kind);
+    if (!kind) continue;
+    methods.push({
+      id: entry.id,
+      label: entry.label,
+      kind,
+      ...(kind === 'secret' && entry.secretLabel !== undefined ? { secretLabel: entry.secretLabel as string } : {}),
+    });
+  }
+  return { ok: true, accounts: { methods } };
+}
+
+export interface GhostHarnessAccountStatus {
+  state: 'signed-in' | 'signed-out';
+  identity?: { email?: string; name?: string; detail?: string };
+  plan?: string;
+  fingerprint?: string;
+  models?: string[];
+  verification?: { url: string };
+}
+
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,253}$/;
+
+export function parseGhostHarnessAccountStatus(raw: unknown): GhostHarnessAccountStatus | null {
+  if (!isRecord(raw) || (raw.state !== 'signed-in' && raw.state !== 'signed-out')) return null;
+  const status: GhostHarnessAccountStatus = { state: raw.state };
+  if (isRecord(raw.identity)) {
+    const { email, name, detail } = raw.identity;
+    const identity = {
+      ...(plainText(email, ACCOUNT_EMAIL_MAX) && EMAIL_RE.test(email) ? { email } : {}),
+      ...(plainText(name, ACCOUNT_TEXT_MAX) ? { name } : {}),
+      ...(plainText(detail, ACCOUNT_TEXT_MAX) ? { detail } : {}),
+    };
+    if (Object.keys(identity).length) status.identity = identity;
+  }
+  if (plainText(raw.plan, ACCOUNT_PLAN_MAX)) status.plan = raw.plan;
+  if (plainText(raw.fingerprint, ACCOUNT_FINGERPRINT_MAX)) status.fingerprint = raw.fingerprint;
+  const models = parseModelIdList(raw.models);
+  if (models) status.models = models;
+  const verificationUrl = status.state === 'signed-in' && isRecord(raw.verification)
+    ? parseAccountVerificationUrl(raw.verification.url) : null;
+  if (verificationUrl) status.verification = { url: verificationUrl };
+  return status;
+}
+
+const ACCOUNT_VERIFICATION_URL_MAX = 2048;
+
+function parseAccountVerificationUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > ACCOUNT_VERIFICATION_URL_MAX || CONTROL_RE.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password && url.hostname ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export const GHOST_HARNESS_ACCOUNT_LOGIN_ERRORS = [
+  'cancelled', 'timeout', 'busy', 'unsupported', 'invalid-secret', 'failed',
+] as const;
+export type GhostHarnessAccountLoginError = (typeof GHOST_HARNESS_ACCOUNT_LOGIN_ERRORS)[number];
+export type GhostHarnessAccountLoginResult =
+  | { ok: true }
+  | { ok: false; error: GhostHarnessAccountLoginError; message?: string };
+
+export function parseGhostHarnessAccountLoginResult(raw: unknown): GhostHarnessAccountLoginResult {
+  if (isRecord(raw) && raw.ok === true) return { ok: true };
+  const error = isRecord(raw)
+    ? GHOST_HARNESS_ACCOUNT_LOGIN_ERRORS.find((value) => value === raw.error) ?? 'failed'
+    : 'failed';
+  const message = isRecord(raw) && isText(raw.message, MESSAGE_MAX) && !CONTROL_RE.test(raw.message)
+    ? raw.message : undefined;
+  return { ok: false, error, ...(message ? { message } : {}) };
+}
+
 export interface GhostHarnessModel {
   id: string;
   name: string;
   description?: string;
   group?: string;
-  /**
-   * Reasoning levels the engine offers for this model, as Cindy level ids (low → high order is
-   * restored by Cindy). For an ACP engine these are the values of its `thought_level` option that
-   * equal a Cindy level id; other values have no Cindy level and are left out. Absent = the model
-   * has no selectable level (or the plugin does not know).
-   */
   efforts?: GhostHarnessEffort[];
-  /** The level the engine uses when none is chosen; must be one of `efforts`. */
   defaultEffort?: GhostHarnessEffort;
 }
 
-/** Cindy reasoning levels a plugin engine can offer, low → high (same set maker-core maps from ACP). */
 export const GHOST_HARNESS_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type GhostHarnessEffort = (typeof GHOST_HARNESS_EFFORTS)[number];
 
@@ -267,11 +391,6 @@ export type GhostHarnessAvailabilityParse =
   | { ok: true; harnesses: GhostHarnessAvailability[] }
   | { ok: false; reason: string };
 
-/**
- * Validate a published availability list. The list replaces the stored one as a whole; any
- * malformed entry or an id the manifest does not declare rejects the whole request. Only
- * metadata is accepted: fields other than the documented ones are dropped, never stored.
- */
 export function parseGhostHarnessAvailability(
   raw: unknown,
   declaredIds: readonly string[],
@@ -307,10 +426,18 @@ export function parseGhostHarnessAvailability(
     }
     const modes = parseHarnessModes(item.modes, item.defaultMode);
     if (!modes.ok) return { ok: false, reason: `Harness ${id} ${modes.reason}` };
+    const accounts = parseHarnessAccounts(item.accounts);
+    if (!accounts.ok) return { ok: false, reason: `Harness ${id} ${accounts.reason}` };
+    const hostModelRouting = parseHarnessHostModelRouting(item.hostModelRouting);
+    if (!hostModelRouting.ok) return { ok: false, reason: `Harness ${id} ${hostModelRouting.reason}` };
     harnesses.push({
       id,
       ...(item.available && item.reportsUsage === true ? { reportsUsage: true } : {}),
+      ...(item.available && accounts.accounts ? { accounts: accounts.accounts } : {}),
       ...(item.available && item.remoteWorkspace === true ? { remoteWorkspace: true } : {}),
+      ...(item.available && item.remoteWorkspace === true && item.guestWorkspace === true ? { guestWorkspace: true } : {}),
+      ...(item.available && item.remoteWorkspace === true && item.hostToolsOnly === true ? { hostToolsOnly: true } : {}),
+      ...(item.available && hostModelRouting.routing ? { hostModelRouting: hostModelRouting.routing } : {}),
       available: item.available as boolean,
       ...(item.reason !== undefined ? { reason: item.reason as string } : {}),
       ...(item.message !== undefined ? { message: item.message as string } : {}),
@@ -322,11 +449,42 @@ export function parseGhostHarnessAvailability(
   return { ok: true, harnesses };
 }
 
+function parseHarnessHostModelRouting(
+  raw: unknown,
+): { ok: true; routing?: GhostHarnessHostModelRouting } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true };
+  if (!isRecord(raw) || !Array.isArray(raw.protocols) || raw.protocols.length === 0 || raw.protocols.length > HOST_MODEL_PROTOCOLS_MAX) {
+    return { ok: false, reason: `hostModelRouting.protocols must be a non-empty array of at most ${HOST_MODEL_PROTOCOLS_MAX} protocols` };
+  }
+  const protocols: GhostHarnessModelProtocol[] = [];
+  for (const entry of raw.protocols) {
+    if (typeof entry !== 'string' || entry.length === 0 || entry.length > 32) {
+      return { ok: false, reason: 'hostModelRouting.protocols entries must be protocol ids' };
+    }
+    const known = GHOST_HARNESS_MODEL_PROTOCOLS.find((protocol) => protocol === entry);
+    if (known && !protocols.includes(known)) protocols.push(known);
+  }
+  let providers: string[] | undefined;
+  if (raw.providers !== undefined) {
+    if (!Array.isArray(raw.providers) || raw.providers.length === 0 || raw.providers.length > HOST_MODEL_PROVIDERS_MAX) {
+      return { ok: false, reason: `hostModelRouting.providers must be a non-empty array of at most ${HOST_MODEL_PROVIDERS_MAX} provider slugs` };
+    }
+    providers = [];
+    for (const slug of raw.providers) {
+      if (typeof slug !== 'string' || !HOST_MODEL_PROVIDER_SLUG_RE.test(slug)) {
+        return { ok: false, reason: 'hostModelRouting.providers entries must be lowercase slugs' };
+      }
+      if (!providers.includes(slug)) providers.push(slug);
+    }
+  }
+  if (protocols.length === 0) return { ok: true };
+  return { ok: true, routing: { protocols, ...(providers ? { providers } : {}) } };
+}
+
 function plainText(value: unknown, max: number): value is string {
   return isText(value, max) && !ANY_CONTROL_RE.test(value);
 }
 
-/** Model list of one engine: unique ids, plain-text names; extra fields are dropped. */
 function parseHarnessModels(raw: unknown): { ok: true; models: GhostHarnessModel[] } | { ok: false; reason: string } {
   if (!Array.isArray(raw)) return { ok: false, reason: 'expected an array' };
   if (raw.length > GHOST_HARNESS_MODELS_MAX) return { ok: false, reason: `at most ${GHOST_HARNESS_MODELS_MAX} models` };
@@ -357,11 +515,6 @@ function parseHarnessModels(raw: unknown): { ok: true; models: GhostHarnessModel
   return { ok: true, models };
 }
 
-/**
- * An engine's working modes: malformed values reject the report; ids this Cindy does not know are
- * skipped (forward compatible), duplicates folded, the agent's order kept. A default that is not
- * offered is dropped.
- */
 function parseHarnessModes(
   rawModes: unknown,
   rawDefault: unknown,
@@ -390,11 +543,6 @@ function isHarnessEffort(value: unknown): value is GhostHarnessEffort {
   return typeof value === 'string' && (GHOST_HARNESS_EFFORTS as readonly string[]).includes(value);
 }
 
-/**
- * A model's reasoning levels. Malformed values reject the report; level ids this Cindy does not
- * know are skipped (a plugin written for a newer Cindy keeps its models here), duplicates are
- * folded and the order is Cindy's low → high. A default that is not offered is dropped.
- */
 function parseModelEfforts(
   rawEfforts: unknown,
   rawDefault: unknown,
@@ -415,10 +563,6 @@ function parseModelEfforts(
   return { ok: true, fields: { efforts, ...(defaultEffort ? { defaultEffort } : {}) } };
 }
 
-/**
- * Read a stored list against the current manifest: entries for engines it no longer declares are
- * dropped, and a damaged file reads as "nothing published" (each engine then shows as unknown).
- */
 export function storedGhostHarnessAvailability(
   raw: unknown,
   declaredIds: readonly string[],

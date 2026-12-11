@@ -2,9 +2,8 @@ import { useMemo } from 'react';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { useProviders } from '@/hooks/useProviders';
 
-/** Reuse the main-owned disable preference and provider refresh, with no second state store. */
 export function useRemoteProviderDisable() {
-  const { disabledProviders, loading, refetch } = useProviders();
+  const { disabledProviders, hiddenProviders, loading, refetch } = useProviders();
   return useMemo(() => ({
     available: !loading,
     isDisabled(deviceId: string, providerId: string): boolean {
@@ -14,5 +13,12 @@ export function useRemoteProviderDisable() {
       await window.electronAPI.maker.setModelDisable({ kind: 'provider', providerId, remoteDeviceId: deviceId, disabled });
       await refetch();
     },
-  }), [disabledProviders, loading, refetch]);
+    isHidden(deviceId: string, providerId: string): boolean {
+      return hiddenProviders?.[remoteProviderDisableKey(deviceId, providerId)] === true;
+    },
+    async setHidden(deviceId: string, providerId: string, hidden: boolean): Promise<void> {
+      await window.electronAPI.maker.setModelDisable({ kind: 'provider-hidden', providerId, remoteDeviceId: deviceId, hidden });
+      await refetch();
+    },
+  }), [disabledProviders, hiddenProviders, loading, refetch]);
 }

@@ -1,14 +1,8 @@
+import { auxiliaryNoticeOperation, type AuxiliaryNoticeOperation } from '../../shared/auxiliaryModelHealth.js';
+import { attachUpstreamMessage, extractUpstreamMessage, errorFrames, copyUpstreamDetail } from './auxiliaryUpstreamError.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { matchesDeterministicUsageExhaustionText } from '@cindy/maker-shared/error-redaction';
-import { parseAuxiliaryTokens, parseAuxiliaryResponse, type AuxiliaryUsageRecorder, type AuxiliaryAttribution } from '../../shared/auxiliaryUsage.js';
-/**
- * Direct one-shot text requests (the auxiliary-model chain and the dedicated Auto-review
- * candidates), shared by Desktop and the Node Host. Moved verbatim from oneShotCandidates.ts,
- * which now builds the Desktop instance. Desktop-only credential, network and settings reads
- * arrive as ports; every other import is unchanged. The exported types and the frozen
- * Auto-review candidate table sit above the factory; everything else is the former module
- * body, created once per launcher.
- */
+import { parseAuxiliaryTokens, parseAuxiliaryResponse, type AuxiliaryTokens, type AuxiliaryUsageRecorder, type AuxiliaryAttribution } from '../../shared/auxiliaryUsage.js';
 import { isProviderModelRouteDisabled } from '../maker-host/model-route-availability.js';
 import { readUtilityTextStream, streamTextResult } from './streamText.js';
 import { isOpenAiSubscriptionProvider, providerCatalogId } from '@cindy/model-providers';
@@ -33,6 +27,7 @@ import {
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
+import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from '../maker-host/copilot-account-url.js';
 import { withOpenCodeGoSessionHeader } from '../maker-host/opencode-go-session.js';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
@@ -86,50 +81,33 @@ export type UtilityTextCandidate = {
   execute: (prompt: string, opts?: UtilityTextRequestOptions) => Promise<string>;
 };
 
+export type UtilityTextUsageObserver = (
+  tokens: AuxiliaryTokens,
+  route: AuxiliaryAttribution,
+) => void | Promise<void>;
+
 export type UtilityTextRequestOptions = {
-  /** Host accounting only; never loads task history or enters the provider body. */
   source?: string;
+  automaticTitle?: boolean;
   sessionId?: string;
   maxTokens?: number;
   timeoutMs?: number;
-  /** Optional lightweight reasoning hint for short internal classifiers. */
   reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
-  /**
-   * Use the least thinking the model allows, for strict short-output budgets.
-   * Messages and chat routes first try turning thinking off; Responses routes
-   * start at the lowest catalog effort because that protocol has no off value.
-   * See utilityReasoningPlan.ts for the fallback rules.
-   */
   disableReasoning?: boolean;
-  /** Abort an in-flight direct HTTP request when the owning workflow ends. */
   signal?: AbortSignal;
-  /** Provider-native system/instructions text, kept separate from reference data. */
   systemPrompt?: string;
   onText?: (text: string) => void;
-  /** Additional output-shape instruction (mainly for Responses-compatible routes). */
+  onUsage?: UtilityTextUsageObserver;
   responseInstructions?: string;
-  /** Reject unusable output before selecting a winner, so the configured chain can continue. */
   validateResponse?: (text: string) => boolean;
-  /** Final ownership/config guard immediately before an explicit HTTP dispatch. */
   beforeDispatch?: (route: UtilityTextDispatchRoute) => Promise<boolean>;
-  /** 显式任务来源；存在时禁止跨来源 fallback。 */
   providerId?: string;
   agentKind?: AgentKind;
   model?: string;
-  /**
-   * 钉住某一个轻量档位(UTILITY_MODEL_PROFILES 的 key,如 codex-gpt-5.4-nano)。
-   * 用于插件把 cindy.text.oneshot 的选型钉到一组供应商×模型上——与图像/视频
-   * 的"钉后端"同一口径:**钉了就只用它**,不再沿链回落,否则"我钉了 A 却悄悄
-   * 用了 B"比直接失败更伤信任。不认的值忽略(回到跟随默认)。
-   */
   pinnedProfileId?: string;
+  bypassAuxiliaryModelHealth?: boolean;
 };
 
-/**
- * Auto-review 第一阶段的封闭候选表，不跟随主会话的 provider/model。
- * 全部不可用后，路由器才尝试用户明确自定义的辅助模型链；自动／环境变量辅助链不参与。
- * Claude 订阅只供内置 Claude Code CLI 自己使用，Cindy 的直连请求不得借用。
- */
 export const DEDICATED_AUTO_REVIEW_CANDIDATES = Object.freeze([
   {
     id: 'cindy-gateway',
@@ -140,8 +118,6 @@ export const DEDICATED_AUTO_REVIEW_CANDIDATES = Object.freeze([
     reasoningEffort: undefined,
   },
   {
-    // Codex's own Auto-review model. ChatGPT accounts can call it although it is not a
-    // selectable catalog model (gpt-5.4-nano is listed but rejected for ChatGPT accounts).
     id: 'chatgpt-auto-review',
     providerId: 'openai',
     agentKind: 'codex',
@@ -165,7 +141,6 @@ export const DEDICATED_AUTO_REVIEW_CANDIDATES = Object.freeze([
   model: string;
   transport: UtilityModelTransport;
   reasoningEffort: 'low' | undefined;
-  /** Review-only model that is reachable without being a selectable catalog entry. */
   catalogExempt?: boolean;
 }>);
 
@@ -176,9 +151,7 @@ export type AutoReviewAuxiliaryFallback = (
   opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string; validateResponse: (text: string) => boolean },
 ) => Promise<UtilityTextResult>;
 
-/** The Desktop-only reads, resolved by each launcher. */
 export interface OneShotCandidatesPorts {
-  /** Local subscription membership, including account-discovered models. */
   getCatalog?: typeof getActiveCatalog;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
   createUsageRecorder?: (attribution: AuxiliaryAttribution) => AuxiliaryUsageRecorder;
@@ -198,56 +171,82 @@ export interface OneShotCandidatesPorts {
   ensureManagedOllamaReadyForSession: typeof import('../local-model-runtime/preflight.js').ensureManagedOllamaReadyForSession;
   getUtilityModelChainProfiles: typeof import('./UtilityModelSelection.js').getUtilityModelChainProfiles;
   getEffectiveAuxiliaryModelChain: typeof import('./resolveAuxiliaryModelChain.js').getEffectiveAuxiliaryModelChain;
+  isAuxiliaryModelTemporarilyUnavailable?: (providerId: string, model: string, auxiliaryRef?: string, onClaim?: (release: () => void) => void) => boolean;
+  captureAuxiliaryHealthObserver?: (chain?: ReturnType<typeof import('./resolveAuxiliaryModelChain.js').getEffectiveAuxiliaryModelChain>) => (result: UtilityTextResult, options: { sessionId?: string; operation?: AuxiliaryNoticeOperation; routeGuards?: ReadonlyMap<string, () => boolean> }) => void;
+  reportAuxiliaryChainOutcome?: (outcome: 'success' | 'no_candidate' | 'failed') => void;
 }
 
-/** One instance per launcher. */
 export function createOneShotCandidates(ports: OneShotCandidatesPorts) {
 const getCatalog = ports.getCatalog ?? getActiveCatalog;
+const { reportAuxiliaryChainOutcome } = ports;
 const { readClaudeApiKey, getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch, getGrokAccessToken, getGrokOAuthCredentialGeneration, readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, undiciFetch, claudeUpstreamEndpoint, reportCindyGatewayKeyRejected, readCustomProviderKey, ensureManagedOllamaReadyForSession, getUtilityModelChainProfiles, getEffectiveAuxiliaryModelChain } = ports;
 
 
 const log = createLogger('utility-model:one-shot');
-const usageContext = new AsyncLocalStorage<{ record: AuxiliaryUsageRecorder; route: AuxiliaryAttribution }>();
-async function observeUsage(body: unknown, wire: string, model: string) {
+const diagnosticReads = new AsyncLocalStorage<boolean>();
+const usageContext = new AsyncLocalStorage<{
+  record?: AuxiliaryUsageRecorder;
+  onUsage?: UtilityTextUsageObserver;
+  route: AuxiliaryAttribution;
+}>();
+async function recordUsage(tokens: ReturnType<typeof parseAuxiliaryTokens>, wire: string, model: string, reported?: string, failed = false) {
   const context = usageContext.getStore();
-  const tokens = parseAuxiliaryTokens(body, wire);
-  if (context && tokens) {
-    const actualModel = body && typeof body === 'object' && 'model' in body && typeof body.model === 'string'
-      ? body.model : model;
-    try { await context.record(tokens, { ...context.route, model: actualModel, transport: wire }); }
+  if (!context || !tokens) return;
+  let actualModel = reported ?? model;
+  if (failed && reported && reported !== model) {
+    const provider = getCatalog().providers.find(item => item.id === context.route.providerId);
+    const known = provider && Object.values(provider.models).some(models => models?.some(item => item.id === reported));
+    if (!known) actualModel = model;
+  }
+  const route = { ...context.route, model: actualModel, transport: wire };
+  if (context.record) {
+    try { await context.record(tokens, route); }
     catch { log.warn('auxiliary usage observer failed'); }
   }
+  if (context.onUsage) {
+    try { await context.onUsage(tokens, route); }
+    catch { log.warn('auxiliary usage listener failed'); }
+  }
 }
-async function observedStream(response: Parameters<typeof readUtilityTextStream>[0], wire: string, model: string, onText?: (text: string) => void) {
-  return readUtilityTextStream(response, onText, async raw => {
-    const context = usageContext.getStore();
-    const observed = parseAuxiliaryResponse(raw, wire);
-    if (context && observed.tokens) {
-      try { await context.record(observed.tokens, { ...context.route, model: observed.model ?? model, transport: wire }); }
-      catch { log.warn('auxiliary usage observer failed'); }
+
+function checkProviderEnvelope(raw: string, status: number, secrets: string[], requestText: (string | undefined)[]) {
+  if (!/(?:"(?:error|response\.failed)"|^event:\s*(?:error|response\.failed)\s*$)/m.test(raw)) return;
+  for (const { data: frame, event } of errorFrames(raw)) {
+    let value;
+    try { value = JSON.parse(frame); } catch { continue; }
+    if (!value || !(event === 'error' || event === 'response.failed' || value.error || value.type === 'error' || value.type === 'response.failed')) continue;
+    const quotaExhausted = matchesDeterministicUsageExhaustionText(JSON.stringify([value.code, value.error, value.response?.error, value.message]));
+    const failure = new UtilityTextExecutionError({ reason: 'request_failed', ...(quotaExhausted ? { quotaExhausted: true } : {}) });
+    if (diagnosticReads.getStore()) {
+      const message = Buffer.byteLength(frame) <= 4096 ? extractUpstreamMessage(frame, true, 'application/json', secrets, requestText) : undefined;
+      attachUpstreamMessage(failure.failure, message, status);
     }
+    return failure;
+  }
+}
+
+async function observedStream(response: Parameters<typeof readUtilityTextStream>[0], wire: string, model: string, check: (raw: string) => UtilityTextExecutionError | undefined, onText?: (text: string) => void) {
+  return readUtilityTextStream(response, onText, async raw => {
+    const failure = check(raw);
+    const observed = parseAuxiliaryResponse(raw, wire);
+    await recordUsage(observed.tokens, wire, model, observed.model, !!failure);
+    if (failure) throw failure;
   });
 }
-/** #8706: classify a bounded prefix in memory, keeping only safe transport metadata.
- * Also retain existing usage accounting for complete error envelopes within that prefix.
- * Never call text(): an error page can be unbounded or never finish streaming.
- */
 async function observeRejectedResponse(
-  response: Parameters<typeof readUtilityTextStream>[0] & { status: number }, wire: string, model: string,
-): Promise<boolean> {
-  if (![400, 402, 422, 429].includes(response.status)) {
-    try { await observedStream(response, wire, model); } catch { /* Preserve the HTTP outcome. */ }
-    return false;
-  }
-  let quotaExhausted = response.status === 402;
+  response: Parameters<typeof readUtilityTextStream>[0] & { status: number; headers?: { get(key: string): string | null } },
+  wire: string, model: string, secrets: string[], requestText: (string | undefined)[],
+): Promise<Extract<UtilityTextExecutionFailure, { reason: 'http_error' }>> {
+  const metadata: Extract<UtilityTextExecutionFailure, { reason: 'http_error' }> = { reason: 'http_error', httpStatus: response.status };
+  if (response.status === 402) metadata.quotaExhausted = true;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  try { reader = response.body?.getReader?.(); } catch { return quotaExhausted; }
-  if (!reader) return quotaExhausted;
-  if (quotaExhausted) {
-    void reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-    return true;
-  }
+  try { reader = response.body?.getReader?.(); } catch { return metadata; }
+  if (!reader) return metadata;
+  let expired = false;
+  const checkQuota = [400, 422, 429].includes(response.status);
+  const expire = () => { expired = true; void reader.cancel().catch(() => undefined); };
+  let deadline = checkQuota ? undefined : setTimeout(expire, 200);
+  let complete = false;
   let raw = '';
   let bytes = 0;
   const decoder = new TextDecoder();
@@ -257,57 +256,51 @@ async function observeRejectedResponse(
       const chunk = next.value?.subarray(0, 4096 - bytes);
       bytes += chunk?.byteLength ?? 0;
       raw += decoder.decode(chunk, { stream: !next.done });
-      if (matchesDeterministicUsageExhaustionText(raw)) {
-        quotaExhausted = true;
+      if (checkQuota && matchesDeterministicUsageExhaustionText(raw)) {
+        metadata.quotaExhausted = true;
+        if (!diagnosticReads.getStore()) break;
+        deadline ??= setTimeout(expire, 200);
+      }
+      if (next.done) {
+        complete = !expired;
         break;
       }
-      if (next.done) break;
     }
-    const context = usageContext.getStore();
+    if (diagnosticReads.getStore()) {
+      attachUpstreamMessage(metadata, extractUpstreamMessage(raw, complete, response.headers?.get?.('content-type') ?? '', secrets, requestText));
+    }
     const observed = parseAuxiliaryResponse(raw, wire);
-    if (context && observed.tokens) {
-      try { await context.record(observed.tokens, { ...context.route, model: observed.model ?? model, transport: wire }); }
-      catch { log.warn('auxiliary usage observer failed'); }
-    }
+    await recordUsage(observed.tokens, wire, model, observed.model, true);
   } catch {
-    // The HTTP status remains the request outcome, even for an incomplete error body.
   } finally {
-    // Cancellation itself must not turn a known HTTP response into a timeout.
+    clearTimeout(deadline);
     void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
-  return quotaExhausted;
+  return metadata;
 }
 function metered<Args extends unknown[], Result>(fn: (...args: Args) => Promise<Result>, source?: string) {
   return (...args: Args): Promise<Result> => {
     const opts = args[args.length - 1] as UtilityTextRequestOptions | undefined;
     const route = { providerId: opts?.providerId, model: opts?.model, source: opts?.source ?? source, sessionId: opts?.sessionId };
     const record = ports.createUsageRecorder?.(route);
-    if (!record) return fn(...args);
-    return usageContext.run({ record, route }, () => fn(...args)).finally(() => { try { record.close(); } catch { log.warn('auxiliary usage recorder cleanup failed'); } });
+    const onUsage = opts?.onUsage;
+    if (!record && !onUsage) return fn(...args);
+    return usageContext.run({ record, onUsage, route }, () => fn(...args)).finally(() => {
+      if (!record) return;
+      try { record.close(); } catch { log.warn('auxiliary usage recorder cleanup failed'); }
+    });
   };
 }
 
 const XD_UTILITY_ROUTE_AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
 
-/**
- * Utility profiles call the XD chat-completions endpoint directly and therefore
- * have no Session agent rail. A v5 paid deny on any advertised rail is enough
- * to block the same gateway model id here; availability is account/model scoped.
- */
 function isXdUtilityModelPaymentRequired(model: string): boolean {
   return XD_UTILITY_ROUTE_AGENTS.some((agent) =>
     isXdGatewayPaymentRequiredRoute(model, agent),
   );
 }
 
-/**
- * Shared live entitlement predicate for direct utility consumers. Only XD
- * LiteLLM routes use the Cindy account catalog; Codex and custom BYOK routes
- * keep their own credential plane. Organization catalogs are not subject to
- * personal free/paid gating and arrive as not_applicable with every visible
- * model available, so they never create this deny state.
- */
 function isUtilityRoutePaymentRequired(profile: {
   transport?: string;
   model: string;
@@ -316,36 +309,25 @@ function isUtilityRoutePaymentRequired(profile: {
     && isXdUtilityModelPaymentRequired(profile.model);
 }
 
-/**
- * 实现了 `Agent.oneShot` 的 agent 集合(当前 claude-code / codex)。PiAgent 继承 BaseAgent
- * 的 not-implemented,选中它调 oneShot 会抛错;help 兜底与任务摘要兜底都据此跳过 Pi,避免
- * best-effort 结果被静默丢弃。Pi 实现 oneShot 后把它加入本集合即可。
- */
 const ONESHOT_CAPABLE_AGENTS: ReadonlySet<AgentKind> = new Set(['claude-code', 'codex']);
 function agentSupportsOneShot(agentKind: AgentKind): boolean {
   return ONESHOT_CAPABLE_AGENTS.has(agentKind);
 }
 
-/** Internal resolution result keeps skipped candidates visible to diagnostics. */
 type UtilityTextCandidateResolution =
   | { candidate: UtilityTextCandidate }
   | { attempt: UtilityTextAttempt };
 
-/** Credential-safe failure raised by a concrete utility transport. */
 type UtilityTextExecutionFailure =
   | { reason: 'http_error'; httpStatus: number; quotaExhausted?: true }
   | {
     reason: Extract<UtilityTextAttemptReason, 'timeout' | 'empty_response' | 'request_failed'>;
     httpStatus?: never;
+    quotaExhausted?: true;
+    outputRejected?: true;
   };
 
-/** Credential-safe error raised by a concrete utility transport. */
 class UtilityTextExecutionError extends Error {
-  /**
-   * Request format actually used when an HTTP route failed. Logs only: the
-   * shared UtilityTextAttempt.transport crosses IPC and scheduler MCP, and its
-   * two-value union cannot describe the Cindy AI native Responses / Messages wires.
-   */
   wire?: string;
 
   constructor(readonly failure: UtilityTextExecutionFailure) {
@@ -354,11 +336,6 @@ class UtilityTextExecutionError extends Error {
   }
 }
 
-/**
- * Resolves text-capable utility models in configured priority order, skipping
- * entries that are unsupported by the caller or not currently credential-ready.
- * Callers still own fallback semantics: try one, try several, or ignore this.
- */
 async function getUtilityTextCandidates(
   maker: Maker,
   capability: UtilityTextCapability = { transports: ['codex-responses', 'litellm-chat-completions'] },
@@ -366,12 +343,6 @@ async function getUtilityTextCandidates(
   return (await resolveUtilityTextCandidates(maker, capability)).candidates;
 }
 
-/** Resolve candidates and retain safe reasons for every skipped profile. */
-/**
- * utility profile 的真实路由供应商 id(停用 override 的记账主体):
- * codex-responses 经 OpenAI 订阅下单,litellm-chat-completions 经 XD 网关。
- * 未知 transport 回退 profile.id(宁可过滤不命中,不误伤)。
- */
 function utilityProfileRouteProviderId(profile: UtilityModelProfile): string {
   return utilityRouteProviderIdFor(profile.transport, profile.id);
 }
@@ -387,11 +358,6 @@ function utilityRouteProviderIdFor(transport: string | undefined, fallbackId: st
   }
 }
 
-/**
- * 共享 utility 档位形态的直连消费方(voice-input BYOK 精修链等)复用的停用判定:
- * 按真实路由供应商(codex-responses→openai,litellm→xd)查 override,供应商级或
- * 该 (来源, 模型) 条目命中即视为停用(PR #744 review 第十五轮)。
- */
 function isUtilityRouteDisabled(profile: {
   id: string;
   transport?: string;
@@ -410,8 +376,6 @@ async function resolveUtilityTextCandidates(
   capability: UtilityTextCapability,
   pinnedProfileId?: string,
 ): Promise<{ candidates: UtilityTextCandidate[]; attempts: UtilityTextAttempt[] }> {
-  // 钉住某一档时只拿那一个候选:钉了还沿链回落,等于用户的选择被悄悄换掉。
-  // 注意不能从链里筛——默认链只有 4 档,而可钉的档位有 9 个,链外的钉不上。
   const pinned = pinnedProfileId && isUtilityModelProviderKind(pinnedProfileId)
     ? getUtilityModelProfile(pinnedProfileId)
     : null;
@@ -421,12 +385,6 @@ async function resolveUtilityTextCandidates(
   const profiles = pinned ? [pinned] : getUtilityModelChainProfiles();
   const candidates: UtilityTextCandidate[] = [];
   const attempts: UtilityTextAttempt[] = [];
-  // 停用轴同样约束 utility one-shot(帮助/摘要/hook 生成):停用的供应商或模型
-  // 不再作为候选付费下单,链路自然落到下一个候选(PR #744 review)。
-  // 注意:profile.id 是逻辑档位键(codex-gpt-5.4-mini / litellm-gpt-5.4-mini),
-  // 而停用 override 按**目录供应商 id** 记账 —— 必须先映射到真实路由供应商
-  // (codex-responses 走 OpenAI 订阅,litellm 走 XD 网关),否则过滤恒不命中
-  // (PR #744 review 第四轮)。
   const disableOverrides = readModelDisableOverrides();
   for (const profile of profiles) {
     const routeProviderId = utilityProfileRouteProviderId(profile);
@@ -483,11 +441,10 @@ async function requestUtilityText(
     capability?: UtilityTextCapability;
   },
 ): Promise<UtilityTextResult> {
+  const owner = activeOwnerScopeKey();
   const explicitProviderId = opts?.providerId?.trim()
     || inferUniqueProviderId(opts?.agentKind, opts?.model);
   if (explicitProviderId) {
-    // 停用轴:显式点名的 (来源, 模型) 被停用 → fail closed,不派发也不落到
-    // 无关的 XD utility fallback chain(与会话路由边界同语义,PR #744 review)。
     const disableOverrides = readModelDisableOverrides();
     const explicitModel = opts?.model?.trim();
     if (
@@ -506,9 +463,6 @@ async function requestUtilityText(
     });
   }
 
-  // A caller that supplied an agent/model is asking for that task route. If
-  // the catalog cannot resolve it, fail closed instead of leaking the prompt
-  // into the unrelated XD utility fallback chain.
   if (opts?.agentKind && opts.model?.trim()) {
     log.warn('utility text selection has no routable provider', {
       agentKind: opts.agentKind,
@@ -517,10 +471,34 @@ async function requestUtilityText(
     return { ok: false, reason: 'no_candidate', attempts: [] };
   }
 
-  return requestDefaultUtilityText(maker, prompt, opts);
+  const chain = ports.captureAuxiliaryHealthObserver && !opts?.bypassAuxiliaryModelHealth && !opts?.pinnedProfileId
+    ? getEffectiveAuxiliaryModelChain() : null;
+  const observe = opts?.bypassAuxiliaryModelHealth ? undefined : ports.captureAuxiliaryHealthObserver?.(chain ?? undefined);
+  const chainBefore = chain && stableSnapshot(chain);
+  const routeGuards = chain ? new Map(chain.refs.map(ref => [ref, captureAuxiliaryRoutes([ref])])) : undefined;
+  const claims: (() => void)[] = [];
+  try {
+    let cancelled = false;
+    const result = await requestDefaultUtilityText(maker, prompt, opts, release => claims.push(release), () => { cancelled = true; });
+    if (!cancelled && (chainBefore === null || chainBefore === stableSnapshot(getEffectiveAuxiliaryModelChain()))) {
+      if (observe && !opts?.bypassAuxiliaryModelHealth && !opts?.signal?.aborted && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) {
+        try {
+          observe(result, {
+            sessionId: chain?.source === 'custom' ? opts?.sessionId : undefined,
+            operation: auxiliaryNoticeOperation(opts?.source, opts?.automaticTitle),
+            routeGuards,
+          });
+        } catch {
+          log.warn('auxiliary model health observer failed');
+        }
+      }
+    }
+    return result;
+  } finally {
+    for (const release of claims) release();
+  }
 }
 
-/** Execute one exact catalog route; failures never enter the default chain. */
 async function requestExplicitUtilityText(
   prompt: string,
   opts: UtilityTextRequestOptions & { providerId: string },
@@ -550,8 +528,6 @@ async function requestExplicitUtilityText(
 const DEDICATED_AUTO_REVIEW_MAX_TOKENS = 384;
 
 function splitAutoReviewPrompt(prompt: string): { systemPrompt?: string; evidence: string } {
-  // The reviewer escapes delimiters inside evidence. Keep Host rules on the native
-  // system channel, and action/user strings on the user channel for every candidate.
   const boundary = prompt.indexOf('\n<review_input>\n');
   return {
     systemPrompt: boundary >= 0 ? prompt.slice(0, boundary) : undefined,
@@ -559,35 +535,38 @@ function splitAutoReviewPrompt(prompt: string): { systemPrompt?: string; evidenc
   };
 }
 
-/** Capture explicit routing consent before the dedicated chain starts awaiting. */
-function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefined {
-  const chain = getEffectiveAuxiliaryModelChain();
-  if (chain.source !== 'custom' || chain.refs.length === 0) return undefined;
-  const ownerScopeKey = activeOwnerScopeKey();
-  const chainSnapshot = stableSnapshot(chain);
+function captureAuxiliaryRoutes(refs: readonly string[]) {
   const snapshotRoute = (route: UtilityTextDispatchRoute): string => {
     const provider = getCatalog().providers.find((item) => item.id === route.providerId);
     return stableSnapshot({
       source: provider?.source,
       auth: provider?.auth,
       routing: provider?.routing[route.agentKind],
+      advertised: provider?.models[route.agentKind]?.find(model => model.id === route.model)?.defaultEnabled,
+      modelPresent: provider?.models[route.agentKind]?.some(model => model.id === route.model),
       disabled: isProviderModelRouteDisabled(route.providerId, route.model),
-      // The existing revision survives delete/recreate and covers secret-only edits.
       credentialRevision: getProviderRouteCredentialRevision(route.providerId),
     });
   };
-  const routes = chain.refs.flatMap((ref) => {
+  const routes = refs.flatMap((ref) => {
     const parsed = parseAuxiliaryModelRef(ref);
     if (!parsed || (parsed.kind === 'catalog' && parsed.route.agentDeviceId)) return [];
     const route = auxiliaryRefDispatchRoute(parsed);
     return [{ route, snapshot: snapshotRoute(route) }];
   });
-  const stillCurrent = (): boolean => !isAppSessionBoundaryPending()
-    && activeOwnerScopeKey() === ownerScopeKey
-    && stableSnapshot(getEffectiveAuxiliaryModelChain()) === chainSnapshot
-    && routes.every(({ route, snapshot }) =>
+  return () => routes.every(({ route, snapshot }) =>
       !isProviderRouteMutationInProgress(route.providerId) && snapshotRoute(route) === snapshot,
     );
+}
+
+function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefined {
+  const chain = getEffectiveAuxiliaryModelChain();
+  if (chain.source !== 'custom' || chain.refs.length === 0) return undefined;
+  const ownerScopeKey = activeOwnerScopeKey();
+  const chainSnapshot = stableSnapshot(chain);
+  const routesCurrent = captureAuxiliaryRoutes(chain.refs);
+  const stillCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScopeKey
+    && stableSnapshot(getEffectiveAuxiliaryModelChain()) === chainSnapshot && routesCurrent();
 
   return async (prompt, opts) => {
     const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
@@ -613,8 +592,6 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
       });
       let result: UtilityTextResult;
       try {
-        // Normalize legacy profiles into exact catalog HTTP routes too. Never call
-        // Agent.oneShot: approval must not start a development Agent or tool loop.
         result = await requestUtilityTextWithinTimeout(
           (signal) => metered(requestExplicitUtilityText)(evidence, {
             source: 'auto-review', sessionId: opts.sessionId,
@@ -624,9 +601,6 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
             timeoutMs: opts.timeoutMs,
             signal,
             reasoningEffort: 'low',
-            // Use the auxiliary transport's short-output policy: the least thinking the
-            // model allows (Chat / Messages try off first; Responses starts at the
-            // lowest catalog effort). See utilityReasoningPlan.ts.
             disableReasoning: true,
             validateResponse: opts.validateResponse,
             beforeDispatch: async () => !signal.aborted && stillCurrent(),
@@ -636,7 +610,6 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
           () => failure('timeout'),
         );
       } catch {
-        // A credential/catalog failure must not bypass the next selected model.
         result = failure('request_failed');
       }
       if (opts.signal?.aborted || !stillCurrent()) break;
@@ -647,12 +620,6 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
   };
 }
 
-/**
- * 执行一个专用 Auto-review 候选。
- *
- * Gateway 别名不属于用户模型目录，必须走这条受限入口绕过普通显式路由的目录
- * 校验；订阅候选反过来必须存在于实时目录，防止对账号不支持的模型盲发请求。
- */
 async function requestDedicatedAutoReviewCandidateText(
   prompt: string,
   candidate: DedicatedAutoReviewCandidate,
@@ -690,8 +657,6 @@ async function requestDedicatedAutoReviewCandidateText(
       model: candidate.model,
       transport: candidate.transport,
       profile,
-      // The Gateway alias is not a catalog model: keep its fixed Chat request
-      // with no reasoning fields and let the Gateway apply the alias policy.
       execute: (text, requestOpts) => requestProviderHttpText({
         targets: {
           'chat-completions': {
@@ -744,13 +709,9 @@ async function requestDedicatedAutoReviewCandidateText(
   });
 }
 
-/** Older remote/mobile callers may omit providerId; a model unique to one
- * non-XD provider is still enough to preserve the selected route. */
 function inferUniqueProviderId(agentKind: AgentKind | undefined, model: string | undefined): string | undefined {
   const normalizedModel = model?.trim();
   if (!agentKind || !normalizedModel) return undefined;
-  // 停用的 (来源, 模型) 不参与推断:被推断出来也会在派发前被 fail closed,
-  // 提前剔除让「另一家启用的来源」仍能保住所选路由。
   const disableOverrides = readModelDisableOverrides();
   const matches = getCatalog().providers.filter((provider) =>
     provider.agents.includes(agentKind)
@@ -784,26 +745,16 @@ async function runDefaultProfileCandidates(
   candidates: UtilityTextCandidate[],
   attempts: UtilityTextAttempt[],
   opts?: UtilityTextRequestOptions,
-): Promise<UtilityTextResult | null> {
+): Promise<Extract<UtilityTextResult, { ok: true }> | null> {
   for (const candidate of candidates) {
-    // 逐候选执行前按**当前** override 重查(PR #744 review 第二十一轮):前一个
-    // 候选失败/超时可能耗时数十秒,期间本候选可能已被停用 —— 不再对其付费下单,
-    // 记 model_unavailable 落到下一候选。
     if (isUtilityRouteDisabled(candidate.profile)) {
       attempts.push(skippedAttempt(candidate.profile, 'model_unavailable'));
       continue;
     }
-    // 前一个 fallback 候选可能运行数十秒；在每个 XD 候选真正执行前重读
-    // owner-scoped v5 deny，避免订阅状态/模型目录刚变化后继续向网关下单。
     if (isUtilityRoutePaymentRequired(candidate.profile)) {
       attempts.push(skippedAttempt(candidate.profile, 'model_unavailable'));
       continue;
     }
-    // Profile candidates may spend time awaiting credential discovery before
-    // they reach this loop (for example maker.getAgentAuthState for Codex).
-    // Re-check the owning workflow immediately before invoking the candidate;
-    // otherwise a profile route can bypass the catalog HTTP path's final
-    // beforeDispatch fence and send the old owner's prompt after a switch.
     if (
       opts?.beforeDispatch
       && !(await opts.beforeDispatch({
@@ -818,10 +769,6 @@ async function runDefaultProfileCandidates(
       });
       return null;
     }
-    // The first guard above only covers the time spent resolving the candidate.
-    // Codex candidates can still await host startup inside `oneShot`, so pass a
-    // second guard through to the actual dispatch and re-read the profile's
-    // live disable state after any caller-owned async checks.
     const candidateOpts: UtilityTextRequestOptions = {
       ...(opts ?? {}),
       beforeDispatch: async (route) => {
@@ -839,6 +786,7 @@ async function runDefaultProfileCandidates(
         providerId: candidate.providerId,
         model: candidate.model,
         transport: candidate.transport,
+        ...(attempts.length ? { attempts } : {}),
       };
     } catch (error) {
       const failure = classifyExecutionFailure(error);
@@ -869,7 +817,7 @@ function failedChainResult(attempts: UtilityTextAttempt[]): UtilityTextResult {
 function validateUtilityResponse(text: string, opts?: UtilityTextRequestOptions): void {
   if (!text) throw new UtilityTextExecutionError({ reason: 'empty_response' });
   if (opts?.validateResponse && !opts.validateResponse(text)) {
-    throw new UtilityTextExecutionError({ reason: 'request_failed' });
+    throw new UtilityTextExecutionError({ reason: 'request_failed', outputRejected: true });
   }
 }
 
@@ -877,19 +825,16 @@ async function requestDefaultUtilityText(
   maker: Maker,
   prompt: string,
   opts?: UtilityTextRequestOptions & { capability?: UtilityTextCapability },
+  onClaim?: (release: () => void) => void,
+  onCancelled?: () => void,
 ): Promise<UtilityTextResult> {
-  // Default-chain resolution and credential discovery can both await. Capture
-  // the owner before either starts so callers that do not provide their own
-  // workflow guard still fail closed instead of dispatching into a new owner.
   const ownerScopeKey = activeOwnerScopeKey();
-  // A fallback chain is a user-selected routing decision. If it changes while
-  // an earlier candidate is awaiting credentials or failing, do not dispatch a
-  // later candidate from the stale snapshot into the new configuration.
   const initialChain = opts?.pinnedProfileId
     ? null
     : getEffectiveAuxiliaryModelChain();
   const chainSnapshot = initialChain ? stableSnapshot(initialChain) : null;
   const callerBeforeDispatch = opts?.beforeDispatch;
+  let callerCancelled = false;
   const requestSnapshotStillCurrent = (): boolean => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) return false;
     return chainSnapshot === null
@@ -898,16 +843,14 @@ async function requestDefaultUtilityText(
   const requestOpts: UtilityTextRequestOptions & { capability?: UtilityTextCapability } = {
     ...opts,
     beforeDispatch: async (route) => {
-      if (!requestSnapshotStillCurrent()) return false;
-      if (callerBeforeDispatch && !(await callerBeforeDispatch(route))) return false;
-      // The caller guard may await account/database state. Re-check the
-      // captured owner, session boundary, and chain after that await so a
-      // concurrent account switch cannot turn a true result into permission
-      // to dispatch the old owner's prompt.
+      if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return false;
+      if (callerBeforeDispatch && !(await callerBeforeDispatch(route))) {
+        callerCancelled = true;
+        onCancelled?.();
+        return false;
+      }
       return requestSnapshotStillCurrent();
     },
-    // Short auxiliary budgets cannot afford provider-default thinking. Callers
-    // that need reasoning must pass disableReasoning: false.
     disableReasoning: opts?.disableReasoning ?? true,
   };
   const capability = opts?.capability ?? {
@@ -924,11 +867,20 @@ async function requestDefaultUtilityText(
       return { ok: false, reason: 'no_candidate', attempts };
     }
     const success = await runDefaultProfileCandidates(prompt, candidates, attempts, requestOpts);
-    return success ?? failedChainResult(attempts);
+    return success ? { ...success, auxiliaryRef: opts.pinnedProfileId } : failedChainResult(attempts);
   }
 
   const chain = initialChain!;
   const attempts: UtilityTextAttempt[] = [];
+  const settle = (result: UtilityTextResult): UtilityTextResult => {
+    if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
+    reportAuxiliaryChainOutcome?.(
+      result.ok
+        ? 'success'
+        : result.attempts.some((attempt) => attempt.status === 'failed') ? 'failed' : 'no_candidate',
+    );
+    return result;
+  };
   for (const ref of chain.refs) {
     const parsed = parseAuxiliaryModelRef(ref);
     if (!parsed || (parsed.kind === 'catalog' && parsed.route.agentDeviceId)) continue;
@@ -939,29 +891,29 @@ async function requestDefaultUtilityText(
       log.warn('utility text chain aborted before dispatch', { ref, source: chain.source });
       return failedChainResult(attempts);
     }
-    if (parsed.kind === 'profile') {
-      const resolved = await resolveUtilityTextCandidates(maker, capability, parsed.id);
-      attempts.push(...resolved.attempts);
-      if (resolved.candidates.length === 0) continue;
-      const success = await runDefaultProfileCandidates(
-        prompt,
-        resolved.candidates,
-        attempts,
-        requestOpts,
-      );
-      if (success) return success;
+    const providerId = parsed.kind === 'profile' ? parsed.id : parsed.route.providerId;
+    const model = parsed.kind === 'profile' ? getUtilityModelProfile(parsed.id).model : parsed.route.model;
+    if (ports.isAuxiliaryModelTemporarilyUnavailable?.(providerId, model, ref, onClaim)) {
+      const transport = parsed.kind === 'profile' ? getUtilityModelProfile(parsed.id).transport
+        : parsed.route.agentKind === 'codex' ? 'codex-responses' : 'litellm-chat-completions';
+      attempts.push({ providerId, model, transport, status: 'skipped', reason: 'model_unavailable', paused: true, auxiliaryRef: ref });
       continue;
     }
-    const result = await requestExplicitProviderText(prompt, {
-      ...requestOpts,
-      providerId: parsed.route.providerId,
-      agentKind: parsed.route.agentKind,
-      model: parsed.route.model,
-    });
-    if (result.ok) return result;
-    attempts.push(...result.attempts);
+    let result: UtilityTextResult;
+    if (parsed.kind === 'profile') {
+      const resolved = await resolveUtilityTextCandidates(maker, capability, parsed.id);
+      const success = await runDefaultProfileCandidates(prompt, resolved.candidates, resolved.attempts, requestOpts);
+      result = success ?? failedChainResult(resolved.attempts);
+    } else {
+      result = await requestExplicitProviderText(prompt, { ...requestOpts, ...parsed.route });
+    }
+    for (const attempt of result.attempts ?? []) {
+      attempt.auxiliaryRef = ref;
+      attempts.push(attempt);
+    }
+    if (result.ok) return settle({ ...result, auxiliaryRef: ref, ...(attempts.length ? { attempts } : {}) });
   }
-  return failedChainResult(attempts);
+  return settle(failedChainResult(attempts));
 }
 
 function stableSnapshot(value: unknown): string {
@@ -980,11 +932,6 @@ function stableSnapshot(value: unknown): string {
   return JSON.stringify(normalize(value));
 }
 
-/**
- * Explicit task provider path. A selected custom provider is a single route,
- * not another entry in the XD fallback pool: a failed request must not leak
- * the prompt to a different gateway or credential.
- */
 async function requestExplicitProviderText(
   prompt: string,
   opts: UtilityTextRequestOptions & { providerId: string },
@@ -993,14 +940,9 @@ async function requestExplicitProviderText(
   const agentKind = opts.agentKind ?? inferProviderAgent(provider);
   const configuredModels = agentKind ? provider?.models[agentKind] ?? [] : [];
   const requestedModel = opts.model?.trim();
-  // Model resolution is scoped to the selected agent. Never use provider.titleModel
-  // here: that legacy field may belong to another runtime (for example Codex),
-  // which would silently turn a Claude request into a Codex request.
   const model = requestedModel || configuredModels.find((item) =>
     isModelSelectableForNewRoute(item, { userProvider: provider?.source === 'user' }))?.id || '';
   const catalogModel = configuredModels.find((item) => item.id === model);
-  // 预设身份随模型投影带出：从 OpenCode Go 预设创建后再改地址/复制连接时，运行时 id 与
-  // URL 都可能对不上，补会话头仍要认得出来（见 opencode-go-session.ts 的三路识别）。
   const catalogPresetId = catalogModel?.catalogPresetId;
   const selectedRouting = provider && agentKind
     ? usesDirectTextRoute(provider)
@@ -1068,8 +1010,6 @@ async function requestExplicitProviderText(
     };
   }
 
-  // 自定义供应商目录钉同样钳制到模型声明的输出上限(与 builtin 分支同口径,
-  // 见 requestBuiltinProviderText 开头)。Codex 2026-08-06。
   const routeSnapshot = stableSnapshot({
     routing: selectedRouting,
     configuredRouting: provider.routing[agentKind],
@@ -1279,7 +1219,6 @@ function isOllamaProviderRoute(providerId: string, upstream: string): boolean {
     || /(?:127\.0\.0\.1|localhost):11434(?:\/|$)/i.test(upstream);
 }
 
-/** Matches the xAI bridge capability gate: coding/build variants reject `reasoning`. */
 function supportsXaiReasoning(model: string): boolean {
   const normalized = model.replace(/^xai\//, '');
   return !(normalized.startsWith('grok-code') || normalized.startsWith('grok-build'));
@@ -1299,9 +1238,6 @@ function cancelledUtilityTextResult(profile: UtilityModelProfile): UtilityTextRe
   };
 }
 
-// 内置供应商的执行分支只认下面硬编码的 xd/anthropic/openai/xai 四家;钉档
-// 清单侧(textOneshotPinOptions.isRoutableForOneshot)按同一集合过滤——新增
-// 第五个聊天型内置供应商时两边一起动,否则清单会列出这里接不住的模型。
 async function requestBuiltinProviderText(
   prompt: string,
   input: {
@@ -1335,21 +1271,13 @@ async function requestBuiltinProviderText(
   if (!routing) {
     return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'agent_unavailable')] };
   }
-  // 内置供应商同样要尊重 routing.disabled:目录钉指向的 runtime 被停用后,
-  // 不应再把 prompt 发过去(与自定义分支 430-431 同一判据,reason 同口径)。
-  // Codex 2026-08-06。
   if (routing.disabled) {
     return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'endpoint_missing')] };
   }
-  // XD catalog entries can lose entitlement after they are selected. Recheck
-  // the owner-scoped payment snapshot before resolving credentials or creating
-  // an HTTP candidate, matching the profile-chain guard above.
   if (input.provider.id === 'xd' && isXdGatewayPaymentRequiredRoute(input.model, input.agentKind)) {
     return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'model_unavailable')] };
   }
 
-  // 插件显式传了 maxTokens 时,钳到该模型目录声明的输出上限(maxOutput),
-  // 避免发送超过模型能力的值被 provider 拒绝。缺省(未传)不钳,走模型自然输出。
   const catalogModel = findProviderModel(input.provider, input.agentKind, input.model);
   if (input.maxTokens !== undefined && catalogModel?.maxOutput !== undefined) {
     input = { ...input, maxTokens: Math.min(input.maxTokens, catalogModel.maxOutput) };
@@ -1360,9 +1288,6 @@ async function requestBuiltinProviderText(
     const baseUrl = effectiveXdGatewayBaseUrl().trim();
     if (!apiKey) return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'api_key_missing')] };
     if (!baseUrl) return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'endpoint_missing')] };
-    // Cindy AI serves every model on all three request formats; send each model
-    // in its native format so the Gateway does not have to translate reasoning
-    // parameters, and fall back to Chat on parameter / format errors.
     const nativeWire: ProviderWire = catalogModel?.nativeApi === 'openai-responses'
       ? 'responses'
       : catalogModel?.nativeApi === 'anthropic-messages'
@@ -1390,8 +1315,6 @@ async function requestBuiltinProviderText(
             endpoint: joinProxyPath(baseUrl, '/v1/messages'),
             headers: { ...authorization, 'anthropic-version': '2023-06-01' },
             model: toAnthropicApiModelId(input.model),
-            // Chat sent no output limit when the caller set none; keep Messages'
-            // required max_tokens within the model's own limit.
             ...(catalogModel?.maxOutput !== undefined ? { defaultMaxTokens: catalogModel.maxOutput } : {}),
           },
         },
@@ -1430,8 +1353,6 @@ async function requestBuiltinProviderText(
   }
 
   if (providerCatalogId(input.provider) === 'anthropic') {
-    // Claude 订阅只供内置 Claude Code CLI 用它自己的登录发起请求;Cindy 进程不持有也不借用
-    // 这份凭证,辅助模型 / 标题等直连调用不走它(调用方按候选链回落到其它来源)。
     return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
   }
 
@@ -1452,8 +1373,6 @@ async function requestBuiltinProviderText(
             lease.running(true);
           }
           if (input.beforeDispatch || lease) {
-            // Created pools keep their source id in selection/results. The bridge's
-            // native provider is OpenAI; the lease supplies this pool's exact account.
             const auth = await getChatgptBridgeAuthForDispatch(
               lease && input.provider.subscriptionPool === 'openai' ? 'openai' : input.provider.id,
               lease?.account,
@@ -1491,9 +1410,6 @@ async function requestBuiltinProviderText(
                   session_id: randomUUID(),
                   accept: 'text/event-stream',
                 },
-                // ChatGPT only accepts the bare official model id: drop the bridge prefix
-                // and the `[1m]` context-profile suffix, matching the conversation path
-                // (maker-host/anthropic-responses-bridge-host.ts withOpenaiContextProfileModel).
                 model: input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, ''),
               },
             },
@@ -1510,9 +1426,6 @@ async function requestBuiltinProviderText(
             prompt: text,
             maxTokens: requestOpts?.maxTokens ?? input.maxTokens,
             timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
-            // ChatGPT's private Codex Responses endpoint rejects this public API
-            // parameter with HTTP 400. The Auto reviewer enforces its own compact
-            // output ceiling after the response instead.
             supportsMaxOutputTokens: false,
             signal,
             systemPrompt: requestOpts?.systemPrompt,
@@ -1593,8 +1506,6 @@ async function requestBuiltinProviderText(
               if (getGrokOAuthCredentialGeneration(input.provider.id) !== credentialGeneration) return false;
               try {
                 await (input.provider.id === 'xai' ? getGrokAccessToken() : getGrokAccessToken(input.provider.id));
-                // Token refresh stays within the same login. Logout/reconnect must
-                // invalidate the request even when a cached token is unchanged.
                 return getGrokOAuthCredentialGeneration(input.provider.id) === credentialGeneration;
               } catch {
                 return false;
@@ -1622,13 +1533,6 @@ async function executeCandidates(
   opts?: UtilityTextRequestOptions,
 ): Promise<UtilityTextResult> {
   for (const candidate of candidates) {
-      // 逐候选执行前按**当前** override 重查(PR #744 review 第二十一轮):前一个
-      // 候选失败/超时可能耗时数十秒,期间本候选可能已被停用 —— 不再对其付费下单,
-      // 记 model_unavailable 落到下一候选。
-      // 本函数只服务显式来源路径(custom / builtin),candidate.providerId 就是目录
-      // 供应商 id —— 直接按 (来源, 模型) 查 override,不做 transport 推断:显式
-      // anthropic/custom 走 litellm wire、xai 走 responses wire,按 transport 推断
-      // 会查到 xd/openai 的 override 上(PR #744 review 第二十二轮)。
       if (isProviderModelRouteDisabled(candidate.providerId, candidate.model)) {
         attempts.push(skippedAttempt(candidate.profile, 'model_unavailable'));
         continue;
@@ -1641,7 +1545,14 @@ async function executeCandidates(
         model: candidate.model,
         transport: candidate.transport,
       });
-      return { ok: true, text, providerId: candidate.providerId, model: candidate.model, transport: candidate.transport };
+      return {
+        ok: true,
+        text,
+        providerId: candidate.providerId,
+        model: candidate.model,
+        transport: candidate.transport,
+        attempts: attempts.length > 0 ? attempts : undefined,
+      };
     } catch (error) {
       const failure = classifyExecutionFailure(error);
       attempts.push(failedAttempt(candidate, failure));
@@ -1649,7 +1560,6 @@ async function executeCandidates(
         providerId: candidate.providerId,
         model: candidate.model,
         transport: candidate.transport,
-        // The wire actually used; `transport` above is the coarse shared label.
         wire: error instanceof UtilityTextExecutionError ? error.wire : undefined,
         reason: failure.reason,
         httpStatus: failure.httpStatus,
@@ -1692,24 +1602,37 @@ async function resolveCodexCandidate(
       model: profile.model,
       transport: profile.transport,
       profile,
-      execute: (prompt, opts) => maker.oneShot(agentKind, prompt, {
-        source: opts?.source,
-        sessionId: opts?.sessionId,
-        providerId: utilityProfileRouteProviderId(profile),
-        model: profile.model,
-        maxTokens: opts?.maxTokens,
-        timeoutMs: opts?.timeoutMs,
-        signal: opts?.signal,
-        systemPrompt: opts?.systemPrompt,
-        responseInstructions: opts?.responseInstructions,
-        beforeDispatch: opts?.beforeDispatch
-          ? () => opts.beforeDispatch!({
-            providerId: utilityProfileRouteProviderId(profile),
-            agentKind,
-            model: profile.model,
-          })
-          : undefined,
-      }),
+      execute: (prompt, opts) => {
+        const current = usageContext.getStore();
+        const route = current?.route ?? {
+          providerId: utilityProfileRouteProviderId(profile),
+          model: profile.model,
+          source: opts?.source,
+          sessionId: opts?.sessionId,
+        };
+        const observer = opts?.onUsage ?? current?.onUsage;
+        return maker.oneShot(agentKind, prompt, {
+          source: opts?.source,
+          sessionId: opts?.sessionId,
+          providerId: utilityProfileRouteProviderId(profile),
+          model: profile.model,
+          maxTokens: opts?.maxTokens,
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+          systemPrompt: opts?.systemPrompt,
+          responseInstructions: opts?.responseInstructions,
+          onUsage: observer
+            ? usage => observer(usage, { ...route, model: usage.model ?? route.model ?? profile.model, transport: 'agent-one-shot' })
+            : undefined,
+          beforeDispatch: opts?.beforeDispatch
+            ? () => opts.beforeDispatch!({
+              providerId: utilityProfileRouteProviderId(profile),
+              agentKind,
+              model: profile.model,
+            })
+            : undefined,
+        });
+      },
     },
   };
 }
@@ -1771,9 +1694,7 @@ async function requestLiteLlmText(input: {
   systemPrompt?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
-  /** Async final dispatch fence, including owner/settings checks. */
   beforeDispatch?: () => Promise<boolean>;
-  /** Synchronous owner entitlement fence immediately before the HTTP request. */
   routeStillAllowed?: () => boolean;
 }): Promise<string> {
   const controller = new AbortController();
@@ -1821,16 +1742,23 @@ async function requestLiteLlmText(input: {
         }),
       });
     };
-    let response = await send();
+    const response = await send();
     if (!response.ok) {
-      // This path always carries the Cindy AI key to the Cindy gateway.
       if (response.status === 401) reportCindyGatewayKeyRejected(input.apiKey);
-      const quotaExhausted = await observeRejectedResponse(response, 'chat-completions', input.model);
-      throw new UtilityTextExecutionError({ reason: 'http_error', httpStatus: response.status,
-        ...(quotaExhausted ? { quotaExhausted: true as const } : {}) });
+      const metadata = await observeRejectedResponse(response, 'chat-completions', input.model, [input.apiKey], [input.prompt, instructions]);
+      throw new UtilityTextExecutionError(metadata);
     }
-    let parsed = await response.json() as ChatCompletionBody;
-    await observeUsage(parsed, 'chat-completions', input.model);
+    const readBody = async (reply: typeof response) => {
+      const parsed = await reply.json() as ChatCompletionBody;
+      const failed = parsed && 'error' in parsed && parsed.error != null;
+      const failure = failed ? checkProviderEnvelope(JSON.stringify({ error: parsed.error, message: parsed.message, code: parsed.code }),
+        reply.status, [input.apiKey], [input.prompt, instructions]) : undefined;
+      await recordUsage(parseAuxiliaryTokens(parsed, 'chat-completions'), 'chat-completions', input.model,
+        typeof parsed?.model === 'string' ? parsed.model : undefined, failed);
+      if (failure) throw failure;
+      return parsed;
+    };
+    let parsed = await readBody(response);
     let text = chatCompletionChoicesText(parsed);
     const retryBudget = !text && maxTokens !== undefined
       && outputBudgetExhausted('chat-completions', parsed)
@@ -1845,14 +1773,12 @@ async function requestLiteLlmText(input: {
       });
       const budgeted = await send();
       if (budgeted.ok) {
-        parsed = await budgeted.json() as ChatCompletionBody;
-        await observeUsage(parsed, 'chat-completions', input.model);
+        parsed = await readBody(budgeted);
         text = chatCompletionChoicesText(parsed);
       } else {
         if (budgeted.status === 401) reportCindyGatewayKeyRejected(input.apiKey);
-        if (await observeRejectedResponse(budgeted, 'chat-completions', input.model)) {
-          throw new UtilityTextExecutionError({ reason: 'http_error', httpStatus: budgeted.status, quotaExhausted: true });
-        }
+        const metadata = await observeRejectedResponse(budgeted, 'chat-completions', input.model, [input.apiKey], [input.prompt, instructions]);
+        throw new UtilityTextExecutionError(metadata);
       }
     }
     if (!text) {
@@ -1874,7 +1800,6 @@ async function requestLiteLlmText(input: {
 
 type ProviderWire = 'chat-completions' | 'anthropic-messages' | 'responses';
 
-/** Look up runtime-specific metadata without borrowing another agent's model. */
 function findProviderModel(
   provider: ReturnType<typeof getActiveCatalog>['providers'][number],
   agentKind: AgentKind,
@@ -1883,11 +1808,6 @@ function findProviderModel(
   return (provider.models[agentKind] ?? []).find((candidate) => candidate.id === model);
 }
 
-/**
- * Append an API path to a configured absolute URL while keeping its query
- * parameters in the URL query component. String concatenation would turn a
- * valid `...?tenant=foo` base into a path such as `...?tenant=foo/messages`.
- */
 function appendProviderPath(baseUrl: string, suffix: string): string {
   const url = new URL(baseUrl);
   const basePath = url.pathname.replace(/\/+$/, '');
@@ -1899,25 +1819,14 @@ function appendProviderPath(baseUrl: string, suffix: string): string {
   } else {
     url.pathname = `${basePath}${normalizedSuffix}`;
   }
-  // Fragments are client-side only and must not be sent as part of an API URL.
   url.hash = '';
   return url.toString();
 }
 
-/**
- * catalog model id → 内置 Anthropic `/v1/messages` 直连请求体的 API model id。
- *
- * `[1m]` 是 Claude Code SDK 的 beta 通道后缀(由 toSdkModelString 按目录
- * contextWindow 追加),不是 Anthropic API 模型名;直连 Messages API 时携带它
- * 会被上游以 404 not_found 拒绝,进而让 Auto-review 持续 fail-closed(#2429)。
- * 该转换仅用于内置 anthropic 直连分支——不对自定义供应商做全局字符串剥离,
- * 部分兼容网关可能把 `[1m]` 作为自己的路由 id。
- */
 function toAnthropicApiModelId(model: string): string {
   return model.endsWith('[1m]') ? model.slice(0, -'[1m]'.length) : model;
 }
 
-/** Claude providers may configure either the host root or an existing `/v1` base. */
 function joinAnthropicMessagesPath(baseUrl: string): string {
   const url = new URL(baseUrl);
   const basePath = url.pathname.replace(/\/+$/, '');
@@ -1932,59 +1841,37 @@ function joinAnthropicMessagesPath(baseUrl: string): string {
   return url.toString();
 }
 
-/** Endpoint, headers and model id for one request format of the selected route. */
 type ProviderWireTarget = {
   endpoint: string;
   headers?: Record<string, string>;
+  publicHeaderNames?: ReadonlySet<string>;
   model: string;
-  /** Messages requires max_tokens; the model's declared output limit when the caller sets none. */
   defaultMaxTokens?: number;
 };
 
-/** OpenAI Responses rejects `max_output_tokens` below this value. */
+const NON_SECRET_REQUEST_HEADERS = new Set([
+  'content-type', 'accept', 'user-agent', 'anthropic-version', 'openai-beta',
+]);
+
 const RESPONSES_MIN_OUTPUT_TOKENS = 16;
 
-/**
- * Execute one provider-native request plan and classify failures without
- * retaining arbitrary upstream response bodies. Each plan step picks the wire
- * (request shape and response parser) and the reasoning parameters; only
- * parameter-class rejections advance the plan (see utilityReasoningPlan.ts).
- * Callers remain responsible for provider fallback semantics.
- */
 async function requestProviderHttpText(input: {
   targets: Partial<Record<ProviderWire, ProviderWireTarget>>;
   steps: readonly UtilityRequestStep[];
-  /** Remembers the step that succeeded for this route; omitted when there is no choice. */
   memoryKey?: string;
-  /**
-   * model-compat route facts for Chat / Responses bodies. `chatOffViaCompat`
-   * means the vendor profile has its own spelling for "thinking off".
-   */
   compat?: { harness: CompatibilityHarness; upstreamBase: string; chatOffViaCompat: boolean };
   prompt: string;
   maxTokens?: number;
   timeoutMs?: number;
-  /** Ollama's OpenAI-compatible chat wire uses `reasoning_effort: "none"` to disable thinking. */
   isOllama?: boolean;
-  /** Some private Responses-compatible endpoints reject max_output_tokens. */
   supportsMaxOutputTokens?: boolean;
-  /** Owning workflow cancellation; linked with the candidate timeout below. */
   signal?: AbortSignal;
-  /** Provider-native system text, never concatenated with untrusted reference data. */
   systemPrompt?: string;
   onText?: (text: string) => void;
-  /** Additional output-shape instructions. */
   responseInstructions?: string;
-  /** Session/owner/config guard, evaluated immediately before each HTTP dispatch. */
   beforeDispatch?: () => Promise<boolean>;
-  /** Re-read the credential captured by the request closure after the async guard. */
   credentialStillCurrent?: () => boolean | Promise<boolean>;
-  /** Synchronous catalog/override snapshot guard. */
   routeStillCurrent?: () => boolean;
-  /**
-   * Called when a response is HTTP 401. Only the Cindy AI (xd) gateway branches
-   * pass it, so a stale Cindy AI key can be re-synced; other providers keep plain 401s.
-   */
   onUnauthorized?: () => void;
 }): Promise<string> {
   const controller = new AbortController();
@@ -2003,6 +1890,19 @@ async function requestProviderHttpText(input: {
       if (!target) throw new UtilityTextExecutionError({ reason: 'request_failed' });
       return target;
     };
+    const secretsFor = (step: UtilityRequestStep) => {
+      const target = targetFor(step);
+      return Object.entries(target.headers ?? {})
+        .filter(([name]) => {
+          const lower = name.toLowerCase();
+          return !NON_SECRET_REQUEST_HEADERS.has(lower) && !target.publicHeaderNames?.has(lower);
+        })
+        .flatMap(([, value]) => [value, value.replace(/^[A-Za-z][A-Za-z0-9._-]*\s+/, '')]);
+    };
+    const rejected = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
+      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions]);
+    const read = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
+      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]), input.onText);
     const buildBody = (step: UtilityRequestStep, raisedBudget?: number): Record<string, unknown> => {
       const { model, defaultMaxTokens } = targetFor(step);
       const minimal = step.minimalBody === true;
@@ -2012,9 +1912,6 @@ async function requestProviderHttpText(input: {
       if (step.wire === 'anthropic-messages') {
         return {
           model,
-          // Anthropic API 协议必填 max_tokens。缺省由调用方以模型目录声明的
-          // maxOutput 兜底(模型自身输出能力);81920 只是模型不在目录时的最后
-          // 回退,不是宿主承诺的输出上限。
           max_tokens: maxTokens ?? defaultMaxTokens ?? 81_920,
           ...(instructions ? { system: instructions } : {}),
           ...(rung.kind === 'off' ? { thinking: { type: 'disabled' } } : {}),
@@ -2036,16 +1933,11 @@ async function requestProviderHttpText(input: {
           ...(maxTokens !== undefined && input.supportsMaxOutputTokens !== false
             ? { max_output_tokens: Math.max(maxTokens, RESPONSES_MIN_OUTPUT_TOKENS) }
             : {}),
-          // Responses has no reasoning "off" value; the plan never asks for one here.
           ...(effort ? { reasoning: { effort } } : {}),
         }
         : {
           model,
           ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
-          // Keep both off signals: OpenAI-compatible gateways honour one or the
-          // other, and Cindy AI's chat-native models have always received this pair.
-          // A vendor profile with its own "off" spelling gets only `none` and lets
-          // model-compat write the vendor fields, so no generic `thinking` rides along.
           ...(rung.kind === 'off'
             ? input.isOllama === true || chatOffViaCompat
               ? { reasoning_effort: 'none' }
@@ -2058,10 +1950,6 @@ async function requestProviderHttpText(input: {
             { role: 'user', content: input.prompt },
           ],
         };
-      // The minimal body exists to drop fields an endpoint rejected; vendor
-      // normalisation could add some back (for example `store`). Without a
-      // vendor "off" spelling, the off pair is sent as is: effort mapping would
-      // read `minimal` as a request for some thinking (low / budget / enabled).
       if (minimal || !input.compat) return body;
       if (step.wire === 'chat-completions' && rung.kind === 'off' && !chatOffViaCompat) return body;
       const normalized = normalizeProviderRequest(body, {
@@ -2098,8 +1986,6 @@ async function requestProviderHttpText(input: {
       });
     };
 
-    // Remembered steps are scoped to this route's endpoints and plan, so an
-    // edited address or changed catalog tiers start from the first step again.
     const memoryKey = input.memoryKey
       ? scopeUtilityMemoryKey(input.memoryKey, input.steps, {
         'chat-completions': input.targets['chat-completions']?.endpoint,
@@ -2108,9 +1994,6 @@ async function requestProviderHttpText(input: {
       })
       : undefined;
     let index = rememberedUtilityStepIndex(memoryKey, input.steps);
-    // A remembered step rejected on its first try means the upstream changed:
-    // forget it and walk its wire's steps again from the first one instead of
-    // only moving on.
     let restartFromFirst = index > 0;
     const tried = new Set<number>([index]);
     let step = input.steps[index];
@@ -2120,24 +2003,15 @@ async function requestProviderHttpText(input: {
     let response = await send(step, body);
     let requests = 1;
     while (!response.ok) {
-      // Gateways also wrap deterministic quota failures in 400/422. Classify
-      // before the compatibility ladder so a billing failure cannot spend its
-      // request budget retrying different parameters against the same account.
-      const quotaExhausted = await observeRejectedResponse(response, step.wire, targetFor(step).model);
-      if (quotaExhausted) {
-        throw new UtilityTextExecutionError({ reason: 'http_error', httpStatus: response.status, quotaExhausted: true });
+      const metadata = await rejected(response, step);
+      if (metadata.quotaExhausted) {
+        if (response.status === 401) input.onUnauthorized?.();
+        throw new UtilityTextExecutionError(metadata);
       }
-      // Only parameter-class rejections advance the plan. Steps already tried
-      // in this call, and bodies identical to the rejected one (for example a
-      // minimal body with nothing to strip), would only be rejected again.
       let next: number | null = null;
       if (requests < MAX_REASONING_REQUESTS && isUtilityParameterRejection(step, response.status)) {
         if (restartFromFirst) {
           forgetUtilityStep(memoryKey);
-          // Restart at the first step of the rejected step's wire: a remembered
-          // Chat fallback means the native wire was already rejected, so keep the
-          // request budget for Chat. A missing native endpoint stays missing, so
-          // a native 404 restarts on the Chat steps as well.
           const restartWire = response.status === 404 ? 'chat-completions' : step.wire;
           const restart = input.steps.findIndex((candidate) => candidate.wire === restartWire);
           next = restart >= 0 ? restart : null;
@@ -2158,7 +2032,10 @@ async function requestProviderHttpText(input: {
         }
         next = next + 1 < input.steps.length ? next + 1 : null;
       }
-      if (next === null || !nextBody) break;
+      if (next === null || !nextBody) {
+        if (response.status === 401) input.onUnauthorized?.();
+        throw new UtilityTextExecutionError(metadata);
+      }
       tried.add(next);
       log.debug('utility text request rejected, trying the next reasoning step', {
         status: response.status,
@@ -2172,17 +2049,9 @@ async function requestProviderHttpText(input: {
       response = await send(step, body);
       requests += 1;
     }
-    if (!response.ok) {
-      if (response.status === 401) input.onUnauthorized?.();
-      // The rejected response was already observed once at the top of the loop.
-      throw new UtilityTextExecutionError({ reason: 'http_error', httpStatus: response.status });
-    }
-
-    let raw = await observedStream(response, step.wire, targetFor(step).model, input.onText);
+    let raw = await read(response, step);
     const parsed = responseStructure(step.wire, raw);
     let text = wireResponseText(step.wire, raw);
-    // thinking:disabled 只是请求侧建议,BYOM 网关可以无视;max_tokens 是含思考的
-    // 总预算,思考吃光就只剩空正文。放大预算重发一次,而不是直接丢掉这个候选。
     const budgetIsSent = step.wire !== 'responses' || input.supportsMaxOutputTokens !== false;
     const retryBudget = !text
       && input.maxTokens !== undefined
@@ -2197,21 +2066,16 @@ async function requestProviderHttpText(input: {
         from: input.maxTokens,
         to: retryBudget,
       });
-      // 预算重试沿用刚才成功的那一步(写法与档位都不变),只放大预算;已被网关拒过
-      // 的可选字段不重新加回去(原样重来只会再被拒一次)。
       const budgeted = await send(step, buildBody(step, retryBudget));
       if (budgeted.ok) {
-        raw = await observedStream(budgeted, step.wire, targetFor(step).model, input.onText);
+        raw = await read(budgeted, step);
         text = wireResponseText(step.wire, raw);
       } else {
         if (budgeted.status === 401) input.onUnauthorized?.();
-        if (await observeRejectedResponse(budgeted, step.wire, targetFor(step).model)) {
-          throw new UtilityTextExecutionError({ reason: 'http_error', httpStatus: budgeted.status, quotaExhausted: true });
-        }
+        const metadata = await rejected(budgeted, step);
+        throw new UtilityTextExecutionError(metadata);
       }
     }
-    // The step was accepted by the provider; remember it even when the model
-    // produced no usable text, because the wording itself was not rejected.
     if (input.steps.length > 1) rememberUtilityStep(memoryKey, step);
     log.info('utility text request accepted', {
       wire: step.wire,
@@ -2224,8 +2088,6 @@ async function requestProviderHttpText(input: {
       }
       throw new UtilityTextExecutionError({ reason: 'empty_response' });
     }
-    // A valid response cannot outlive the route or authorization that sent it.
-    // Recheck credentials and routing after the complete response, including retries.
     if (
       (input.credentialStillCurrent && !(await input.credentialStillCurrent()))
       || (input.routeStillCurrent && !input.routeStillCurrent())
@@ -2245,10 +2107,6 @@ async function requestProviderHttpText(input: {
   }
 }
 
-/**
- * Build the request plan for one route: entry wire from the caller, reasoning
- * values from the model catalog (see utilityReasoningPlan.ts for the rules).
- */
 function utilityRequestPlan(input: {
   providerId: string;
   agentKind: AgentKind;
@@ -2256,13 +2114,10 @@ function utilityRequestPlan(input: {
   catalogModel: CatalogModel | undefined;
   wire: ProviderWire;
   upstreamBase: string;
-  /** Cindy AI native wires fall back to Chat on parameter / format errors. */
   chatFallback?: boolean;
-  /** Custom routes keep the legacy "drop every optional field" last resort. */
   minimalBodyFallback?: boolean;
   disableReasoning?: boolean;
   reasoningEffort?: string;
-  /** Some coding-specialized models reject their wire's reasoning field. */
   supportsReasoning?: boolean;
 }): Pick<Parameters<typeof requestProviderHttpText>[0], 'steps' | 'memoryKey' | 'compat'> {
   const harness: CompatibilityHarness = input.agentKind;
@@ -2314,12 +2169,8 @@ function utilityRequestPlan(input: {
   };
 }
 
-type ChatCompletionBody = { choices?: Array<{ message?: { content?: unknown } }> };
+type ChatCompletionBody = { model?: unknown; error?: unknown; message?: unknown; code?: unknown; choices?: Array<{ message?: { content?: unknown } }> };
 
-/**
- * 放大预算的硬上限。辅助调用是短输出任务(自动审查 384、记忆 review 800 tokens),
- * 放大到几万 token 既不像这类调用该有的量级,也容易越过模型自身输出上限。
- */
 const REASONING_RETRY_BUDGET_CEILING = 16_384;
 
 function chatCompletionChoicesText(parsed: ChatCompletionBody): string {
@@ -2345,11 +2196,6 @@ function safeJsonParse(raw: string): unknown {
   }
 }
 
-/**
- * 只供判据用的响应结构:缓冲 JSON 直接返回;responses wire 的正常形态是 SSE,
- * 这里取最后一个带 response 对象的终止事件(response.completed / response.incomplete),
- * 否则 SSE 会被当成「不是 JSON」而看不到截断原因。不读正文,也不记录内容。
- */
 function responseStructure(wire: ProviderWire, raw: string): unknown {
   const parsed = safeJsonParse(raw);
   if (parsed !== null || wire !== 'responses') return parsed;
@@ -2374,11 +2220,6 @@ function wireResponseText(wire: ProviderWire, raw: string): string {
       : parseChatCompletionText(raw);
 }
 
-/**
- * 空正文是否由「输出预算(含思考)被截断」造成——thinking:disabled 只是请求侧建议,
- * 网关可以无视;此时放大预算重试一次就能拿到正文,不该直接丢掉候选。
- * 判据只认「输出被长度上限截断」这一个形状(各 wire 的对应字段见下),不猜模型。
- */
 function outputBudgetExhausted(wire: ProviderWire, parsed: unknown): boolean {
   if (typeof parsed !== 'object' || parsed === null) return false;
   if (wire === 'responses') {
@@ -2391,12 +2232,6 @@ function outputBudgetExhausted(wire: ProviderWire, parsed: unknown): boolean {
   return chatCompletionEmptyFingerprint(parsed).finishReason === 'length';
 }
 
-/**
- * 放大后的预算:网关给了 usage 就按它烧掉的量给(原值×2 与 观测值+余量 取大);
- * 多数 BYOM 网关不给 usage,退回 max(原值×4, 4096) 的下限。
- * 返回 0 = 没有增长空间,不重试:调用方本来就给的是大预算,翻倍会越过模型
- * maxOutput 被 provider 拒,只会让用户多等一次。
- */
 function reasoningRetryBudget(parsed: unknown, requested: number): number {
   const usage = (parsed as { usage?: { completion_tokens?: unknown } } | null)?.usage;
   const burned = typeof usage?.completion_tokens === 'number' ? usage.completion_tokens : 0;
@@ -2407,13 +2242,6 @@ function reasoningRetryBudget(parsed: unknown, requested: number): number {
   return capped > requested ? capped : 0;
 }
 
-/**
- * chat-completions 的 message.content 归一:字符串直取;思考模型的 content 可能是
- * parts 数组([{type:'text',text:…}]),只拼正文段——type 为 'text' 或缺省(最老
- * 形态),字符串元素(旧网关偶见)直取。reasoning/thinking/tool_result 等带 text
- * 的非正文段刻意跳过,与顶层 reasoning_content 不取同一立场:思维链不是答案,
- * 拼进去 expectJson 必挂、普通调用被思维链污染。
- */
 function chatCompletionContentText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -2431,12 +2259,6 @@ function chatCompletionContentText(content: unknown): string {
   return '';
 }
 
-/**
- * 2xx 但取不到正文时的结构指纹:只记形状(content 类型/finish_reason/字段名),
- * 不记内容——错误响应体可能回显请求元数据,模型正文不落盘全文。
- * (2026-08-05 实证:deepseek-v4-flash 这类思考模型 200 空 content → empty_response,
- * 没有指纹时无从区分"思考烧光预算"与"返回结构不认"。)
- */
 function chatCompletionEmptyFingerprint(parsed: unknown): Record<string, unknown> {
   if (typeof parsed !== 'object' || parsed === null) return { shape: 'non-object' };
   const choices = (parsed as { choices?: unknown }).choices;
@@ -2462,7 +2284,6 @@ function chatCompletionEmptyFingerprint(parsed: unknown): Record<string, unknown
   };
 }
 
-/** Direct request for a user provider runtime selected by the schedule. */
 async function requestCustomProviderText(input: {
   providerId: string;
   agentKind: AgentKind;
@@ -2488,10 +2309,26 @@ async function requestCustomProviderText(input: {
   credentialStillCurrent?: () => boolean | Promise<boolean>;
   routeStillCurrent?: () => boolean;
 }): Promise<string> {
+  const copilot = input.authStrategy === 'oauth-token'
+    && !input.requestPath
+    && /^https:\/\/api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com(?:\/v1)?\/?$/i.test(input.baseUrl);
+  const baseUrl = copilot ? resolveCopilotAccountUrl(input.baseUrl, input.credential) : input.baseUrl;
+  const explicit = new Set(Object.keys(input.headers ?? {}).map(key => key.toLowerCase()));
   const headers: Record<string, string> = {
-    ...(input.headers ?? {}),
+    ...(copilot ? withCopilotInferenceHeaders(baseUrl, input.headers) : input.headers),
     'Content-Type': 'application/json',
   };
+  const publicHeaderNames = new Set<string>();
+  if (copilot) {
+    if (!explicit.has('x-initiator')) headers['X-Initiator'] = 'user';
+    if (!explicit.has('openai-intent')) headers['Openai-Intent'] = 'conversation-edits';
+    for (const key of Object.keys(headers)) {
+      const lower = key.toLowerCase();
+      if (!explicit.has(lower) && lower !== 'content-type' && lower !== 'authorization' && lower !== 'x-api-key') {
+        publicHeaderNames.add(lower);
+      }
+    }
+  }
   const wire: ProviderWire =
     input.wireProtocol === 'anthropic-messages'
       || (input.wireProtocol === undefined && input.agentKind === 'claude-code')
@@ -2499,8 +2336,6 @@ async function requestCustomProviderText(input: {
       : input.wireProtocol === 'openai-chat'
         ? 'chat-completions'
         : 'responses';
-  // safeStorage 有当前凭证时覆盖历史 header；没有时仅 api-key 策略允许保留旧版
-  // header-only 配置，以便用户升级后继续可用。OAuth 与 none 仍必须清掉复制进来的凭证头。
   const preserveLegacyApiKeyHeaders =
     input.authStrategy === 'api-key-header' && input.credential.length === 0;
   if (!preserveLegacyApiKeyHeaders) {
@@ -2522,14 +2357,16 @@ async function requestCustomProviderText(input: {
     targets: {
       [wire]: {
         endpoint: input.requestPath
-          ? appendProviderRequestPath(input.baseUrl, input.requestPath)
+          ? appendProviderRequestPath(baseUrl, input.requestPath)
           : wire === 'responses'
-            ? joinProxyPath(input.baseUrl, '/responses')
+            ? joinProxyPath(baseUrl, '/responses')
             : wire === 'chat-completions'
-              ? joinProxyPath(input.baseUrl, '/chat/completions')
-              : joinAnthropicMessagesPath(input.baseUrl),
+              ? joinProxyPath(baseUrl, '/chat/completions')
+              : joinAnthropicMessagesPath(baseUrl),
         headers,
+        ...(publicHeaderNames.size > 0 ? { publicHeaderNames } : {}),
         model: input.model,
+        ...(input.catalogModel?.maxOutput !== undefined ? { defaultMaxTokens: input.catalogModel.maxOutput } : {}),
       },
     },
     ...utilityRequestPlan({
@@ -2538,8 +2375,7 @@ async function requestCustomProviderText(input: {
       model: input.model,
       catalogModel: input.catalogModel,
       wire,
-      upstreamBase: input.baseUrl,
-      // Unknown custom routes may reject optional fields from an otherwise compatible wire.
+      upstreamBase: baseUrl,
       minimalBodyFallback: true,
       disableReasoning: input.disableReasoning,
       reasoningEffort: input.reasoningEffort,
@@ -2559,8 +2395,6 @@ async function requestCustomProviderText(input: {
 }
 
 function parseCodexResponseText(raw: string): string {
-  // Responses-compatible gateways may return either SSE (the normal Codex
-  // shape) or a buffered JSON response in test/dev deployments.
   if (raw.trimStart().startsWith('{')) {
     try {
       const json = JSON.parse(raw) as { output_text?: unknown; output?: Array<{ content?: Array<{ text?: unknown }> }> };
@@ -2597,7 +2431,6 @@ function parseCodexResponseText(raw: string): string {
         }
       }
     } catch {
-      // Ignore keepalive / malformed SSE lines; the final empty check is fail-closed.
     }
   }
   return (final || delta).trim();
@@ -2617,7 +2450,6 @@ function parseAnthropicResponseText(raw: string): string {
   }
 }
 
-/** Build a safe diagnostic entry for a profile skipped before execution. */
 function skippedAttempt(
   profile: UtilityModelProfile,
   reason: Extract<UtilityTextAttemptReason,
@@ -2638,7 +2470,6 @@ function skippedAttempt(
   };
 }
 
-/** Classify candidate failures without exposing arbitrary exception messages. */
 function classifyExecutionFailure(error: unknown): UtilityTextExecutionFailure {
   if (error instanceof UtilityTextExecutionError) {
     return error.failure;
@@ -2649,7 +2480,6 @@ function classifyExecutionFailure(error: unknown): UtilityTextExecutionFailure {
   return { reason: 'request_failed' };
 }
 
-/** Attach HTTP status only to the matching discriminated-union branch. */
 function failedAttempt(
   candidate: UtilityTextCandidate,
   failure: UtilityTextExecutionFailure,
@@ -2660,13 +2490,11 @@ function failedAttempt(
     transport: candidate.transport,
     status: 'failed' as const,
   };
-  return failure.reason === 'http_error'
-    ? { ...base, reason: failure.reason, httpStatus: failure.httpStatus,
-      ...(failure.quotaExhausted ? { quotaExhausted: true as const } : {}) }
-    : { ...base, reason: failure.reason };
+  const attempt = { ...base, ...failure };
+  copyUpstreamDetail(failure, attempt);
+  return attempt;
 }
 
-/** Collapse homogeneous terminal failures while preserving per-candidate attempts. */
 function aggregateFailureReason(failedAttempts: UtilityTextAttempt[]): UtilityTextFailureReason {
   if (failedAttempts.length > 0 && failedAttempts.every((attempt) => attempt.reason === 'empty_response')) {
     return 'empty_response';
@@ -2681,5 +2509,13 @@ function joinProxyPath(baseUrl: string, suffix: string): string {
   return appendProviderPath(baseUrl, suffix);
 }
 
-return { isUtilityRoutePaymentRequired, agentSupportsOneShot, getUtilityTextCandidates, isUtilityRouteDisabled, requestUtilityText: metered(requestUtilityText), requestExplicitUtilityText: metered(requestExplicitUtilityText), createCustomAutoReviewFallback, requestDedicatedAutoReviewCandidateText: metered(requestDedicatedAutoReviewCandidateText, 'auto-review'), toAnthropicApiModelId };
+const meteredUtilityText = metered(requestUtilityText);
+function requestWithDiagnostics(...args: Parameters<typeof requestUtilityText>) {
+  const opts = args[2];
+  const collect = opts?.source === 'auxiliary-model-connection-test'
+    || (!!ports.captureAuxiliaryHealthObserver && !opts?.providerId && !opts?.agentKind && !opts?.bypassAuxiliaryModelHealth);
+  return diagnosticReads.run(collect, () => meteredUtilityText(...args));
+}
+
+return { captureAuxiliaryRoutes, isUtilityRoutePaymentRequired, agentSupportsOneShot, getUtilityTextCandidates, isUtilityRouteDisabled, requestUtilityText: requestWithDiagnostics, requestExplicitUtilityText: metered(requestExplicitUtilityText), createCustomAutoReviewFallback, requestDedicatedAutoReviewCandidateText: metered(requestDedicatedAutoReviewCandidateText, 'auto-review'), toAnthropicApiModelId };
 }

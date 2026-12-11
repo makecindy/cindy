@@ -4,7 +4,6 @@ import { makerChatStore, type PendingAppPermission } from '@/lib/makerChatStore'
 import { Button } from '@/components/ui/button';
 const EMPTY: PendingAppPermission[] = [];
 
-/** Both surfaces answer the same Host request; neither owns a separate approval. */
 export function McpAppPermissionPrompt({
   sessionId,
   clientId,
@@ -27,7 +26,7 @@ export function McpAppPermissionPrompt({
       data-plugin-ui-keep-visible={floating ? '' : undefined}
       className={
         floating
-          ? 'absolute inset-x-0 bottom-full z-40 mb-2 max-h-[min(420px,60vh)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-[var(--surface-elevated)] p-3 shadow-[shadow:var(--shadow-menu)]'
+          ? 'absolute inset-x-0 bottom-full z-page-top mb-2 max-h-[min(420px,60vh)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-[var(--surface-elevated)] p-3 shadow-[shadow:var(--shadow-menu)]'
           : 'border-t border-border px-3 py-2 text-13 text-[var(--text-secondary)]'
       }
     >

@@ -7,6 +7,7 @@ import { getSessionProvider, setSessionProvider } from '../../maker-host/session
 import {
   acceptSessionRuntimeAxisMutation,
   acceptSessionRuntimeMutation,
+  applySessionRuntimeOverrideForStart,
   cancelPendingSessionRuntimeMutation,
   captureSessionRuntimeControlOwnerEpoch,
   clearAllSessionRuntimeControlStates,
@@ -17,18 +18,22 @@ import {
   isPendingSessionRuntimeRouteExplicit,
   mergeSessionRuntimeProfilePatch,
   pickSessionRuntimeFallback,
+  projectSessionRuntimeControl,
   recordFailedSessionRuntimeFallbackCandidate,
   recordRecoveredSessionRuntimeMutation,
   recordRecoveredSessionRuntimeAxisMutation,
+  recordSessionRuntimeRouteChange,
   recordUserSessionRuntimeAxisMutation,
   recordUserSessionRuntimeMutation,
   remapSessionRuntimeProvider,
   resolveCompatibleSessionRuntimeAxisPatch,
   resolveSessionRuntimeAxes,
   resolveSessionRuntimeRefreshEffort,
+  sanitizeRouteChangeReason,
   sessionRuntimeControlOwnerEpochMatches,
   sessionRuntimeGenerationMatches,
   settlePendingSessionRuntimeMutation,
+  startSessionRuntimeFallbackTurn,
   type SessionRuntimeProfile,
 } from '../sessionRuntimeControl.js';
 
@@ -45,10 +50,41 @@ const current: SessionRuntimeProfile = {
   fastMode: true,
 };
 
-// Rule: a committed account change drops every task's owner-scoped runtime selection (the desktop's
-// app session commit boundary; the Node Host's boundary hook calls the same step). Gap: the three
-// clears were inline in bootstrap-electron.ts and the Host had none, so an override survived a
-// sign-out. Minimal failing input: a provider, an effort and an accepted override, then the clear.
+describe('applySessionRuntimeOverrideForStart', () => {
+  it.each([
+    { previousDevice: 'shared', startDevice: null },
+    { previousDevice: undefined, startDevice: 'shared' },
+  ])('ignores an override from $previousDevice when starting on $startDevice', ({ previousDevice, startDevice }) => {
+    const id = 'switched-task';
+    acceptSessionRuntimeMutation({
+      sessionId: id, source: 'fallback', deferred: false,
+      profile: { ...current, agentDeviceId: previousDevice },
+    });
+    const start = { id, ...current, agentDeviceId: startDevice, model: 'committed-model',
+      providerId: 'committed-provider', effort: 'medium' as const, fastMode: false };
+    const committed = { ...start };
+    expect(applySessionRuntimeOverrideForStart(start, false)).toBeNull();
+    expect(start).toEqual(committed);
+  });
+
+  it.each([
+    { agentDeviceId: 'shared', startDevice: 'shared', groupDecidesSource: true },
+    { agentDeviceId: undefined, startDevice: null, groupDecidesSource: false },
+  ])('applies same-computer overrides while honoring provider group assignment ($startDevice)',
+    ({ agentDeviceId, startDevice, groupDecidesSource }) => {
+      const id = 'same-computer-task';
+      const profile = { ...current, agentDeviceId };
+      acceptSessionRuntimeMutation({ sessionId: id, source: 'fallback', deferred: false, profile });
+      const start = { id, ...current, agentDeviceId: startDevice, model: 'assigned-model',
+        providerId: 'assigned-provider', effort: 'medium' as const, fastMode: false };
+      expect(applySessionRuntimeOverrideForStart(start, groupDecidesSource)).toEqual(profile);
+      expect(start).toMatchObject({
+        model: profile.model, providerId: groupDecidesSource ? 'assigned-provider' : profile.providerId,
+        effort: profile.effort, fastMode: profile.fastMode,
+      });
+    });
+});
+
 describe('clearOwnerScopedSessionRuntimeSelection', () => {
   it('drops the task provider, its runtime axes and its runtime control, and moves the owner epoch', () => {
     const epoch = captureSessionRuntimeControlOwnerEpoch();
@@ -101,8 +137,6 @@ function provider(
 }
 
 describe('session runtime control state', () => {
-  // Unit #10271: account handoff must not clear Agent-selected model/axes or a
-  // different pending target. Existing recovery APIs reset that state wholesale.
   it.each(['same-route', 'other-route', 'other-provider', 'no-override', 'stale-owner', 'stale-generation'] as const)(
     'remaps only the admitted runtime provider with owner/generation fencing (%s)', mode => {
       const sessionId = 'account-handoff';
@@ -378,8 +412,6 @@ describe('session runtime control state', () => {
       deferred: false,
     });
 
-    // 用户明确关掉思考：延期期间必须把这个意图留在 pending 里，否则结算重放时
-    // Pi 收不到 thinkingEnabled，档位就会跨模型漂移（原症状）。
     const generation = deferSessionRuntimeAxisMutation({
       sessionId,
       source: 'agent',
@@ -432,8 +464,6 @@ describe('session runtime control state', () => {
       thinking: false,
     });
 
-    // 同一个目标下的第二次延期点击算不出意图（undefined）：继承上一次明确表达，
-    // 不静默清空。
     const generation = acceptSessionRuntimeMutation({
       sessionId,
       source: 'agent',
@@ -446,7 +476,6 @@ describe('session runtime control state', () => {
       pending: { generation, thinking: false },
     });
 
-    // 明确意图仍然以本次为准（不被继承值反向覆盖）。
     const replaced = acceptSessionRuntimeMutation({
       sessionId,
       source: 'agent',
@@ -470,8 +499,6 @@ describe('session runtime control state', () => {
       thinking: false,
     });
 
-    // 换到另一个模型（旧客户端未带思考字段）：旧模型的开关不适用，不能继承，
-    // 否则结算回放会把模型 B 的思考关掉。
     const generation = acceptSessionRuntimeMutation({
       sessionId,
       source: 'agent',
@@ -735,6 +762,18 @@ describe('session runtime fallback selection', () => {
     ).toEqual({ effort: null, fastMode: false });
   });
 
+  it('tracks the route already tried when a companion falls back onto a plugin engine', () => {
+    const sessionId = 'companion';
+    const engine = { ...current, agentKind: 'acp' as const, providerId: 'acp-plugin:sample:engine', model: 'default', fastMode: false };
+    const generation = acceptSessionRuntimeMutation({
+      sessionId, source: 'fallback', previousProfile: current, profile: engine, deferred: false,
+    });
+    expect(getSessionRuntimeControlSnapshot(sessionId)).toMatchObject({
+      generation, effectiveOverride: null, pending: null, fallbackHop: 1,
+      visitedRoutes: ['codex\u0000openai\u0000gpt-main', 'acp\u0000acp-plugin:sample:engine\u0000default'],
+    });
+    expect(recordFailedSessionRuntimeFallbackCandidate(sessionId, generation - 1, current)).toBe(false);
+  });
   it('skips a failed candidate without consuming a fallback hop or generation', () => {
     const sessionId = 'runtime-failed-candidate';
     const candidate = { ...current, providerId: 'xd' };
@@ -765,6 +804,17 @@ describe('session runtime fallback selection', () => {
     ).toMatchObject({ providerId: 'other', model: 'gpt-main' });
   });
 
+  it('lets earlier failed sources take over again from the next turn on', () => {
+    const sessionId = 'long-task';
+    const other = { ...current, providerId: 'xd' };
+    acceptSessionRuntimeMutation({ sessionId, source: 'fallback', previousProfile: current, profile: other, deferred: false });
+    expect(getSessionRuntimeControlSnapshot(sessionId).visitedRoutes).toHaveLength(2);
+
+    startSessionRuntimeFallbackTurn(sessionId);
+
+    expect(getSessionRuntimeControlSnapshot(sessionId)).toMatchObject({ visitedRoutes: [], fallbackHop: 1 });
+  });
+
   it('does not record a failed candidate against a stale generation', () => {
     const sessionId = 'runtime-stale-failed-candidate';
     const observed = getSessionRuntimeControlSnapshot(sessionId).generation;
@@ -790,9 +840,6 @@ describe('session runtime fallback selection', () => {
       .toMatchObject({ ok: true, fastMode: false });
   });
 
-  // PR #6872: the store and override are cleared on a fixed-effort user switch,
-  // while the NOT NULL row retains xhigh. Builder-only tests missed this lookup.
-  // Unit tier: use the real store/control lifecycle and observe the refresh profile.
   it.each([false, true])('refresh preserves a cleared fixed effort (cold=%s)', (cold) => {
     const sessionId = 'runtime-refresh-fixed';
     const model = provider('xd', [{ id: 'fixed', efforts: [] }]).models.codex![0]!;
@@ -820,8 +867,6 @@ describe('session runtime fallback selection', () => {
       .toBe('medium');
   });
 
-  // #7449: null means unspecified even for a user selection. Unit tier exercises
-  // the production resolver; previous cases covered only non-null/fixed axes.
   it.each([
     { defaultEffort: 'max' as const, expected: 'max' },
     { defaultEffort: null, expected: 'low' },
@@ -1083,5 +1128,53 @@ describe('session runtime fallback selection', () => {
         maxHops: 2,
       }),
     ).toBeNull();
+  });
+
+  it('records, sanitizes, projects, and clears lastRouteChange attribution', () => {
+    const sessionId = 'runtime-attribution';
+    expect(projectSessionRuntimeControl(sessionId, current)).not.toHaveProperty('runtimeLastRouteChange');
+
+    const recorded = recordSessionRuntimeRouteChange(sessionId, {
+      at: '2026-11-28T10:00:00.000Z',
+      by: 'model-group',
+      reason: 'provider_safety_refusal',
+      from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+      to: { agentKind: 'codex', model: 'gpt-main', providerId: 'openai', agentDeviceId: 'studio-2' },
+    });
+    expect(recorded).toEqual({
+      at: '2026-11-28T10:00:00.000Z',
+      by: 'model-group',
+      reason: 'provider_safety_refusal',
+      from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+      to: { agentKind: 'codex', model: 'gpt-main', providerId: 'openai', agentDeviceId: 'studio-2' },
+    });
+    expect(projectSessionRuntimeControl(sessionId, { ...current, agentDeviceId: 'studio-2' })).toMatchObject({
+      runtimeLastRouteChange: recorded,
+    });
+
+    expect(recordSessionRuntimeRouteChange(sessionId, {
+      by: 'agent',
+      reason: 'explicit',
+      from: { agentKind: 'codex', model: 'gpt-main', providerId: 'openai', agentDeviceId: 'studio-2' },
+      to: { agentKind: 'codex', model: 'gpt-main', providerId: 'openai', agentDeviceId: 'studio-2' },
+    })).toBeNull();
+    expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toEqual(recorded);
+
+    const forced = recordSessionRuntimeRouteChange(
+      sessionId,
+      {
+        by: 'provider-group',
+        reason: 'Bearer sk-secret /Users/private',
+        from: { agentKind: 'codex', model: 'gpt-main', providerId: 'openai', agentDeviceId: 'share:1' },
+        to: { agentKind: 'codex', model: 'gpt-main', providerId: 'openai', agentDeviceId: 'share:1' },
+      },
+      { force: true },
+    );
+    expect(forced).toMatchObject({ by: 'provider-group', reason: null });
+    expect(sanitizeRouteChangeReason('quota-rebalance')).toBe('quota-rebalance');
+    expect(sanitizeRouteChangeReason('raw error with spaces')).toBeNull();
+
+    clearSessionRuntimeControlState(sessionId);
+    expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toBeNull();
   });
 });

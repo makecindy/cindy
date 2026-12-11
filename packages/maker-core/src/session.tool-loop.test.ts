@@ -41,7 +41,6 @@ function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer: T
   sessions.push(session);
   const seen: AgentEvent[] = [];
   session.onEvent((event) => seen.push(event));
-  // Each call follows a model sampling (seconds), unlike one script issuing calls back to back.
   const tool = async (id: string, extra: Partial<AgentEvent> = {}, name = 'read', input: unknown = { path: 'same.ts' }) => {
     await vi.advanceTimersByTimeAsync(3_000);
     queue.push({ type: 'tool_use', data: { toolUseId: id, toolName: name, input }, source: agentKind, ...extra });
@@ -79,6 +78,48 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     expect(t.errors()[0]).toMatchObject({ data: { reason: 'tool_use_loop_detected' } });
   });
 
+  it.each([
+    { server: 'cindy_scheduler', rejected: true, stop: true },
+    { server: 'cindy_scheduler_test', rejected: true, stop: false },
+    { server: 'cindy_scheduler', rejected: false, stop: false },
+  ])('handles repeated $server receipts (rejected=$rejected)', async ({ server, rejected, stop }) => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(agentKind, false, reviewer);
+    const pi = createPiTranslateContext(t.logger);
+    const codex = { rt: newCodexRuntimeState(), log: t.logger };
+    const input = rejected ? { name: 'schedule_get' } : { name: 'schedule_get', args: { id: 'job' } };
+    const text = JSON.stringify(rejected
+      ? { ok: false, errorCode: 'INVALID_ARGS', data: { tool: 'schedule_get', validation_errors: [{ path: ['id'] }] } }
+      : { ok: true, data: { state: 'running' } });
+    const result = { content: [{ type: 'text', text }] };
+    await t.session.send('Check the scheduled task.');
+    const count = stop ? 4 : 24;
+    for (let i = 1; i <= count; i++) {
+      const id = String(i);
+      await vi.advanceTimersByTimeAsync(3_000);
+      if (agentKind === 'pi') {
+        const call = { toolCallId: id, toolName: 'cindy_mcp_call_tool' };
+        translatePiEvent({ type: 'tool_execution_start', ...call,
+          args: { server, tool: 'call_tool', args: input } }, t.queue, pi);
+        translatePiEvent({ type: 'tool_execution_end', ...call, result, isError: rejected }, t.queue, pi);
+      } else {
+        const call = { type: 'mcpToolCall', id, server, tool: 'call_tool', arguments: input };
+        translateItemNotification('started', { threadId: 'parent', turnId: 'turn', item: { ...call, status: 'inProgress' } }, t.queue, codex);
+        translateItemNotification('completed', { threadId: 'parent', turnId: 'turn',
+          item: { ...call, status: rejected ? 'failed' : 'completed', result, error: null } }, t.queue, codex);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(reviewer.mock.calls[0]![0]).toMatchObject({
+      verdict: { reason: 'consecutive', count: 4, toolName: `mcp:${server}:call_tool` },
+      evidence: Array(4).fill({ input, output: text, isError: rejected }),
+    });
+    expect(t.seen.filter(e => e.type === 'tool_result')).toHaveLength(count);
+    expect(t.handle.abort).toHaveBeenCalledTimes(stop ? 1 : 0);
+    if (stop) expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
+  });
+
   it('does not interpret one parallel batch of distinct contract failures as retries', async () => {
     const t = setup(agentKind);
     await t.session.send('investigate');
@@ -94,7 +135,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     await vi.advanceTimersByTimeAsync(0);
     expect(t.errors()).toHaveLength(0);
     expect(t.handle.abort).not.toHaveBeenCalled();
-    // Conservative contract handling must not disable unchanged read loops.
     for (let i = 0; i < 4; i++) await t.tool(`read-${i}`);
     expect(t.errors()).toHaveLength(1);
   });
@@ -221,13 +261,11 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     expect(t.handle.abort).not.toHaveBeenCalled();
   });
 
-  // 游戏截图误停：16 次四种调用轮转不等于空转；三次放行后仍需继续，且不增加复核调用。
   it('reviews phone operation with user goals and explanations, then keeps running within the review budget', async () => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
     const t = setup(agentKind, false, reviewer);
     const userIntent = { earlierUserMessages: ['Play the phone game using screenshots.'], currentUserMessage: 'Continue until the level ends.' };
     await t.session.send('Continue until the level ends.', { [AUTO_REVIEW_USER_INTENT]: userIntent });
-    // PR #7404 review: delta + final 全文不能重复，避免 2000 字符发送预算挤掉最新理由。
     const prefix = 'Observing the animation. '.repeat(50);
     const explanation = `${prefix}The target moves; I will observe its new position before tapping.`;
     if (agentKind === 'pi') {
@@ -295,7 +333,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     } });
     expect(t.handle.abort).toHaveBeenCalledOnce();
 
-    // 新 turn 再次进入复核;turn 结束后才到的 stop 结论必须丢弃。
     await t.session.send('try again');
     for (let i = 0; i < 4; i++) await t.tool(`next-${i}`);
     await t.end();
@@ -318,7 +355,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     expect(reviewer).toHaveBeenCalledOnce();
     decide('stop');
     await vi.advanceTimersByTimeAsync(0);
-    // 完整结果已送达、摘要未到:终态必须等摘要。
     expect(t.errors()).toHaveLength(0);
     t.queue.push({ type: 'tool_result', source: agentKind, data: { toolUseIds: ['last'], summary: 'done' } });
     await vi.advanceTimersByTimeAsync(0);
@@ -334,7 +370,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     let decide!: (decision: 'continue' | 'stop') => void;
     const reviewer = vi.fn<ToolLoopReviewer>(() => new Promise((resolve) => { decide = resolve; }));
     const t = setup(agentKind, false, reviewer);
-    // handle.detach 挂起:会话仍处于 active,但拆除已开始。
     (t.handle as unknown as { detach: () => Promise<void> }).detach = vi.fn(() => new Promise<void>(() => {}));
     await t.session.send('investigate');
     for (let i = 0; i < 4; i++) await t.tool(String(i));
@@ -351,8 +386,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     await t.session.send('investigate');
     for (let i = 0; i < 4; i++) await t.tool(String(i));
     expect(t.errors()).toHaveLength(1);
-    // A paired terminal drains the short error timer but cannot cancel the
-    // independent abort confirmation fallback.
     t.queue.push({ type: 'done', data: {}, source: agentKind });
     await vi.advanceTimersByTimeAsync(MANUAL_ABORT_RECOVERY_GRACE_MS + 1);
     expect(t.handle.close).toHaveBeenCalledOnce();
@@ -360,8 +393,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
   });
 });
 
-// 2026-10-18 误报:code mode 脚本在后台连着发起调用(点保存后反复截快照等页面更新),
-// app-server 不标注调用属于哪段脚本。同一调用的突发重复(无模型采样间隔)不计数,模型逐次重复仍须中断。
 it('does not count a Codex call repeated in a script burst, but still stops a model repeating itself', async () => {
   const t = setup('codex');
   const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
@@ -391,9 +422,6 @@ it('does not count a Codex call repeated in a script burst, but still stops a mo
   expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
 });
 
-// #8412, unit: production translator -> Session -> monitor. Existing tests feed
-// real result text only. Thirty omitted completions must close their tools and
-// retain input-based review, without fabricating equal-output hard stops.
 it('keeps omitted Codex results out of equal-output loop detection', async () => {
   const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
   const t = setup('codex', false, reviewer);
@@ -414,7 +442,6 @@ it('keeps omitted Codex results out of equal-output loop detection', async () =>
   expect(t.handle.abort).not.toHaveBeenCalled();
   expect(reviewer).toHaveBeenCalled();
   expect(reviewer.mock.calls[0]![0].verdict.reason).toBe('pingpong');
-  // Lifecycle closure is still visible to graceful stop, independent of output evidence.
   t.handle.requestGracefulStop = vi.fn(async () => {});
   await expect(t.session.requestGracefulStop()).resolves.toMatchObject({ status: 'requested' });
   expect(t.handle.requestGracefulStop).toHaveBeenCalledOnce();
@@ -443,7 +470,7 @@ it.each([false, true])('keeps translated Codex waits alive with agent states=%s'
   expect(t.seen.filter(e => e.type === 'tool_result')).toHaveLength(20);
   expect(t.seen.filter(e => e.type === 'tool_result_full').map(e => e.data)).toEqual(
     Array.from({ length: 20 }, (_, i) => ({
-      toolUseId: `wait-${i}`, fullText: hasAgentStates ? 'child: running' : 'completed', isError: false,
+      toolUseId: `wait-${i}`, fullText: hasAgentStates ? 'child: running' : '', isError: false,
     })),
   );
   await t.end();

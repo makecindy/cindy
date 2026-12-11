@@ -1,16 +1,3 @@
-/**
- * 决定「这个任务要不要发提醒」的两列 per-session 标记在本机列表与通知链路上的口径回归:
- *
- * sessions.hidden_at(插件后台隐藏):
- * - local-db:sessions:list 排除隐藏任务,单任务读取仍返回(带 hiddenAt);
- * - setSessionHidden 是唯一宿主写入口:隐藏广播 hiddenAt patch 并收起灵动岛,
- *   恢复显示清列、刷新 updatedAt 并发「新建」推送让侧栏整体重拉。
- *
- * sessions.notifications_muted(消息免打扰):
- * - 经 local-db:sessions:update 写(strict 白名单外的通用入口),广播 patch 供多窗口收敛;
- * - 不 bump updated_at（纯偏好,不该把任务顶到列表最前）；
- * - 同步登记进 sessionFlagRegistry,供原生/系统通知路径免查库判定。
- */
 import Database from 'better-sqlite3';
 import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -28,7 +15,6 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  // 导入链会静态引到 WorktreeManager → workdir-probe-host,后者在模块顶层读 app.once。
   app: { getPath: () => os.tmpdir(), once: vi.fn() },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -56,13 +42,20 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
   tapWindowBroadcast: h.tapWindowBroadcast,
 }));
-vi.mock('../../agentIslandSessionPatch', () => ({ notifyAgentIslandSessionPatch: h.notifyAgentIslandSessionPatch }));
+vi.mock('../../agentIslandSessionPatch', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../agentIslandSessionPatch')>(),
+  notifyAgentIslandSessionPatch: h.notifyAgentIslandSessionPatch,
+}));
 vi.mock('../sessionCreatedBroadcast', () => ({ emitSessionCreated: h.emitSessionCreated }));
 vi.mock('../../../messagePersistBroadcaster.desktop', () => ({ noteSessionClearBoundary: vi.fn() }));
 vi.mock('../../../sessionTaskSummary.js', () => ({ backfillPinnedSessionSummaries: vi.fn() }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn(), isTrustedAppRendererWindow: () => true }));
 
-import { registerSessionIpc } from '../sessions';
+import {
+  persistPluginSessionImChannelInDb,
+  registerSessionIpc,
+  setSessionImChannelInDb,
+} from '../sessions';
 import { setSessionHidden } from '../sessionHidden';
 import {
   isSessionHiddenSync,
@@ -81,19 +74,24 @@ function createDb(): void {
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
     CREATE TABLE task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE session_task_tags(session_id TEXT,tag_id TEXT);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
       sdk_session_id TEXT,
       total_token_usage INTEGER NOT NULL DEFAULT 0,
       total_cost_usd REAL NOT NULL DEFAULT 0,
+      total_cost_usd_is_approximate INTEGER DEFAULT 0,
       total_cost_amount REAL NOT NULL DEFAULT 0,
       total_cost_currency TEXT,
       total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
@@ -102,7 +100,7 @@ function createDb(): void {
       context_window_runtime INTEGER,
       fast_mode INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -127,6 +125,7 @@ function createDb(): void {
       remote_host_id TEXT,
       agent_device_id TEXT,
       orca_remote_lead TEXT,
+      created_by_session TEXT,
       codex_history_has_product_prompt INTEGER,
       codex_plan_json TEXT,
       im_bot_context_id TEXT,
@@ -157,8 +156,9 @@ function createDb(): void {
       ('visible', 'Visible', 'active', 'desktop', 1, 30),
       ('plugin-visible', 'Plugin visible', 'active', 'plugin', 1, 20),
       ('background', 'Background', 'active', 'plugin', 1, 10),
+      ('background-archived', 'Archived background', 'archived', 'plugin', 1, 8),
       ('deleted-bg', 'Deleted', 'deleted', 'plugin', 1, 5);
-    UPDATE sessions SET hidden_at = 7 WHERE id IN ('background', 'deleted-bg');
+    UPDATE sessions SET hidden_at = 7 WHERE id IN ('background', 'background-archived', 'deleted-bg');
   `);
   h.sqlite = sqlite;
   h.db = drizzle(sqlite, { schema: { messages, sessions } });
@@ -209,7 +209,6 @@ describe('plugin background tasks in the local task list', () => {
     expect(h.emitSessionCreated).not.toHaveBeenCalled();
     expect(isSessionHiddenSync('plugin-visible')).toBe(true);
     expect(await list()).toEqual(['visible']);
-    // Repeating the same state is a no-op without another broadcast.
     expect(await setSessionHidden({ sessionId: 'plugin-visible', hidden: true, now: 200 })).toBe(false);
     expect(h.tapWindowBroadcast).toHaveBeenCalledTimes(1);
   });
@@ -223,6 +222,17 @@ describe('plugin background tasks in the local task list', () => {
     expect(h.notifyAgentIslandSessionPatch).not.toHaveBeenCalled();
     expect(isSessionHiddenSync('background')).toBe(false);
     expect(await list()).toEqual(['background', 'visible', 'plugin-visible']);
+  });
+
+  it('marks includeArchived when revealing an archived background task', async () => {
+    expect(await setSessionHidden({ sessionId: 'background-archived', hidden: false, now: 600 })).toBe(true);
+    expect(readRow('background-archived')).toEqual({ hidden_at: null, updated_at: 600 });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'background-archived',
+      patch: { hiddenAt: null, updatedAt: new Date(600).toISOString() },
+    });
+    expect(h.emitSessionCreated).toHaveBeenCalledWith('background-archived', { includeArchived: true });
+    expect(await list('archived')).toEqual(['background-archived']);
   });
 
   it('never touches deleted tasks and runs the caller check before writing', async () => {
@@ -257,8 +267,6 @@ describe('per-task notification mute (sessions.notifications_muted)', () => {
       patch: { notificationsMuted: true },
     });
     expect(isSessionNotificationsMutedSync('visible')).toBe(true);
-    // 岛面要收起它（静音只挡展示面，事件摄取照旧）；具体口径由
-    // agentIslandSessionPatch.test.ts 钉。
     expect(h.notifyAgentIslandSessionPatch).toHaveBeenCalledWith('visible', {
       notificationsMuted: true,
     });
@@ -277,7 +285,6 @@ describe('per-task notification mute (sessions.notifications_muted)', () => {
       patch: { notificationsMuted: false },
     });
     expect(isSessionNotificationsMutedSync('visible')).toBe(false);
-    // 取消静音也要重发一次展示面，否则被抑制的任务回不来。
     expect(h.notifyAgentIslandSessionPatch).toHaveBeenCalledWith('visible', {
       notificationsMuted: false,
     });
@@ -294,23 +301,47 @@ describe('per-task notification mute (sessions.notifications_muted)', () => {
 
   it('keeps a stored mute when another flag is written while the index is still loading', async () => {
     h.sqlite!.prepare('UPDATE sessions SET notifications_muted = 1 WHERE id = ?').run('plugin-visible');
-    // 触发加载但不等它完成:紧接着的 hidden 写入落在加载窗口内。
     expect(isSessionHiddenSync('plugin-visible')).toBe(false);
     noteSessionHidden('plugin-visible', false);
 
     await list();
 
-    // 这一行被 hidden 改过，不得连带丢掉它原有的静音标记。
     await vi.waitFor(() => expect(isSessionNotificationsMutedSync('plugin-visible')).toBe(true));
   });
 
   it('rejects a non-boolean mute instead of storing it as true', async () => {
-    // renderer payload 不可信:字符串 "false" 进了 mapper 的 `!!` 会变成「已静音」。
     const before = readMute('visible');
     await expect(update('visible', { notificationsMuted: 'false' })).rejects.toThrow(/notificationsMuted/);
 
-    // 非法写入不得落库,也不得推进 updated_at。
     expect(readMute('visible')).toEqual(before);
     expect(isSessionNotificationsMutedSync('visible')).toBe(false);
+  });
+});
+
+describe('persisted IM channel provenance (sessions.im_channel)', () => {
+  const readImChannel = (id: string) =>
+    (h.sqlite!.prepare('SELECT im_channel FROM sessions WHERE id = ?').get(id) as { im_channel: string | null }).im_channel;
+
+  it('persists official hook channel and guards plugin relay channel writes', async () => {
+    await setSessionImChannelInDb('visible', ' slack ');
+    expect(readImChannel('visible')).toBe('slack');
+
+    h.sqlite!.prepare("UPDATE sessions SET im_channel = 'im' WHERE id = 'plugin-visible'").run();
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', ' wechat ')).toBe(true);
+    expect(readImChannel('plugin-visible')).toBe('wechat');
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'plugin-visible',
+      patch: { imChannel: 'wechat' },
+    });
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', 'wechat')).toBe(false);
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', 'telegram')).toBe(false);
+    expect(readImChannel('plugin-visible')).toBe('wechat');
+
+    h.sqlite!.prepare("UPDATE sessions SET im_channel = NULL WHERE id = 'plugin-visible'").run();
+    h.sqlite!.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES ('m1', 'c1', 'plugin-visible', 'user', '\"hello\"', '{\"sourcePlugin\":{\"pluginId\":\"ordinary\"}}', 10)",
+    ).run();
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', 'wechat')).toBe(false);
+    expect(readImChannel('plugin-visible')).toBeNull();
   });
 });

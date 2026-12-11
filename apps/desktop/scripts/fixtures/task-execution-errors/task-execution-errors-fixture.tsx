@@ -3,12 +3,13 @@ import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMes
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { UnreadFailedScheduleBanner } from '../../../src/renderer/components/chat/UnreadFailedScheduleBanner';
 import { SubagentErrorNotice } from '../../../src/renderer/features/right-sidebar/plugins/subagents/SubagentChrome';
-import { mountPage } from '../../ui-page/harness';
+import { mountPage, subscription } from '../../ui-page/harness';
 
 const error = 'queued heartbeat Codex thread provider identity does not match the current session route; api_key=private-fixture-value';
 const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
 const reviewError = '[AUTO_REVIEW_NO_AVAILABLE_MODEL] No automatic review model is available.';
 const catalogError = '[MODEL_CATALOG_UNCONFIRMED] The model list could not be confirmed. The saved model selection has been kept.';
+const preRunError = 'pre-run hook failed with exit code 1: synthetic check failure';
 const timeoutError = '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write\nrequestedTarget=mock-peer; channel=maker:remote-agent';
 
 function Fixture({ kind }: { kind: string }) {
@@ -16,14 +17,28 @@ function Fixture({ kind }: { kind: string }) {
   const [retryCount, setRetryCount] = useState(0);
   const [chooseCount, setChooseCount] = useState(0);
   const onDiagnose = () => setCount((value) => value + 1);
+  const embedded = kind === 'embedded-schedule';
   return (
     <div className="p-4" data-diagnosis-count={count} data-retry-count={retryCount} data-choose-count={chooseCount}>
-      {kind.startsWith('review-') ? (
+      {kind === 'moved-source-unavailable' ? (
+        <ErrorBanner error="LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable"
+          agentKind="pi" inputNotDispatched retryText="Continue the moved task"
+          onRetry={() => setRetryCount(value => value + 1)} />
+      ) : kind === 'unsent-recovery' || kind === 'started-recovery' ? (
+        <ErrorBanner error="[REHYDRATE_FAILED] Could not complete the project operation."
+          agentKind="codex" inputNotDispatched={kind === 'unsent-recovery'} retryText="Original queued message"
+          getRecoveryClientId={() => 'original-client'}
+          onRetry={(_text, clientId) => { if (clientId === 'original-client') setRetryCount(value => value + 1); }} />
+      ) : kind.startsWith('review-') ? (
         kind === 'review-remote-narrow'
           ? <ErrorBanner error={reviewError} deviceLinkDeviceId="mock-execution-computer" />
           : kind === 'review-history-narrow'
             ? <ErrorMessageCard message={reviewError} canConfigureAutoReview />
             : <ErrorBanner error={reviewError} />
+      ) : kind.startsWith('plugin-sign-in') ? (
+        <ErrorBanner error="The agent needs you to sign in again." errorReason="acp-auth-required"
+          providerId="acp-plugin:fixture-antigravity:agy" retryText="Continue the task"
+          onRetry={() => setRetryCount((value) => value + 1)} onDiagnose={onDiagnose} />
       ) : kind === 'timeout-live' ? (
         <ErrorBanner error={timeoutError} agentDeviceId="share:timeout-target" retryText="Check task progress first"
           onChooseComputer={() => setChooseCount((value) => value + 1)}
@@ -44,15 +59,31 @@ function Fixture({ kind }: { kind: string }) {
       ) : (
         <UnreadFailedScheduleBanner dataOwnerId="fixture-owner" sessionId="fixture-task"
           latestFailedRun={{ runId: 'fixture-run', firedAt: 1, errorMsg: kind === 'pr-dns' ? 'lookup api.github.com: no such host'
-            : kind === 'catalog-unconfirmed' ? catalogError : error,
+            : kind === 'catalog-unconfirmed' ? catalogError : kind === 'pre-run-blocked' ? preRunError : error,
+            ...(kind === 'pre-run-blocked' && { failureKind: 'precheck', preRunBlocked: true }),
             ...(kind === 'pr-dns' && { failureKind: 'precheck', prCheckDiagnosis: {
               kind: 'dns', host: 'api.github.com', device: 'Build Mac', failures: 3, retryAt: Date.UTC(2026, 10, 19, 14, 4),
             } }),
           }}
-          onDiagnose={onDiagnose} />
+          allowAiResolve={!embedded}
+          onDiagnose={embedded ? undefined : onDiagnose} />
       )}
     </div>
   );
 }
 
-void mountPage({ route: '/tasks/fixture', render: (ctx) => <Fixture kind={ctx.case} /> });
+void mountPage({
+  route: '/tasks/fixture',
+  host: {
+    maker: {
+      codexRuntimeRouteGet: async () => ({ authInjection: 'env-key' }),
+      onCodexRuntimeRouteChanged: subscription('codexRuntimeRouteChanged'),
+      auth: {
+        getState: async () => ({ authenticated: false }),
+        onStateChanged: subscription('authStateChanged'),
+        onLoginProgress: subscription('loginProgress'),
+      },
+    },
+  },
+  render: (ctx) => <Fixture kind={ctx.case} />,
+});

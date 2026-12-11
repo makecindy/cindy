@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   remoteSessions: [] as Array<{ id: string; title: string; deviceLinkDeviceId: string; orcaRole: 'lead' | 'worker' | null }>,
   pinSessionOrigin: vi.fn(),
+  readOnDevice: vi.fn(async (id: string) => ({ id })),
+  merge: vi.fn(),
   getSessionDeviceId: vi.fn<(sessionId: string) => string | undefined>(() => undefined),
   resolveSessionRoute: vi.fn(async (sessionId: string) => `/cc-agent/${sessionId}`),
   getSession: vi.fn(async (sessionId: string) => ({
@@ -22,6 +24,7 @@ const mocks = vi.hoisted(() => ({
     status: 'active',
   })),
   resolveSessionMessageText: vi.fn(async () => 'Target message\nfull text'),
+  listSessions: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
 function deferred<T>() {
@@ -32,11 +35,23 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const { workerProjection, hostSwitchFocus, refreshProjection } = vi.hoisted(() => ({
+  hostSwitchFocus: vi.fn(),
+  refreshProjection: vi.fn(),
+  workerProjection: { workers: [] as { workerId: string; sessionId: string; role: string; label: string | null; focused?: boolean; status?: string }[] },
+}));
+vi.mock('@/features/cc-agent/hooks/workerProjectionStore', async (original) => ({
+  ...await original<object>(),
+  useWorkerProjection: () => workerProjection,
+  revalidateWorkersProjection: refreshProjection,
+}));
+
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
   return { ...actual, useNavigate: () => mocks.navigate };
 });
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, values?: { name?: string }) => values?.name ?? key,
   }),
@@ -49,9 +64,15 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     getSessionDeviceId: mocks.getSessionDeviceId,
     getVisibleMergedRemoteSessions: () => mocks.remoteSessions,
     pinSessionOrigin: mocks.pinSessionOrigin,
+    getDeviceSessions: (device: string) => mocks.remoteSessions.filter(row => row.deviceLinkDeviceId === device),
+    captureSessionRead: () => Object.assign(() => true, { mergeActivity: (row: unknown) => row }),
+    getDeviceName: () => 'Host',
+    addSessionDetail: mocks.merge,
   },
 }));
-vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession }));
+vi.mock('@/lib/makerTransport', async (original) => ({ ...await original<typeof import('@/lib/makerTransport')>(), getSessionOnDevice: mocks.readOnDevice, orcaWorkflowsFor: () => ({ switchFocus: hostSwitchFocus }) }));
+vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession, list: mocks.listSessions,
+  resolveReferences: async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }] }));
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, success: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'this-mac' }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
@@ -63,7 +84,8 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 vi.mock('@/lib/sessionMessageText', () => ({
   resolveSessionMessageText: mocks.resolveSessionMessageText,
 }));
-vi.mock('@/lib/orcaSessionIdentity', () => ({
+vi.mock('@/lib/orcaSessionIdentity', async (original) => ({
+  ...await original<object>(),
   resolveSessionRoute: mocks.resolveSessionRoute,
   getSessionRouteOwnerId: (route: string) => /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ?? null,
 }));
@@ -79,7 +101,10 @@ import { AutomationOriginBadge } from '../AutomationOriginBadge';
 import { MessageSourceLabels } from '../MessageSourceLabels';
 import { SessionHandoffCard } from '../SessionHandoffCard';
 import { SessionLinkChip } from '../SessionLinkChip';
-import { BotStartedTasks, BotStartedTasksFooter, BotTaskLetterOpen } from '../BotStartedTasks';
+import { BotStartedTasks, BotStartedTasksFooter, BotTaskLetterOpen, resolveLinkedTaskStatus } from '../BotStartedTasks';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { sessionsStore } from '@/lib/sessionsStore';
+import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttentionStore';
 
 function embedded(children: ReactNode, sidebarTargetSessionId?: string) {
   return (
@@ -121,8 +146,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     });
   });
 
-  // Regression: a device::task receipt used to render inert text. Existing link tests
-  // did not exercise the teammate receipt consumers. Unit tier: click production UI.
   it.each(['footer', 'chip', 'letter'] as const)('opens a cross-device %s task reference', async (kind) => {
     const task = { sessionId: 'remote-mac::remote-task', title: 'Remote work', created: true };
     render(kind === 'footer' ? <BotStartedTasksFooter tasks={[task]} />
@@ -130,12 +153,10 @@ describe('sidebar-embedded session navigation boundary', () => {
       : <BotTaskLetterOpen senderSessionId={task.sessionId} />);
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/remote-task', undefined));
-    expect(mocks.pinSessionOrigin).toHaveBeenCalledWith('remote-mac', 'remote-task');
-    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('remote-task', null, { remote: true });
+    expect(mocks.readOnDevice).toHaveBeenCalledWith('remote-task', 'remote-mac');
+    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('remote-task', { id: 'remote-task' }, { remote: true });
   });
 
-  // Device priority is observable through the routed transport origin: a wrong
-  // fallback sends the owner to another computer's task. Existing cases had no host.
   it.each([
     { receipt: 'task-a', expectedDevice: 'chat-mac', remote: true },
     { receipt: 'receipt-mac::task-a', expectedDevice: 'receipt-mac', remote: true },
@@ -149,11 +170,11 @@ describe('sidebar-embedded session navigation boundary', () => {
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/task-a', undefined));
     if (expectedDevice) {
-      expect(mocks.pinSessionOrigin).toHaveBeenCalledExactlyOnceWith(expectedDevice, 'task-a');
+      expect(mocks.readOnDevice).toHaveBeenCalledExactlyOnceWith('task-a', expectedDevice);
     } else {
       expect(mocks.pinSessionOrigin).not.toHaveBeenCalled();
     }
-    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('task-a', null, { remote });
+    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('task-a', expect.objectContaining({ id: 'task-a' }), { remote });
   });
 
   it('keeps same-device qualified receipts local and preserves embedded navigation boundaries', async () => {
@@ -164,6 +185,191 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.pinSessionOrigin).not.toHaveBeenCalled();
     view.rerender(embedded(<BotStartedTasksFooter tasks={[task]} />));
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('shows the live state of a started task beside its link', () => {
+    const sessionId = `started-status-${Math.random().toString(36).slice(2, 8)}`;
+    const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {
+      sessionId, status: isRunning ? 'Working' : 'Done', tokenUsage: 1, costUsd: 0, contextTokens: 1, contextWindow: 10, isRunning,
+    });
+    const status = () => screen.queryByTestId('bot-started-task-status')?.getAttribute('data-status') ?? null;
+    try {
+      render(<BotStartedTasksFooter tasks={[{ sessionId, title: 'Fix login', created: true }]} />);
+      expect(status()).toBeNull();
+      act(() => update(true));
+      expect(status()).toBe('running');
+      expect(screen.getByText('chat.botStartedTasks.status.running')).toBeTruthy();
+      act(() => addSessionAttention(sessionId, 'awaiting'));
+      expect(status()).toBe('needs-action');
+      act(() => { clearSessionAttention(sessionId); update(false); addSessionAttention(sessionId, 'error'); });
+      expect(status()).toBe('error');
+    } finally {
+      act(() => { clearSessionAttention(sessionId, { intent: 'explicit' }); makerChatStore.purgeSession(sessionId); });
+    }
+  });
+
+  it('renders a compact Orca sentence, switches host focus, and expands to the remaining names', async () => {
+    workerProjection.workers = [
+      { workerId: 'old-focus', sessionId: 'old-session', role: 'test', label: 'old', focused: true },
+      { workerId: 'worker-id', sessionId: 'worker-session', role: 'test', label: 'tester', focused: false },
+    ];
+    let hostFocus = 'old-focus';
+    hostSwitchFocus.mockImplementation(async ({ workerIdOrLabel }) => {
+      hostFocus = workerIdOrLabel;
+      return { ok: true, workerId: hostFocus };
+    });
+    refreshProjection.mockImplementation(async () => {
+      workerProjection.workers = workerProjection.workers.map(worker => ({ ...worker, focused: worker.workerId === hostFocus }));
+      return { status: 'applied', workers: workerProjection.workers };
+    });
+    const long = 'a-very-long-developer-name-that-should-be-shortened';
+    const named = [
+      { sessionId: 'worker-id', title: 'old name', created: false, orcaDispatch: true, orcaWorkerRef: true },
+      { sessionId: 'developer-session', title: long, created: true, orcaDispatch: true },
+      { sessionId: 'unresolved', title: 'reviewer', created: false, orcaDispatch: true, orcaWorkerRef: true },
+    ] as const;
+    const extra = [
+      { sessionId: 'design-session', title: 'designer', created: true, orcaDispatch: true },
+      { sessionId: 'private-unresolved-id', title: null, created: false, orcaDispatch: true, orcaWorkerRef: true },
+    ] as const;
+    try {
+      const footer = (many: boolean) => <BotStartedTasksFooter tasks={many ? [...named, ...extra] : named}
+        hostSessionId="receipt-lead" messageClientId="receipt-message" />;
+      const view = render(footer(false));
+      const line = screen.getByTestId('orca-dispatch-line');
+      expect(line.querySelectorAll('button')).toHaveLength(1);
+      expect(screen.getByText('reviewer').closest('button')).toBeNull();
+      expect(screen.getByTitle(long).textContent).toBe(long.slice(0, 24) + '…');
+      fireEvent.click(screen.getByText('tester'));
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/receipt-lead', {
+        state: { orcaWorkersReveal: { leadSessionId: 'receipt-lead', focusWorkerSessionId: null } },
+      }));
+      expect(hostSwitchFocus).toHaveBeenCalledWith({ leadSessionId: 'receipt-lead', workerIdOrLabel: 'worker-id' });
+      expect(hostFocus).toBe('worker-id');
+      expect(refreshProjection).toHaveBeenCalledWith('receipt-lead');
+      expect(workerProjection.workers.find(worker => worker.focused)?.workerId).toBe('worker-id');
+      expect(screen.queryByTestId('bot-started-task-status')).toBeNull();
+
+      view.rerender(<BotStartedTasksFooter tasks={[...named, extra[1]]} hostSessionId="receipt-lead" messageClientId="receipt-message" />);
+      expect(line.textContent).toContain('chat.botStartedTasks.orcaUnnamed');
+      expect(line.querySelector('[aria-expanded]')).toBeNull();
+
+      view.rerender(footer(true));
+      expect(line.textContent).not.toContain('private-unresolved-id');
+      expect(line.textContent).not.toContain('chat.botStartedTasks.orcaUnnamed');
+      const toggle = line.querySelector<HTMLButtonElement>('[aria-expanded]')!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('designer')).toBeNull();
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('designer')).toBeTruthy();
+      expect(line.textContent).toContain('chat.botStartedTasks.orcaUnnamed');
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('designer')).toBeNull();
+    } finally {
+      workerProjection.workers = [];
+    }
+  });
+
+  it('renders archived and missing Workers as text without changing team focus or navigating', async () => {
+    workerProjection.workers = [{ workerId: 'current-a', sessionId: 'session-a', role: 'test', label: 'A', focused: true }];
+    mocks.listSessions.mockResolvedValueOnce([{ id: 'archived-b', title: 'B', status: 'archived', source: 'desktop', orcaRole: 'worker' }]);
+    await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+    try {
+      render(<BotStartedTasksFooter hostSessionId="receipt-lead" tasks={[
+        { sessionId: 'archived-b', title: 'B', created: true, orcaDispatch: true },
+        { sessionId: 'missing-c', title: 'C', created: true, orcaDispatch: true },
+      ]} />);
+      expect(screen.getByText('B').closest('button')).toBeNull();
+      expect(screen.getByText('C').closest('button')).toBeNull();
+      fireEvent.click(screen.getByText('B'));
+      fireEvent.click(screen.getByText('C'));
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(hostSwitchFocus).not.toHaveBeenCalled();
+      expect(refreshProjection).not.toHaveBeenCalled();
+      expect(mocks.getSession).not.toHaveBeenCalled();
+    } finally {
+      workerProjection.workers = [];
+      act(() => sessionsStore.reset());
+    }
+  });
+
+  it('describes a started-task chip button with its live state for screen readers', () => {
+    const sessionId = `chip-status-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      render(<BotStartedTasks tasks={[{ sessionId, title: 'Fix login', created: true }]} />);
+      expect(screen.getByRole('button').getAttribute('aria-describedby')).toBeNull();
+      act(() => addSessionAttention(sessionId, 'awaiting'));
+      const describedBy = screen.getByRole('button').getAttribute('aria-describedby');
+      expect(describedBy ? document.getElementById(describedBy)?.textContent : null).toContain('chat.botStartedTasks.status.needsAction');
+    } finally {
+      act(() => clearSessionAttention(sessionId, { intent: 'explicit' }));
+    }
+  });
+
+  it('reads idle for a known active task and nothing for an archived one', async () => {
+    const now = new Date().toISOString();
+    const rows = [
+      { id: 'known-active', title: 'Active', status: 'active', source: 'desktop', createdAt: now, updatedAt: now },
+      { id: 'known-archived', title: 'Archived', status: 'archived', source: 'desktop', createdAt: now, updatedAt: now },
+    ];
+    mocks.listSessions.mockResolvedValueOnce(rows);
+    await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+    act(() => addSessionAttention('known-archived', 'error'));
+    try {
+      render(<BotStartedTasksFooter tasks={[
+        { sessionId: 'known-active', title: 'Active', created: true },
+        { sessionId: 'known-archived', title: 'Archived', created: true },
+      ]} />);
+      expect(screen.getAllByTestId('bot-started-task-status').map((node) => node.getAttribute('data-status'))).toEqual(['idle']);
+    } finally {
+      act(() => { clearSessionAttention('known-archived', { intent: 'explicit' }); sessionsStore.reset(); });
+    }
+  });
+
+  it('scopes started-task title lookup to the target computer instead of borrowing a colliding local title', async () => {
+    const now = new Date().toISOString();
+    mocks.listSessions.mockResolvedValueOnce([
+      { id: 'colliding-id', title: 'Local Colliding Task', status: 'active', source: 'desktop', createdAt: now, updatedAt: now },
+    ]);
+    await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+    try {
+      render(<BotStartedTasksFooter tasks={[
+        { sessionId: 'remote-mac::colliding-id', title: 'Remote Receipt Title', created: false },
+        { sessionId: 'cindy://session/colliding-id?device=remote-mac', title: 'Remote Link Title', created: false },
+        { sessionId: 'this-mac::colliding-id', title: 'Stale Local Fallback', created: false },
+      ]} />);
+      expect(screen.getByText('Remote Receipt Title')).toBeTruthy();
+      expect(screen.getByText('Remote Link Title')).toBeTruthy();
+      expect(screen.getByText('Local Colliding Task')).toBeTruthy();
+      expect(screen.queryByText('Stale Local Fallback')).toBeNull();
+    } finally {
+      act(() => { sessionsStore.reset(); });
+    }
+  });
+
+  it('reads this computer for a receipt that names it, even in a remote chat', () => {
+    mocks.getSessionDeviceId.mockImplementation((id) => id === 'host-chat' ? 'chat-mac' : undefined);
+    const sessionId = `own-task-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      render(<BotStartedTasksFooter hostSessionId="host-chat" tasks={[{ sessionId: `this-mac::${sessionId}`, title: 'Own', created: true }]} />);
+      act(() => makerChatStore.__applyStatusUpdateForTest(sessionId, {
+        sessionId, status: 'Working', tokenUsage: 1, costUsd: 0, contextTokens: 1, contextWindow: 10, isRunning: true,
+      }));
+      expect(screen.getByTestId('bot-started-task-status').getAttribute('data-status')).toBe('running');
+    } finally {
+      act(() => makerChatStore.purgeSession(sessionId));
+    }
+  });
+
+  it.each([
+    { name: 'a pending approval outranks running', input: { run: { isRunning: true, hasError: false, hasPendingAskUser: false, hasPendingPermission: true, hasPendingPlanReview: false, hasPendingPluginSetup: false }, livePhase: undefined, attention: undefined, known: true }, expected: 'needs-action' },
+    { name: 'a known local task with no activity is idle', input: { run: undefined, livePhase: undefined, attention: 'done' as const, known: true }, expected: 'idle' },
+    { name: 'a remote task with a silent feed says nothing', input: { run: undefined, livePhase: undefined, attention: undefined, known: false }, expected: null },
+    { name: 'a remote completed turn is idle', input: { run: undefined, livePhase: 'completed' as const, attention: undefined, known: false }, expected: 'idle' },
+  ])('started-task state: $name', ({ input, expected }) => {
+    expect(resolveLinkedTaskStatus(input)).toBe(expected);
   });
 
   it('keeps worker content identity while targeting the visible Lead sidebar bucket', () => {
@@ -192,8 +398,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // #7115: same-id copies on two computers must use the linked computer's
-  // route metadata as well as its transport origin; unit, real chip activation.
   it('selects the linked remote computer when another snapshot has the same task id', async () => {
     const wrong = { id: 'same', title: 'Wrong', deviceLinkDeviceId: 'mac-a', orcaRole: 'worker' as const };
     const right = { id: 'same', title: 'Right', deviceLinkDeviceId: 'mac-b', orcaRole: null };
@@ -201,7 +405,7 @@ describe('sidebar-embedded session navigation boundary', () => {
     render(<SessionLinkChip href="cindy://session/same?device=mac-b" label="Task" />);
     fireEvent.click(screen.getByRole('button', { name: 'Task' }));
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalled());
-    expect(mocks.pinSessionOrigin).toHaveBeenCalledWith('mac-b', 'same');
+    expect(mocks.readOnDevice).not.toHaveBeenCalled();
     expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('same', right, { remote: true });
   });
 
@@ -272,8 +476,8 @@ describe('sidebar-embedded session navigation boundary', () => {
     fireEvent.click(screen.getByRole('button'));
 
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/archived-task', undefined));
-    expect(mocks.pinSessionOrigin).toHaveBeenCalledWith('remote-mac', 'archived-task');
-    expect(mocks.pinSessionOrigin.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mocks.readOnDevice).toHaveBeenCalledWith('archived-task', 'remote-mac');
+    expect(mocks.merge.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.resolveSessionRoute.mock.invocationCallOrder[0]!,
     );
   });
@@ -338,7 +542,11 @@ describe('sidebar-embedded session navigation boundary', () => {
     );
 
     fireEvent.click(screen.getByRole('button'));
-    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-target', null, { remote: false });
+    await waitFor(() =>
+      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+        'session-target', expect.objectContaining({ id: 'session-target' }), { remote: false },
+      ),
+    );
     view.unmount();
 
     await act(async () => {
@@ -609,11 +817,14 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(source).toContain('[navigationMode, sessionId],');
   });
 
-  it('keeps route-owner session links interactive', async () => {
+  it('opens a local task in the current window using the validated session', async () => {
     render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />);
     fireEvent.click(screen.getByRole('button'));
 
-    await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-d', null, { remote: false }));
+    await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+      'session-d', expect.objectContaining({ id: 'session-d' }), { remote: false },
+    ));
+    expect(mocks.getSession).toHaveBeenCalledExactlyOnceWith('session-d');
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined);
   });
 
@@ -636,7 +847,9 @@ describe('sidebar-embedded session navigation boundary', () => {
 
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() =>
-      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-message', null, { remote: false }),
+      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+        'session-message', expect.objectContaining({ id: 'session-message' }), { remote: false },
+      ),
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-message', {
       state: {
@@ -750,4 +963,36 @@ it.each(['link', 'fallback'] as const)('opens the original task from an inert ca
   mocks.navigate.mockClear();
   fireEvent.click(element);
   expect(mocks.navigate).not.toHaveBeenCalled();
+});
+
+it.each(['deleted', 'not-found'] as const)('blocks navigating to a %s local task from card and chat links', async (reason) => {
+  mocks.navigate.mockClear();
+  mocks.openSessionInNewWindow.mockClear();
+  mocks.resolveSessionRoute.mockClear();
+  mocks.error.mockClear();
+  mocks.getSession.mockImplementation(async (id: string) => {
+    if (reason === 'deleted') return { id, title: '', status: 'deleted' };
+    throw new Error('[NOT_FOUND] Session 不存在');
+  });
+
+  const element = document.createElement('button');
+  element.dataset.ghostAction = 'pr:open-task';
+  element.dataset.ghostSessionLink = 'cindy://session/deleted-task';
+  const cardView = render(<GhostCardSessionLink element={element} />);
+  fireEvent.click(element);
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('ccAgent.jumpSession.notFound'));
+  expect(mocks.error).toHaveBeenCalledTimes(1);
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  expect(mocks.resolveSessionRoute).not.toHaveBeenCalled();
+  expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  cardView.unmount();
+
+  mocks.error.mockClear();
+  const chipView = render(<SessionLinkChip href="cindy://session/deleted-task" label="Deleted task" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Deleted task' }), { shiftKey: true });
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('ccAgent.jumpSession.notFound'));
+  expect(mocks.error).toHaveBeenCalledTimes(1);
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  chipView.unmount();
 });

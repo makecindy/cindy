@@ -39,9 +39,6 @@ import { Text as AppText } from "@/components/AppText";
 import { FilterReminderDot } from "@/components/FilterReminderDot";
 import type { NativePullDownAction } from "./NativePullDownMenu";
 
-/** Compose's exported modifiers lack a tri-state semantic setter. Keep one RN
- * accessible row inside the native popup, rather than exposing a decorative
- * checkmark (or adding a second clickable checkbox beside the menu action). */
 function CheckedMenuItem({
   action,
   onPress,
@@ -138,10 +135,10 @@ function CheckedMenuItem({
   );
 }
 
-/** Material owns popup placement, scrolling, focus and enter/exit animations. */
 export function AnchoredPullDownMenu({
   actions,
   children,
+  disabled = false,
   longPress,
   onAction,
   onPress,
@@ -159,9 +156,6 @@ export function AnchoredPullDownMenu({
     if (controlled) onOpenChange?.(next);
     else setUncontrolledOpen(next);
   };
-  // Lazily create the Compose tree, then reuse it for this trigger's lifetime.
-  // Removing it on every close adds Fabric mount work to the next input frame
-  // and cuts off Material's exit animation. The popup itself still closes.
   const [mounted, setMounted] = useState(false);
   const [path, setPath] = useState<string[]>([]);
   useEffect(() => {
@@ -175,13 +169,14 @@ export function AnchoredPullDownMenu({
   const submenu = resolvePullDownSubmenu(actions, path);
   const sections = buildPullDownMenuSections(submenu?.subactions ?? actions);
   const show = () => {
+    if (disabled) return;
     setMounted(true);
     setPath([]);
     setOpen(true);
   };
   const back = () => setPath((current) => current.slice(0, -1));
   const choose = (action: NativePullDownAction) => {
-    if (action.disabled) return;
+    if (disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       setPath((current) => [...current, action.id]);
       return;
@@ -192,7 +187,6 @@ export function AnchoredPullDownMenu({
   return (
     <View style={style}>
       {controlled ? (
-        // The caller opens the menu (e.g. on its own long press); the content keeps its own touches.
         <View collapsable={false} testID={testID}>{children}</View>
       ) : (
       <Pressable
@@ -200,7 +194,8 @@ export function AnchoredPullDownMenu({
         accessibilityHint={child.accessibilityHint}
         accessibilityValue={child.accessibilityValue}
         accessibilityRole="button"
-        accessibilityState={{ ...child.accessibilityState, expanded: open }}
+        accessibilityState={{ ...child.accessibilityState, ...(disabled ? { disabled: true } : {}), expanded: open }}
+        disabled={disabled}
         onPress={longPress ? onPress : show}
         onLongPress={longPress ? show : undefined}
         testID={testID}
@@ -214,8 +209,6 @@ export function AnchoredPullDownMenu({
       </Pressable>
       )}
       {mounted || (controlled && open) ? (
-        // The anchor has no input of its own. RN must exclude the Host from
-        // hit testing; Compose's popup receives input in its separate window.
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <Host
             colorScheme={mode}

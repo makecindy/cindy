@@ -10,9 +10,6 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({ tapWindowBroadcast: mocks
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), debug: vi.fn() }) }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({}) }));
 vi.mock('../organizationAccountUsage.js', () => ({ readOrganizationAccountUsage: mocks.managed }));
-// Unit: exercise the production refresh/cache entry point. Source changes and
-// same-membership realm switches must discard old results and recover on the next
-// read; parser/HTTP failures are covered by organizationQuotaApi.test.ts.
 const quota = { spend: 12, maxBudget: 100, currency: 'CNY', todaySpend: null, fetchedAt: 1 };
 import * as api from '../claudeAccountUsage';
 import * as state from '../../model-access/quotaCredentialState';
@@ -151,7 +148,6 @@ it('rebinds the quota source after a silent same-owner generation repair', async
   expect(api.readClaudeAccountUsageSnapshot()?.maxBudget).toBe(100);
   mocks.broadcast.mockClear();
   mocks.auth.ownerGeneration++;
-  // No auth listener / credential status event is emitted by this repair.
   await api.triggerClaudeAccountUsageRefresh();
   await vi.waitFor(() => expect(api.readClaudeAccountUsageSnapshot()?.maxBudget).toBe(100));
   expect(mocks.broadcast.mock.calls[0]).toEqual(['usage:claude-account-changed', null]);

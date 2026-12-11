@@ -45,8 +45,6 @@ beforeEach(() => {
   coordinator.publish(HOST, { ready: true });
 });
 
-// Product rule: one call per device, owned by the main window. Unit, real
-// coordinator with fake senders. Standalone file validation: under 1s.
 it('keeps the live call when another window tries to start a second one', () => {
   const start = { type: 'start', sessionId: 'other', bot: { id: 'b2', name: 'Second' } } as const;
   expect(coordinator.command(start)).toBe(true);
@@ -61,35 +59,30 @@ it('keeps the live call when another window tries to start a second one', () => 
   });
 });
 
-// Review rounds 2-4 all broke the same invariant: the line stays held from an accepted
-// start until the call is closed. Any frame, including the host's not-yet-open one,
-// used to release it. Interleaving of two windows and the host's frames.
 it('holds the line from an accepted start through the host bringing the call up', () => {
   vi.useFakeTimers();
   const start = (id: string) =>
     ({ type: 'start', sessionId: id, bot: { id: `b-${id}`, name: id } }) as const;
   expect(coordinator.command(start('first'))).toBe(true);
-  expect(coordinator.command(start('second'))).toBe(false); // before any host frame
-  coordinator.publish(HOST, { status: status(false) }); // host mounted, not open yet
-  vi.advanceTimersByTime(60_000); // a slow bring-up must not lapse the hold
+  expect(coordinator.command(start('second'))).toBe(false);
+  coordinator.publish(HOST, { status: status(false) });
+  vi.advanceTimersByTime(60_000);
   expect(coordinator.command(start('third'))).toBe(false);
   coordinator.publish(HOST, { level: 0.2 });
   expect(coordinator.command(start('fourth'))).toBe(false);
   coordinator.publish(HOST, { status: status(true) });
-  expect(coordinator.command(start('fifth'))).toBe(false); // live
-  coordinator.publish(HOST, { status: status(false) }); // closing
+  expect(coordinator.command(start('fifth'))).toBe(false);
+  coordinator.publish(HOST, { status: status(false) });
   expect(coordinator.command(start('sixth'))).toBe(true);
-  coordinator.publish(HOST, { status: null }); // rejected or ended: released
+  coordinator.publish(HOST, { status: null });
   expect(coordinator.command(start('seventh'))).toBe(true);
   vi.useRealTimers();
 });
 
-// Review round 6: the closing frame frees the line while the old call still holds
-// the microphone lease, so a replacement start would be confirmed and then hit busy.
 it('refuses a start while the closing call still holds the voice lease', () => {
   const start = { type: 'start', sessionId: 's', bot: { id: 'b', name: 'B' } } as const;
   coordinator.publish(HOST, { status: status(true) });
-  coordinator.publish(HOST, { status: status(false) }); // closing, resources unwinding
+  coordinator.publish(HOST, { status: status(false) });
   leaseHeld = true;
   expect(coordinator.command(start)).toBe(false);
   leaseHeld = false;
@@ -105,8 +98,6 @@ it('releases a start the host never reacted to, but not one it acknowledged', ()
   vi.useRealTimers();
 });
 
-// Review finding: a start sent while the main window boots would be dropped
-// yet acknowledged, reserving the line for nothing.
 it('refuses a start until the host listens and again after it is gone', () => {
   const start = { type: 'start', sessionId: 's', bot: { id: 'b', name: 'B' } } as const;
   const fresh = new VoiceCallCoordinator();
@@ -133,8 +124,6 @@ it('accepts status only from the main window and shows it only to windows that a
   });
 });
 
-// A reload or crash of the main window loses capture. Without this the other
-// windows would keep showing a call and throttling would stay off.
 it('clears a call whose main window is gone but not when another window closes', () => {
   coordinator.subscribe(OTHER);
   coordinator.subscribe(3);
@@ -142,7 +131,6 @@ it('clears a call whose main window is gone but not when another window closes',
   expect(onActiveChange).toHaveBeenLastCalledWith(true);
   coordinator.windowGone(3);
   expect(onActiveChange).toHaveBeenCalledTimes(1);
-  // The destroyed window no longer resolves as the host.
   coordinator.configure({
     hostSender: () => null,
     send,

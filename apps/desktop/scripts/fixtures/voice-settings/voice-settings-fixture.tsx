@@ -2,6 +2,7 @@ import { mountPage, forbid } from '../../ui-page/harness';
 import { CompanionVoiceSettings } from '../../../src/renderer/features/bots/voice/CompanionVoiceSettings';
 import { alibabaSystemVoices } from '../../../src/shared/alibabaSpeechVoices';
 import { gatewayReferenceSpeechVoices } from '../../../src/shared/speechVoices';
+import type { RealtimeVoiceSelection } from '../../../src/shared/realtimeVoice';
 import type {
   SpeechProtocol,
   SpeechModelSelection,
@@ -9,8 +10,6 @@ import type {
   VoiceConversationSelection,
 } from '../../../src/shared/voiceConversation';
 
-// The UI harness's custom origin lacks secure-context randomUUID. IDs below are
-// fixture-only correlation tokens; the real app keeps its native crypto API.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -58,6 +57,23 @@ mountPage({
       voiceInput: { onPowerStateChange: () => () => {} },
       maker: { refreshBuiltinProviderModels: async () => {} },
       voiceConversation: {
+        ...(ctx.data.realtime ? {
+          realtimeModels: async () => ctx.data.qwenRealtime ? [{
+            id: 'qwen-audio-3.1-realtime-plus', name: 'Qwen 3.1 Plus', providerId: 'bailian', providerName: 'Bailian',
+            agent: 'codex' as const, protocol: 'qwen-audio-realtime' as const, protocolLocked: true, hasCustomVoiceCatalog: true,
+          }] : [{ id: 'gpt-realtime-2', name: 'gpt-realtime-2', providerId: 'openai-api', providerName: 'OpenAI API', agent: 'codex' as const, protocol: 'openai-realtime' as const, protocolLocked: true }],
+          realtimeCustomVoices: async () => {
+            ctx.data.listCount = Number(ctx.data.listCount ?? 0) + 1;
+            return ctx.data.listCount === 1 ? { source: 'provider', voices: [] } :
+              ctx.data.listCount === 2 ? { source: 'provider', voices: [{ id: 'my-buddy', name: 'Buddy' }] } :
+              { source: 'manual', voices: [], customVoicesUnavailable: true };
+          },
+          setRealtimePreference: async (_bot: string, value: RealtimeVoiceSelection | null) => {
+            preference = { ...preference, realtimeSelection: value ?? undefined };
+            ctx.data.savedRealtime = value;
+            return preference;
+          },
+        } : {}),
         models: async () =>
           ctx.data.empty
             ? []
@@ -155,7 +171,6 @@ mountPage({
           ctx.data.saveCount = Number(ctx.data.saveCount) + 1;
           return preference;
         },
-        // Controlled synthesis boundary: never contacts a provider or emits audio.
         stopPreview: async (id: string) => {
           stops.push(id);
           pending.get(id)?.();

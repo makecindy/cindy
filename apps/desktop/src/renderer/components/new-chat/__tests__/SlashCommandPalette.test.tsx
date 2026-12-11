@@ -5,6 +5,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import zhCNCommon from '@/i18n/locales/zh-CN/common.json';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 import { CINDY_LEARN_SOURCE_DESCRIPTION } from '../../../../shared/cindyBuiltInSkills';
+import { DesktopCommandRegistry } from '../../../../main/commands/registry';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -246,6 +247,37 @@ describe('SlashCommandPalette project Skill rows', () => {
   });
 });
 
+describe('SlashCommandPalette command sources', () => {
+  it('labels registry commands Cindy while preserving every other source label', () => {
+    const registry = new DesktopCommandRegistry();
+    registry.register({ name: 'goal', description: 'Set a goal', execute: () => undefined });
+    const commands: UnifiedCommand[] = [
+      ...registry.list(),
+      { kind: 'agent-builtin', name: 'compact', description: 'Compact the conversation' },
+      {
+        kind: 'agent-skill', name: 'learn', description: CINDY_LEARN_SOURCE_DESCRIPTION,
+        builtIn: true, source: 'skill', scope: 'user',
+      },
+      { kind: 'agent-skill', name: 'demo', description: 'My Skill', source: 'user' },
+      { kind: 'desktop', name: 'pr', description: 'Needs the GitHub plugin', meta: 'Not installed' },
+    ];
+
+    const onSelect = vi.fn();
+    render(<SlashCommandPalette query="" commands={commands} focusedIndex={0}
+      onFocusedIndexChange={vi.fn()} onSelect={onSelect} onClose={vi.fn()} />);
+
+    const goalRow = screen.getByRole('button', { name: 'goal Cindy' });
+    expect(goalRow.textContent).toContain('Cindy');
+    fireEvent.mouseDown(goalRow);
+    expect(onSelect).toHaveBeenCalledWith(commands[0]);
+    expect(screen.getByRole('button', { name: 'compact' }).textContent).toContain('agent-cmd');
+    expect(screen.getByRole('button', { name: 'learn' }).textContent).toContain('skillhub.builtIn.official');
+    expect(screen.getByRole('button', { name: 'demo' }).textContent).toContain('user');
+    expect(screen.getByRole('button', { name: 'pr Not installed' }).textContent).toContain('Not installed');
+    expect(screen.getAllByText('Cindy')).toHaveLength(1);
+  });
+});
+
 describe('SlashCommandPalette plugin rows', () => {
   it('shows the personal sibling without a qualifier or tag', () => {
     const root: UnifiedCommand = {
@@ -267,7 +299,6 @@ describe('SlashCommandPalette plugin rows', () => {
     const onSelect = vi.fn();
     render(<SlashCommandPalette query="" commands={[qualified]} focusedIndex={-1}
       onFocusedIndexChange={vi.fn()} onSelect={onSelect} onClose={vi.fn()} />);
-    // The accessible name carries the source tag so same-name rows stay distinguishable.
     const row = screen.getByRole('button', { name: 'xd-sites 团队共享' });
     expect(row.textContent).toContain('团队共享');
     expect(row.textContent).not.toContain('/xd');

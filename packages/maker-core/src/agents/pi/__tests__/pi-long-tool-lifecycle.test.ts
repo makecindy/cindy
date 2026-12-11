@@ -1,24 +1,21 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PiTransport } from '../transport.js';
-import type { AgentEvent } from '../../../types/events.js';
+import { isTerminalAgentErrorEvent, type AgentEvent } from '../../../types/events.js';
 import { MAIN_OWNED_SEND_CONTEXT, TurnDispatchRejectedError, type AgentDeps } from '../../base-agent.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
 const fixture = vi.hoisted(() => ({
+  historyFixture: false,
   transport: null as PiTransport | null,
   child: null as import('node:child_process').ChildProcess | null,
   packageToken: undefined as string | undefined,
 }));
 
-// Retain the real child to inject EPIPE, and expose a real extra stdio pipe as
-// fixture stdout. Windows libuv intentionally skips fs.close for fd 0-2; fd 3
-// can produce actual EOF while the executor remains alive. Never emit a fake
-// Host end event; framing and all turn lifecycle consumers run unchanged.
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
@@ -35,8 +32,6 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-// Replace only the executable. PiAgent, RPC framing, translator, queue and
-// Session are production code. No provider or real build is involved.
 vi.mock('../transport.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../transport.js')>();
   return {
@@ -55,10 +50,14 @@ vi.mock('../transport.js', async (importOriginal) => {
           closeSync(outputFd);
         };
         const result = { content: [{ type: 'text', text: 'fixture build complete' }] };
+        const fs = require('node:fs');
+        const history = require('node:path').join(process.cwd(), 'fixture-session.jsonl');
+        let restored = '';
         let rpcLost = false;
         let eofOnAbort = false;
         let retryEndOnAbort = false;
         let loseNextPrompt = false;
+        let rejectNextPrompt = false;
         const finish = (omit) => {
           if (omit !== 'tool_execution_end') output({ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash', result });
           if (omit !== 'message_end') output({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Build finished.' }],
@@ -100,6 +99,7 @@ vi.mock('../transport.js', async (importOriginal) => {
             loseNextPrompt = true;
             return;
           }
+          if (cmd.type === 'fixture_reject_next_prompt') { rejectNextPrompt = true; return; }
           if (cmd.type === 'fixture_lose_rpc') {
             rpcLost = true;
             output({ type: 'fixture_rpc_losing' });
@@ -122,15 +122,39 @@ vi.mock('../transport.js', async (importOriginal) => {
             });
             return;
           }
-          if (cmd.type === 'fixture_exit') return process.exit(23);
-          output({ type: 'response', id: cmd.id, command: cmd.type, success: true,
+          if (cmd.type === 'fixture_exit') {
+            if (cmd.stderr) writeSync(2, cmd.stderr);
+            return process.exit(23);
+          }
+          if (cmd.type === 'switch_session' && process.env.FIXTURE_HISTORY) {
+            restored = fs.readFileSync(cmd.sessionPath, 'utf8').trim();
+          }
+          const rejectedPrompt = cmd.type === 'prompt' && rejectNextPrompt;
+          if (rejectedPrompt) rejectNextPrompt = false;
+          output({ type: 'response', id: cmd.id, command: cmd.type, success: !rejectedPrompt,
+            ...(rejectedPrompt ? { error: 'fixture rejected prompt' } : {}),
             data: cmd.type === 'get_state'
-              ? { sessionFile: '/fixture/session.jsonl', model: { id: 'm', provider: 'cindy', contextWindow: 200000 } }
+              ? { sessionFile: process.env.FIXTURE_HISTORY ? history : '/fixture/session.jsonl', model: { id: 'm', provider: 'cindy', contextWindow: 200000 } }
               : { commands: [], entries: [] } });
           if (cmd.type === 'prompt') {
+            if (rejectedPrompt) return;
             if (loseNextPrompt) return endOutput();
             output({ type: 'agent_start' });
+            if (restored && cmd.message === 'Continue') {
+              output({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
+                content: [{ type: 'text', text: restored }] } });
+              output({ type: 'agent_settled' });
+              return;
+            }
             output({ type: 'tool_execution_start', toolCallId: 'build-1', toolName: 'bash', args: { command: 'fixture-build', timeout: 1800 } });
+            if (process.env.FIXTURE_HISTORY) {
+              fs.appendFileSync(history, result.content[0].text + '\\n');
+              output({ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash', result });
+              output({ type: 'message_start', message: { role: 'toolResult' } });
+              output({ type: 'message_end', message: { role: 'toolResult', content: result.content } });
+              output({ type: 'message_start', message: { role: 'assistant', content: [] } });
+              output({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'private reply' } });
+            }
           }
           if (cmd.type === 'abort') {
             if (eofOnAbort) endOutput();
@@ -143,6 +167,7 @@ vi.mock('../transport.js', async (importOriginal) => {
       for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP']) {
         if (process.env[key] !== undefined) env[key] = process.env[key];
       }
+      if (fixture.historyFixture) env.FIXTURE_HISTORY = '1';
       fixture.packageToken = opts.env.CINDY_PI_PACKAGE_MANAGEMENT;
       fixture.transport = actual.createPiStdioTransport({
         ...opts, binaryPath: process.execPath, args: ['-e', program], env,
@@ -153,7 +178,7 @@ vi.mock('../transport.js', async (importOriginal) => {
 });
 
 import { PiAgent } from '../index.js';
-import { Session } from '../../../session.js';
+import { Session, type SessionSendOptions } from '../../../session.js';
 
 const logger: Logger = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
@@ -166,13 +191,10 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
 
   afterEach(async () => {
     vi.useRealTimers();
-    // Only terminate the descendant created and reported by this fixture.
     if (descendantPid) {
       try { process.kill(descendantPid, 'SIGKILL'); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
       }
-      // kill() requests termination; on Windows the descendant can still hold
-      // its inherited cwd open until exit completes. Confirm before deleting it.
       await vi.waitFor(() => {
         try { process.kill(descendantPid!, 0); } catch (error) {
           expect(error).toMatchObject({ code: 'ESRCH' });
@@ -188,9 +210,20 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     fixture.transport = null;
     fixture.child = null;
     fixture.packageToken = undefined;
+    fixture.historyFixture = false;
   });
 
-  async function start(
+  function nextSessionEvent(source: Session, type: AgentEvent['type']): Promise<void> {
+    return new Promise(resolve => {
+      const unsubscribe = source.onEvent(event => {
+        if (event.type !== type) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+
+  async function prepare(
     fakeClock = false,
     overrides: Partial<AgentDeps> = {},
     sessionOpts: Partial<Parameters<PiAgent['startSession']>[0]> = {},
@@ -225,61 +258,162 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       capabilities: agent.capabilities, logger,
     });
     session.onEvent(event => events.push(event));
-    await session.send('Build the fixture');
-    await vi.waitFor(() => expect(events.some(event => event.type === 'tool_use')).toBe(true));
-    return { events, transport, handle, nativeFrames };
+    return { agent, events, transport, handle, nativeFrames };
   }
 
-  // #10651: cover host-only termination as well as translator completion using
-  // the production queue/Session. The fixture never executes markup as a tool.
-  it.each(['completed', 'rpc', 'exit', 'stop'] as const)('handles pending DSML through %s', async outcome => {
+  async function start(
+    fakeClock = false,
+    overrides: Partial<AgentDeps> = {},
+    sessionOpts: Partial<Parameters<PiAgent['startSession']>[0]> = {},
+    readyEvent: AgentEvent['type'] = 'tool_use',
+    sendOpts: SessionSendOptions = {},
+  ) {
+    const prepared = await prepare(fakeClock, overrides, sessionOpts);
+    const ready = nextSessionEvent(session!, readyEvent);
+    await session!.send('Build the fixture', sendOpts);
+    await ready;
+    return prepared;
+  }
+
+  it('pushes the personalized turn-start status before pi emits any event', async () => {
+    const { events } = await start(false, {}, {}, 'tool_use', { userName: '我是来买贵司股票的' });
+    const statuses = events.filter(event => event.type === 'status');
+    expect(statuses[0]).toMatchObject({
+      source: 'pi',
+      data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') },
+    });
+    expect(events.indexOf(statuses[0])).toBeLessThan(events.findIndex(event => event.type === 'tool_use'));
+    expect(statuses.length).toBeGreaterThan(1);
+    expect((statuses.at(-1)!.data as { status: string }).status).not.toContain('我是来买贵司股票的');
+  });
+
+  it('retracts the turn-start status when pi rejects the prompt before acceptance', async () => {
+    const { events, transport } = await prepare();
+    await transport.writeLine(JSON.stringify({ type: 'fixture_reject_next_prompt' }));
+    const result = await session!.send('Build the fixture', { userName: '我是来买贵司股票的' });
+    expect(result).toMatchObject({ accepted: false, reason: 'provider-rejected-before-dispatch' });
+    const statuses = events.filter(event => event.type === 'status');
+    expect(statuses[0]).toMatchObject({ data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') } });
+    expect(statuses.at(-1)).toMatchObject({ data: { status: 'Done', isRunning: false } });
+  });
+
+  it.each(['', 'TypeError: private-stderr /private/path token=private-value'])(
+    'preserves the completed tool and diagnoses exit before message_end (%#)', async stderr => {
+      fixture.historyFixture = true;
+      const { agent, events, transport, handle } = await start(false, {}, {}, 'tool_result_full');
+      const exited = nextSessionEvent(session!, 'error');
+      await transport.writeLine(JSON.stringify({ type: 'fixture_exit', stderr }));
+      await exited;
+      const terminals = events.filter(e => e.type === 'done' || e.type === 'error');
+      expect(terminals).toMatchObject([{ type: 'error', data: {
+        isTerminal: true, message: expect.stringContaining('code=23'),
+      } }]);
+      const message = (terminals[0].data as { message: string }).message;
+      expect(message).toContain('A tool result was received. The following assistant reply was interrupted.');
+      if (!stderr) expect(message).toContain('Exit cause unknown');
+      expect(message).toContain(stderr ? 'stderr: TypeError' : 'stderr: none observed');
+      expect(message).not.toMatch(/private|fixture build complete/);
+
+      await session!.close();
+      const resumed = await agent.startSession({ sessionId: 'long-tool', workingDir: root,
+        model: 'm', resumeSessionId: handle.id });
+      session = new Session({ id: 'long-tool', agentKind: 'pi', workDir: root, handle: resumed,
+        capabilities: agent.capabilities, logger });
+      const next: AgentEvent[] = [];
+      session.onEvent(event => next.push(event));
+      const completed = nextSessionEvent(session, 'done');
+      await session.send('Continue');
+      await completed;
+      expect(next.find(e => e.type === 'text')?.data).toMatchObject({ text: 'fixture build complete' });
+      expect(next.some(e => e.type === 'tool_use')).toBe(false);
+      expect(readFileSync(handle.id, 'utf8').trim().split('\n')).toEqual(['fixture build complete']);
+    },
+  );
+
+  it.each(['completed', 'compaction-close', 'rpc', 'exit', 'stop'] as const)('handles pending DSML through %s', async outcome => {
     const { events, transport, nativeFrames } = await start();
     const raw = '<|DSML|function_calls><|DSML|invoke name="bash"><|DSML|parameter name="command" string="true">echo fixture</|DSML|parameter></|DSML|invoke></|DSML|function_calls>';
     const write = vi.spyOn(transport, 'writeLine');
     await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
       { type: 'message_start', message: { role: 'assistant', content: [] } },
+      ...(outcome === 'completed' ? [{ type: 'auto_retry_start', attempt: 1, maxAttempts: 2 }] : []),
       { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: raw } },
     ] }));
     await vi.waitFor(() => expect(nativeFrames).toContain('message_update'));
-    if (outcome === 'completed') {
+    if (outcome === 'completed' || outcome === 'compaction-close') {
       await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
         { type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash', result: { content: [] } },
         { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: raw }],
           stopReason: 'stop', usage: { input: 10, output: 3, cacheRead: 2, cacheWrite: 1 } } },
-        { type: 'agent_settled' },
+        ...(outcome === 'completed' ? [{ type: 'agent_settled' }] : [
+          { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
+        ]),
       ] }));
+      if (outcome === 'compaction-close') {
+        await vi.waitFor(() => expect(nativeFrames).toContain('compaction_start'));
+        await session!.close();
+      }
     } else if (outcome === 'stop') await session!.abort();
     else await transport.writeLine(JSON.stringify({ type: outcome === 'rpc' ? 'fixture_lose_rpc' : 'fixture_exit' }));
-    await vi.waitFor(() => expect(events.some(e => e.type === 'done' || e.type === 'error')).toBe(true));
+    await vi.waitFor(() => expect(events.some(e => e.type === 'done' || isTerminalAgentErrorEvent(e))).toBe(true));
     const text = events.filter(e => e.type === 'text').map(e => (e.data as { text: string }).text).join('');
     if (outcome === 'completed') {
       expect(text).not.toContain('DSML');
-      expect(events.find(e => e.type === 'error')?.data).toMatchObject({ reason: 'unexecuted-tool-markup' });
+      expect(events.find(isTerminalAgentErrorEvent)?.data).toMatchObject({ reason: 'unexecuted-tool-markup' });
       expect(events.find(e => e.type === 'done')?.data).toMatchObject({ status: 'failed', silentStop: false,
         usage: { inputTokens: 10, outputTokens: 3, cacheReadTokens: 2, cacheCreationTokens: 1 } });
+    } else if (outcome === 'compaction-close') {
+      expect(text).not.toContain('DSML');
+      expect(events.filter(e => e.type === 'done' || isTerminalAgentErrorEvent(e))).toMatchObject([
+        { type: 'error', data: { isTerminal: true } },
+      ]);
     } else {
       expect(text).toContain(raw);
       expect(events.some(e => (e.data as { reason?: string })?.reason === 'unexecuted-tool-markup')).toBe(false);
     }
-    expect(events.filter(e => e.type === 'tool_use')).toHaveLength(1); // Only the fixture's pre-existing build.
+    expect(events.filter(e => e.type === 'tool_use')).toHaveLength(1);
     expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
   });
 
-  // #8887: real PiAgent/Session and stdio, fake executable only. Two completed
-  // requests followed by each lifecycle termination must retain 120 input tokens.
+  it('cancels once on close during threshold compaction after reply delivery', async () => {
+    const { events, transport } = await start();
+    const write = vi.spyOn(transport, 'writeLine');
+    await transport.writeLine(JSON.stringify({ type: 'fixture_finish', omit: 'agent_settled' }));
+    await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
+      { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
+    ] }));
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      type: 'status', data: expect.objectContaining({ status: 'Compacting context…' }),
+    })));
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'text', data: expect.objectContaining({ text: 'Build finished.', isFinal: true }),
+    }));
+    const terminals = () => events.filter(event => event.type === 'done' || event.type === 'error');
+    expect(terminals()).toEqual([]);
+    await session!.close();
+    expect(terminals()).toMatchObject([{ type: 'done', data: {
+      status: 'cancelled', usage: { inputTokens: 10, outputTokens: 3 },
+    } }]);
+    expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
+  });
+
   it.each(['rpc', 'exit', 'exhausted', 'close', 'detach', 'stop'] as const)(
     'retains request receipts through retry and %s', async cause => {
       const { events, transport } = await start(false);
+      const write = vi.spyOn(transport, 'writeLine');
       await transport.writeLine(JSON.stringify({ type: 'fixture_usage_retry' }));
       await vi.waitFor(() => expect(events.filter(e => e.type === 'account_usage')).toHaveLength(2));
       expect(events.some(e => e.type === 'done')).toBe(false);
+      expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+        expect.objectContaining({ willRetry: true, isTerminal: false, retryAttempt: 1 }),
+      ]);
       if (cause === 'close') await session!.close();
       else if (cause === 'detach') await session!.detach({ reason: 'app-quit' });
       else if (cause === 'stop') await session!.abort();
       else await transport.writeLine(JSON.stringify({ type: cause === 'rpc' ? 'fixture_lose_rpc'
         : cause === 'exit' ? 'fixture_exit' : 'fixture_retry_exhausted_eof' }));
-      await vi.waitFor(() => expect(events.some(e => e.type === 'done' || e.type === 'error')).toBe(true));
-      const terminal = events.find(e => e.type === 'done' || e.type === 'error')!;
+      await vi.waitFor(() => expect(events.some(e => e.type === 'done' || isTerminalAgentErrorEvent(e))).toBe(true));
+      const terminal = events.find(e => e.type === 'done' || isTerminalAgentErrorEvent(e))!;
       expect(terminal.data).toMatchObject({ usage: { inputTokens: 120, outputTokens: 4,
         cacheReadTokens: 6, cacheCreationTokens: 2, receipts: [
           expect.objectContaining({ inputTokens: 100 }), expect.objectContaining({ inputTokens: 20 }),
@@ -287,14 +421,17 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       if (cause === 'exhausted') {
         expect(events.filter(e => e.type === 'done')).toHaveLength(1);
         expect(events.find(e => e.type === 'done')?.data).toMatchObject({ status: 'failed' });
+      } else if (cause === 'detach') {
+        expect(events.filter(isTerminalAgentErrorEvent)).toEqual([]);
+        expect(events.filter(e => e.type === 'done')).toHaveLength(1);
+        expect(terminal.data).toMatchObject({ status: 'cancelled' });
+        expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
       } else if (cause !== 'stop') expect(events.filter(e => e.type === 'done')).toEqual([]);
     },
   );
 
   it('keeps a quiet live tool running and delivers its result, usage and terminal without another send', async () => {
     const { events, transport, handle } = await start(true);
-    // Twenty minutes without model tokens or tool output is not evidence of
-    // failure. Stay within the native bash tool's supported 30-minute budget.
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(handle.isTurnRunning?.()).toBe(true);
     expect(events.some(event => event.type === 'done' || event.type === 'error')).toBe(false);
@@ -310,7 +447,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       usage: { turnDurationMs: number; durationMs?: number };
     }).usage;
     expect(usage.turnDurationMs).toBeGreaterThanOrEqual(20 * 60_000);
-    // Tool wall time must not be charged as model generation time/TPS.
     expect(usage.durationMs).toBeUndefined();
     expect(session!.isTurnRunning()).toBe(false);
   });
@@ -324,7 +460,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(events.find(event => event.type === 'error')?.data).toMatchObject({
       isTerminal: true, message: expect.stringContaining('code=23'),
     });
-    // Failure of Pi does not prove the build stopped or succeeded.
     expect(() => process.kill(descendantPid!, 0)).not.toThrow();
     expect(events.some(event => event.type === 'tool_result_full')).toBe(false);
     await vi.waitFor(() => expect(session!.getStatus()).toBe('closed'));
@@ -343,8 +478,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(events.some(event => event.type === 'tool_result_full')).toBe(false);
     expect(events.find(event => event.type === 'done')?.data).toMatchObject({ result: 'Build finished.' });
     expect(session!.isTurnRunning()).toBe(false);
-    // The missing result is an upstream evidence gap; executor-exit handling
-    // must not replay the build or fabricate its output to fill that gap.
   });
 
   it('distinguishes missing message_end from a missing agent_settled', async () => {
@@ -378,7 +511,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       try {
         process.kill(transport.pid!, 0);
         executorAliveAtDisconnect = true;
-      } catch { /* The assertion below must distinguish EOF from process exit. */ }
+      } catch { }
     });
     await transport.writeLine(JSON.stringify({ type: 'fixture_lose_rpc' }));
     await vi.waitFor(() => expect(nativeFrames).toContain('fixture_rpc_losing'));
@@ -399,9 +532,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
   describe('completed result followed by RPC EOF', () => {
     let running: Awaited<ReturnType<typeof start>>;
 
-    // Real subprocess startup belongs to fixture preparation, not the EOF
-    // lifecycle deadline. Keep the test and waitFor deadlines unchanged so a
-    // lost result or slow EOF settlement still fails on Windows and macOS.
     beforeEach(async () => {
       running = await start();
     });
@@ -421,8 +551,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
 
   it('preserves tool result, final answer and usage drained after stdin EPIPE', async () => {
     const { events, transport } = await start(true);
-    // Put the command in the real pipe before fencing writes. Its response
-    // reaches the real stdout reader only after the injected input error.
     const finishing = transport.writeLine(JSON.stringify({ type: 'fixture_finish' }));
     fixture.child!.stdin!.emit('error', new Error('EPIPE'));
     expect(transport.isClosed()).toBe(true);
@@ -442,8 +570,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const mutatePiManagedPackage = vi.fn(async () => ({ changed: true }));
     const { events, transport, handle } = await start(true, { mutatePiManagedPackage });
     const child = fixture.child!;
-    // Deterministically keep exit confirmation pending on every OS, including
-    // Windows where SIGTERM cannot be ignored by the child. Own the cleanup.
     const kill = vi.spyOn(child, 'kill').mockImplementation(() => true);
     try {
       if (outcome === 'cancelled') {
@@ -466,11 +592,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       await expect(session!.send('A new user message')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
       await expect(session!.sendHostTurnContinuation('Continue without replaying the build')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
       expect(send).not.toHaveBeenCalled();
-      // Direct adapter consumers must also receive a known-undispatched
-      // rejection, not an ambiguous send that force-closes Session.
       await expect(handle.send({ type: 'user', content: 'Direct follow-up' })).rejects.toBeInstanceOf(TurnDispatchRejectedError);
-      // Cleanup fencing is not steer admission. The established no-active-turn
-      // error lets the input coordinator retain ordinary input for rebuild.
       await expect(session!.steer('Ordinary composer steer')).rejects.toThrow(/no active .*turn/i);
       const command = 'pi install npm:fixture-extension';
       await expect(session!.steer(command, {
@@ -507,7 +629,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const steering = handle.steer({ type: 'user', content: command }, {
       [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: command },
     });
-    // steer passed its initial guard and yielded in buildPiPrompt.
     fixture.child!.stdin!.emit('error', new Error('EPIPE'));
     await expect(steering).rejects.toThrow(/no active .*turn/i);
     expect(mutatePiManagedPackage).not.toHaveBeenCalled();
@@ -667,9 +788,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(events.find(event => event.type === 'done')?.data).toMatchObject({ status: 'cancelled' });
   });
 
-  // #10277: the existing retry tests always supplied settled or disconnected
-  // RPC. A live executor can omit settled after retry exhaustion. Exercise the
-  // real PiAgent/Session admission path, not just the translator's error text.
   it('admits the next message after exhausted retry without agent_settled', async () => {
     const { events, transport, handle, nativeFrames } = await start();
     await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
@@ -683,8 +801,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       (event.data as { isRunning?: boolean }).isRunning === false)).toBe(true);
 
     const boundary = events.length;
-    // Deliver the old native tail while the next prompt is being prepared.
-    // It must not clear the next turn's running state or complete it early.
     const writeLine = transport.writeLine.bind(transport);
     let releasePrompt!: () => void;
     const promptGate = new Promise<void>(resolve => { releasePrompt = resolve; });
@@ -727,14 +843,12 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const { events, transport } = await start();
     let nextSend: ReturnType<Session['send']> | undefined;
     session!.onEvent(event => {
-      // Exercise reentrant admission at both boundaries of Stop's terminal
-      // batch; a failure deliberately holds admission until the paired done.
       const atBoundary = boundary === 'done'
         ? event.type === 'done' && (event.data as { status?: string }).status === outcome
         : event.type === 'status' && (event.data as { isRunning?: boolean }).isRunning === false;
       if (atBoundary && !nextSend) {
         nextSend = session!.send('Continue after restoring quota');
-        void nextSend.catch(() => {}); // Assert dispatch below, without an unhandled rejection.
+        void nextSend.catch(() => {});
       }
     });
     if (outcome === 'cancelled') {
@@ -768,8 +882,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     await session!.send('Start a new fixture build');
     await vi.waitFor(() => expect(transport.isClosed()).toBe(true));
     expect(nativeFrames.filter(type => type === 'agent_start')).toHaveLength(1);
-    // A pending accepted prompt is still unsettled even before agent_start.
-    // Steer must not tell the coordinator this generation already finished.
     const write = vi.spyOn(transport, 'writeLine');
     await expect(session!.steer('Do not replay this pending build')).rejects.toThrow(
       'Pi RPC unavailable before steer dispatch',

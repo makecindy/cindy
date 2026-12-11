@@ -18,7 +18,10 @@ import {
   type FavoriteHostReply,
   type RecentModelHostItem,
 } from '../../shared/modelFavoritesSync.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from '../security/trustedAppRenderer.js';
 import {
   activeOwnerScopeKey,
   getActiveDataOwnerPushStamp,
@@ -27,7 +30,6 @@ import {
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-/** Favorites plus the renderer-owned recently used list, both newest/display order. */
 export interface HostModelPreferences {
   favorites: RemoteModelFavorite[];
   recents: RecentModelHostItem[];
@@ -36,7 +38,6 @@ type FavoritesHostRequest = (mutation?: unknown, options?: { recents?: true }) =
   Promise<{ items: RemoteModelFavorite[]; recents?: RecentModelHostItem[] }>;
 let hostRequest: FavoritesHostRequest | null = null;
 
-/** Recents are a short renderer list (20 kept); anything larger is a malformed reply. */
 function parseRecentModels(value: unknown): RecentModelHostItem[] {
   if (!Array.isArray(value) || value.length > 64) throw new Error('Invalid recents snapshot');
   return value.map((item) => {
@@ -45,11 +46,6 @@ function parseRecentModels(value: unknown): RecentModelHostItem[] {
   });
 }
 
-/**
- * Main-side callers (plugin `/model-preferences`) reuse the same owner-fenced bridge as
- * device-link; errors carry the same IPC codes. Throws DEVICE_LINK_UNAVAILABLE before
- * registration.
- */
 export async function readHostModelPreferences(): Promise<HostModelPreferences> {
   if (!hostRequest) throwIpcError('DEVICE_LINK_UNAVAILABLE', 'Favorites host not ready');
   const reply = await hostRequest(undefined, { recents: true });
@@ -59,16 +55,18 @@ export async function applyHostModelFavorite(mutation: ModelFavoriteMutation): P
   if (!hostRequest) throwIpcError('DEVICE_LINK_UNAVAILABLE', 'Favorites host not ready');
   return (await hostRequest(mutation)).items;
 }
+export async function requestModelFavorites(mutation?: unknown): Promise<RemoteModelFavorite[]> {
+  if (!hostRequest) throwIpcError('DEVICE_LINK_UNAVAILABLE', 'Favorites host not ready');
+  return (await hostRequest(mutation)).items;
+}
 
-/** The existing renderer store is authoritative. Dispatch once to ONE owner-fenced
- * app window and acknowledge persisted results, never maintain a second database. */
 export function registerModelFavoritesSync(
   broadcast: (channel: string, payload: unknown) => void,
 ): void {
   const hosts = new Map<number, WebContents>();
   const pending = new Map<string, { sender: number; settle(reply?: FavoriteHostReply): void }>();
   ipcMain.on(FAVORITE_HOST_READY, (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, FAVORITE_HOST_READY)) return;
     if (hosts.has(event.sender.id)) return;
     const id = event.sender.id;
     hosts.set(id, event.sender);
@@ -78,13 +76,13 @@ export function registerModelFavoritesSync(
     });
   });
   ipcMain.on(FAVORITE_HOST_REPLY, (event, reply: FavoriteHostReply) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, FAVORITE_HOST_REPLY)) return;
     if (!reply || typeof reply.requestId !== 'string') return;
     const request = pending.get(reply.requestId);
     if (request?.sender === event.sender.id) request.settle(reply);
   });
   ipcMain.on(FAVORITE_HOST_CHANGED, (event, stamp: unknown) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, FAVORITE_HOST_CHANGED)) return;
     const current = getActiveDataOwnerPushStamp();
     if (
       !isAppSessionBoundaryPending() &&

@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-// loader.ts top-level imports `app` from electron; stub it so the pure
-// `buildUserRecipes` is importable in the node test env.
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/xdt-test-userdata' } }));
 
 const { buildUserRecipes } = await import('../loader.desktop.js');
@@ -27,7 +25,7 @@ describe('buildUserRecipes', () => {
       { '/u/a/recipe.json': recipeJson('a'), '/u/bad/recipe.json': '{ not json' },
       {},
     );
-    expect(res.recipes.get('a')?.id).toBe('a'); // good one survives
+    expect(res.recipes.get('a')?.id).toBe('a');
     expect(res.recipes.has('bad')).toBe(false);
     expect(res.diagnostics.length).toBe(1);
     expect(res.diagnostics[0]).toMatch(/invalid JSON/);

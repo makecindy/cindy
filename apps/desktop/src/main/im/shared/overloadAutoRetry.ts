@@ -1,0 +1,649 @@
+import { formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
+import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import type { OutputLimitDetails } from '@cindy/maker-shared';
+import { extractNonSecretErrorSignals, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
+import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
+import { readImRuntimePorts } from './runtimePorts.js';
+import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  autoResumeReasonForSignals,
+  interruptedTurnResumeDelayMs,
+  isContinuationOnlyAutoResumeReason,
+  isInterruptedTurnError,
+  type InterruptedTurnErrorSignals,
+} from '../../maker-ipc/interruptedTurnAutoResume.js';
+import {
+  MODEL_GROUP_SAME_SOURCE_RETRIES,
+  isBotCandidateUnavailable,
+  isRemoteLocationUnavailableError,
+  isRemoteUnconfirmedError,
+  modelGroupFailureScope,
+  modelGroupSwitchCause,
+  type ModelGroupSwitchCause,
+} from '../../maker-ipc/botCandidateRecovery.js';
+import type { AgentInputToolLoopDetails } from '../../../shared/agentInputQueue.js';
+import { MODEL_GROUP_LIMITS } from '../../../shared/modelGroups.js';
+import type { ProviderGroupUsageLimit } from '../../../shared/providerGroup.js';
+import { imText } from './imText.js';
+
+export const CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS = 4;
+
+export const CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS =
+  MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
+
+export const CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS = 1_500;
+
+function isOverloadAutoRetryEnabled(): boolean {
+  try {
+    return readImRuntimePorts().interruptedTurnsResume();
+  } catch {
+    return true;
+  }
+}
+
+export function isChannelOverloadError(
+  errorData: unknown,
+  errorReason?: string | null,
+): boolean {
+  const dataReason =
+    errorData &&
+    typeof errorData === 'object' &&
+    'reason' in errorData &&
+    typeof (errorData as { reason?: unknown }).reason === 'string'
+      ? (errorData as { reason: string }).reason
+      : null;
+  const reason = errorReason ?? dataReason;
+  if (reason === 'UPSTREAM_OVERLOADED') return false;
+  return (
+    reason === UPSTREAM_OVERLOAD_REASON ||
+    reason === 'acp-overloaded' ||
+    classifyTurnOverload(errorData)
+  );
+}
+
+export function isChannelOverloadRetryable(
+  errorData: unknown,
+  errorReason?: string | null,
+  options?: { modelGroupAutoSwitch?: boolean },
+): boolean {
+  if (!options?.modelGroupAutoSwitch && !isOverloadAutoRetryEnabled()) return false;
+  return isChannelOverloadError(errorData, errorReason);
+}
+
+export type ChannelOverloadRecoveryDecision =
+  | { action: 'stop' }
+  | {
+      action: 'retry-same-source';
+      attempt: number;
+      maxAttempts: number;
+      delayMs: number;
+    }
+  | {
+      action: 'switch-model-group';
+      delayMs: 0;
+      maxTotalAttempts: number;
+    };
+
+export function decideChannelOverloadRecovery(input: {
+  errorData: unknown;
+  errorReason?: string | null;
+  sameSourceAttempt: number;
+  totalAttempt?: number;
+  maxSameSourceAttempts?: number;
+  maxTotalAttempts?: number;
+  hasOutput: boolean;
+  hadInTurnOverloadRetry: boolean;
+  canSwitchAccount: boolean;
+  modelGroupAutoSwitch?: boolean;
+  random?: () => number;
+}): ChannelOverloadRecoveryDecision {
+  const modelGroupAutoSwitch = input.modelGroupAutoSwitch === true;
+  if (!isChannelOverloadRetryable(input.errorData, input.errorReason, { modelGroupAutoSwitch })) {
+    return { action: 'stop' };
+  }
+  const totalAttempt = input.totalAttempt ?? input.sameSourceAttempt;
+  if (modelGroupAutoSwitch) {
+    const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
+    if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
+    if (!input.hasOutput && input.hadInTurnOverloadRetry && !input.canSwitchAccount) {
+      return { action: 'switch-model-group', delayMs: 0, maxTotalAttempts };
+    }
+    const maxSameSource = input.maxSameSourceAttempts ?? MODEL_GROUP_SAME_SOURCE_RETRIES;
+    if (input.sameSourceAttempt < maxSameSource) {
+      const attempt = input.sameSourceAttempt + 1;
+      return {
+        action: 'retry-same-source',
+        attempt,
+        maxAttempts: maxSameSource,
+        delayMs: channelOverloadRetryDelayMs(attempt, input.canSwitchAccount, input.random),
+      };
+    }
+    return { action: 'switch-model-group', delayMs: 0, maxTotalAttempts };
+  }
+  const maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
+  if (input.sameSourceAttempt >= maxSameSource) return { action: 'stop' };
+  if (!input.hasOutput && input.hadInTurnOverloadRetry && !input.canSwitchAccount) {
+    return { action: 'stop' };
+  }
+  const attempt = input.sameSourceAttempt + 1;
+  return {
+    action: 'retry-same-source',
+    attempt,
+    maxAttempts: maxSameSource,
+    delayMs: channelOverloadRetryDelayMs(attempt, input.canSwitchAccount, input.random),
+  };
+}
+
+export function shouldRetryChannelOverload(input: {
+  errorData: unknown;
+  errorReason?: string | null;
+  attempt: number;
+  totalAttempt?: number;
+  maxAttempts?: number;
+  hasOutput: boolean;
+  hadInTurnOverloadRetry: boolean;
+  canSwitchAccount: boolean;
+  modelGroupAutoSwitch?: boolean;
+}): boolean {
+  return (
+    decideChannelOverloadRecovery({
+      errorData: input.errorData,
+      errorReason: input.errorReason,
+      sameSourceAttempt: input.attempt,
+      totalAttempt: input.totalAttempt,
+      maxSameSourceAttempts: input.maxAttempts,
+      hasOutput: input.hasOutput,
+      hadInTurnOverloadRetry: input.hadInTurnOverloadRetry,
+      canSwitchAccount: input.canSwitchAccount,
+      modelGroupAutoSwitch: input.modelGroupAutoSwitch,
+    }).action !== 'stop'
+  );
+}
+
+export function channelOverloadRetryDelayMs(
+  attempt: number,
+  canSwitchAccount: boolean,
+  random: () => number = Math.random,
+): number {
+  if (canSwitchAccount) return CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS;
+  return interruptedTurnResumeDelayMs(attempt, random);
+}
+
+export function formatChannelRecoveryNotice(
+  decision: Exclude<ChannelFallbackRecoveryDecision, { action: 'stop' }>,
+  error: unknown,
+): string {
+  if (decision.action === 'switch-model-group') return imText('chat.routeRecovery.tryAnotherSource');
+  const { attempt, maxAttempts } = decision;
+  if (decision.requireAccountSwitch) return imText('chat.routeRecovery.tryAnotherSource');
+  if (isChannelOverloadError(error)) return imText('imBot.text.shared.retry.overloadRetrying', { attempt, maxAttempts });
+  return `${imText('chat.routeRecovery.retryCurrentSource')} · ${attempt}/${maxAttempts}`;
+}
+
+export function formatChannelOverloadSwitchNotice(sourceSwitch: {
+  from: string;
+  to: string;
+}): string {
+  return formatChannelSourceSwitchNotice(sourceSwitch, 'overload');
+}
+
+export function formatChannelSourceSwitchNotice(
+  sourceSwitch?: { from: string; to: string },
+  cause: ModelGroupSwitchCause = 'overload',
+): string {
+  return sourceSwitch ? formatModelSourceSwitch({ ...sourceSwitch, cause }, imText) : imText('chat.routeRecovery.sourceSwitched');
+}
+
+const KNOWN_HTTP_ERROR_STATUS_RE =
+  /(?:^|[\s:(])(?:http\s*|status(?:\s*code)?[\s:=]*)?(401|402|403|404|408|409|413|422|429|500|502|503|504|529)(?=[\s:),]|$)/i;
+
+function readStringField(obj: Record<string, unknown>, key: string): string | undefined {
+  const value = obj[key];
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function readNumberField(obj: Record<string, unknown>, key: string): number | undefined {
+  const value = obj[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function extractHttpStatusFromMessage(message: string | undefined): number | undefined {
+  if (!message) return undefined;
+  const match = KNOWN_HTTP_ERROR_STATUS_RE.exec(message);
+  if (!match) return undefined;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function readProviderGroupUsageLimit(
+  raw: unknown,
+  message: string | undefined,
+): ProviderGroupUsageLimit | undefined {
+  if (raw && typeof raw === 'object' && 'resetAtMs' in raw) {
+    const resetAtMs = (raw as { resetAtMs?: unknown }).resetAtMs;
+    return { resetAtMs: typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) ? resetAtMs : null };
+  }
+  if (raw === true || (typeof message === 'string' && /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message))) {
+    return { resetAtMs: null };
+  }
+  return undefined;
+}
+
+export function extractChannelTurnErrorSignals(
+  errorData: unknown,
+  errorReason?: string | null,
+): InterruptedTurnErrorSignals {
+  if (errorData instanceof Error) {
+    const record = errorData as unknown as Record<string, unknown>;
+    const message = errorData.message || String(errorData);
+    const extracted = extractNonSecretErrorSignals(message);
+    const reason = errorReason?.trim() || readStringField(record, 'reason');
+    const sdkError = readStringField(record, 'sdkError')
+      ?? readStringField(record, 'errorTag');
+    const errorStatus = readNumberField(record, 'errorStatus')
+      ?? readNumberField(record, 'status')
+      ?? readNumberField(record, 'upstreamStatus')
+      ?? extracted.errorStatus
+      ?? extractHttpStatusFromMessage(message);
+    const codexErrorInfo = readStringField(record, 'codexErrorInfo');
+    const providerId = readStringField(record, 'providerId');
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
+    const usageResetAt = readNumberField(record, 'usageResetAt');
+    const pendingToolCount = readNumberField(record, 'pendingToolCount');
+    const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
+    return {
+      ...(reason ? { reason } : {}),
+      ...(sdkError ? { sdkError } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
+      ...(usageLimit ? { usageLimit: true } : {}),
+      ...(usageResetAt !== undefined ? { usageResetAt } : {}),
+      ...(codexErrorInfo ? { codexErrorInfo } : {}),
+      ...(providerId ? { providerId } : {}),
+      ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
+      message,
+    };
+  }
+  if (typeof errorData === 'string') {
+    const extracted = extractNonSecretErrorSignals(errorData);
+    const errorStatus = extracted.errorStatus ?? extractHttpStatusFromMessage(errorData);
+    const reason = errorReason?.trim() || undefined;
+    const providerGroupUsageLimit = readProviderGroupUsageLimit(undefined, errorData);
+    return {
+      ...(reason ? { reason } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(extracted.usageLimit || isClaudeUsageLimitMessage(errorData) ? { usageLimit: true } : {}),
+      ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
+      message: errorData,
+    };
+  }
+  if (errorData && typeof errorData === 'object') {
+    const record = errorData as Record<string, unknown>;
+    const message = readStringField(record, 'message')
+      ?? readStringField(record, 'error')
+      ?? (typeof record.message === 'string' ? record.message : undefined);
+    const extracted = message ? extractNonSecretErrorSignals(message) : { usageLimit: false as const };
+    const reason = errorReason?.trim() || readStringField(record, 'reason');
+    const sdkError = readStringField(record, 'sdkError')
+      ?? readStringField(record, 'errorTag');
+    const errorStatus = readNumberField(record, 'errorStatus')
+      ?? readNumberField(record, 'status')
+      ?? readNumberField(record, 'upstreamStatus')
+      ?? extracted.errorStatus
+      ?? extractHttpStatusFromMessage(message);
+    const codexErrorInfo = readStringField(record, 'codexErrorInfo');
+    const providerId = readStringField(record, 'providerId');
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
+    const usageResetAt = readNumberField(record, 'usageResetAt');
+    const pendingToolCount = readNumberField(record, 'pendingToolCount');
+    const toolLoop = record.toolLoop && typeof record.toolLoop === 'object'
+      ? (record.toolLoop as AgentInputToolLoopDetails)
+      : undefined;
+    const outputLimit = record.outputLimit && typeof record.outputLimit === 'object'
+      ? (record.outputLimit as OutputLimitDetails)
+      : undefined;
+    const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
+    return {
+      ...(reason ? { reason } : {}),
+      ...(sdkError ? { sdkError } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
+      ...(usageLimit ? { usageLimit: true } : {}),
+      ...(usageResetAt !== undefined ? { usageResetAt } : {}),
+      ...(codexErrorInfo ? { codexErrorInfo } : {}),
+      ...(providerId ? { providerId } : {}),
+      ...(toolLoop ? { toolLoop } : {}),
+      ...(outputLimit ? { outputLimit } : {}),
+      ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
+      ...(message ? { message } : {}),
+    };
+  }
+  const reason = errorReason?.trim() || undefined;
+  return reason ? { reason } : {};
+}
+
+const NON_FALLBACK_SESSION_CODES = new Set([
+  'TURN_DISPATCH_UNCONFIRMED',
+  'SESSION_CLOSED',
+  'SESSION_CLOSING',
+  'SESSION_ERROR',
+  'SESSION_RUNNING',
+]);
+
+function isNonFallbackControlError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; name?: unknown };
+  return (
+    rec.name === 'TurnDispatchUnconfirmedError' ||
+    (typeof rec.code === 'string' && NON_FALLBACK_SESSION_CODES.has(rec.code))
+  );
+}
+
+export function isChannelFallbackCandidateError(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): boolean {
+  if (isNonFallbackControlError(errorData)) return false;
+  const signals = signalsWithProviderFallback(errorData, errorReason, fallbackProviderId);
+  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
+  if (isChannelOverloadError(errorData, errorReason)) return true;
+  return modelGroupFailureScope(signals) !== null || isBotCandidateUnavailable(signals);
+}
+
+const PRE_DISPATCH_NON_FALLBACK_ERROR_NAMES = new Set([
+  'AbortError',
+  'BotRouteWaitingForIdleError',
+  'ScheduledModelSelectionBusyError',
+  'CredentialModeSwitchBusyError',
+  'TurnPermissionPolicyUnsupportedError',
+  'SessionCreationCleanupPendingError',
+]);
+
+const PRE_DISPATCH_STARTUP_FAILURE_CODES = new Set(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED']);
+
+const PRE_DISPATCH_ACCOUNT_SWITCH_CODES = new Set([
+  'SUBSCRIPTION_ACCOUNT_LIMITED',
+  'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+  'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED',
+  'SUBSCRIPTION_ACCOUNT_SIGNING_IN',
+  'SUBSCRIPTION_POOL_MODEL_LIMITED',
+  'SUBSCRIPTION_ACCOUNTS_FULL',
+]);
+
+function isLocalControlPreDispatchError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; name?: unknown };
+  if (typeof rec.name === 'string' && PRE_DISPATCH_NON_FALLBACK_ERROR_NAMES.has(rec.name)) return true;
+  if (typeof rec.code === 'string' && rec.code.length > 0 && !PRE_DISPATCH_STARTUP_FAILURE_CODES.has(rec.code)) {
+    return true;
+  }
+  return false;
+}
+
+export function isPreDispatchFallbackCandidateError(
+  errorData: unknown,
+  errorReason?: string | null,
+): boolean {
+  if (isNonFallbackControlError(errorData) || isLocalControlPreDispatchError(errorData)) return false;
+  const signals = extractChannelTurnErrorSignals(errorData, errorReason);
+  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
+  if (isChannelOverloadError(errorData, errorReason)) return true;
+  if (signals.reason === 'provider-rejected-before-dispatch' && signals.errorStatus === 429) return true;
+  const scope = modelGroupFailureScope(signals);
+  return scope !== null && scope !== 'transient';
+}
+
+function isChannelAccountLimit(signals: InterruptedTurnErrorSignals): boolean {
+  return isProviderSpendLimitError(signals) || (classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals));
+}
+
+export function isPreDispatchAccountSwitchError(
+  errorData: unknown,
+  errorReason?: string | null,
+): boolean {
+  if (!isPreDispatchFallbackCandidateError(errorData, errorReason)) return false;
+  const signals = extractChannelTurnErrorSignals(errorData, errorReason);
+  const message = signals.message ?? '';
+  if (Boolean(signals.providerGroupUsageLimit) || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message)) {
+    return false;
+  }
+  const code = parseAgentErrorCode(message)?.code;
+  if (code && PRE_DISPATCH_ACCOUNT_SWITCH_CODES.has(code)) return true;
+  return isChannelAccountLimit(signals);
+}
+
+function acpTransientRebuildMaxAttempts(signals: InterruptedTurnErrorSignals): number | undefined {
+  const resumeReason = autoResumeReasonForSignals(signals);
+  if (
+    resumeReason !== ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON &&
+    resumeReason !== ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
+  ) {
+    return undefined;
+  }
+  if (
+    signals.toolLoop ||
+    signals.outputLimit ||
+    !isInterruptedTurnError({ ...signals, hasRecoverableSessionContext: true })
+  ) {
+    return undefined;
+  }
+  return resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
+    ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
+    : ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS;
+}
+
+function signalsWithProviderFallback(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): InterruptedTurnErrorSignals {
+  const extracted = extractChannelTurnErrorSignals(errorData, errorReason);
+  if (extracted.providerId === undefined && fallbackProviderId !== undefined) {
+    return { ...extracted, providerId: fallbackProviderId };
+  }
+  return extracted;
+}
+
+export function requiresAcpTransientRuntimeRebuild(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): boolean {
+  return acpTransientRebuildMaxAttempts(
+    signalsWithProviderFallback(errorData, errorReason, fallbackProviderId),
+  ) !== undefined;
+}
+
+export function isAcpTransientRetryableChannelError(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): boolean {
+  return isOverloadAutoRetryEnabled() &&
+    requiresAcpTransientRuntimeRebuild(errorData, errorReason, fallbackProviderId);
+}
+
+export type ChannelFallbackRecoveryDecision =
+  | { action: 'stop' }
+  | {
+      action: 'retry-same-source';
+      attempt: number;
+      maxAttempts: number;
+      delayMs: number;
+      forceContinuation: boolean;
+      requireAccountSwitch?: boolean;
+    }
+  | {
+      action: 'switch-model-group';
+      delayMs: 0;
+      maxTotalAttempts: number;
+      accountUnavailable: boolean;
+      locationUnavailable: boolean;
+      providerGroupExhausted: boolean;
+      cause: ModelGroupSwitchCause;
+      allowBotFallback: boolean;
+      forceContinuation: boolean;
+    };
+
+export function decideChannelFallbackRecovery(input: {
+  errorData: unknown;
+  errorReason?: string | null;
+  sameSourceAttempt: number;
+  totalAttempt?: number;
+  maxSameSourceAttempts?: number;
+  maxTotalAttempts?: number;
+  hasOutput: boolean;
+  hasRecoverableSessionContext?: boolean;
+  providerId?: string | null;
+  hadInTurnOverloadRetry: boolean;
+  canSwitchAccount: boolean;
+  modelGroupAutoSwitch?: boolean;
+  botFallback?: boolean;
+  fromStartupFailure?: boolean;
+  random?: () => number;
+}): ChannelFallbackRecoveryDecision {
+  if (isNonFallbackControlError(input.errorData)) return { action: 'stop' };
+  if (input.fromStartupFailure && !isPreDispatchFallbackCandidateError(input.errorData, input.errorReason)) {
+    return { action: 'stop' };
+  }
+  const signals = signalsWithProviderFallback(input.errorData, input.errorReason, input.providerId);
+  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return { action: 'stop' };
+  const resumeReason = autoResumeReasonForSignals(signals);
+  const forceContinuation =
+    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(resumeReason));
+
+  if (!input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
+    const overloadDecision = decideChannelOverloadRecovery(input);
+    if (overloadDecision.action === 'switch-model-group') {
+      return {
+        ...overloadDecision,
+        accountUnavailable: false,
+        locationUnavailable: false,
+        providerGroupExhausted: false,
+        cause: 'overload',
+        allowBotFallback: input.botFallback === true,
+        forceContinuation,
+      };
+    }
+    if (overloadDecision.action === 'retry-same-source') {
+      return { ...overloadDecision, forceContinuation };
+    }
+    if (input.botFallback === true && !input.modelGroupAutoSwitch && isBotCandidateUnavailable(signals)) {
+      const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
+      const totalAttempt = input.totalAttempt ?? input.sameSourceAttempt;
+      if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
+      return {
+        action: 'switch-model-group',
+        delayMs: 0,
+        maxTotalAttempts,
+        accountUnavailable: false,
+        locationUnavailable: false,
+        providerGroupExhausted: false,
+        cause: 'overload',
+        allowBotFallback: true,
+        forceContinuation,
+      };
+    }
+    return { action: 'stop' };
+  }
+
+  const totalAttempt = input.totalAttempt ?? input.sameSourceAttempt;
+  const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
+  if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
+
+  if (input.modelGroupAutoSwitch === true) {
+    const scope = modelGroupFailureScope(signals);
+    if (scope === null) return { action: 'stop' };
+    const maxSameSource = input.maxSameSourceAttempts ?? MODEL_GROUP_SAME_SOURCE_RETRIES;
+    if (!input.fromStartupFailure && scope === 'transient' && input.sameSourceAttempt < maxSameSource) {
+      const attempt = input.sameSourceAttempt + 1;
+      return {
+        action: 'retry-same-source',
+        attempt,
+        maxAttempts: maxSameSource,
+        delayMs: interruptedTurnResumeDelayMs(attempt, input.random),
+        forceContinuation,
+      };
+    }
+    const providerGroupExhausted =
+      Boolean(signals.providerGroupUsageLimit) ||
+      /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(signals.message ?? '');
+    return {
+      action: 'switch-model-group',
+      delayMs: 0,
+      maxTotalAttempts,
+      accountUnavailable: scope === 'connection',
+      locationUnavailable: isRemoteLocationUnavailableError(signals),
+      providerGroupExhausted,
+      cause: modelGroupSwitchCause(signals, scope),
+      allowBotFallback: input.botFallback === true,
+      forceContinuation,
+    };
+  }
+
+  const groupExhausted =
+    Boolean(signals.providerGroupUsageLimit) ||
+    /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(signals.message ?? '');
+  if (
+    !input.fromStartupFailure &&
+    input.canSwitchAccount === true &&
+    !groupExhausted &&
+    modelGroupFailureScope(signals) !== null &&
+    isChannelAccountLimit(signals)
+  ) {
+    const maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
+    if (input.sameSourceAttempt < maxSameSource) {
+      const attempt = input.sameSourceAttempt + 1;
+      return {
+        action: 'retry-same-source',
+        attempt,
+        maxAttempts: maxSameSource,
+        delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+        forceContinuation,
+        requireAccountSwitch: true,
+      };
+    }
+  }
+
+  const acpRebuildMaxAttempts = acpTransientRebuildMaxAttempts(signals);
+  const hasRecoverableContext = input.hasOutput || input.hasRecoverableSessionContext === true;
+  if (
+    !input.fromStartupFailure &&
+    acpRebuildMaxAttempts !== undefined &&
+    hasRecoverableContext &&
+    isOverloadAutoRetryEnabled()
+  ) {
+    const maxSameSource = input.maxSameSourceAttempts ?? acpRebuildMaxAttempts;
+    if (input.sameSourceAttempt < maxSameSource) {
+      const attempt = input.sameSourceAttempt + 1;
+      return {
+        action: 'retry-same-source',
+        attempt,
+        maxAttempts: maxSameSource,
+        delayMs: interruptedTurnResumeDelayMs(attempt, input.random),
+        forceContinuation: true,
+      };
+    }
+  }
+
+  if (input.botFallback === true && isBotCandidateUnavailable(signals)) {
+    return {
+      action: 'switch-model-group',
+      delayMs: 0,
+      maxTotalAttempts,
+      accountUnavailable: false,
+      locationUnavailable: isRemoteLocationUnavailableError(signals),
+      providerGroupExhausted: false,
+      cause: modelGroupSwitchCause(signals, null),
+      allowBotFallback: true,
+      forceContinuation,
+    };
+  }
+
+  return { action: 'stop' };
+}

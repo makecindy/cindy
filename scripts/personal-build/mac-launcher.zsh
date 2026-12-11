@@ -31,6 +31,22 @@ command -v pnpm >/dev/null 2>&1 || { echo "找不到 pnpm，请先安装 pnpm 10
 
 # Region/profile are explicit. Preserve the configured shared profile, not ambient shell overrides.
 unset XDT_ISOLATED XDT_ISOLATED_NAME XDT_ISOLATED_AUTH XDT_ISOLATED_AUTH_PROOF XDT_USER_DATA_DIR
+# Drop an inherited Cindy cli-proxy-bridge proxy from a resident terminal; keep user-configured proxies.
+if [ -n "${CINDY_CLI_PROXY_BRIDGE_URL:-}" ]; then
+  _cindy_b="${CINDY_CLI_PROXY_BRIDGE_URL%/}"
+  case "$_cindy_b" in
+    http://127.0.0.1:*[!0-9]*|http://127.0.0.1:) ;;
+    http://127.0.0.1:[0-9]*)
+      case "${HTTPS_PROXY:-}" in "$_cindy_b"|"$_cindy_b/") unset HTTPS_PROXY ;; esac
+      case "${https_proxy:-}" in "$_cindy_b"|"$_cindy_b/") unset https_proxy ;; esac
+      case "${HTTP_PROXY:-}" in "$_cindy_b"|"$_cindy_b/") unset HTTP_PROXY ;; esac
+      case "${http_proxy:-}" in "$_cindy_b"|"$_cindy_b/") unset http_proxy ;; esac
+      case "${ALL_PROXY:-}" in "$_cindy_b"|"$_cindy_b/") unset ALL_PROXY ;; esac
+      case "${all_proxy:-}" in "$_cindy_b"|"$_cindy_b/") unset all_proxy ;; esac
+      ;;
+  esac
+  unset CINDY_CLI_PROXY_BRIDGE_URL _cindy_b
+fi
 LAUNCH_MODE=(--shared)
 [ "$MODE" = isolated ] && LAUNCH_MODE=("--isolated=${PERSONAL_PROFILE_NAME}")
 source "$PERSONAL_TOOLS_DIR/credential-signing.zsh" || exit 1

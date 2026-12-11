@@ -1,10 +1,8 @@
-/** Append-only desktop/device-link contract; creation never waits for branch sync. */
 export interface BranchSyncRequest {
   baseRepo: string;
   branch: string;
-  /** Opt-in bounded replies. Omitted by old clients, which receive the final result. */
+  strategy?: 'ff-only' | 'rebase';
   waitForResult?: boolean;
-  /** Continue waiting for an existing operation; never starts another fetch. */
   operationId?: string;
 }
 export interface BranchSyncStatus {
@@ -25,10 +23,14 @@ export interface BranchSyncStatus {
     | 'not-local'
     | 'multiple-checkouts'
     | 'changed';
+  divergedConflict?: boolean;
+  divergedConflictFiles?: string[];
+  inProgressOp?: boolean;
 }
 export interface BranchSyncResult {
   status: BranchSyncStatus;
   updated: number;
+  syncedMode?: 'ff-only' | 'rebase';
 }
 
 export type BranchSyncReply = BranchSyncResult | { pending: true; operationId: string };

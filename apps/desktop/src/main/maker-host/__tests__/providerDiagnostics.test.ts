@@ -1,25 +1,9 @@
-/**
- * provider-diagnostics（测试连接探测）+ shared/providerErrors（结构化分类器）单测。
- *
- * 覆盖：
- *   - 分类器对 status / 错误体 pattern / 网络层错误码的确定性归类（规则 9）；
- *   - buildProbeRequest 的 wire 形状（cc=/v1/messages 双鉴权头；codex=/responses Bearer），
- *     与 provider-route 的 api-key-header 分支 header 组合对齐；
- *   - runProviderProbe 注入 fetch 不联网：2xx → ok、4xx → 分类、网络错 → UPSTREAM_UNREACHABLE；
- *   - resolveSavedProbeSpec 从 active-catalog + 注入 key reader 解析（仅 user 供应商）。
- */
-
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { channel } from 'node:diagnostics_channel';
-import * as googleAdapter from '@earendil-works/pi-ai/api/google-generative-ai';
+import { app, safeStorage } from 'electron';
 import * as vertexAdapter from '@earendil-works/pi-ai/api/google-vertex';
 import * as bedrockAdapter from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 
-// Retain real adapters for existing native SDK regressions; expose configurable
-// wrappers only for the transport-conversion boundary fixtures below.
-vi.mock('@earendil-works/pi-ai/api/google-generative-ai', async importOriginal => ({
-  ...await importOriginal<typeof import('@earendil-works/pi-ai/api/google-generative-ai')>(),
-}));
 vi.mock('@earendil-works/pi-ai/api/google-vertex', async importOriginal => ({
   ...await importOriginal<typeof import('@earendil-works/pi-ai/api/google-vertex')>(),
 }));
@@ -29,7 +13,7 @@ vi.mock('@earendil-works/pi-ai/api/bedrock-converse-stream', async importOrigina
 
 const probeLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn(), error: vi.fn() }));
 const usageLog = vi.hoisted(() => ({
-  record: vi.fn(async (_tokens: unknown, _route: unknown) => {}),
+  record: vi.fn<(tokens: unknown, route: unknown) => Promise<void>>(async () => {}),
 }));
 vi.mock('../../usage/auxiliaryUsage.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../usage/auxiliaryUsage.js')>();
@@ -57,6 +41,17 @@ import { BUNDLED_CATALOG, buildUserProvider, PROVIDER_MODEL_CATALOG, providerPre
 
 import { classifyProviderError } from '../../../shared/providerErrors.js';
 import {
+  captureOpenAiGroupApiResponse,
+  captureOpenAiGroupDirectRecovery,
+  isOpenAiGroupAccountUnavailable,
+  localOpenAiKeyChecks,
+  openAiGroupAccountResult,
+  selectOpenAiGroupProbe,
+  setOpenAiGroupAccountChangedListener,
+  testOpenAiGroupApiAccount,
+} from '../../provider-group/localOpenAiAccounts.js';
+import { setCustomProviderKeyReader } from '../provider-route.js';
+import {
   buildProbeRequest,
   runProviderProbe,
   resolveSavedProbeSpec,
@@ -83,6 +78,25 @@ afterEach(() => {
 });
 
 describe('classifyProviderError', () => {
+  it.each([
+    { code: 'credit_balance_exhausted' },
+    { code: 'organization_spend_limit_exceeded' },
+    { code: 'project_spend_limit_exceeded' },
+    { code: 'organization_usage_limit_exceeded' },
+    { code: 'insufficient_quota' },
+    { type: 'insufficient_quota' },
+  ])('classifies HTTP 429 billing evidence $code$type', (error) => {
+    expect(classifyProviderError({ status: 429, bodyText: JSON.stringify({ error }) }))
+      .toMatchObject({ code: 'QUOTA_EXCEEDED', retryable: false });
+  });
+
+  it('preserves a structured rate-limit code ahead of a compatibility type', () => {
+    expect(classifyProviderError({
+      status: 429,
+      bodyText: JSON.stringify({ error: { code: 'rate_limit_exceeded', type: 'insufficient_quota' } }),
+    })).toMatchObject({ code: 'RATE_LIMITED', retryable: true });
+  });
+
   it('按 status 归类明确错误', () => {
     expect(classifyProviderError({ status: 401 }).code).toBe('AUTH_INVALID');
     expect(classifyProviderError({ status: 402 }).code).toBe('QUOTA_EXCEEDED');
@@ -132,8 +146,6 @@ describe('classifyProviderError', () => {
     expect(classifyProviderError({ status: 400, bodyText: 'something odd' }).code).toBe('UNKNOWN');
   });
 
-  // Regression: Azure/LiteLLM's "exceeds ... context window" was UNKNOWN here
-  // although the Agent already recognized it. Unit: real classifier, no network.
   it.each([400, 422])('%i recognizes context overflow without requiring a structured code', (status) => {
     const message = 'Your input exceeds the context window of this model.';
     for (const bodyText of [message, JSON.stringify({ error: { message } })]) {
@@ -143,8 +155,6 @@ describe('classifyProviderError', () => {
     }
   });
 
-  // #9470: unit, real classifier. Existing field-pattern coverage missed Google's
-  // quoted Unknown name rejection; raw and JSON-escaped messages reach consumers.
   it.each([400, 422])('%i recognizes explicit Unknown name payload rejections', (status) => {
     const message = 'Invalid JSON payload received. Unknown name "anthropic_version": Cannot find field. '
       + 'Unknown name "messages": Cannot find field. Unknown name "max_tokens": Cannot find field.';
@@ -155,8 +165,6 @@ describe('classifyProviderError', () => {
     }
   });
 
-  // #9470 P2: unit, real classifier; field order and JSON escaping must not
-  // turn a rejected request field into a missing model (no live gateway covered).
   it.each([400, 422])('%i ignores rejected field names when matching model errors', (status) => {
     for (const fields of [['model', 'messages'], ['anthropic_version', 'model', 'messages']]) {
       const message = 'Invalid JSON payload received. '
@@ -326,6 +334,30 @@ describe('buildProbeRequest', () => {
     expect(body.max_tokens).toBe(1);
   });
 
+  it('cc probe 剥掉 [1m] wire 后缀：真实会话经 cc 内核剥后缀,裸 ID 上游(智谱)只认 glm-5.3', () => {
+    const { init } = buildProbeRequest({
+      agent: 'claude-code',
+      baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+      modelId: 'glm-5.3[1m]',
+      apiKey: 'sk-test',
+    });
+    expect(JSON.parse(String(init.body)).model).toBe('glm-5.3');
+  });
+
+  it.each(['pi', 'codex'] as const)(
+    '%s probe 保留字面 [1m] ID：仅 cc 有剥后缀约定,Pi/Codex 按字面 ID 路由',
+    (agent) => {
+      const { init } = buildProbeRequest({
+        agent,
+        wireProtocol: 'anthropic-messages',
+        baseUrl: 'https://provider.example/v1',
+        modelId: 'foo[1m]',
+        apiKey: 'sk-test',
+      });
+      expect(JSON.parse(String(init.body)).model).toBe('foo[1m]');
+    },
+  );
+
   it('codex wire：/responses + Bearer', () => {
     const { url, init } = buildProbeRequest({
       agent: 'codex',
@@ -378,8 +410,6 @@ describe('buildProbeRequest', () => {
     expect(body.stream).toBe(true);
     expect(body.stream_options).toEqual({ include_usage: true });
     expect(body.messages).toEqual([{ role: 'user', content: 'ping' }]);
-    // 不带 tools / 强制 tool_choice —— 思考模型(DeepSeek deepseek-v4-pro)会拒强制工具,
-    // 导致可达端点被误报失败;工具能力交给真实会话验证。
     expect(body.tools).toBeUndefined();
     expect(body.tool_choice).toBeUndefined();
   });
@@ -450,8 +480,419 @@ function fakeResponse(status: number, body = ''): Response {
   return new Response(body, { status });
 }
 
+function fakeOpenAiList(ids: string[]): Response {
+  return fakeResponse(200, JSON.stringify({ object: 'list', data: ids.map(id => ({ object: 'model', id })) }));
+}
+
+function completedOpenAiProbe(): Response {
+  return fakeResponse(200, '{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}');
+}
+
+it.each([
+  { agent: 'codex', models: ['gpt-4.1', 'gpt-5.4-mini'], expected: 'gpt-5.4-mini', disable: true },
+  { agent: 'pi', models: ['gpt-4.1', 'gpt-5.4-mini'], expected: 'gpt-5.4-mini', disable: true },
+  { agent: 'codex', models: ['gpt-5-nano', 'gpt-5.4-mini', 'gpt-4.1-nano'], expected: 'gpt-4.1-nano', disable: false },
+  { agent: 'codex', models: ['gpt-5-nano'], expected: 'gpt-5-nano', disable: false },
+  { agent: 'codex', models: ['unknown-fixture-model'], expected: 'unknown-fixture-model', disable: false },
+] as const)('probes $expected on $agent with disableReasoning=$disable', async ({ agent, models, expected, disable }) => {
+  const id = 'openai-group-model-choice';
+  const provider = buildUserProvider({ id, name: 'Test OpenAI', auth: { method: 'apiKey' }, runtimes: {
+    [agent]: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses',
+      requestPath: '/responses', models: models.map(modelId => ({ id: modelId, name: modelId })) },
+  } });
+  setCustomProviders([provider]);
+  setDiagnosticsKeyReader(() => 'synthetic-key');
+  expect(selectOpenAiGroupProbe(provider, agent)).toMatchObject({ agent, model: { id: expected }, disableReasoning: disable });
+  const fetcher = vi.fn<typeof fetch>(async (_url, init) =>
+    init?.method === 'GET' ? fakeOpenAiList([...models]) : completedOpenAiProbe());
+  await expect(testOpenAiGroupApiAccount(id, fetcher, agent)).resolves.toEqual({ ok: true });
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    'https://api.openai.com/v1/models', 'https://api.openai.com/v1/responses',
+  ]);
+  expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({
+    model: expected, input: 'ping', max_output_tokens: 16, stream: false, store: false,
+    ...(disable ? { reasoning: { effort: 'none' } } : {}),
+  });
+});
+
+const reasoningOnlyProbeResponse = {
+  object: 'response',
+  status: 'incomplete',
+  error: null,
+  incomplete_details: { reason: 'max_output_tokens' },
+  output: [{ type: 'reasoning', id: 'rs_fixture', summary: [] }],
+  usage: {
+    input_tokens: 4, input_tokens_details: { cached_tokens: 0 },
+    output_tokens: 16, output_tokens_details: { reasoning_tokens: 16 }, total_tokens: 20,
+  },
+};
+
+it('uses fresh official discovery for the same key and project, and probes only configured models', async () => {
+  const id = 'openai-discovered-access';
+  let key = 'FAKE-group-original';
+  const configure = (project: string) => setCustomProviders([buildUserProvider({
+    id, name: 'Fixture', auth: { method: 'apiKey' }, runtimes: { codex: {
+      baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses',
+      headers: { 'OpenAI-Project': project }, models: [
+        { id: 'gpt-4.1-nano', name: 'GPT-4.1 nano' }, { id: 'gpt-5-nano', name: 'GPT-5 nano' },
+      ],
+    } },
+  })]);
+  configure('project-a');
+  setDiagnosticsKeyReader(() => key);
+  let listed = ['gpt-5-nano', 'unconfigured-cheap-model'];
+  const fetcher = vi.fn<typeof fetch>(async (_url, init) =>
+    init?.method === 'GET' ? fakeOpenAiList(listed) : completedOpenAiProbe());
+  await fetchProviderModels({ agent: 'codex', baseUrl: 'https://api.openai.com/v1',
+    apiKey: key, headers: { 'OpenAI-Project': 'project-a' } }, fetcher);
+  const check = () => testOpenAiGroupApiAccount(id, fetcher);
+  await expect(check()).resolves.toEqual({ ok: true });
+  expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+  expect(JSON.parse(String(fetcher.mock.lastCall?.[1]?.body)).model).toBe('gpt-5-nano');
+
+  listed = ['unconfigured-cheap-model'];
+  configure('project-b');
+  await expect(check()).resolves.toEqual({ ok: false, code: 'NO_TEST_MODEL' });
+  expect(fetcher.mock.lastCall?.[1]?.method).toBe('GET');
+  expect(new Headers(fetcher.mock.lastCall?.[1]?.headers).get('openai-project')).toBe('project-b');
+  listed = ['gpt-4.1-nano'];
+  key = 'FAKE-group-rotated';
+  await expect(check()).resolves.toEqual({ ok: true });
+  expect(JSON.parse(String(fetcher.mock.lastCall?.[1]?.body)).model).toBe('gpt-4.1-nano');
+  expect(new Headers(fetcher.mock.lastCall?.[1]?.headers).get('authorization')).toBe('Bearer FAKE-group-rotated');
+
+  listed = [];
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000 + 1);
+  try {
+    await expect(check()).resolves.toEqual({ ok: false, code: 'NO_TEST_MODEL' });
+    expect(fetcher.mock.lastCall?.[1]?.method).toBe('GET');
+  } finally { clock.mockRestore(); }
+  expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'GET', 'POST', 'GET']);
+});
+
+it.each([403, 200])('tries a different configured model on the next click after a 404 (list status %s)', async listStatus => {
+  const id = `openai-after-model-rejection-${listStatus}`;
+  setCustomProviders([buildUserProvider({ id, name: 'Fixture', auth: { method: 'apiKey' }, runtimes: {
+    codex: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses', models: [
+      { id: 'gpt-4.1-nano', name: 'GPT-4.1 nano' }, { id: 'gpt-5-nano', name: 'GPT-5 nano' },
+    ] },
+  } })]);
+  setDiagnosticsKeyReader(() => 'FAKE-project-key');
+  const generated: string[] = [];
+  const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+    if (init?.method === 'GET') return listStatus === 200
+      ? fakeOpenAiList(['gpt-4.1-nano', 'gpt-5-nano'])
+      : fakeResponse(403, '{"error":{"code":"insufficient_permissions"}}');
+    const model = JSON.parse(String(init?.body)).model;
+    generated.push(model);
+    return model === 'gpt-4.1-nano'
+      ? fakeResponse(404, '{"error":{"code":"model_not_found"}}')
+      : completedOpenAiProbe();
+  });
+  await expect(testOpenAiGroupApiAccount(id, fetcher)).resolves.toEqual({ ok: false, code: 'MODEL_NOT_FOUND' });
+  expect(generated).toEqual(['gpt-4.1-nano']);
+  expect(isOpenAiGroupAccountUnavailable(id, 'codex')).toBe(false);
+  await expect(testOpenAiGroupApiAccount(id, fetcher)).resolves.toEqual({ ok: true });
+  expect(generated).toEqual(['gpt-4.1-nano', 'gpt-5-nano']);
+  expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'POST']);
+});
+
+it('separates simultaneous probes using one key with different project headers', async () => {
+  const id = 'openai-same-key-two-projects';
+  const runtime = (project: string) => ({
+    baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses' as const,
+    headers: { 'OpenAI-Project': project }, models: [{ id: 'gpt-4.1-nano', name: 'GPT-4.1 nano' }],
+  });
+  setCustomProviders([buildUserProvider({ id, name: 'Fixture', auth: { method: 'apiKey' },
+    runtimes: { codex: runtime('a'), pi: runtime('b') } })]);
+  setDiagnosticsKeyReader(() => 'FAKE-shared-project-key');
+  setCustomProviderKeyReader(() => 'FAKE-shared-project-key');
+  const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+    if (init?.method === 'GET') return fakeOpenAiList(['gpt-4.1-nano']);
+    return new Headers(init?.headers).get('openai-project') === 'a'
+      ? fakeResponse(403, '{"error":{"code":"model_access_denied"}}') : completedOpenAiProbe();
+  });
+  try {
+    await expect(Promise.all([testOpenAiGroupApiAccount(id, fetcher, 'codex'), testOpenAiGroupApiAccount(id, fetcher, 'pi')]))
+      .resolves.toEqual([{ ok: false, code: 'MODEL_NOT_FOUND' }, { ok: true }]);
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) =>
+      new Headers(init?.headers).get('openai-project')).sort()).toEqual(['a', 'b']);
+    await expect(testOpenAiGroupApiAccount(id, fetcher, 'pi')).resolves.toEqual({ ok: true });
+    await expect(testOpenAiGroupApiAccount(id, fetcher, 'codex')).resolves.toEqual({ ok: false, code: 'NO_TEST_MODEL' });
+  } finally {
+    setCustomProviderKeyReader(() => null);
+  }
+});
+
+it('releases the tested OpenAI key after a budget-limited probe with actual output', async () => {
+  const id = 'openai-group-probe';
+  setCustomProviders([buildUserProvider({ id, name: 'Test OpenAI', auth: { method: 'apiKey' }, runtimes: {
+    codex: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses',
+      models: [{ id: 'gpt-5-nano', name: 'GPT-5 nano' }] },
+  } })]);
+  setDiagnosticsKeyReader(() => 'synthetic-key');
+  const fetcher = vi.fn<typeof fetch>()
+    .mockImplementationOnce(async () => fakeOpenAiList(['gpt-5-nano']))
+    .mockImplementationOnce(async () => fakeResponse(429, '{"error":{"code":"credit_balance_exhausted"}}'))
+    .mockImplementationOnce(async () => fakeResponse(200, '{}'))
+    .mockImplementationOnce(async () => fakeResponse(200, JSON.stringify(reasoningOnlyProbeResponse)));
+  await expect(testOpenAiGroupApiAccount(id, fetcher)).resolves.toMatchObject({
+    ok: false, code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted',
+  });
+  expect(isOpenAiGroupAccountUnavailable(id, 'codex')).toBe(true);
+  expect(isOpenAiGroupAccountUnavailable(id, 'pi')).toBe(false);
+  await expect(testOpenAiGroupApiAccount(id, fetcher)).resolves.toMatchObject({ ok: false, code: 'INVALID_PROBE_RESPONSE' });
+  expect(isOpenAiGroupAccountUnavailable(id, 'codex')).toBe(true);
+  await expect(Promise.all([testOpenAiGroupApiAccount(id, fetcher), testOpenAiGroupApiAccount(id, fetcher)]))
+    .resolves.toEqual([{ ok: true }, { ok: true }]);
+  expect(isOpenAiGroupAccountUnavailable(id, 'codex')).toBe(false);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    'https://api.openai.com/v1/models', ...Array(3).fill('https://api.openai.com/v1/responses'),
+  ]);
+  expect(JSON.parse(String(fetcher.mock.calls[3]?.[1]?.body))).toEqual({
+    model: 'gpt-5-nano', input: 'ping', max_output_tokens: 16, stream: false, store: false,
+  });
+  expect(usageLog.record).toHaveBeenCalledWith(expect.objectContaining({ outputTokens: 16 }), expect.anything());
+});
+
+it.each([
+  ['zero output tokens', 200, JSON.stringify({ ...reasoningOnlyProbeResponse, usage: { output_tokens: 0 } }), 'PROBE_NO_OUTPUT'],
+  ['missing output tokens', 200, JSON.stringify({ ...reasoningOnlyProbeResponse, usage: undefined }), 'PROBE_NO_OUTPUT'],
+  ['non-numeric output tokens', 200, JSON.stringify({ ...reasoningOnlyProbeResponse, usage: { output_tokens: '16' } }), 'PROBE_NO_OUTPUT'],
+  ['completed without text', 200, JSON.stringify({ status: 'completed', output: [] }), 'PROBE_NO_OUTPUT'],
+  ['content filter with output usage', 200, JSON.stringify({
+    ...reasoningOnlyProbeResponse, incomplete_details: { reason: 'content_filter' },
+  }), 'PROBE_REFUSED'],
+  ['refusal with output usage', 200, JSON.stringify({
+    ...reasoningOnlyProbeResponse, output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'fixture' }] }],
+  }), 'PROBE_REFUSED'],
+  ['failed with output usage', 200, JSON.stringify({
+    ...reasoningOnlyProbeResponse, status: 'failed', error: { code: 'server_error' },
+  }), 'UPSTREAM_ERROR'],
+  ['malformed JSON', 200, '{"status":', 'INVALID_PROBE_RESPONSE'],
+  ['empty body', 200, '', 'INVALID_PROBE_RESPONSE'],
+  ['malformed output', 200, JSON.stringify({ ...reasoningOnlyProbeResponse, output: [null] }), 'INVALID_PROBE_RESPONSE'],
+  ['unknown request field', 400, '{"error":{"message":"Unknown parameter: fixture"}}', 'WIRE_INCOMPATIBLE'],
+  ['invalid credential', 401, '{"error":{"code":"invalid_api_key"}}', 'AUTH_INVALID'],
+  ['payment required', 402, '', 'QUOTA_EXCEEDED'],
+  ['rate limited', 429, '{"error":{"code":"rate_limit_exceeded"}}', 'RATE_LIMITED'],
+] as const)('classifies an account-group probe with %s', async (_name, status, body, code) => {
+  const fetcher = vi.fn<typeof fetch>(async () => fakeResponse(status, body));
+  await expect(runProviderProbe({
+    agent: 'codex', baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-5-nano',
+    wireProtocol: 'openai-responses', requireResponsesGeneration: true,
+  }, fetcher)).resolves.toMatchObject({ ok: false, status, code });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('keeps billing holds per key and uses Retry-After only for rate limits', async () => {
+  const [first, second] = ['limited-openai-one', 'limited-openai-two'];
+  setCustomProviders([first!, second!].map(id => buildUserProvider({
+    id, name: id, auth: { method: 'apiKey' }, runtimes: {
+      codex: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'gpt-4.1-mini', name: 'Mini' }] },
+    },
+  })));
+  const accountOne = first!;
+  const accountTwo = second!;
+  const old = captureOpenAiGroupApiResponse(accountOne, 'codex')!;
+  const billing = captureOpenAiGroupApiResponse(accountOne, 'codex')!;
+  await billing({ ok: false, code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted' });
+  expect(await old({ ok: true })).toBe(false);
+  expect(isOpenAiGroupAccountUnavailable(accountOne, 'codex')).toBe(true);
+  expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(false);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    await captureOpenAiGroupApiResponse(accountTwo, 'codex')!({ ok: false, code: 'RATE_LIMITED' }, now + 5000);
+    await captureOpenAiGroupApiResponse(accountTwo, 'codex')!({ ok: false, code: 'RATE_LIMITED' });
+    expect(localOpenAiKeyChecks().some(row => row.providerId === accountTwo)).toBe(false);
+    expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(true);
+    clock.mockReturnValue(now + 31 * 60_000);
+    expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(false);
+    expect(isOpenAiGroupAccountUnavailable(accountOne, 'codex')).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each(['billing', 'auth'] as const)('requires fresh direct success or an explicit test of the same credential after %s rejection', async kind => {
+  const id = `accept-shared-slot-${kind}`;
+  const otherId = `accept-other-key-${kind}`;
+  const model = { id: 'gpt-4.1-mini', name: 'Mini', reasoning: false };
+  const runtime = { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses' as const,
+    models: [model] };
+  const connections = [id, otherId].map(providerId => buildUserProvider({
+    id: providerId, name: providerId, auth: { method: 'apiKey' }, runtimes: { codex: runtime, pi: runtime },
+  }));
+  const keys = (provider: string, agent: string) => provider === id ? 'FAKE-shared-acceptance' : `FAKE-independent-${agent}`;
+  const unavailable = (agent: 'codex' | 'pi') => isOpenAiGroupAccountUnavailable(id, agent);
+  const decline = kind === 'auth' ? { ok: false, code: 'AUTH_INVALID' } as const
+    : { ok: false, code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted' } as const;
+  const completed = () => fakeResponse(200, '{"status":"completed","output":[{"content":[{"type":"output_text","text":"ok"}]}]}');
+  const encryption = vi.spyOn(safeStorage, 'isEncryptionAvailable').mockReturnValue(true);
+  setCustomProviders(connections);
+  setCustomProviderKeyReader(keys);
+  setDiagnosticsKeyReader(keys);
+  const accountChanged = vi.fn();
+  setOpenAiGroupAccountChangedListener(accountChanged);
+  try {
+    expect(captureOpenAiGroupDirectRecovery(id, 'codex', model.id)).toBeUndefined();
+    await captureOpenAiGroupApiResponse(id, 'pi')!(decline);
+    expect(unavailable('codex')).toBe(true);
+    expect(unavailable('pi')).toBe(true);
+    expect(openAiGroupAccountResult(connections[0]!)).toEqual({ checks: [{ agent: 'codex', blocked: true, result: decline }] });
+    await captureOpenAiGroupApiResponse(id, 'codex')!({ ok: true });
+    expect(unavailable('codex')).toBe(true);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60 * 60_000);
+    try { expect(unavailable('pi')).toBe(true); } finally { clock.mockRestore(); }
+    await captureOpenAiGroupApiResponse(otherId, 'pi')!(decline);
+    expect(isOpenAiGroupAccountUnavailable(otherId, 'codex')).toBe(false);
+    expect(isOpenAiGroupAccountUnavailable(otherId, 'pi')).toBe(true);
+    expect(openAiGroupAccountResult(connections[1]!)).toEqual({ checks: [{ agent: 'codex' }, { agent: 'pi', blocked: true, result: decline }] });
+    expect(localOpenAiKeyChecks()).toEqual(expect.arrayContaining([
+      { providerId: id, checks: [{ agent: 'codex', hold: decline.code }, { agent: 'pi', hold: decline.code }] },
+      { providerId: otherId, checks: [{ agent: 'codex' }, { agent: 'pi', hold: decline.code }] },
+    ]));
+    const unreadable = vi.spyOn(safeStorage, 'decryptString').mockImplementation(() => { throw new Error('unreadable'); });
+    try {
+      expect(localOpenAiKeyChecks().some(row => row.providerId === id)).toBe(false);
+      expect(unavailable('pi')).toBe(true);
+    } finally {
+      unreadable.mockRestore();
+    }
+    const verifyOther = vi.fn<typeof fetch>(async (_url, init) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer FAKE-independent-pi');
+      return completed();
+    });
+    await expect(testOpenAiGroupApiAccount(otherId, verifyOther, 'pi')).resolves.toEqual({ ok: true });
+    expect(isOpenAiGroupAccountUnavailable(otherId, 'pi')).toBe(false);
+    expect(unavailable('pi')).toBe(true);
+    await expect(testOpenAiGroupApiAccount(id, async () => fakeResponse(200, '{}'))).resolves.toMatchObject({ ok: false });
+    expect(unavailable('pi')).toBe(true);
+
+    let finish!: (value: Response) => void;
+    let started!: () => void;
+    const dispatched = new Promise<void>(resolve => { started = resolve; });
+    const pending = testOpenAiGroupApiAccount(id, (_url, init) => {
+      if (init?.method === 'GET') return Promise.resolve(fakeOpenAiList([model.id]));
+      return new Promise(resolve => {
+        finish = resolve;
+        started();
+      });
+    });
+    await dispatched;
+    const overlappingDirect = captureOpenAiGroupDirectRecovery(id, 'pi', model.id)!;
+    await captureOpenAiGroupApiResponse(id, 'pi')!(decline);
+    expect(accountChanged.mock.calls.filter(([providerId]) => providerId === id)).toEqual([[id]]);
+    finish(completed());
+    await expect(pending).resolves.toEqual(decline);
+    expect(await overlappingDirect()).toBe(false);
+    expect(unavailable('pi')).toBe(true);
+
+    // reset-modules: a fresh module and file reader model restarting the app.
+    vi.resetModules();
+    const roots = await import('../../userDataPath.js');
+    roots.configureUserDataDir(app.getPath('userData'));
+    roots.configureAppDataDir(app.getPath('appData'));
+    const restarted = await import('../../provider-group/localOpenAiAccounts.js');
+    (await import('../active-catalog.js')).setCustomProviders(connections);
+    (await import('../provider-route.js')).setCustomProviderKeyReader(keys);
+    (await import('../provider-diagnostics.js')).setDiagnosticsKeyReader(keys);
+    expect(restarted.isOpenAiGroupAccountUnavailable(id, 'codex')).toBe(true);
+    expect(restarted.isOpenAiGroupAccountUnavailable(id, 'pi')).toBe(true);
+    const direct = restarted.captureOpenAiGroupDirectRecovery(id, 'pi', model.id);
+    expect(await direct?.()).toBe(true);
+    expect(restarted.isOpenAiGroupAccountUnavailable(id, 'codex')).toBe(false);
+    await restarted.captureOpenAiGroupApiResponse(id, 'pi')!(decline);
+    await expect(restarted.testOpenAiGroupApiAccount(id, async () => completed(), 'pi')).resolves.toEqual({ ok: true });
+    expect(restarted.isOpenAiGroupAccountUnavailable(id, 'codex')).toBe(false);
+    expect(restarted.isOpenAiGroupAccountUnavailable(id, 'pi')).toBe(false);
+  } finally {
+    setOpenAiGroupAccountChangedListener(() => {});
+    encryption.mockRestore();
+    setCustomProviderKeyReader(() => null);
+  }
+}, 10_000);
+
 describe('runProviderProbe（注入 fetch，不联网）', () => {
-  // #9470: production probe result and log must carry the classifier's code.
+  it.each([
+    [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', undefined],
+    [403, '403 invalid token', 'AUTH_INVALID', undefined],
+    [400, '400 The provided model identifier is invalid.', 'MODEL_NOT_FOUND', 'ValidationException'],
+    [403, '403 invalid token', 'AUTH_INVALID', 'AccessDeniedException'],
+  ])('retains internal Bedrock reason classification for HTTP %s (%#)', async (status, message, code, errorCode) => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const requestId = '12345678-1234-1234-1234-123456789abc';
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      result: async () => ({ stopReason: 'error', errorMessage: `${message} private prompt Bearer test-redaction-placeholder-token`,
+        diagnostics: [{ type: 'bedrock_response_failure', details: {
+          requestId, ...(errorCode ? { status, errorCode } : {}),
+        } }] }),
+    }) as never);
+    try {
+      const result = await runProviderProbe({ agent: 'pi', baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' });
+      expect(result).toMatchObject({ ok: false, status, code });
+      expect(result.detail).toContain(`providerRequest=${requestId}`);
+      expect(JSON.stringify(result)).not.toMatch(/private prompt|test-redaction-placeholder-token|invalid token|model identifier/);
+      expect(JSON.stringify(probeLog.warn.mock.calls)).not.toMatch(/private prompt|test-redaction-placeholder-token|invalid token|model identifier/);
+    } finally { sdk.mockRestore(); }
+  });
+
+  it('retains textual status fallback when a Bedrock receipt omits HTTP status', async () => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      result: async () => ({ stopReason: 'error', errorMessage: '401 private prompt',
+        diagnostics: [{ type: 'bedrock_response_failure', details: {
+          requestId: '12345678-1234-1234-1234-123456789abc' } }] }),
+    }) as never);
+    try {
+      expect(await runProviderProbe({ agent: 'pi', baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' })).toMatchObject({ ok: false, status: 401,
+        code: 'AUTH_INVALID', detail: 'providerRequest=12345678-1234-1234-1234-123456789abc' });
+    } finally { sdk.mockRestore(); }
+  });
+
+  it('keeps unstructured Bedrock failures private and does not contaminate later probes', async () => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple')
+      .mockImplementationOnce(() => ({ result: async () => ({ stopReason: 'error',
+        errorMessage: 'private prompt Bearer test-redaction-placeholder-token',
+        diagnostics: [{ type: 'bedrock_response_failure', details: { status: '403',
+          errorCode: 'private-code', requestId: 'private-id' } }] }) }) as never)
+      .mockImplementationOnce(() => ({ result: async () => ({ stopReason: 'stop' }) }) as never);
+    try {
+      const spec = { agent: 'pi' as const, baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' as const };
+      expect(await runProviderProbe(spec)).toMatchObject({ ok: false, code: 'UNKNOWN', status: undefined,
+        detail: 'Native provider probe failed' });
+      expect(await runProviderProbe(spec)).toMatchObject({ ok: true });
+      expect(JSON.stringify(probeLog.warn.mock.calls)).not.toMatch(/private prompt|private-code|private-id|test-redaction-placeholder-token/);
+    } finally { sdk.mockRestore(); }
+  });
+
+  it.each([
+    [403, 'AccessDeniedException', 'AUTH_FORBIDDEN'],
+    [429, 'ThrottlingException', 'RATE_LIMITED'],
+    [503, 'ServiceUnavailableException', 'UPSTREAM_ERROR'],
+  ])('classifies structured Bedrock HTTP %s without exposing SDK error text', async (status, errorCode, code) => {
+    const row = PROVIDER_MODEL_CATALOG.providers['amazon-bedrock'][0];
+    const requestId = '12345678-1234-1234-1234-123456789abc';
+    const sdk = vi.spyOn(bedrockAdapter, 'streamSimple').mockImplementationOnce(() => ({
+      result: async () => ({ stopReason: 'error', errorMessage: 'private prompt Bearer test-redaction-placeholder-token',
+        diagnostics: [{ type: 'bedrock_response_failure', details: { status, errorCode, requestId, body: 'private response' } }] }),
+    }) as never);
+    try {
+      const result = await runProviderProbe({ agent: 'claude-code', baseUrl: row.upstream, modelId: row.id,
+        nativeModel: row, api: 'bedrock-converse-stream' });
+      expect(result).toMatchObject({ ok: false, code, status, detail: expect.stringContaining(`errorCode=${errorCode}`) });
+      expect(result.detail).toContain(`providerRequest=${requestId}`);
+      expect(JSON.stringify(result)).not.toMatch(/private|test-redaction-placeholder-token/);
+      expect(JSON.stringify(probeLog.warn.mock.calls)).not.toMatch(/private prompt|private response|test-redaction-placeholder-token/);
+    } finally { sdk.mockRestore(); }
+  });
+
   it('reports an Unknown name field rejection as wire incompatible', async () => {
     const r = await runProviderProbe(
       { agent: 'claude-code', baseUrl: 'https://x.example', modelId: 'm', apiKey: 'k' },
@@ -506,7 +947,6 @@ describe('runProviderProbe（注入 fetch，不联网）', () => {
     expect(ctx).toMatchObject({ agent: 'codex', model: 'kimi-k2', upstream: 'https://opencode.example', wireProtocol: 'openai-chat', status: 400, code: 'UNKNOWN' });
     expect(typeof ctx.latencyMs).toBe('number');
     expect(String(ctx.detail)).toContain('not served by this endpoint');
-    // 路径、query 与凭证不得进入日志。
     const serialized = JSON.stringify(ctx);
     expect(serialized).not.toContain('/zen/go/v1');
     expect(serialized).not.toContain('secret-q');
@@ -749,7 +1189,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     };
     setCustomProviders([buildUserProvider(chatConfig)]);
     setDiagnosticsKeyReader(() => 'sk-ds');
-    // resolveSavedProbeSpec 必须回带 wireProtocol，否则 buildProbeRequest 回落原生 /responses。
     expect((await resolveSavedProbeSpec('ds-chat', 'codex')).wireProtocol).toBe('openai-chat');
     let seenUrl = '';
     await testProviderConnection(
@@ -985,10 +1424,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     expect((await resolveSavedProbeSpec('my-relay', 'claude-code')).modelId).toBe('glm-4.5');
   });
 
-  // 测试价值:生产入口 resolveSavedProbeSpec,可观察结果是探测请求用的 modelId。
-  // Bug #9470 / PR #9571 P1:镜像只存显式开关,关掉写 false、没拨过无条目。
-  // 原兜底只认 === true,会把显式隐藏的第一个坏模型当成探测目标。
-  // 最小失败输入:候选 [glm-5.2, glm-4.5],只把 glm-5.2 标成 false。tier: unit。
   it('显式隐藏第一个聊天模型、第二个未拨过时,探测跳过隐藏项选第二个', async () => {
     const provider = buildUserProvider(config);
     setCustomProviders([
@@ -1020,7 +1455,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     expect((await resolveSavedProbeSpec('my-relay', 'claude-code')).modelId).toBe('glm-4.5');
   });
 
-  // 全部显式隐藏时仍要能测连接:退回第一个可选模型,不要因为没有可见模型而抛空。
   it('全部聊天模型都被显式隐藏时,探测仍退回第一个可选模型', async () => {
     const provider = buildUserProvider(config);
     setCustomProviders([
@@ -1055,8 +1489,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     expect((await resolveSavedProbeSpec('my-relay', 'claude-code')).modelId).toBe('glm-5.2');
   });
 
-  // 镜像未就绪时 getModelVisibilityOverride 抛 MODEL_VISIBILITY_NOT_READY。
-  // 探测不能因此失败,必须走原来的第一个可选模型。
   it('可见性镜像未就绪时走兜底且不抛错', async () => {
     const provider = buildUserProvider(config);
     setCustomProviders([
@@ -1161,9 +1593,6 @@ describe('resolveSavedProbeSpec / testProviderConnection(saved)', () => {
     expect(seenAuth).toBe('sk-saved');
   });
 
-  // #8679: saved providers probe the first chat model, which the user never picks in the test button's
-  // context. A bare "upstream 5xx" made a failure on that model read like the whole provider (or the model
-  // that just answered) was broken, so the result must say which model was tested.
   it('testProviderConnection(saved) 失败时仍带回被测模型 ID', async () => {
     setCustomProviders([buildUserProvider({
       ...config,
@@ -1273,9 +1702,6 @@ it('probes Google using generateContent instead of falling through to Responses'
 
 
 describe('native SDK connection probes', () => {
-  // #11007 review regression: unlike the direct-fetch matrix, this unit test
-  // enters the real native SDK, which resolves transport failures as messages.
-  // Minimal failure is a fetch rejection with a certificate code in its cause.
   it.each(['saved', 'adhoc'] as const)('preserves certificate diagnostics when the native SDK consumes a %s rejection', async kind => {
     const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;
     setCustomProviders([buildUserProvider({ id: 'native-certificate', name: 'Native certificate',
@@ -1418,11 +1844,6 @@ it('does not replace an explicit Chat probe with the preset’s Google SDK', asy
   expect(fetcher).toHaveBeenCalledOnce();
 });
 
-/** Auto-probe unit tier: real Pi serializers/parsers with injected network responses.
- * Protects one-click fallback and non-replay after ambiguous execution; legacy single-probe
- * tests above do not cover sequencing or truncated native streams. Minimal regression:
- * a valid content delta without finish must never trigger a second paid request.
- */
 describe('automatic Pi protocol connection test', () => {
   const spec = { agent: 'pi' as const, baseUrl: 'https://relay.example/v1', modelId: 'test-model',
     authMethod: 'apiKey' as const, apiKey: 'fake-test-key' };
@@ -1504,7 +1925,6 @@ describe('automatic Pi protocol connection test', () => {
       { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
       { type: 'message_stop' },
     ];
-    // Anthropic's native decoder requires event names in addition to data fields.
     const response = () => wire === 'anthropic-messages'
       ? new Response(events.map(value => 'event: ' + value.type + '\ndata: ' + JSON.stringify(value) + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } }) : sse(events);
     const fetcher = vi.fn<typeof fetch>(async url => new URL(String(url)).pathname.endsWith(wire === 'openai-responses' ? '/responses' : '/v1/messages') ? response() : unsupported());
@@ -1577,7 +1997,6 @@ describe('automatic Pi protocol connection test', () => {
     expect(headers.has('x-api-key')).toBe(false);
   });
 
-  // Protect the real abort path: native SDKs may resolve an error message instead of rejecting.
   it('classifies the candidate deadline even when the native SDK consumes the abort', async () => {
     const deadline = new AbortController();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => ms === 8_000
@@ -1680,7 +2099,6 @@ describe('automatic Pi protocol connection test', () => {
   });
 });
 
-// #7942: 真实连接探测入口等待凭证，失败时不访问推理端点；假 reader/fetch，无外网。
 it.each(['claude-code', 'codex', 'pi'] as const)('awaits refreshed OAuth credentials for saved connection diagnostics on %s', async agent => {
   setCustomProviders([buildUserProvider({ id: 'refresh-probe', name: 'Refresh probe',
     auth: { method: 'oauth', oauth: providerPresetOAuth('moonshot-kimi-code')! },
@@ -1707,9 +2125,6 @@ it.each(['claude-code', 'codex', 'pi'] as const)('awaits refreshed OAuth credent
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-// #7942 / PR review: a catalog rebuild is not an OAuth identity change. The
-// production saved probe must still send after an unrelated connection edit,
-// while a changed destination must prevent dispatch. Unit tier, injected I/O.
 it.each([false, true])('checks connection values across catalog rebuilds (target changed=%s)', async targetChanged => {
   const oauth = { authorizeUrl: 'https://auth.example/authorize', tokenUrl: 'https://auth.example/token', clientId: 'fixture', scopes: 'openid' };
   const provider = (id: string, baseUrl: string) => buildUserProvider({ id, name: id,
@@ -1727,11 +2142,6 @@ it.each([false, true])('checks connection values across catalog rebuilds (target
   expect(fetcher).toHaveBeenCalledTimes(targetChanged ? 0 : 1);
 });
 
-/** #11007 unit regression: existing tests only covered shallow connection failures.
- * Exercise all three public settings operations with direct, nested and aggregate
- * certificate failures; assert safe diagnostics and no automatic request replay.
- * Real TLS handshake reproduction is a separate loopback experiment, not a mock claim.
- */
 describe('provider certificate diagnostics (#11007)', () => {
   const spec = { agent: 'codex' as const, baseUrl: 'https://provider.example',
     modelId: 'synthetic-model', wireProtocol: 'openai-responses' as const, apiKey: 'synthetic-key' };
@@ -1793,11 +2203,47 @@ describe('provider certificate diagnostics (#11007)', () => {
   });
 });
 
-// #11007 review / unit: these SDKs reject injected fetch. Model their actual
-// Node transport diagnostics before the SDK discards cause; no sockets or cloud
-// credentials. Existing Copilot tests only cover the injected-fetch adapter.
+it('retains Gemini certificate errors from the per-request transport', async () => {
+  const row = PROVIDER_MODEL_CATALOG.providers.google[0];
+  const result = await runProviderProbe({ agent: 'codex', baseUrl: row.upstream, modelId: row.id,
+    api: 'google-generative-ai', apiKey: 'fixture' }, async () => {
+    throw Object.assign(new Error('private endpoint'), { code: 'INVALID_PURPOSE' });
+  });
+  expect(result).toMatchObject({ ok: false, code: 'CERT_ERROR', detail: 'INVALID_PURPOSE' });
+  expect(JSON.stringify(result)).not.toContain('private endpoint');
+});
+
+it('classifies a saved Gemini probe disconnect after the response headers arrive', async () => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const row = PROVIDER_MODEL_CATALOG.providers.google[0];
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: private partial event');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/v1beta`;
+    setCustomProviders([buildUserProvider({ id: 'interrupted-gemini', name: 'Gemini', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl, catalogPresetId: 'google-gemini-api',
+        models: [{ id: row.id, name: row.name, piApi: 'google-generative-ai' }] } },
+    })]);
+    setDiagnosticsKeyReader(() => 'fixture-key');
+    const result = await testProviderConnection({ kind: 'saved', providerId: 'interrupted-gemini', agent: 'pi' }, async (url, init) => {
+      const response = await fetch(url, init);
+      server.closeAllConnections();
+      return response;
+    });
+    expect(result).toMatchObject({ ok: false, code: 'UPSTREAM_UNREACHABLE', detail: 'UND_ERR_SOCKET' });
+    expect(JSON.stringify(result)).not.toMatch(/private partial event|fixture-key|127\.0\.0\.1/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 describe.each([
-  ['google', 'google-generative-ai', googleAdapter, 'undici:request:create', 'undici:request:error'],
   ['google-vertex', 'google-vertex', vertexAdapter, 'undici:request:create', 'undici:request:error'],
   ['amazon-bedrock', 'bedrock-converse-stream', bedrockAdapter, 'http.client.request.start', 'http.client.request.error'],
 ] as const)('SDK-owned transport certificate diagnostics: %s', (preset, api, adapter, startName, errorName) => {
@@ -1836,7 +2282,6 @@ describe.each([
       expect(JSON.stringify(result)).not.toContain('private SDK endpoint');
       expect(fetcher).not.toHaveBeenCalled();
       expect(sdk).toHaveBeenCalledOnce();
-      // Capture must leave pre-existing diagnostics subscribers operational.
       const late = { request: {}, error: Object.assign(new Error('late'), { code: 'INVALID_CA' }) };
       failed.publish(late);
       expect(observed.has(late)).toBe(true);
@@ -1845,17 +2290,16 @@ describe.each([
   });
 });
 
-// #11007: async request errors may arrive outside the creating async context.
-// Two simultaneous native probes must not borrow each other's safe error code.
 it('isolates concurrent SDK-owned requests and removes observers after settlement', async () => {
-  const row = PROVIDER_MODEL_CATALOG.providers.google[0];
+  const row = PROVIDER_MODEL_CATALOG.providers['google-vertex'][0];
+  const upstream = row.upstream.replace('{location}', 'us-central1');
   const start = channel('undici:request:create'), failed = channel('undici:request:error');
   const previous = [start.hasSubscribers, failed.hasSubscribers];
   const complete: Array<() => void> = [];
   let index = 0;
-  const sdk = vi.spyOn(googleAdapter, 'streamSimple').mockImplementation(() => ({
+  const sdk = vi.spyOn(vertexAdapter, 'streamSimple').mockImplementation(() => ({
     result: () => {
-      const request = { origin: new URL(row.upstream).origin };
+      const request = { origin: new URL(upstream).origin };
       const code = index++ === 0 ? 'INVALID_PURPOSE' : 'ECONNREFUSED';
       start.publish({ request });
       return new Promise(resolve => complete.push(() => {
@@ -1866,11 +2310,10 @@ it('isolates concurrent SDK-owned requests and removes observers after settlemen
     },
   }) as never);
   try {
-    const spec = { agent: 'pi' as const, baseUrl: row.upstream, modelId: row.id,
-      api: 'google-generative-ai' as const, apiKey: 'fixture' };
+    const spec = { agent: 'pi' as const, baseUrl: upstream, modelId: row.id,
+      api: 'google-vertex' as const, apiKey: 'fixture' };
     const first = runProviderProbe(spec), second = runProviderProbe(spec);
     expect(complete).toHaveLength(2);
-    // An unrelated request must not enter either probe, even while both await.
     const unrelated = {};
     start.publish({ request: unrelated });
     failed.publish({ request: unrelated, error: { code: 'CERT_HAS_EXPIRED' } });
@@ -1881,8 +2324,6 @@ it('isolates concurrent SDK-owned requests and removes observers after settlemen
   expect([start.hasSubscribers, failed.hasSubscribers]).toEqual(previous);
 });
 
-// #11007 review: ADC/IAM credential lookup errors belong to auth, not the
-// provider base URL. Simulate the actual SDK conversion after those events.
 describe.each([
   ['google-vertex', vertexAdapter, 'undici:request:create', 'undici:request:error'],
   ['bedrock-converse-stream', bedrockAdapter, 'http.client.request.start', 'http.client.request.error'],

@@ -2,9 +2,8 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import type { AgentDeps } from '@cindy/maker-core';
 import { parseCodexConfigToml as parseToml } from './codex-config-toml.js';
-// Unmodified Apache-2.0 OpenAI Codex rust-v0.153.0 models-manager/prompt.md.
-// This is the native unknown-model prompt, never a GPT-specific template.
 import nativeFallbackPrompt from './codex-native-fallback-prompt.md?raw';
 
 import { writeFileAtomicIfUnchanged } from './codex-global-plugins.js';
@@ -25,7 +24,6 @@ export interface CodexModelCatalog {
   [key: string]: unknown;
 }
 
-/** Same longest-prefix / single provider namespace lookup as Codex ModelsManager. */
 export function findCodexCatalogModel(catalog: CodexModelCatalog, modelId: string) {
   const find = (id: string) => catalog.models.filter((m) => id.startsWith(m.slug))
     .sort((a, b) => b.slug.length - a.slug.length)[0];
@@ -33,8 +31,6 @@ export function findCodexCatalogModel(catalog: CodexModelCatalog, modelId: strin
     ? find(modelId.slice(modelId.indexOf('/') + 1)) : undefined);
 }
 
-// Codex 0.153 removes retired update_plan guidance from its own instructions.
-// A model_catalog_json is caller-owned, so preserve that native normalization here.
 function nativeInstructions(text: string): string {
   return text.replace(/^## (Planning|`update_plan`|Plan tool|Plan Mode vs update_plan tool)\r?\n[\s\S]*?(?=^#{1,2} |$(?![\s\S]))/gm,
     (section, title: string) => title !== 'Planning' || /^(You have access to an `update_plan` tool|When `update_plan` is available, follow this section)/m.test(section) ? '' : section)
@@ -53,12 +49,14 @@ function normalizeNativeCatalog(catalog: CodexModelCatalog): CodexModelCatalog {
   }) };
 }
 
-/** Mirrors the CLI's model_info_from_slug defaults, preserving prompt/tool behavior. */
 export function nativeCodexFallbackModel(slug: string, instructions = nativeFallbackPrompt) {
   return {
     slug, display_name: slug, description: null, supported_reasoning_levels: [],
     shell_type: 'unified_exec', visibility: 'none', supported_in_api: true, priority: 99,
-    base_instructions: nativeInstructions(instructions),
+    base_instructions: nativeInstructions(instructions).replace(
+      /^- Use the `apply_patch` tool to edit files[^\r\n]*/m,
+      '- Follow the current tool declarations for file edits. Use `tools.apply_patch` inside the execution tool only when declared there, or call a declared standalone `apply_patch` tool directly, using its declared input format. If no patch tool is declared, the shell command `apply_patch` may still be available through the declared shell tool; pass the patch text as its input. Otherwise use available file-editing tools or shell commands. Do not call undeclared tools or guess their argument format.',
+    ),
     include_skills_usage_instructions: false, include_plugin_usage_instructions: false,
     include_apps_usage_instructions: false, supports_reasoning_summary_parameter: true,
     default_reasoning_summary: 'auto', support_verbosity: false,
@@ -68,19 +66,74 @@ export function nativeCodexFallbackModel(slug: string, instructions = nativeFall
   };
 }
 
-/** Respect a configured native catalog, then current native discovery, then the binary. */
-export async function readNativeCodexCatalog(binaryPath: string, codexHome: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
+async function readConfiguredCodexCatalogPath(codexHome: string): Promise<unknown> {
   let config: Record<string, unknown> = {};
   try { config = parseToml(await fs.readFile(path.join(codexHome, 'config.toml'), 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (typeof config.profile === 'string') {
-    config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, `${config.profile}.config.toml`), 'utf8')) };
+    config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, config.profile + '.config.toml'), 'utf8')) };
   }
-  if (typeof config.model_catalog_json === 'string') {
-    return parseCodexModelCatalog(await fs.readFile(path.resolve(codexHome, config.model_catalog_json), 'utf8'));
+  return config.model_catalog_json;
+}
+
+export async function readNativeCodexCatalog(binaryPath: string, codexHome: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
+  const configured = await readConfiguredCodexCatalogPath(codexHome);
+  if (typeof configured === 'string') {
+    return parseCodexModelCatalog(await fs.readFile(path.resolve(codexHome, configured), 'utf8'));
   }
   try { return normalizeNativeCatalog(parseCodexModelCatalog(await fs.readFile(path.join(codexHome, 'models_cache.json'), 'utf8'))); }
   catch { return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes)); }
+}
+
+export const prepareCodexNativeRequestCatalog: NonNullable<AgentDeps['prepareCodexNativeRequestCatalog']> = async (
+  codexHome, extraArgs,
+) => {
+  try {
+    const override = extraArgs.findLast((arg, i) => (extraArgs[i - 1] === '-c' || extraArgs[i - 1] === '--config')
+      && /^model_catalog_json\s*=/.test(arg));
+    const configured = override ? parseToml(override).model_catalog_json : await readConfiguredCodexCatalogPath(codexHome);
+    if (!override && configured === undefined) return { kind: 'default' };
+    if (typeof configured !== 'string' || !configured.trim() || (override && !path.isAbsolute(configured))) {
+      return { kind: 'unconfirmed' };
+    }
+    const content = await fs.readFile(path.resolve(codexHome, configured), 'utf8');
+    parseCodexModelCatalog(content);
+    const catalogPath = await persistCatalog(codexHome, content);
+    return { kind: 'pinned', catalogPath, extraArgs: [...extraArgs, ...buildCodexModelCatalogSpawnArgs(catalogPath)] };
+  } catch {
+    return { kind: 'unconfirmed' };
+  }
+};
+
+export async function supportsCodexNativeRequestTier(options: {
+  binaryPath: string;
+  codexHome: string;
+  model: string;
+  pinnedCatalogPath?: string;
+  tier: 'priority' | 'ultrafast';
+}): Promise<boolean> {
+  const supportsTier = (catalog: CodexModelCatalog): boolean => {
+    const model = findCodexCatalogModel(catalog, options.model);
+    return Array.isArray(model?.service_tiers)
+      && model.service_tiers.some(tier => isRecord(tier) && tier.id === options.tier);
+  };
+  try {
+    if (options.pinnedCatalogPath) {
+      const content = await fs.readFile(options.pinnedCatalogPath, 'utf8');
+      const digest = catalogDigest(content);
+      if (path.basename(options.pinnedCatalogPath) !== catalogFileName(digest)) return false;
+      return supportsTier(parseCodexModelCatalog(content));
+    }
+    if (!supportsTier(await readBundledCatalog(options.binaryPath))) return false;
+    try {
+      const discovered = await fs.readFile(path.join(options.codexHome, 'models_cache.json'), 'utf8');
+      return supportsTier(parseCodexModelCatalog(discovered));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+  } catch {
+    return false;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -225,7 +278,6 @@ export function patchCodexModelMaxContextWindow(
     throw new Error('custom Codex context catalog requires a model and positive context window');
   }
   const selected = findCodexCatalogModel(catalog, modelId) ?? nativeCodexFallbackModel(modelId);
-  // Add an exact alias so changing one route cannot change its subscription sibling.
   const model = { ...selected, slug: modelId,
     max_context_window: Math.max(Number(selected.max_context_window) || 0, window) };
   return {
@@ -264,13 +316,20 @@ async function readBundledCatalog(
   }
 }
 
+function catalogDigest(content: string): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+function catalogFileName(digest: string): string {
+  return 'catalog-' + digest + '.json';
+}
+
 async function persistCatalog(codexHome: string, content: string): Promise<string> {
   if (!path.isAbsolute(codexHome)) {
     throw new Error('Codex home must be absolute');
   }
-  const digest = createHash('sha256').update(content).digest('hex');
   const directory = path.join(codexHome, 'cindy-runtime', 'model-catalogs');
-  const file = path.join(directory, `catalog-${digest}.json`);
+  const file = path.join(directory, catalogFileName(catalogDigest(content)));
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') await fs.chmod(directory, 0o700);
 
@@ -293,9 +352,6 @@ async function persistCatalog(codexHome: string, content: string): Promise<strin
         }
       }
     } catch (error) {
-      // Windows rename does not replace an existing destination. Two sessions can
-      // race while creating the same hash-named catalog; the loser is successful
-      // when the winner published the exact same immutable content.
       let concurrent: string;
       try {
         concurrent = await fs.readFile(file, 'utf8');
@@ -311,6 +367,32 @@ async function persistCatalog(codexHome: string, content: string): Promise<strin
   return file;
 }
 
+async function readVerifiedFallbackPrompt(binaryPath: string): Promise<string | undefined> {
+  const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
+  const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
+  const unixBytes = Buffer.from(unixPrompt);
+  const windowsBytes = Buffer.from(windowsPrompt);
+  const overlapBytes = Math.max(unixBytes.length, windowsBytes.length) - 1;
+  const buffer = Buffer.allocUnsafe(DEFAULT_SCAN_CHUNK_BYTES + overlapBytes);
+  const file = await fs.open(binaryPath, 'r');
+  try {
+    let carryBytes = 0;
+    let foundWindows = false;
+    while (true) {
+      const { bytesRead } = await file.read(buffer, carryBytes, DEFAULT_SCAN_CHUNK_BYTES, null);
+      if (bytesRead === 0) break;
+      const window = buffer.subarray(0, carryBytes + bytesRead);
+      if (window.includes(unixBytes)) return unixPrompt;
+      if (!foundWindows && window.includes(windowsBytes)) foundWindows = true;
+      carryBytes = Math.min(overlapBytes, window.length);
+      buffer.copy(buffer, 0, window.length - carryBytes, window.length);
+    }
+    return foundWindows ? windowsPrompt : undefined;
+  } finally {
+    await file.close();
+  }
+}
+
 async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCatalog, modelIds: readonly string[], binaryPath: string): Promise<CodexModelCatalog> {
   let instructions: string | undefined;
   for (const modelId of new Set(modelIds)) {
@@ -321,12 +403,7 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
       continue;
     }
     if (instructions === undefined) {
-      // Verify the CLI's unknown-model prompt once for the entire guest catalog.
-      const binary = await fs.readFile(binaryPath);
-      const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
-      const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
-      instructions = binary.includes(Buffer.from(unixPrompt)) ? unixPrompt
-        : binary.includes(Buffer.from(windowsPrompt)) ? windowsPrompt : undefined;
+      instructions = await readVerifiedFallbackPrompt(binaryPath);
       if (instructions === undefined) throw new Error('Codex native fallback metadata changed; update the bundled compatibility descriptor');
     }
     base = { ...base, models: [...base.models, nativeCodexFallbackModel(modelId, instructions)] };
@@ -334,7 +411,6 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
   return base;
 }
 
-/** A guest app-server and its native children receive only the granted catalog. */
 export async function prepareCodexGuestModelCatalog(params: {
   binaryPath: string; codexHome: string; modelIds: readonly string[]; baseCatalog?: CodexModelCatalog;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {
@@ -350,14 +426,13 @@ export async function prepareCodexCustomContextCatalog(params: {
   binaryPath: string;
   codexHome: string;
   modelId: string;
-  contextWindow: number;
+  contextWindow?: number;
   scanChunkBytes?: number;
-  /** Same-provider model IDs, including aliases absent from native discovery. */
   modelIds?: readonly string[];
-  /** Same-provider budgets for native previous-model compaction after cold resume. */
+  declareFastMode?: boolean;
+  declareUltrafastMode?: boolean;
   resolveContextWindow?: (modelId: string) => number | null;
   resolveCompactionPct?: (modelId: string) => number | null;
-  /** In-memory smart Subagent catalog to preserve in the one-session custom-context Host. */
   baseCatalog?: unknown;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {
   const bundled = await readNativeCodexCatalog(params.binaryPath, params.codexHome, params.scanChunkBytes);
@@ -365,15 +440,21 @@ export async function prepareCodexCustomContextCatalog(params: {
     ? bundled
     : normalizeNativeCatalog(parseCodexModelCatalog(JSON.stringify(params.baseCatalog)));
   base = await catalogWithModels(base, bundled, [params.modelId, ...(params.modelIds ?? [])], params.binaryPath);
-  const patched = patchCodexModelMaxContextWindow(
-    base,
-    params.modelId,
-    params.contextWindow,
-  );
-  // A global model_context_window override also applies to the previous model
-  // reconstructed by Codex. Keep budgets per descriptor so native can see the
-  // old > new relationship and compact with the old model before downshifting.
-  patched.models = patched.models.map((model) => {
+  const patched = params.contextWindow === undefined
+    ? base
+    : patchCodexModelMaxContextWindow(base, params.modelId, params.contextWindow);
+  const models = patched.models.map((entry) => {
+    const tiers: unknown[] = Array.isArray(entry.service_tiers) ? entry.service_tiers : [];
+    const addedTiers = [];
+    if (entry.slug === params.modelId) {
+      if (params.declareFastMode && !tiers.some(tier => isRecord(tier) && tier.id === 'priority')) {
+        addedTiers.push({ id: 'priority', name: 'Fast', description: 'Fast mode' });
+      }
+      if (params.declareUltrafastMode && !tiers.some(tier => isRecord(tier) && tier.id === 'ultrafast')) {
+        addedTiers.push({ id: 'ultrafast', name: 'Ultrafast', description: 'Ultrafast mode' });
+      }
+    }
+    const model = addedTiers.length > 0 ? { ...entry, service_tiers: [...tiers, ...addedTiers] } : entry;
     const window = model.slug === params.modelId
       ? params.contextWindow : params.resolveContextWindow?.(model.slug);
     if (typeof window !== 'number' || !Number.isSafeInteger(window) || window <= 0) return model;
@@ -381,7 +462,7 @@ export async function prepareCodexCustomContextCatalog(params: {
       max_context_window: Math.max(Number(model.max_context_window) || 0, window),
       auto_compact_token_limit: Math.max(1, Math.floor(window * ((params.resolveCompactionPct?.(model.slug) ?? 90) / 100))) };
   });
-  const content = `${JSON.stringify(patched)}\n`;
+  const content = `${JSON.stringify({ ...patched, models })}\n`;
   const catalogPath = await persistCatalog(params.codexHome, content);
   return {
     catalogPath,

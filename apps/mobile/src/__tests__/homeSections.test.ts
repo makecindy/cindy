@@ -5,26 +5,25 @@ import {
   buildHomeSections,
   buildInboxHomeSections,
   buildMixedHomeRows,
+  movePinnedItem,
+  reorderPinnedItemByDropIndex,
   HOME_MAIN_SECTION_KEY,
   homeFolderRowsShareRenderData,
   homeRowsShareRenderData,
   homeRowBefore,
   mergeAutomationItems,
   withMergedAutomationPriority,
-  type InboxTeammateEntry,
 } from '@/session/homeSections';
 import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/mobileHome';
 import type { RemoteSessionListItem } from '@/session/sessionList';
 import { collectHomePriorityContext, collectInboxHomePriorityContext } from '@/session/homeListPriority';
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
+import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
-// 最小 fixture:buildHomeSections / rows 只读取下面这几个字段,其余字段对本测试无关,
-// 用 cast 避免构造完整 RemoteSessionListItem / MobileHomeProjectGroup。
 function listItem(id: string, lastActivityAt: string): RemoteSessionListItem {
   return { session: { id }, lastActivityAt, pendingInteractionCount: 0 } as unknown as RemoteSessionListItem;
 }
@@ -42,6 +41,65 @@ function presentation(over: Partial<MobileHomePresentation>): MobileHomePresenta
 }
 
 describe('buildHomeSections', () => {
+  it('keeps dialogue group keys distinct across computers', () => {
+    const chats = ['a', 'b'].map(id => {
+      const item = listItem(id, '2026-06-02T00:00:00Z');
+      return { ...item, session: { ...item.session, deviceLinkDeviceId: id } };
+    });
+    const home = presentation({ chats, deviceFilters: [] });
+    const open = buildHomeSections(home, true, false, { groupDevice: true, groupDialogue: true });
+    expect(open.map(s => s.data[0]?.key)).toEqual(['device:a:dialogue', 'device:b:dialogue']);
+  });
+
+  it('restores manual pin order after sorting the same pins by recent activity', () => {
+    const home = presentation({ pinned: [
+      listItem('old', '2026-06-01T00:00:00Z'), listItem('new', '2026-06-02T00:00:00Z'),
+    ] });
+    const pinnedOrder = movePinnedItem([], [...home.pinned].reverse(), 'old', -1)!;
+    for (const pinnedSort of ['manual', 'activity', 'manual'] as const) {
+      const [pins] = buildHomeSections(home, false, false, { pinnedSort, pinnedOrder });
+      expect(pins.data.map(row => row.key)).toEqual(pinnedSort === 'activity'
+        ? ['pinned:new', 'pinned:old'] : ['pinned:old', 'pinned:new']);
+    }
+  });
+
+  it('moves a re-pinned task ahead of its previous manual position', () => {
+    const pin = (id: string, date: string) => {
+      const item = listItem(id, date);
+      return { ...item, session: { ...item.session, pinnedAt: date } };
+    };
+    const a = pin('a', '2026-06-01'), b = pin('b', '2026-06-02');
+    const pinnedOrder = movePinnedItem([], [b, a], 'a', -1)!;
+    const rows = (pinned: RemoteSessionListItem[]) => buildHomeSections(presentation({ pinned }),
+      false, false, { pinnedOrder })[0].data.map(row => row.key);
+    expect(rows([a, b])).toEqual(['pinned:a', 'pinned:b']);
+    expect(rows([a, pin('b', '2026-06-03')])).toEqual(['pinned:b', 'pinned:a']);
+  });
+
+  it('reorders pinned tasks by drop index while preserving hidden-device slots and dropping stale generations', () => {
+    const pin = (id: string, date: string) => {
+      const item = listItem(id, date);
+      return { ...item, session: { ...item.session, pinnedAt: date } };
+    };
+    const a = pin('a', '2026-06-03');
+    const b = pin('b', '2026-06-02');
+    const c = pin('c', '2026-06-01');
+    const key = (id: string, date: string) => `${id}\0${date}`;
+    const hiddenOtherDevice = key('other', '2026-06-02');
+    const staleA = key('a', '2026-05-01');
+    const initial = [staleA, key('a', '2026-06-03'), hiddenOtherDevice, key('b', '2026-06-02'), key('c', '2026-06-01')];
+
+    expect(reorderPinnedItemByDropIndex(initial, [a, b, c], 'a', 0)).toBeNull();
+
+    const movedDown = reorderPinnedItemByDropIndex(initial, [a, b, c], 'a', 2)!;
+    expect(movedDown).toEqual([key('b', '2026-06-02'), hiddenOtherDevice, key('c', '2026-06-01'), key('a', '2026-06-03')]);
+    const [pins] = buildHomeSections(presentation({ pinned: [a, b, c] }), false, false, {
+      pinnedSort: 'manual',
+      pinnedOrder: movedDown,
+    });
+    expect(pins.data.map((row) => row.key)).toEqual(['pinned:b', 'pinned:c', 'pinned:a']);
+  });
+
   it('置顶收起时保留分区但清空 data(表头照常渲染,只折叠下属会话)', () => {
     const home = presentation({
       pinned: [listItem('p1', '2026-06-02T00:00:00Z'), listItem('p2', '2026-06-01T00:00:00Z')],
@@ -56,8 +114,8 @@ describe('buildHomeSections', () => {
     const collapsed = buildHomeSections(home, false, true);
     const pinnedCollapsed = collapsed.find((s) => s.key === 'pinned');
     expect(pinnedCollapsed).toBeDefined();
-    expect(pinnedCollapsed?.title).toBe('置顶'); // 表头仍在
-    expect(pinnedCollapsed?.data).toHaveLength(0); // 只清空下属会话
+    expect(pinnedCollapsed?.title).toBe('置顶');
+    expect(pinnedCollapsed?.data).toHaveLength(0);
   });
 
   it('仅置顶且收起时,只有一个空 data 的置顶分区(对应 Home 的空态守卫)', () => {
@@ -72,6 +130,28 @@ describe('buildHomeSections', () => {
     const home = presentation({ chats: [listItem('c1', '2026-06-01T00:00:00Z')] });
     const sections = buildHomeSections(home, false, false);
     expect(sections.find((s) => s.key === 'pinned')).toBeUndefined();
+  });
+
+  it('只有一个设备时不渲染设备分区标题', () => {
+    const home = presentation({
+      deviceFilters: [{ deviceId: 'a', id: 'a', label: '电脑 A' } as unknown as MobileHomePresentation['deviceFilters'][number]],
+      chats: [{ ...listItem('c1', '2026-06-01T00:00:00Z'), session: { id: 'c1', deviceLinkDeviceId: 'a' } as never }],
+    });
+    const [section] = buildHomeSections(home, false, false, { groupDevice: true });
+    expect(section).toMatchObject({ key: 'device:a', title: null });
+  });
+
+  it('选中一个设备时不渲染设备分区标题', () => {
+    const home = presentation({
+      selectedDeviceId: 'a',
+      deviceFilters: [
+        { deviceId: 'a', id: 'a', label: '电脑 A' } as unknown as MobileHomePresentation['deviceFilters'][number],
+        { deviceId: 'b', id: 'b', label: '电脑 B' } as unknown as MobileHomePresentation['deviceFilters'][number],
+      ],
+      chats: [{ ...listItem('c1', '2026-06-01T00:00:00Z'), session: { id: 'c1', deviceLinkDeviceId: 'a' } as never }],
+    });
+    const [section] = buildHomeSections(home, false, false, { groupDevice: true });
+    expect(section).toMatchObject({ key: 'device:a', title: null });
   });
 
   it('分组模式把项目与普通对话放在同一分区,不渲染项目 / 对话汇总表头', () => {
@@ -166,7 +246,6 @@ describe('自动化归组', () => {
       lastActivityAt: at,
       pendingInteractionCount: 0,
     }) as unknown as RemoteSessionListItem;
-    // 上游(buildMobileHomePresentation)按项目分别折叠。
     const perProject = (dir: string, runs: RemoteSessionListItem[]) =>
       groupAutomationListItems(runs, Date.parse('2026-11-17T00:00:00Z'), true, () => dir);
     const home = presentation({
@@ -265,7 +344,6 @@ describe('自动化归组', () => {
       nightly('r4', '/new', '2026-11-16T00:00:00Z'),
     ], now, true, () => 'new');
     const before = [...oldGroup, ...newGroup];
-    // 合并前的上下文:只有旧目录组的代表在等待档。
     const ctx = {
       runningSessionIds: new Set<string>(),
       unreadSessionIds: new Set<string>(),
@@ -300,7 +378,6 @@ describe('自动化归组', () => {
 });
 
 describe('homeRowBefore(跨 section 邻接:分割线唯一化的 prevIsBlock 依据)', () => {
-  // 分组模式:置顶区 + 按活动时间混排的主列表(首行是自动化组会话 —— 首页里以块呈现,自画顶线)。
   const automationChat = {
     session: { id: 'auto-1' },
     lastActivityAt: '2026-06-06T00:00:00Z',
@@ -410,16 +487,7 @@ describe('buildMixedHomeRows / buildGroupedHomeRows', () => {
     ]);
   });
 
-  it('平铺时给项目会话和对话会话带来源标签,分组模式不带', () => {
-    const mixed = buildMixedHomeRows(home, { dialogueTitle: '对话' });
-    expect(mixed.filter((row): row is Extract<typeof row, { kind: 'session' }> => row.kind === 'session')
-      .map((row) => [row.item.session.id, row.sourceLabel])).toEqual([
-      ['chat-new', '对话'],
-      ['s1', undefined],
-      ['s2', undefined],
-      ['chat-old', '对话'],
-    ]);
-    // project.title 来自 fixture 里缺省的 undefined —— 上面只断言对话标签。补一个带 title 的项目。
+  it('平铺时只给项目任务标项目名,独立对话和分组内任务省略来源', () => {
     const named = presentation({
       chats: [listItem('chat-new', '2026-06-06T00:00:00Z')],
       projects: [{
@@ -428,12 +496,12 @@ describe('buildMixedHomeRows / buildGroupedHomeRows', () => {
       }],
     });
     const namedMixed = buildMixedHomeRows(named, { dialogueTitle: '对话' });
-    expect(namedMixed.map((row) => row.kind === 'session' ? [row.item.session.id, row.sourceLabel] : row.kind)).toEqual([
-      ['chat-new', '对话'],
+    expect(namedMixed.map((row) => row.kind === 'session' ? [row.item.session.id, row.projectLabel ?? row.sourceLabel] : row.kind)).toEqual([
+      ['chat-new', undefined],
       ['s1', 'Cindy'],
     ]);
     const grouped = buildGroupedHomeRows(named, { dialogueTitle: '对话' });
-    expect(grouped.filter((row) => row.kind === 'session').map((row) => row.kind === 'session' ? row.sourceLabel : null))
+    expect(grouped.filter((row) => row.kind === 'session').map((row) => row.kind === 'session' ? row.projectLabel ?? row.sourceLabel : null))
       .toEqual([undefined]);
   });
 
@@ -485,7 +553,6 @@ describe('buildMixedHomeRows / buildGroupedHomeRows', () => {
   });
 });
 
-// Unit: real home projection must retain pins/Make tasks and split active runs from waiting work.
 it('builds inbox sections and recomputes snooze expiry without losing collapsed counts', () => {
   const now = Date.parse('2026-11-12T08:00:00Z');
   const idle = listItem('idle', new Date(now).toISOString());
@@ -512,55 +579,66 @@ it('builds inbox sections and recomputes snooze expiry without losing collapsed 
   expect(buildInboxHomeSections(home, new Set(), signals, now + 3600000).find(s => s.key === 'inbox-inbox')?.count).toBe(4);
 });
 
-// 2026-11-18 user decision: teammates' routine results filled the phone's inbox. Teammate tasks
-// (by the teammate filter's test) are listed only while they need the user or run.
-it('leaves idle teammate tasks out of the inbox until they need the user or run', () => {
+it('orders each inbox section by latest activity, whether or not a task is unread', () => {
+  const at = (daysAgo: number) => new Date(Date.parse('2026-11-25T08:00:00Z') - daysAgo * 86_400_000).toISOString();
+  const items = ['old-unread', 'new-read', 'old-unread-done', 'new-read-done']
+    .map(id => listItem(id, at(id.startsWith('old') ? 7 : 0)));
+  for (const item of items) {
+    if (item.session.id.endsWith('done')) item.session.status = 'archived';
+    if (item.session.id.startsWith('old')) item.liveActivity = { attention: true, phase: 'completed' } as RemoteSessionListItem['liveActivity'];
+  }
+  const signals = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const ids = (key: string) => buildInboxHomeSections(presentation({ chats: items }), new Set(), signals, Date.now())
+    .find(s => s.key === key)!.data.flatMap(row => row.kind === 'session' ? [row.item.session.id] : []);
+  expect(ids('inbox-inbox')).toEqual(['new-read', 'old-unread']);
+  expect(ids('inbox-archived')).toEqual(['new-read-done', 'old-unread-done']);
+});
+
+it('sorts and displays inbox-archived rows by archivedAt with fallback for legacy rows', () => {
+  const archivedItem = (id: string, lastActivityAt: string, archivedAt: string | null) => ({
+    ...listItem(id, lastActivityAt),
+    session: { id, status: 'archived', lastActivityAt, archivedAt },
+  }) as unknown as RemoteSessionListItem;
+  const oldJustDone = archivedItem('old-just-done', '2026-11-20T00:00:00.000Z', '2026-11-27T10:00:00.000Z');
+  const recentEarlierDone = archivedItem('recent-earlier-done', '2026-11-27T09:00:00.000Z', '2026-11-27T09:30:00.000Z');
+  const legacyNoArchivedAt = archivedItem('legacy-done', '2026-11-27T09:45:00.000Z', null);
+  const home = presentation({ chats: [recentEarlierDone, oldJustDone, legacyNoArchivedAt] });
+  const empty = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const archivedSection = buildInboxHomeSections(home, new Set(), empty, Date.parse('2026-11-27T11:00:00.000Z'))
+    .find(section => section.key === 'inbox-archived')!;
+  const rows = archivedSection.data.flatMap(row => row.kind === 'session' ? [[row.item.session.id, row.item.lastActivityAt]] : []);
+  expect(rows).toEqual([
+    ['old-just-done', '2026-11-27T10:00:00.000Z'],
+    ['legacy-done', '2026-11-27T09:45:00.000Z'],
+    ['recent-earlier-done', '2026-11-27T09:30:00.000Z'],
+  ]);
+  const regularRows = buildHomeSections(home, false, false)[0].data
+    .flatMap(row => row.kind === 'session' ? [[row.item.session.id, row.item.lastActivityAt]] : []);
+  expect(regularRows.find(([id]) => id === 'old-just-done')?.[1]).toBe('2026-11-20T00:00:00.000Z');
+});
+
+it('leaves idle teammate conversations out of the inbox until they need the user or run', () => {
   const routine = listItem('routine', '2026-11-18T08:00:00Z');
   (routine.session as { source?: string; companion?: object }).source = 'bot';
   (routine.session as { companion?: object }).companion = { id: 'bot-1', role: 'routine' };
   const opened = listItem('opened', '2026-11-18T08:00:00Z');
-  (opened.session as { taskTeammate?: object }).taskTeammate = { id: 'bot-1', name: 'Mate' };
+  Object.assign(opened.session, {
+    taskTeammate: { id: 'bot-1', name: 'Mate' },
+    projectDir: '/Users/dev/owners/u1/bots/bot-1/workspace',
+    source: 'desktop',
+  });
   const mine = listItem('mine', '2026-11-18T08:00:00Z');
   const home = presentation({ chats: [routine, opened, mine] });
   const signals = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(),
-    unreadSessionIds: new Set(['routine', 'opened', 'mine']) };
+    unreadSessionIds: new Set(['routine', 'mine']) };
   const ids = (key: string) => buildInboxHomeSections(home, new Set(), signals, Date.now())
     .find(s => s.key === key)!.data.flatMap(row => row.kind === 'session' ? [row.item.session.id] : []);
-  expect(ids('inbox-inbox')).toEqual(['mine']);
+  expect(ids('inbox-inbox').sort()).toEqual(['mine', 'opened']);
   expect(ids('inbox-working')).toEqual([]);
   routine.pendingInteractionCount = 1;
   signals.runningSessionIds.add('opened');
   expect(ids('inbox-inbox').sort()).toEqual(['mine', 'routine']);
   expect(ids('inbox-working')).toEqual(['opened']);
-});
-
-// 2026-11-20 user decision: a teammate's main conversation is one inbox row placed by whose turn
-// it is. Unit, through the real section builder; existing cases only cover teammate *tasks*.
-// Smallest failing input: an idle read teammate listed at all, or a snooze outliving new input.
-it('places teammate conversations by whose turn it is, ahead of tasks, and leaves idle ones out', () => {
-  const now = Date.parse('2026-11-20T08:00:00Z');
-  const iso = (ms: number) => new Date(ms).toISOString();
-  const home = presentation({ chats: [listItem('task', iso(now))] });
-  const signals = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
-  const snooze = { snoozedUntil: iso(now + 3_600_000), snoozedAt: iso(now), userSendAt: null };
-  const teammates: InboxTeammateEntry[] = [
-    { key: 'idle', status: 'idle', snooze: null, activityAt: 9 },
-    { key: 'asks', status: 'awaiting', snooze: null, activityAt: 1 },
-    { key: 'replied', status: 'unread', snooze: null, activityAt: 2 },
-    { key: 'busy', status: 'running', snooze: null, activityAt: 3 },
-    { key: 'later', status: 'awaiting', snooze, activityAt: 4 },
-  ];
-  const rows = (at: number, list = teammates) => Object.fromEntries(buildInboxHomeSections(home, new Set(['inbox-working']), signals, at, list)
-    .map(section => [section.key, { count: section.count, keys: section.data.map(row => row.kind === 'teammate' ? row.teammate.key : row.key),
-      labels: section.data.flatMap(row => row.kind === 'teammate' && row.sourceLabel ? [row.sourceLabel] : []) }]));
-  const listed = rows(now);
-  expect(listed['inbox-inbox']).toMatchObject({ count: 3, keys: ['replied', 'asks', 'inbox::task'] });
-  // A collapsed section still counts its teammate.
-  expect(listed['inbox-working']).toMatchObject({ count: 1, keys: [] });
-  expect(listed['inbox-snoozed']).toMatchObject({ count: 1, keys: ['later'], labels: [new Date(now + 3_600_000).toLocaleString('zh-CN')] });
-  // The wake time passes, or the teammate's conversation receives new input first.
-  expect(rows(now + 3_600_000)['inbox-inbox'].keys).toContain('later');
-  expect(rows(now + 1, [{ ...teammates[4], snooze: { ...snooze, userSendAt: iso(now + 1) } }])['inbox-inbox'].keys).toContain('later');
 });
 
 it('puts a quiet followed task in working and returns it to inbox for results, waiting or pause', () => {
@@ -574,12 +652,10 @@ it('puts a quiet followed task in working and returns it to inbox for results, w
   item.pendingInteractionCount = 1;
   expect(workingCount()).toBe(0);
   item.pendingInteractionCount = 0;
-  // A finished round with a result for the user goes back to inbox even while followed.
   item.scheduleInfo.unreadRunIds = ['run-1'];
   item.scheduleInfo.unreadCount = 1;
   signals.unreadSessionIds.add('followed');
   expect(workingCount()).toBe(0);
-  // Opening it clears unread, but the viewed task keeps its section until the user leaves.
   signals.unreadSessionIds.clear();
   item.scheduleInfo.unreadRunIds = [];
   item.scheduleInfo.unreadCount = 0;
@@ -590,8 +666,6 @@ it('puts a quiet followed task in working and returns it to inbox for results, w
   expect(workingCount()).toBe(0);
 });
 
-// Bug 2026-11-18: a task that finished while open kept its held running rank and stayed in
-// working until another task was opened.
 it('moves a task that finished while open to inbox right away, keeping held unread in place', () => {
   const item = listItem('open', '2026-11-18T08:00:00Z');
   const home = presentation({ chats: [item] });
@@ -602,14 +676,12 @@ it('moves a task that finished while open to inbox right away, keeping held unre
   expect(section({ ...idle, heldPriorityRanks: new Map([['open', 2]]) })).toBe('inbox-inbox');
 });
 
-// PR #10685, unit: production collector and inbox builder must unpack automation
-// members before deciding each run's section. Earlier tests never mixed a waiting
-// old run with an idle/running/followed representative, so group signals leaked.
 it.each(['chat', 'project'] as const)('keeps each %s automation run independent of aggregate signals', source => {
   const now = Date.parse('2026-11-18T09:00:00Z');
   const make = (id: string, at: string) => ({
     ...listItem(id, at),
     session: { id, source: 'scheduler', status: 'active', updatedAt: at,
+      workingDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/mate/workspace',
       taskTeammate: { id: 'mate', name: 'Mate' } },
     scheduleInfo: { scheduleId: 's', scheduleName: 'Routine', running: false,
       latestRunAt: 0, unreadCount: 0, unreadRunIds: [] },
@@ -625,6 +697,7 @@ it.each(['chat', 'project'] as const)('keeps each %s automation run independent 
     if (mode === 'followed' || mode === 'unread') {
       latest.scheduleInfo!.hasActiveFollowUp = true;
       delete (latest.session as { taskTeammate?: unknown }).taskTeammate;
+      delete (latest.session as { workingDir?: unknown }).workingDir;
     }
     const grouped = groupAutomationListItems([latest, older], now, true, () => 'mac');
     expect(grouped).toHaveLength(1);
@@ -633,7 +706,6 @@ it.each(['chat', 'project'] as const)('keeps each %s automation run independent 
       : presentation({ projects: [projectGroup('p', latest.lastActivityAt, grouped)] });
     const running = new Set(mode === 'running' ? ['latest'] : []);
     const hold = { heldPriorityRanks: new Map<string, number>(), recentlyViewedAtMs: new Map<string, number>() };
-    // Pass the ordinary list's aggregate context too: inbox must not trust its sets.
     const aggregate = collectHomePriorityContext(grouped, running, hold);
     const own = collectInboxHomePriorityContext(grouped, running, hold);
     expect(own.waitingSessionIds.has('latest')).toBe(false);
@@ -644,4 +716,97 @@ it.each(['chat', 'project'] as const)('keeps each %s automation run independent 
     expect(ids('inbox-inbox')).toEqual(mode === 'unread' ? [] : ['older']);
     expect(ids('inbox-working')).toEqual(mode === 'idle' ? [] : ['latest']);
   }
+});
+
+it('places a quiet Orca Lead in working when its Worker holds an active automation', () => {
+  const lead = listItem('lead-1', '2026-11-26T08:00:00Z');
+  (lead.session as { deviceLinkDeviceId?: string; orcaRole?: string }).deviceLinkDeviceId = 'mac-mini';
+  (lead.session as { orcaRole?: string }).orcaRole = 'lead';
+  const home = presentation({ chats: [lead] });
+  const idle = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const followingKeys = new Set([orcaLeadSessionKey('lead-1', 'mac-mini')]);
+
+  const quietSections = buildInboxHomeSections(home, new Set(), idle, Date.now(), followingKeys);
+  expect(quietSections.find(s => s.key === 'inbox-working')?.count).toBe(1);
+  expect(quietSections.find(s => s.key === 'inbox-inbox')?.count).toBe(0);
+
+  lead.liveActivity = { attention: true, phase: 'completed' } as RemoteSessionListItem['liveActivity'];
+  const unreadSections = buildInboxHomeSections(home, new Set(), idle, Date.now(), followingKeys);
+  expect(unreadSections.find(s => s.key === 'inbox-inbox')?.count).toBe(1);
+  expect(unreadSections.find(s => s.key === 'inbox-working')?.count).toBe(0);
+});
+
+it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or errored', () => {
+  const makeProjectTask = (id: string, workingDir: string, extra: Partial<RemoteSessionListItem> = {}) => ({
+    ...listItem(id, '2026-12-04T08:00:00Z'),
+    ...extra,
+    session: {
+      id,
+      status: 'active',
+      workingDir,
+      deviceLinkDeviceId: 'mac-1',
+    },
+  }) as unknown as RemoteSessionListItem;
+
+  const quietDone = makeProjectTask('quiet-done', '/repos/quiet', {
+    liveActivity: { phase: 'completed', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+  const quietRunning = makeProjectTask('quiet-running', '/repos/quiet');
+  const quietWaiting = makeProjectTask('quiet-waiting', '/repos/quiet', { pendingInteractionCount: 1 });
+  const quietError = makeProjectTask('quiet-error', '/repos/quiet', {
+    liveActivity: { phase: 'error', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+  const normalTask = makeProjectTask('normal-task', '/repos/normal', {
+    liveActivity: { phase: 'completed', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+
+  const home = presentation({
+    projects: [
+      projectGroup('quiet', '2026-12-04T08:00:00Z', [quietDone, quietRunning, quietWaiting, quietError]),
+      projectGroup('normal', '2026-12-04T08:00:00Z', [normalTask]),
+    ],
+  });
+  const aliases = new Map([
+    ['mac-1', { aliases: [], platform: 'darwin', settingsVersion: 9, mutedProjects: ['local:/repos/quiet'] }],
+  ]);
+  const ctx = {
+    runningSessionIds: new Set(['quiet-running']),
+    waitingSessionIds: new Set(['quiet-waiting', 'quiet-error']),
+    unreadSessionIds: new Set(['quiet-done', 'normal-task']),
+  };
+
+  const sections = buildInboxHomeSections(home, new Set(), ctx, Date.parse('2026-12-04T09:00:00Z'), undefined, aliases);
+  const ids = (key: string) =>
+    sections.find((s) => s.key === key)!.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : []));
+
+  expect(ids('inbox-inbox')).toEqual(['normal-task', 'quiet-error', 'quiet-waiting']);
+  expect(ids('inbox-working')).toEqual(['quiet-running']);
+});
+
+it('groups IM tasks into an im folder row when groupIm is enabled', () => {
+  const pluginIm = listItem('im-plugin', '2026-11-26T10:00:00Z');
+  pluginIm.session.source = 'plugin';
+  pluginIm.session.imChannel = 'wechat';
+  const officialX = listItem('im-x', '2026-11-26T09:00:00Z');
+  officialX.session.source = 'x';
+  const ordinary = listItem('desktop-1', '2026-11-26T08:00:00Z');
+
+  const bound = listItem('wecom-project', '2026-11-26T07:00:00Z');
+  bound.session.source = 'wecom';
+  bound.session.workspaceKind = 'project';
+
+  const home = presentation({
+    projects: [
+      projectGroup('p-im-only', '2026-11-26T10:00:00Z', [pluginIm]),
+      projectGroup('p-mixed', '2026-11-26T08:00:00Z', [ordinary, bound]),
+    ],
+    chats: [officialX],
+  });
+
+  const sections = buildHomeSections(home, true, false, { groupIm: true, imTitle: 'IM' });
+  const rows = sections[0]?.data ?? [];
+  expect(rows.map((row) => [row.kind, row.kind === 'session' ? row.item.session.id : row.project.sessions.map((s) => s.session.id)])).toEqual([
+    ['im', ['im-plugin', 'im-x']],
+    ['project', ['desktop-1', 'wecom-project']],
+  ]);
 });

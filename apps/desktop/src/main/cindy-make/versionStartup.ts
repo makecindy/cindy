@@ -37,6 +37,9 @@ import {
   versionsRoot,
   VERSION_ID,
   ORIGINAL_DEV_ENV_KEYS,
+  ORIGINAL_DEV_ENVIRONMENT_OVERRIDES,
+  DEV_ENVIRONMENT_OVERRIDES_CAPABILITY,
+  supportsDevEnvironmentOverrides,
   withVersionStore,
   writeVersionJson,
   type OriginalVersion,
@@ -68,7 +71,6 @@ let currentId = 'original';
 let request: VersionLaunchRequest | undefined;
 let helper = false;
 let switching = false;
-/** Selection decided during dispatch; persisted by finishCindyVersionStartup() once the registry lock may be taken. */
 let deferredSelection: 'original' | undefined;
 let inheritedProfile: VersionProfile | undefined;
 let forwardedArguments: string[] = [];
@@ -83,7 +85,6 @@ const bufferFile = (event: { preventDefault(): void }, file: string) => {
   if (bufferedFiles.length < 16) bufferedFiles.push(file);
 };
 
-/** Stop buffering only after the existing handlers have been installed. Nothing is persisted. */
 export function deliverCindyVersionOpenEvents(): void {
   app.removeListener('open-url', bufferUrl);
   app.removeListener('open-file', bufferFile);
@@ -212,7 +213,6 @@ function targetExecutable(item: VersionLaunchRequest): string {
   const target = readPersonalVersion(item.profile.userData, item.targetId);
   return path.join(versionDirectory(item.profile.userData, target.id), target.executable);
 }
-/** Narrow, owner-created handoff, not a general packaged profile/env override. Runs before credentials load. */
 export function prepareCindyVersionStartup(): void {
   const profilePath = argvValue(FLAGS.profile) ?? process.env.CINDY_VERSION_PROFILE;
   const id =
@@ -262,7 +262,6 @@ export function prepareCindyVersionStartup(): void {
       writeVersionJson(versionRequestPath(profilePath, id), item);
     }
   } else if (app.isPackaged) {
-    // Finder/direct execution of a saved .app must retain its original profile too.
     let directory = path.dirname(process.execPath);
     for (let depth = 0; depth < 7; depth++, directory = path.dirname(directory)) {
       const id = path.basename(directory);
@@ -308,7 +307,6 @@ export function prepareCindyVersionStartup(): void {
   }
   app.on('open-url', bufferUrl);
   app.on('open-file', bufferFile);
-  // Handoff arguments authorize this launch only. Ordinary relaunches must not replay them.
   process.argv = process.argv.filter(
     (arg) => !Object.values(FLAGS).some((prefix) => arg.startsWith(prefix)),
   );
@@ -338,6 +336,11 @@ export function describeOriginalVersion(node?: string): OriginalVersion {
   }
   const root = path.resolve(app.getAppPath(), '..', '..');
   const previous = readOriginalVersion(profile.userData);
+  const environmentOverrides = Object.fromEntries(
+    Object.keys(ORIGINAL_DEV_ENVIRONMENT_OVERRIDES).flatMap((key) =>
+      process.env[key] === '1' ? [[key, process.env[key]]] : [],
+    ),
+  );
   const original: OriginalVersion = {
     protocol: 1,
     version: app.getVersion(),
@@ -358,11 +361,13 @@ export function describeOriginalVersion(node?: string): OriginalVersion {
               process.env.XDT_DESKTOP_DEV_MODE === 'local'
                 ? ('local' as const)
                 : ('remote' as const),
+            capabilities: { [DEV_ENVIRONMENT_OVERRIDES_CAPABILITY]: true },
             environment: Object.fromEntries(
               ORIGINAL_DEV_ENV_KEYS.flatMap((key) =>
                 process.env[key] !== undefined ? [[key, process.env[key]!]] : [],
               ),
             ),
+            ...(Object.keys(environmentOverrides).length > 0 ? { environmentOverrides } : {}),
           },
         }
       : {}),
@@ -381,7 +386,6 @@ export async function rememberOriginalVersion(node?: string): Promise<OriginalVe
   recordCindyVersionActive();
   return original;
 }
-/** Called only by the running owner or after Electron grants its existing single-instance lock. */
 export function recordCindyVersionActive(): void {
   const profile = app.getPath('userData');
   if (helper || !fs.existsSync(versionsRoot(profile))) return;
@@ -395,13 +399,6 @@ export function recordCindyVersionActive(): void {
     scope,
   });
 }
-/**
- * Called by bootstrap-electron once this process owns the single-instance lock. Registry
- * writes that take the cross-process lock (real I/O) live here, not in
- * dispatchCindyVersionStartup(): that function runs before bootstrap-electron is loaded and
- * must not yield to the event loop, or Electron becomes ready before bootstrap installs its
- * privileged schemes and 'ready' listener.
- */
 export function finishCindyVersionStartup(): void {
   recordCindyVersionActive();
   if (helper) return;
@@ -423,18 +420,22 @@ export function finishCindyVersionStartup(): void {
   });
 }
 
-/** Helper is a separate headless Electron process, so it survives normal app shutdown without RunAsNode. */
 export async function startVersionHandoff(
   targetId: string,
   canSwitch: () => Promise<boolean> = async () => true,
 ): Promise<void> {
   if (switching) throw versionError('busy');
   const profile = currentVersionProfile();
-  // Startup dispatch precedes the asynchronous original.json refresh. Use this
-  // process's identity so an upgrade cannot launch a now-incompatible personal app.
   const original =
     currentId === 'original' ? describeOriginalVersion() : readOriginalVersion(profile.userData);
   if (!original) throw versionError('unavailable');
+  if (
+    targetId === 'original' &&
+    currentId !== 'original' &&
+    app.isPackaged &&
+    !supportsDevEnvironmentOverrides(process.resourcesPath, original)
+  )
+    throw versionError('incompatible');
   if (targetId !== 'original') await verifyPersonalVersion(profile.userData, targetId, original);
   else if (
     !fs.existsSync(original.executable) ||
@@ -539,7 +540,7 @@ async function launchTarget(
       [path.join(dev.root, 'scripts', 'desktop-dev-runner.mjs'), dev.mode],
       {
         cwd: dev.root,
-        env: { ...environment, ...dev.environment },
+        env: { ...environment, ...dev.environment, ...dev.environmentOverrides },
         name: 'xterm-256color',
         cols: 160,
         rows: 30,
@@ -562,7 +563,6 @@ async function launchTarget(
           (version) =>
             path.join(versionDirectory(item.profile.userData, version.id), version.executable),
         );
-  // Executing the precise binary inside .app preserves bundle identity and gives us an owned PID.
   const child = spawn(
     executable,
     [FLAGS.profile + item.profile.userData, FLAGS.request + item.id],
@@ -643,18 +643,12 @@ async function runVersionHelper(item: VersionLaunchRequest): Promise<void> {
       }
       item.state = 'failed';
       writeVersionJson(file, item);
-      // Preserve the explicit original-version recovery entry even if a personal build is broken.
       await selectVersion(item.profile.userData, 'original');
       dialog.showErrorBox('Cindy', t('cindyMake.versions.errors.recovery'));
     }
   }
 }
 
-/**
- * A handoff that failed after Electron became ready cannot fall back to opening the original in
- * this process: bootstrap-electron is not loaded yet and its pre-ready registrations would be
- * rejected. Reset the selection so the next launch opens the original, then leave.
- */
 async function recoverOriginalAfterReady(profile: string): Promise<true> {
   await selectVersion(profile, 'original').catch(() => {});
   if (app.isPackaged) {
@@ -667,8 +661,6 @@ async function recoverOriginalAfterReady(profile: string): Promise<true> {
     app.exit(0);
     return true;
   }
-  // Dev cannot relaunch itself: Forge/Vite exit with this process. The dev runner reports the
-  // exit; the reset selection makes the next start open the original.
   process.stderr.write(
     '[cindy] personal version handoff failed after Electron became ready; ' +
       'the selection was reset to the original. Start Dev again.\n',
@@ -677,15 +669,6 @@ async function recoverOriginalAfterReady(profile: string): Promise<true> {
   return true;
 }
 
-/**
- * Called after dev profile resolution, before the database, single-instance lock and main windows.
- *
- * Every path that returns false continues into bootstrap-electron, whose module top level
- * registers privileged schemes and the 'ready' listener; both require Electron not to be ready
- * yet. Those paths therefore never yield to the event loop: registry reads are synchronous,
- * the personal-version self-check hashes synchronously, and registry writes are deferred to
- * finishCindyVersionStartup(). Only paths that end in app.exit() may await real I/O.
- */
 export async function dispatchCindyVersionStartup(): Promise<boolean> {
   if (helper && request) {
     try {
@@ -718,7 +701,6 @@ export async function dispatchCindyVersionStartup(): Promise<boolean> {
     );
     if (active && active.pid !== process.pid && pidAlive(active.pid)) {
       if (active.scope === 'none') throw versionError('busy');
-      // Let Electron's existing second-instance path focus the running version.
       setCindyVersionLockScope(active.scope === 'dev' ? 'dev' : 'profile');
       return false;
     }
@@ -755,8 +737,6 @@ export async function dispatchCindyVersionStartup(): Promise<boolean> {
       log.warn('Personal version selection unavailable; opening the original', {
         error: error instanceof Error ? error.message : String(error),
       });
-      // A failure before the handoff's first real I/O (unreadable selection, missing version
-      // directory) leaves Electron not ready, so the original can still open in this process.
       if (app.isReady()) return recoverOriginalAfterReady(profile);
     }
   }
@@ -774,6 +754,5 @@ export async function markCindyVersionReady(): Promise<void> {
     const pending = path.join(versionsRoot(request!.profile.userData), 'pending.json');
     if (readVersionJson<{ id: string }>(pending)?.id === request!.id) fs.unlinkSync(pending);
   });
-  // Retire older applications; cleanup keeps the helper's bundle until it exits.
   await cleanupPersonalVersions(request.profile.userData);
 }

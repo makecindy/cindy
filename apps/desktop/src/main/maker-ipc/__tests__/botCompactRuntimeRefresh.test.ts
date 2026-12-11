@@ -92,7 +92,7 @@ describe('Bot compact runtime refresh coordinator', () => {
   it('rechecks ownership after preflight and swaps only in the safe order', async () => {
     const calls: string[] = [];
     await expect(replaceBotRuntimeAfterPreflight({
-      preflight: async () => { calls.push('preflight'); },
+      preflight: async () => { calls.push('preflight'); return true; },
       isCurrentOwner: () => {
         calls.push('owner');
         return true;
@@ -106,11 +106,23 @@ describe('Bot compact runtime refresh coordinator', () => {
     expect(calls).toEqual(['preflight', 'owner', 'close', 'bootstrap']);
 
     await expect(replaceBotRuntimeAfterPreflight({
-      preflight: async () => undefined,
+      preflight: async () => true,
       isCurrentOwner: () => false,
       close: async () => { throw new Error('must not close'); },
       bootstrap: async () => 'unreachable',
     })).rejects.toThrow('owner changed');
+  });
+
+  it('keeps the live runtime when the preflight reports an unchanged epoch', async () => {
+    const calls: string[] = [];
+    await expect(replaceBotRuntimeAfterPreflight({
+      preflight: async () => { calls.push('preflight'); return false; },
+      isCurrentOwner: () => { calls.push('owner'); return true; },
+      isIdle: () => true,
+      close: async () => { calls.push('close'); },
+      bootstrap: async () => { calls.push('bootstrap'); return 'new-runtime'; },
+    })).resolves.toBeNull();
+    expect(calls).toEqual(['preflight']);
   });
 
   it('waits for the final idle boundary instead of refreshing at compact_boundary', async () => {
@@ -188,6 +200,25 @@ describe('Bot compact runtime refresh coordinator', () => {
     expect(retryCoordinator.hasPending(h.session.id)).toBe(false);
   });
 
+  it.each([false, true])('wakes after rebuilding a closed runtime only when no newer epoch is pending (%s)', async (newerEpoch) => {
+    const oldRuntime = createSession();
+    const replacement = createSession(oldRuntime.session.id, 'replacement');
+    const onReady = vi.fn();
+    const coordinator = createBotCompactRuntimeRefreshCoordinator({
+      hasPendingInteraction: () => false,
+      refresh: async session => {
+        coordinator.clearForClosedSession(session);
+        if (newerEpoch) coordinator.noteBoundary(replacement.session);
+        return 'refreshed';
+      },
+      onReady,
+    });
+    coordinator.noteBoundary(oldRuntime.session);
+    await expect(coordinator.attempt(oldRuntime.session)).resolves.toBe('refreshed');
+    expect(coordinator.hasPending(oldRuntime.session.id)).toBe(newerEpoch);
+    expect(onReady.mock.calls).toEqual(newerEpoch ? [] : [[oldRuntime.session.id]]);
+  });
+
   it('clears only the matching closed runtime', () => {
     const oldRuntime = createSession('bot-session', 'runtime-old');
     const otherRuntime = createSession('bot-session', 'runtime-new');
@@ -205,6 +236,32 @@ describe('Bot compact runtime refresh coordinator', () => {
 
 describe('capability refresh input admission', () => {
   const botChat = { role: 'canonical', source: 'bot', status: 'active', workingDir: '/virtual/bot' };
+
+  it('keeps a send temporarily deferred when a permission card opens during resource preflight', async () => {
+    const h = createSession();
+    let hasInteraction = false;
+    const close = vi.fn(async () => {});
+    const coordinator = createBotCompactRuntimeRefreshCoordinator({
+      hasPendingInteraction: () => hasInteraction,
+      refresh: async () => {
+        await replaceBotRuntimeAfterPreflight({
+          preflight: async () => { hasInteraction = true; return true; },
+          isCurrentOwner: () => true,
+          isIdle: () => !hasInteraction,
+          close,
+          bootstrap: async () => h.session,
+        });
+        return 'refreshed';
+      },
+    });
+    await expect(prepareBotCapabilityEpochBeforeSend(h.session, {
+      readSession: async () => botChat,
+      preflight: async () => true,
+      coordinator,
+    })).resolves.toBe('deferred');
+    expect(close).not.toHaveBeenCalled();
+    expect(coordinator.hasPending(h.session.id)).toBe(true);
+  });
 
   it('waits for an in-flight idle refresh before admitting a queued turn', async () => {
     const h = createSession();
@@ -238,7 +295,6 @@ describe('capability refresh input admission', () => {
       await expect(admit()).resolves.toBe('not-bot');
       expect(refresh).not.toHaveBeenCalled();
       expect(preflight).not.toHaveBeenCalled();
-      // The task's normal idle callback can retire the marker without replacing it.
       h.setRunning(false);
       await expect(coordinator.attempt(h.session)).resolves.toBe('not-bot');
       expect(coordinator.hasPending(h.session.id)).toBe(false);
@@ -261,9 +317,6 @@ describe('capability refresh input admission', () => {
     interaction = true;
     await expect(admit()).resolves.toBe('deferred');
     interaction = false;
-    // Regression: a background job used to block every send for as long as it ran.
-    // Input now runs on the current runtime; the refresh (which would close the
-    // runtime and kill the job) stays pending until the session is truly idle.
     h.setBackgroundTasks(1);
     await expect(admit()).resolves.toBe('kept-current-runtime');
     expect(coordinator.hasPending(h.session.id, h.session)).toBe(true);
@@ -277,6 +330,26 @@ describe('capability refresh input admission', () => {
     expect(preflight).toHaveBeenCalledOnce();
   });
 
+  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('reports %s only to sends waiting on that refresh', async limit => {
+    const h = createSession();
+    let rejectRefresh!: (error: Error) => void;
+    const refresh = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRefresh = reject; }))
+      .mockResolvedValue('refreshed');
+    const coordinator = createBotCompactRuntimeRefreshCoordinator({ hasPendingInteraction: () => false, refresh });
+    coordinator.noteBoundary(h.session);
+    const background = coordinator.attempt(h.session);
+    const admit = () => prepareBotCapabilityEpochBeforeSend(h.session, {
+      readSession: async () => botChat, preflight: async () => true, coordinator,
+    });
+    const signal = '[REMOTE_AGENT_BUSY] [' + limit + ']';
+    const send = expect(admit()).rejects.toMatchObject({ message: signal });
+    rejectRefresh(new Error(signal + ' private provider details'));
+    await send;
+    await expect(background).resolves.toBe('deferred');
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await expect(admit()).resolves.toBe('refreshed');
+  });
+
   it('keeps failed refresh retryable without treating failure as permission to send', async () => {
     const h = createSession();
     const refresh = vi.fn().mockRejectedValueOnce(new Error('preflight unavailable')).mockResolvedValue('refreshed');
@@ -284,7 +357,7 @@ describe('capability refresh input admission', () => {
     const admit = () => prepareBotCapabilityEpochBeforeSend(h.session, {
       readSession: async () => botChat, preflight: async () => true, coordinator,
     });
-    await expect(admit()).resolves.toBe('deferred');
+    await expect(admit()).resolves.toBe('refresh-failed');
     expect(coordinator.hasPending(h.session.id)).toBe(true);
     await expect(admit()).resolves.toBe('refreshed');
     expect(coordinator.hasPending(h.session.id)).toBe(false);
@@ -333,7 +406,6 @@ describe('capability refresh input admission', () => {
     finish('refreshed');
     await first;
     expect(coordinator.hasPending(h.session.id)).toBe(true);
-    // Closing cancels pending work; the old callback cannot recreate it.
     const second = coordinator.attempt(h.session);
     coordinator.clearForClosedSession(h.session);
     finish('refreshed');
@@ -343,8 +415,6 @@ describe('capability refresh input admission', () => {
   });
 });
 
-// #8952: empty task snapshots do not prove that native follow-up was delivered.
-// Unit, real coordinator/admission; synthetic Session state isolates this gate.
 it('keeps capability refresh pending while a completed background task awaits native follow-up', async () => {
   const h = createSession();
   const refresh = vi.fn(async () => 'refreshed' as const);
@@ -363,24 +433,23 @@ it('keeps capability refresh pending while a completed background task awaits na
   expect(refresh).toHaveBeenCalledOnce();
 });
 
-// #8952: provider activity can arrive while resource preflight awaits.
 it('rechecks native continuation retention immediately before closing after preflight', async () => {
-  let release!: () => void;
+  let release!: (changed: boolean) => void;
   let pending = false;
   let closed = false;
   const operation = replaceBotRuntimeAfterPreflight({
-    preflight: () => new Promise<void>(resolve => { release = resolve; }),
+    preflight: () => new Promise<boolean>(resolve => { release = resolve; }),
     isCurrentOwner: () => true,
     isIdle: () => !pending,
     close: async () => { closed = true; },
     bootstrap: async () => 'replacement',
   });
   pending = true;
-  release();
+  release(true);
   await expect(operation).rejects.toThrow('became busy');
   expect(closed).toBe(false);
   await expect(replaceBotRuntimeAfterPreflight({
-    preflight: async () => {}, isCurrentOwner: () => true, isIdle: () => true,
+    preflight: async () => true, isCurrentOwner: () => true, isIdle: () => true,
     close: async () => { closed = true; }, bootstrap: async () => 'replacement',
   })).resolves.toBe('replacement');
   expect(closed).toBe(true);

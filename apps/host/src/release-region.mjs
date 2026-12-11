@@ -1,11 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/**
- * A Host release is built for one edition, as the desktop is (region-and-editions.md §2.4: the
- * installed build decides the region). The edition is fixed when the release is built and cannot be
- * changed at startup.
- */
 export const RELEASE_REGIONS = Object.freeze(['cn', 'global']);
 
 /**
@@ -21,9 +16,6 @@ export function selectReleaseRegion(value) {
   throw new Error(`A Host release needs --region cn or --region global; received ${value === undefined ? 'none' : JSON.stringify(value)}`);
 }
 
-// The desktop renderer reads its region as `import.meta.env?.VITE_CINDY_AUTH_REGION`
-// (shared/brandRegion.ts); for that optional access Vite inlines the whole env object, so every renderer
-// build carries one `VITE_CINDY_AUTH_REGION:"<region>"`.
 const WEB_REGION_MARKER = /VITE_CINDY_AUTH_REGION:"([a-z]+)"/g;
 
 function scriptFiles(dir) {
@@ -55,7 +47,7 @@ export function readWebRegions(webDir) {
  * carries another or more than one, is refused.
  *
  * @param {string} webDir
- * @param {'cn' | 'global'} region
+ * @param {'cn' | 'global' | 'dev'} region
  */
 export function assertWebRegion(webDir, region) {
   const regions = readWebRegions(webDir);
@@ -63,4 +55,14 @@ export function assertWebRegion(webDir, region) {
   throw new Error(regions.length === 0
     ? `Cannot read the region of the renderer build in ${webDir}; build it with VITE_CINDY_AUTH_REGION=${region}`
     : `The renderer build in ${webDir} is for ${regions.join(', ')}, not ${region}; build it with VITE_CINDY_AUTH_REGION=${region}`);
+}
+
+export function validateDevelopmentEndpoints(dev, productionManifests) {
+  for (const key of ['authApiBaseUrl', 'deviceLinkApiBaseUrl', 'modelAccessApiBaseUrl', 'cdnBaseUrl']) {
+    const url = new URL(dev[key]);
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        productionManifests.some(manifest => url.origin === new URL(manifest[key]).origin)) {
+      throw new Error(`Expected a separate HTTPS development endpoint for ${key}`);
+    }
+  }
 }

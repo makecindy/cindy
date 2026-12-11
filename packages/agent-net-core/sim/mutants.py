@@ -307,6 +307,8 @@ MUTANTS = [
      "if fin && stream != DEFAULT_STREAM {", "if false && fin && stream != DEFAULT_STREAM {"),
     ("流：探测时不补发额度", "src/connection.rs",
      "                        state.grant_repeats = state.grant_repeats.max(1);\n", ""),
+    ("流：回探测的确认只带两条流的额度", "src/connection.rs",
+     "                    self.grant_all = true;\n", ""),
     ("流：开流数量不设限", "src/connection.rs",
      "self.recv_streams.contains_key(&header.stream) || self.recv_streams.len() < self.config.max_streams as usize", "true"),
     ("流：发送不看额度", "src/connection.rs",
@@ -329,6 +331,19 @@ MUTANTS = [
      "                    self.send_streams.remove(&segment.stream);\n", ""),
     ("流：调整优先级不生效", "src/connection.rs",
      ".map(|state| state.priority = priority).is_some()", ".map(|_| ()).is_some()"),
+    ("流：八档里数大的反而先发", "src/stream.rs",
+     "        self.0 as usize\n", "        PRIORITIES - 1 - self.0 as usize\n"),
+    ("流：放弃后没发的字节照发", "src/connection.rs",
+     "        state.pending.clear();\n        state.finishing = true;\n        self.send_buffered -= dropped;\n",
+     "        state.finishing = true;\n        let _ = dropped;\n"),
+    ("流：确认了字节不算这条流有进展", "src/connection.rs",
+     "            state.outstanding -= bytes;\n            state.progress_at = self.last_heard;\n", "            state.outstanding -= bytes;\n"),
+    ("流：别的流丢包时已确认的流也算停顿", "src/connection.rs",
+     "stalled_us: if state.waiting() { now_us", "stalled_us: if buffered > 0 { now_us"),
+    ("流：空闲的流结束时停顿从开流算起", "src/connection.rs",
+     "        if count == 0 && !state.waiting() {\n            state.progress_at = now_us;\n        }\n", ""),
+    ("流：等着切结束标记也算发送方向停顿", "src/connection.rs",
+     "        let stalled_us = if self.bytes_waiting() {", "        let stalled_us = if self.has_unacked_data() {"),
     ("流：低档的流占满共用发送缓冲后高档的流写不进", "src/connection.rs",
      "self.send_buffered.saturating_sub(lower) + lower.min(lower_limit)", "self.send_buffered + 0 * lower_limit"),
     ("流：同档的流也算作低档、多占共用发送缓冲", "src/connection.rs",
@@ -583,14 +598,12 @@ def run_mutant(name, relative, before, after, shared_target):
         shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns("target", "vendor-test-only", "__pycache__"))
         path = copy / relative
         source = path.read_text(encoding="utf8")
-        # 一个变异可以同时改几处，例如收发两端一起改。
         for old, new in before if isinstance(before, list) else [(before, after)]:
             if source.count(old) != 1:
                 return "invalid", f"pattern matched {source.count(old)} times"
             source = source.replace(old, new)
         path.write_text(source, encoding="utf8")
         environment = dict(os.environ, CARGO_TARGET_DIR=shared_target, AGENT_NET_SEEDS="3000")
-        # 放进独立进程组：超时时要连 cargo 启动的测试程序一起杀掉，否则卡死的变异体会一直占 CPU。
         process = subprocess.Popen(
             ["cargo", "test", "--profile", "sim", "-p", "agent-net-sim", *test_targets(name)],
             cwd=copy, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -599,7 +612,6 @@ def run_mutant(name, relative, before, after, shared_target):
         try:
             output, _ = process.communicate(timeout=300)
         except subprocess.TimeoutExpired:
-            # Windows 没有进程组，用 taskkill 连子进程一起结束。
             if os.name == "nt":
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
             else:
@@ -618,7 +630,6 @@ def main():
     pattern = sys.argv[1] if len(sys.argv) > 1 else ""
     survivors = 0
     with tempfile.TemporaryDirectory() as shared_target:
-        # 全部跑完要两个多小时。`AGENT_NET_MUTANT_SHARD=0/4` 这样分片，几个进程一起跑。
         shard, shards = map(int, os.environ.get("AGENT_NET_MUTANT_SHARD", "0/1").split("/"))
         for index, (name, relative, before, *after) in enumerate(MUTANTS):
             after = after[0] if after else None

@@ -5,22 +5,33 @@ import {
   RUN_HEARTBEAT_INTERVAL_MS,
   RUN_HEARTBEAT_STALE_MS,
   RUN_LEGACY_STALE_MS,
+  STARTUP_MISFIRE_GRACE_MS,
 } from '../engine/scheduler.js';
 import type {
   Schedule,
   ScheduleRun,
+  SchedulerEvent,
   CreateScheduleInput,
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import type { FireContext, FireResult, ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
+import {
+  classifyPersistentPrecheckHookFailure,
+  computePersistentPrecheckBackoffMs,
+  isTransientPrecheckHookFailure,
+  isTransientPrecheckSpawnError,
+  TRANSIENT_PRECHECK_ESCALATION_MS,
+  type TransientPrecheckOutageState,
+} from '../precheck-transient.js';
 
 class InMemoryStorage implements ScheduleStorage {
   schedules = new Map<string, Schedule>();
   runs = new Map<string, ScheduleRun>();
   claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
+  pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -40,8 +51,11 @@ class InMemoryStorage implements ScheduleStorage {
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
     if (!ex) return null;
-    if (expected && (['lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
-      'cronExpr', 'timezone', 'intervalMs', 'expireAt'] as const).some((key) => ex[key] !== expected[key])) return null;
+    if (expected && (['scheduleRevision', 'lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
+      'cronExpr', 'timezone', 'intervalMs', 'expireAt', 'workingDir', 'targetSessionId', 'executionMode'] as const)
+      .some((key) => ex[key] !== expected[key])) return null;
+    if (expected && (['preRunHook', 'preRunPlugin', 'prTrigger', 'webhookTrigger', 'scriptConfig'] as const)
+      .some((key) => JSON.stringify(ex[key] ?? null) !== JSON.stringify(expected[key] ?? null))) return null;
     const merged: Schedule = { ...ex, ...patch };
     if (patch.lastFinishedAt !== undefined) {
       merged.lastFinishedAt = Math.max(ex.lastFinishedAt ?? patch.lastFinishedAt, patch.lastFinishedAt);
@@ -63,8 +77,6 @@ class InMemoryStorage implements ScheduleStorage {
     this.runs.set(id, merged);
     return { ...merged };
   }
-  // 与真实现同语义:按 firedAt 降序 + 条数上限(引擎侧不变量绝不能依赖这个
-  // 有上限的历史查询,回归测试靠这里的保真复现漏判)。
   async listRuns(scheduleId: string, limit = 50): Promise<ScheduleRun[]> {
     return [...this.runs.values()]
       .filter((r) => r.scheduleId === scheduleId)
@@ -76,9 +88,43 @@ class InMemoryStorage implements ScheduleStorage {
       (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
     );
   }
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    return [...this.runs.values()].some((r) => r.scheduleId === scheduleId && r.status === 'running' &&
+      (r.heartbeatAt ?? r.firedAt) >= staleBefore);
+  }
   async hasUnfinishedRuns(scheduleId: string): Promise<boolean> {
     return [...this.runs.values()].some((r) => r.scheduleId === scheduleId &&
       (r.status === 'running' || r.status === 'interrupted'));
+  }
+  async getTransientPrecheckOutageState(
+    scheduleId: string,
+    excludeRunId: string,
+  ): Promise<TransientPrecheckOutageState> {
+    const runs = [...this.runs.values()].filter((r) => r.scheduleId === scheduleId);
+    let firstUnrecoveredFiredAt: number | null = null;
+    let lastEscalatedFiredAt: number | null = null;
+    for (const run of runs) {
+      if (run.id === excludeRunId) continue;
+      if (run.status !== 'failed' && run.status !== 'interrupted') continue;
+      if (!isTransientPrecheckHookFailure(run.preRunHookResult)) continue;
+      const recovered = runs.some(
+        (other) =>
+          (other.firedAt > run.firedAt || (other.firedAt === run.firedAt && other.id > run.id)) &&
+          (other.status === 'success' ||
+            (['skipped', 'success', 'failed'].includes(other.status) &&
+              other.preRunHookResult?.checkSucceeded === true)),
+      );
+      if (recovered) continue;
+      if (firstUnrecoveredFiredAt === null || run.firedAt < firstUnrecoveredFiredAt) {
+        firstUnrecoveredFiredAt = run.firedAt;
+      }
+      if (run.preRunHookResult?.transientQuiet !== true) {
+        if (lastEscalatedFiredAt === null || run.firedAt > lastEscalatedFiredAt) {
+          lastEscalatedFiredAt = run.firedAt;
+        }
+      }
+    }
+    return { firstUnrecoveredFiredAt, lastEscalatedFiredAt };
   }
   async deleteRun(id: string, options?: { excludeBotSchedules?: boolean }): Promise<ScheduleRun | null> {
     const ex = this.runs.get(id);
@@ -86,9 +132,6 @@ class InMemoryStorage implements ScheduleStorage {
     this.runs.delete(id);
     return { ...ex };
   }
-  // 与 DrizzleScheduleStorage 相同语义:带心跳的行按 staleBefore、NULL 心跳行按
-  // legacyStaleBefore(未传回落 staleBefore)判过期,excludeRunIds 无条件跳过,
-  // 返回受影响 scheduleId(去重)。
   async markRunningAsInterrupted(
     staleBefore: number,
     excludeRunIds: readonly string[] = [],
@@ -115,18 +158,15 @@ class InMemoryStorage implements ScheduleStorage {
       if (r && r.status === 'running') r.heartbeatAt = heartbeatAt;
     }
   }
-  // 与 DrizzleScheduleStorage.claimDueFire 相同的 CAS 语义:active 且 nextFireAt
-  // 精确匹配才认领成功(置空 nextFireAt),否则返回 null 不动行。
-  async claimDueFire(id: string, expectedNextFireAt: number): Promise<Schedule | null> {
+  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
-    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt) return null;
+    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+      || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
     ex.nextFireAt = undefined;
     return { ...ex };
   }
 }
 
-// Rule (2026-11-06): a host-triggered run must reach the runner with its trigger so the pre-run
-// check can skip its own pacing; manual runs stay unmarked. Minimal input: two runNow calls (unit).
 it('hands a runNow trigger to the runner and leaves manual runs unmarked', async () => {
   const h = makeHarness();
   await h.scheduler.start();
@@ -138,8 +178,28 @@ it('hands a runNow trigger to the runner and leaves manual runs unmarked', async
   await h.scheduler.stop();
 });
 
-// Regression: quitting while a runner is active must preserve an interrupted run,
-// even when closing the provider produces a late rejection. Unit, in-memory I/O.
+it('records the MR state that triggered the run alongside its eventual result', async () => {
+  const h = makeHarness();
+  await h.scheduler.start();
+  const url = 'https://git.example.test/team/repo/-/merge_requests/7';
+  const schedule = await h.scheduler.create({ ...baseInput, prTrigger: { url, change: 'any' } });
+  const mrObservation = { url, signature: 'open|abc||1' };
+  await h.scheduler.runNow(schedule.id, { trigger: { kind: 'watch', source: 'pr-status', detail: url }, mrObservation });
+  expect(await h.storage.listRuns(schedule.id)).toEqual([expect.objectContaining({ mrObservation, status: 'success' })]);
+  await h.scheduler.stop();
+});
+
+it('requires periodic checks when creating or updating a GitLab MR trigger', async () => {
+  const h = makeHarness();
+  const prTrigger = { url: 'https://git.example.test/team/repo/-/merge_requests/7', change: 'any' as const };
+  await expect(h.scheduler.create({ ...baseInput, prTrigger, manual: true })).rejects.toThrow(/recurring/i);
+  const schedule = await h.scheduler.create({ ...baseInput, prTrigger });
+  expect(schedule.nextFireAt).toBeDefined();
+  await expect(h.scheduler.update(schedule.id, { manual: true })).rejects.toThrow(/recurring/i);
+  await expect(h.scheduler.update(schedule.id, { recurring: false })).rejects.toThrow(/recurring/i);
+  expect(await h.storage.get(schedule.id)).toMatchObject({ nextFireAt: schedule.nextFireAt, recurring: true });
+});
+
 it('preserves interrupted runs on app exit instead of recording a provider-close failure', async () => {
   let reject!: (error: Error) => void;
   let entered!: () => void;
@@ -163,8 +223,6 @@ it('preserves interrupted runs on app exit instead of recording a provider-close
   expect(h.storage.runs.get(runId)?.status).toBe('interrupted');
 });
 
-// discussion_r4420812417 / unit: a DB snapshot that returns after stop must not
-// create another run, even when the same engine has already started again.
 it.each([false, true])('drops an old tick after stop (restarted=%s)', async (restarted) => {
   const h = makeHarness();
   await h.scheduler.start();
@@ -198,9 +256,6 @@ it.each([false, true])('drops an old tick after stop (restarted=%s)', async (res
   }
 });
 
-// discussion_r4419551671: previous exit tests held the runner, not its terminal
-// storage write. Public stop must drain the latter without losing silence or
-// turning already-ended work into a resumable interruption. Unit, fake timers.
 it.each(['automatic', 'manual', 'recovery'].flatMap((source) =>
   [false, true].map((failed) => ({ source, failed })),
 ))('drains terminal persistence before app exit ($source, failed=$failed)', async ({ source, failed }) => {
@@ -261,8 +316,6 @@ it.each(['automatic', 'manual', 'recovery'].flatMap((source) =>
   }
 });
 
-// Before dispatch no user turn exists to continue. Stop at each persistence
-// boundary must leave a cancelled row, never a fake resumable interruption.
 it.each(['manual-get', 'manual-insert', 'automatic-claim', 'automatic-insert'] as const)(
   'cancels undispatched work when app exit wins the %s pre-registration window', async (boundary) => {
     const h = makeHarness();
@@ -302,10 +355,35 @@ it.each(['manual-get', 'manual-insert', 'automatic-claim', 'automatic-insert'] a
   },
 );
 
-// discussion_r4418886395: a busy target binds a session but has not accepted
-// this run's prompt. Existing active-run tests do not cover this queue boundary.
-// Real tick/runNow/resume + stop must cancel fresh queues and preserve reclaimed
-// original turns, without fabricating a new message or run. In-memory unit I/O.
+it.each(['pr-status', 'webhook', 'manual'] as const)(
+  'refuses run-now that arrives after app exit stopped the scheduler (%s)', async (source) => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    await h.scheduler.stop({ interrupted: true });
+    expect(h.scheduler.isStopping()).toBe(true);
+    const pending = source === 'pr-status'
+      ? h.scheduler.runNow(schedule.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/acme/repo/pull/1' },
+      })
+      : source === 'webhook'
+        ? h.scheduler.runNow(schedule.id, {
+          deferToCaller: true,
+          webhook: { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 },
+        })
+        : h.scheduler.runNow(schedule.id);
+    if (source === 'manual') await expect(pending).rejects.toThrow('scheduler stopped');
+    else expect(await pending).toMatchObject({ deferred: true });
+    expect(h.storage.runs.size).toBe(0);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(0);
+    await h.scheduler.start();
+    expect(h.scheduler.isStopping()).toBe(false);
+    await h.scheduler.stop();
+  },
+);
+
 it.each(['automatic', 'manual', 'recovery'] as const)(
   'distinguishes a fresh queued run from its accepted original on exit (%s)', async (source) => {
     let entered!: () => void;
@@ -371,9 +449,6 @@ it('keeps the original fire context while claiming an interrupted run', async ()
   await h.scheduler.stop();
 });
 
-// discussion_r4419242692: a claimed continuation must remain reclaimable if
-// loading fails, while a rejection after completion must not replay settled work.
-// Unit: public resume entry, one original row and a one-shot storage failure.
 it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'finish-rejected'] as const)(
   'restores the same run and silence lookup after restart (%s)', async (failure) => {
   const storage = new InMemoryStorage();
@@ -437,8 +512,6 @@ it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'f
   await h.scheduler.stop();
 });
 
-// discussion_r4420812422 / unit: live/stale claims must not be revived by
-// startup or the periodic sweep while the user has not chosen Continue.
 it.each(['running', 'interrupted'] as const)('keeps an unfinished Once idle through startup and sweeps (%s)', async (status) => {
   const h = makeHarness();
   const schedule = await h.scheduler.create({ ...baseInput, recurring: false, intervalMs: 90_000 });
@@ -458,8 +531,6 @@ it.each(['running', 'interrupted'] as const)('keeps an unfinished Once idle thro
   } finally { await h.scheduler.stop(); }
 });
 
-// Recovery completes the original trigger: automatic Once expires and automatic
-// intervals start at completion; runNow retains its independent schedule slot.
 it.each([
   ['automatic', false], ['automatic', true],
   ['manual', false], ['manual', true],
@@ -488,8 +559,6 @@ it.each([
   await restarted.scheduler.start();
   const nextBefore = (await storage.get(schedule.id))!.nextFireAt;
   if (!recurring) {
-    // discussion_r4420812422: before the user clicks Continue, startup/tick
-    // must not send the initial Once prompt again. Recovery retains the run.
     clock.advance(600_000);
     await restarted.scheduler.tick();
     expect(restarted.fireCalls).toHaveLength(0);
@@ -515,9 +584,6 @@ it.each([
   await restarted.scheduler.stop();
 });
 
-// Review discussion_r4418701657: unlike the isolated restart cases above,
-// a newer automatic fire finishes while recovery awaits its runner/host lock.
-// Public tick + resume entries must preserve that newer fire's schedule fields.
 it.each([false, true].flatMap((recurring) => [false, true].flatMap((failed) =>
   ['before-read', 'after-read'].map((timing) => ({ recurring, failed, timing })),
 )))('keeps newer completion scheduling during recovery ($recurring, $failed, $timing)', async ({ recurring, failed, timing }) => {
@@ -549,8 +615,6 @@ it.each([false, true].flatMap((recurring) => [false, true].flatMap((failed) =>
   let newerSchedule!: Schedule;
   const read = h.storage.get.bind(h.storage);
   const completeNewer = async () => {
-    // The old recovery captured finishedAt before its read yielded. A second
-    // process can finish later before the conditional write, not just fire later.
     if (timing === 'after-read') h.clock.advance(10_000);
     finishNewer();
     await newer;
@@ -578,7 +642,7 @@ it.each([false, true].flatMap((recurring) => [false, true].flatMap((failed) =>
 });
 
 class FakeClock {
-  current = Date.UTC(2026, 0, 1, 0, 0, 30); // start at 2026-01-01 00:00:30 UTC
+  current = Date.UTC(2026, 0, 1, 0, 0, 30);
   now(): number {
     return this.current;
   }
@@ -594,7 +658,7 @@ const baseInput = {
   name: 'test',
   prompt: 'do thing',
   kind: 'cron',
-  cronExpr: '* * * * *', // every minute
+  cronExpr: '* * * * *',
   timezone: 'UTC',
   recurring: true,
   agentKind: 'claude-code',
@@ -630,17 +694,21 @@ function makeHarness(opts?: {
     operation: 'create' | 'update' | 'fire',
     selection: Pick<Schedule, 'modelAgentKind'>,
   ) => Promise<void>;
-  /** 传入共享 storage / clock 模拟"两个 app 实例共用同一 DB"的双开场景。 */
   storage?: InMemoryStorage;
   clock?: FakeClock;
   generateId?: () => string;
   passive?: boolean;
   maxConcurrentRuns?: number;
+  getMaxConcurrentRuns?: () => number;
+  maxConcurrentPrechecks?: number;
   runStallMs?: number;
   runStallAbortGraceMs?: number;
-  /** 默认 0(关闭挂起吸收):假时钟跳表与真实睡眠在壁钟上同形,见 SchedulerOptions.suspendGapMs。 */
   suspendGapMs?: number;
+  preGateStorageTimeoutMs?: number;
   logger?: Logger;
+  canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'];
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
+  assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
 }): Harness {
   const storage = opts?.storage ?? new InMemoryStorage();
@@ -661,16 +729,22 @@ function makeHarness(opts?: {
     captureFireContext: opts?.captureFireContext,
     clock,
     generateId: opts?.generateId ?? makeIdGen(),
-    tickIntervalMs: 60_000_000, // effectively disabled; tests call tick() manually
+    tickIntervalMs: 60_000_000,
     isManagedWorkspaceDir: opts?.isManagedWorkspaceDir,
     validateTargetSession: opts?.validateTargetSession,
     validateModelSelection: opts?.validateModelSelection,
     passive: opts?.passive,
     maxConcurrentRuns: opts?.maxConcurrentRuns,
+    getMaxConcurrentRuns: opts?.getMaxConcurrentRuns,
+    maxConcurrentPrechecks: opts?.maxConcurrentPrechecks,
     runStallMs: opts?.runStallMs,
     runStallAbortGraceMs: opts?.runStallAbortGraceMs,
     suspendGapMs: opts?.suspendGapMs ?? 0,
+    preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
+    canTick: opts?.canTick,
+    canManageAutomaticSchedule: opts?.canManageAutomaticSchedule,
+    assertScheduleAvailable: opts?.assertScheduleAvailable,
     resolvePreRunPlugin: opts?.resolvePreRunPlugin,
     instanceId: 'test-scheduler',
     processId: 1234,
@@ -684,6 +758,2434 @@ describe('Scheduler', () => {
     h = makeHarness();
   });
 
+  it('persists a moved automation paused without arming it, and reuses it after restart', async () => {
+    const input = { ...baseInput, targetSessionId: 'moved-task', intervalMs: 1_000 };
+    const move = { id: 'task-move-paused', paused: true };
+    await h.scheduler.start();
+    const insert = vi.spyOn(h.storage, 'insert');
+    let saved: Schedule;
+    try {
+      saved = await h.scheduler.restoreMovedSchedule(input, move);
+      expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: move.id, status: 'paused', nextFireAt: undefined,
+      }));
+      h.clock.advance(2_000);
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await h.scheduler.stop();
+    }
+
+    const reopened = makeHarness({ storage: h.storage, clock: h.clock });
+    await reopened.scheduler.start();
+    try {
+      expect(await reopened.scheduler.restoreMovedSchedule(input, move)).toEqual(saved);
+      expect(insert).toHaveBeenCalledOnce();
+      h.clock.advance(2_000);
+      await reopened.scheduler.tick();
+      expect(reopened.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await reopened.scheduler.stop();
+    }
+  });
+
+  it('does not accept a moved schedule ID or status from ordinary create input', async () => {
+    const input = { ...baseInput, id: 'task-move-attempt', status: 'paused' };
+    const created = await h.scheduler.create(input);
+    expect(created).toMatchObject({ id: 'id-1', status: 'active' });
+    expect(await h.scheduler.get(input.id)).toBeNull();
+  });
+
+  it('keeps due-fire alive when the pre-gate DB sync never settles', async () => {
+    const warn = vi.fn();
+    const local = makeHarness({ logger: { warn }, preGateStorageTimeoutMs: 20 });
+    const schedule = await local.scheduler.create(baseInput);
+    vi.spyOn(local.storage, 'listActive').mockImplementation(
+      () => new Promise<Schedule[]>(() => {}),
+    );
+    local.clock.setTo(schedule.nextFireAt!);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 必须显著大于修复路径的 20ms storage 上限,让旧代码的无界 await 稳定判 hung 而非偶发竞态
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(local.fireCalls).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(
+      'scheduler: pre-gate storage await timed out — skipping phase so due-fire can proceed',
+      expect.objectContaining({ phase: 'listActive' }),
+    );
+  });
+
+  it('skips dispatch of an expired schedule when its persist await never settles', async () => {
+    const warn = vi.fn();
+    const local = makeHarness({ logger: { warn }, preGateStorageTimeoutMs: 20 });
+    const expireAt = local.clock.now() + 60_000;
+    await local.scheduler.create({ ...baseInput, expireAt });
+    vi.spyOn(local.storage, 'update').mockImplementation(
+      () => new Promise<Schedule | null>(() => {}),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 必须显著大于修复路径的 20ms storage 上限,让旧代码的无界 await 稳定判 hung 而非偶发竞态
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(local.fireCalls).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith(
+      'scheduler: pre-gate storage await timed out — skipping phase so due-fire can proceed',
+      expect.objectContaining({ phase: 'expireSchedule' }),
+    );
+  });
+
+  it('bounds the whole expire scan so healthy due schedules still fire', async () => {
+    const warn = vi.fn();
+    const local = makeHarness({ logger: { warn }, preGateStorageTimeoutMs: 60 });
+    const expireAt = local.clock.now() + 60_000;
+    for (let i = 0; i < 3; i++) {
+      await local.scheduler.create({ ...baseInput, name: `expired-${i}`, expireAt });
+    }
+    await local.scheduler.create({ ...baseInput, name: 'healthy-due' });
+    const realUpdate = local.storage.update.bind(local.storage);
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>(() => {})
+        : realUpdate(id, patch, expected),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 必须显著大于共享预算(60ms),让旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.schedule.name).toBe('healthy-due');
+    expect(warn).toHaveBeenCalledWith(
+      'scheduler: pre-gate storage await timed out — skipping phase so due-fire can proceed',
+      expect.objectContaining({ phase: 'expireSchedule' }),
+    );
+  });
+
+  it('emits changed when the expiry write commits after the timeout', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const expireAt = local.clock.now() + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseUpdate!: (value: Schedule | null) => void;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>((resolve) => { releaseUpdate = resolve; })
+        : realUpdate(id, patch, expected),
+    );
+    const changed: string[] = [];
+    local.scheduler.on('changed', (e: { scheduleId: string }) => changed.push(e.scheduleId));
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 修复路径 30ms 内完成,旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(changed).not.toContain(schedule.id);
+    releaseUpdate(await realUpdate(schedule.id, { status: 'expired', nextFireAt: undefined }, schedule));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toContain(schedule.id);
+  });
+
+  it('keeps one in-flight expiry write per schedule when storage never settles', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 20 });
+    const expireAt = local.clock.now() + 60_000;
+    await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expiryWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expiryWrites += 1;
+        return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+    local.clock.setTo(expireAt + 1);
+    const runTick = async () => {
+      const settled = await Promise.race([
+        local.scheduler.tick().then(() => 'tick' as const),
+        // real-wait: 挂死哨兵 —— 必须显著大于修复路径的 20ms storage 上限,让旧代码的无界 await 稳定判 hung 而非偶发竞态
+        new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+      ]);
+      expect(settled).toBe('tick');
+    };
+    await runTick();
+    await runTick();
+    expect(expiryWrites).toBe(1);
+    expect(local.fireCalls).toHaveLength(0);
+  });
+
+  it('keeps a schedule that was extended while its expiry reply was still late', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 15_000, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; })
+        : realUpdate(id, patch, expected),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 修复路径 30ms 内完成,旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(local.fireCalls).toHaveLength(0);
+
+    const extended = await local.scheduler.update(schedule.id, { expireAt: expireAt + 3_600_000 });
+    expect(extended.status).toBe('active');
+
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    local.clock.setTo(expireAt + 2_000);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.schedule.id).toBe(schedule.id);
+  });
+
+  it('drops an expiry reply that arrives after stop', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const changed: string[] = [];
+    local.scheduler.on('changed', (e: { scheduleId: string }) => changed.push(e.scheduleId));
+    const expireAt = local.clock.now() + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; })
+        : realUpdate(id, patch, expected),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 修复路径 30ms 内完成,旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+
+    await local.scheduler.stop();
+    changed.length = 0;
+
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toEqual([]);
+  });
+
+  it('keeps the in-flight dispatch snapshot when the expiry reply arrives late', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 15_000, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; })
+        : realUpdate(id, patch, expected),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 修复路径 30ms 内完成,旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+
+    const extended = await local.scheduler.update(schedule.id, { expireAt: expireAt + 3_600_000 });
+    expect(extended.status).toBe('active');
+
+    local.clock.setTo(expireAt + 2_000);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    await local.scheduler.stop();
+  });
+
+  it('drops an expiry reply that arrives after a stop during the expiry wait', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 200 });
+    const changed: string[] = [];
+    local.scheduler.on('changed', (e: { scheduleId: string }) => changed.push(e.scheduleId));
+    const expireAt = local.clock.now() + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    let expireLaunched = false;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireLaunched = true;
+        return new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; });
+      }
+      return realUpdate(id, patch, expected);
+    });
+    local.clock.setTo(expireAt + 1);
+    const tickPromise = local.scheduler.tick();
+    for (let i = 0; i < 100 && !expireLaunched; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(expireLaunched).toBe(true);
+
+    await local.scheduler.stop();
+    changed.length = 0;
+    await tickPromise;
+
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toEqual([]);
+  });
+
+  it('refreshes the dispatch guard from the original read when the sync read is late', async () => {
+    const local = makeHarness({
+      logger: { warn: vi.fn() },
+      preGateStorageTimeoutMs: 30,
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 15_000, expireAt });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    const expiredRow: Schedule = {
+      ...schedule,
+      status: 'expired',
+      nextFireAt: undefined,
+      expireAt: createdAt - 1,
+      updatedAt: createdAt + 1,
+    };
+    local.storage.schedules.set(schedule.id, expiredRow);
+
+    let releaseRead!: (value: Schedule | null) => void;
+    const lateRead = new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+    let reads = 0;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'get').mockImplementation(async (id: string) => {
+      if (id !== schedule.id) return realGet(id);
+      reads += 1;
+      if (reads > 1) return new Promise<Schedule | null>(() => {});
+      return lateRead;
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+
+    releaseRead(expiredRow);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+    expect(reads).toBe(1);
+
+    await local.scheduler.stop();
+  });
+
+  it('reconciles the expiry cache from the original fallback read when it is late', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 2_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 1_000, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired' ? Promise.resolve(null) : realUpdate(id, patch, expected),
+    );
+    const extended: Schedule = {
+      ...schedule,
+      expireAt: createdAt + 3_600_000,
+      nextFireAt: createdAt + 1_500,
+      updatedAt: createdAt + 1_200,
+    };
+    let releaseRead!: (value: Schedule | null) => void;
+    let reads = 0;
+    let reconciled = false;
+    vi.spyOn(local.storage, 'get').mockImplementation(async (id: string) => {
+      if (id !== schedule.id) return realGet(id);
+      reads += 1;
+      if (reads === 1) return await new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+      if (!reconciled) return new Promise<Schedule | null>(() => {});
+      return realGet(id);
+    });
+
+    await local.scheduler.tick();
+    local.storage.schedules.set(schedule.id, extended);
+    local.clock.setTo(expireAt);
+    await local.scheduler.tick();
+
+    releaseRead(extended);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    reconciled = true;
+    expect(reads).toBe(1);
+
+    local.clock.setTo(expireAt + 1);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(1);
+  });
+
+  it('keeps a stalled replan single-flight across ticks', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) throw new Error('storage unavailable');
+        return new Promise<Schedule | null>(() => {});
+      });
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a newer run replan past a wedged older one', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      let replanReads = 0;
+      let mode: 'fail' | 'wedge' | 'real' = 'real';
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        replanReads += 1;
+        if (mode === 'wedge') return new Promise<Schedule | null>(() => {});
+        if (mode === 'fail') return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      mode = 'fail';
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      mode = 'wedge';
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      mode = 'real';
+      await h.scheduler.update(sch.id, { intervalMs: 1_800_000 });
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+      h.clock.advance(1_800_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      mode = 'fail';
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      mode = 'real';
+      for (let i = 0; i < 3; i += 1) {
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a wedged replan from re-arming after a newer one concluded', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      let rejectWedged!: (reason: Error) => void;
+      let mode: 'fail' | 'wedge' | 'real' = 'real';
+      const replanWrites: (number | undefined)[] = [];
+      vi.spyOn(h.storage, 'update').mockImplementation((id, patch, expected) => {
+        if (patch.nextFireAt !== undefined) replanWrites.push(patch.nextFireAt);
+        return realUpdate(id, patch, expected);
+      });
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (mode === 'wedge') {
+          return new Promise<Schedule | null>((_resolve, reject) => { rejectWedged = reject; });
+        }
+        if (mode === 'fail') return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      mode = 'fail';
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+      mode = 'wedge';
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      mode = 'real';
+      await h.scheduler.update(sch.id, { intervalMs: 1_800_000 });
+      h.clock.advance(1_800_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+
+      replanWrites.length = 0;
+      h.clock.advance(1_800_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      rejectWedged(new Error('storage unavailable'));
+      await vi.advanceTimersByTimeAsync(100);
+      for (let i = 0; i < 3; i += 1) {
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(replanWrites).toEqual([]);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops an in-budget expiry completion that lands after a stop', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 5_000 });
+    const changed: string[] = [];
+    local.scheduler.on('changed', (e: { scheduleId: string }) => changed.push(e.scheduleId));
+    const expireAt = local.clock.now() + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    let expireLaunched = false;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireLaunched = true;
+        return new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; });
+      }
+      return realUpdate(id, patch, expected);
+    });
+    local.clock.setTo(expireAt + 1);
+    const tickPromise = local.scheduler.tick();
+    for (let i = 0; i < 100 && !expireLaunched; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(expireLaunched).toBe(true);
+
+    await local.scheduler.stop();
+    changed.length = 0;
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await tickPromise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toEqual([]);
+  });
+
+  it('rejects a stale CAS-loser fallback read before replacing dispatch guards', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    const shortened: Schedule = {
+      ...schedule,
+      expireAt: createdAt + 16_000,
+      updatedAt: createdAt + 5,
+    };
+    local.storage.schedules.set(schedule.id, shortened);
+    local.clock.advance(30_000);
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired' ? Promise.resolve(null) : realUpdate(id, patch, expected),
+    );
+    let releaseRead!: (value: Schedule | null) => void;
+    let reads = 0;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'get').mockImplementation(async (id: string) => {
+      if (id !== schedule.id) return realGet(id);
+      reads += 1;
+      if (reads === 1) return await new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+      return realGet(id);
+    });
+
+    await local.scheduler.tick();
+
+    releaseRead({ ...schedule, status: 'active', expireAt: createdAt + 60_000, updatedAt: createdAt });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toBe(1);
+
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  it('keeps later dispatch guards refreshing after an earlier read timeout', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const first = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+    const second = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+
+    local.clock.setTo(first.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 200 && local.fireCalls.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(2);
+    const guardOf = (id: string) => local.fireCalls.find((c) => c.schedule.id === id)!;
+    expect(guardOf(first.id).ctx.canDispatch?.()).toBe(true);
+    expect(guardOf(second.id).ctx.canDispatch?.()).toBe(true);
+
+    const expiredRow = (sch: Schedule): Schedule => ({
+      ...sch, status: 'expired', nextFireAt: undefined, expireAt: createdAt - 1, updatedAt: createdAt + 1,
+    });
+    local.storage.schedules.set(first.id, expiredRow(first));
+    local.storage.schedules.set(second.id, expiredRow(second));
+
+    const readIds: string[] = [];
+    let releaseSecond!: (value: Schedule | null) => void;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== first.id && id !== second.id) return realGet(id);
+      readIds.push(id);
+      if (id === first.id) return new Promise<Schedule | null>(() => {});
+      return new Promise<Schedule | null>((resolve) => { releaseSecond = resolve; });
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+
+    expect(readIds).toEqual([first.id, second.id]);
+
+    releaseSecond(expiredRow(second));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(guardOf(second.id).ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  it('reconciles queued dispatch guards when listActive times out', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    const expired: Schedule = {
+      ...schedule, status: 'expired', nextFireAt: undefined, expireAt: createdAt - 1, updatedAt: createdAt + 1,
+    };
+    local.storage.schedules.set(schedule.id, expired);
+
+    let releaseRead!: (value: Schedule | null) => void;
+    let reads = 0;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() => new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation(async (id: string) => {
+      if (id !== schedule.id) return realGet(id);
+      reads += 1;
+      return await new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+
+    expect(reads).toBe(1);
+
+    releaseRead(expired);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  it('keeps the active row when an in-budget expiry reply is stale', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 5_000 });
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 20_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 15_000, expireAt });
+
+    await local.scheduler.tick();
+
+    local.clock.setTo(expireAt + 1);
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    let expireLaunched = false;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireLaunched = true;
+        return new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; });
+      }
+      return realUpdate(id, patch, expected);
+    });
+    const tickPromise = local.scheduler.tick();
+    for (let i = 0; i < 100 && !expireLaunched; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(expireLaunched).toBe(true);
+
+    const extended = await local.scheduler.update(schedule.id, { expireAt: createdAt + 3_600_000 });
+    expect(extended.expireAt).toBe(createdAt + 3_600_000);
+
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: createdAt });
+    await tickPromise;
+
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(1);
+  });
+
+  it('keeps the stale-run sweep single-flight across ticks', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn(), info: vi.fn() },
+    });
+    await local.scheduler.start();
+    await local.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+
+    let sweepCalls = 0;
+    vi.spyOn(local.storage, 'markRunningAsInterrupted').mockImplementation(
+      () => {
+        sweepCalls += 1;
+        return new Promise<string[]>(() => {});
+      },
+    );
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(0);
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    await local.scheduler.stop();
+  });
+
+  it('expires again after an edit moves the deadline past a stalled write', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const createdAt = local.clock.now();
+    const firstDeadline = createdAt + 2_000;
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: firstDeadline,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        if (expireWrites === 1) return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    local.clock.setTo(firstDeadline);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(1);
+
+    const extended = createdAt + 120_000;
+    const edited = await local.scheduler.update(schedule.id, { expireAt: extended });
+    expect(edited.expireAt).toBe(extended);
+
+    local.clock.setTo(extended);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(2);
+
+    expect((await local.storage.get(schedule.id))?.status).toBe('expired');
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(2);
+  });
+
+  it('keeps fallback guard reads single-flight across bulk timeouts', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+
+    let reads = 0;
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() => new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== schedule.id) return Promise.resolve(null);
+      reads += 1;
+      return new Promise<Schedule | null>(() => {});
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(1);
+
+    await local.scheduler.stop();
+  });
+
+  it('retires a wedged guard read after listActive recovers', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 180_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+
+    const expiredRow: Schedule = {
+      ...schedule,
+      status: 'expired',
+      nextFireAt: undefined,
+      expireAt: createdAt + 60_000,
+      updatedAt: createdAt + 90_000,
+    };
+    let recovered = false;
+    let reads = 0;
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() =>
+      recovered ? Promise.resolve([]) : new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== schedule.id) return Promise.resolve(null);
+      reads += 1;
+      return recovered
+        ? Promise.resolve(expiredRow)
+        : new Promise<Schedule | null>(() => {});
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(1);
+
+    recovered = true;
+    local.storage.schedules.set(schedule.id, expiredRow);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(2);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  it('drops a retired guard read that settles while the replacement is in flight', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 180_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+
+    const expiredRow: Schedule = {
+      ...schedule,
+      status: 'expired',
+      nextFireAt: undefined,
+      expireAt: createdAt + 60_000,
+      updatedAt: createdAt + 90_000,
+    };
+    const sameVersionTwin: Schedule = { ...schedule };
+
+    let resolveOrphan!: (value: Schedule | null) => void;
+    let resolveReplacement!: (value: Schedule | null) => void;
+    let recovered = false;
+    let reads = 0;
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() =>
+      recovered ? Promise.resolve([]) : new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== schedule.id) return Promise.resolve(null);
+      reads += 1;
+      if (reads === 1) {
+        return new Promise<Schedule | null>((resolve) => { resolveOrphan = resolve; });
+      }
+      return new Promise<Schedule | null>((resolve) => { resolveReplacement = resolve; });
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    recovered = true;
+    local.storage.schedules.set(schedule.id, expiredRow);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(2);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    resolveOrphan(sameVersionTwin);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    resolveReplacement(expiredRow);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+    await local.scheduler.stop();
+  });
+
+  it('re-issues an expire write after listActive recovers with the row still active', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: createdAt + 2_000,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        if (expireWrites === 1) return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    local.clock.setTo(createdAt + 2_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(1);
+    expect((await local.storage.get(schedule.id))?.status).toBe('active');
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(2);
+    expect((await local.storage.get(schedule.id))?.status).toBe('expired');
+
+    await local.scheduler.stop();
+  });
+
+  it('re-starts the stale-run sweep after listActive recovers past a wedged sweep', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn(), info: vi.fn() },
+    });
+    await local.scheduler.start();
+    await local.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+
+    let sweepCalls = 0;
+    vi.spyOn(local.storage, 'markRunningAsInterrupted').mockImplementation(() => {
+      sweepCalls += 1;
+      return new Promise<string[]>(() => {});
+    });
+    let bulkFailed = false;
+    const realListActive = local.storage.listActive.bind(local.storage);
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() =>
+      bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(0);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    bulkFailed = true;
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    bulkFailed = false;
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(2);
+
+    await local.scheduler.stop();
+  });
+
+  it('retries the same replan credential after listActive recovers past a wedged attempt', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      let replanReads = 0;
+      let getMode: 'fail' | 'wedge' | 'retry' | 'real' = 'real';
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!(new Error().stack ?? '').includes('applyStalledClaimReplan')) return realGet(id);
+        if (getMode === 'real') return realGet(id);
+        replanReads += 1;
+        if (getMode === 'fail') {
+          getMode = 'wedge';
+          return Promise.reject(new Error('storage unavailable'));
+        }
+        if (getMode === 'wedge') return new Promise<Schedule | null>(() => {});
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      getMode = 'fail';
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+
+      bulkFailed = false;
+      getMode = 'retry';
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(3);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds the outstanding expire writes while the write channel stays wedged', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: createdAt + 2_000,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    local.clock.setTo(createdAt + 2_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(1);
+
+    for (let i = 0; i < 6; i += 1) {
+      local.clock.advance(30_000);
+      await local.scheduler.tick();
+    }
+    expect(expireWrites).toBeLessThanOrEqual(3);
+
+    await local.scheduler.stop();
+  });
+
+  it('does not send newer expiry writes beyond the outstanding request cap', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 5, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: createdAt + 1_000,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    for (let revision = 0; revision < 4; revision += 1) {
+      if (revision > 0) {
+        const nextDeadline = local.clock.now() + 1_000;
+        await local.scheduler.update(schedule.id, { expireAt: nextDeadline });
+        local.clock.setTo(nextDeadline);
+      } else {
+        local.clock.setTo(schedule.expireAt!);
+      }
+      await local.scheduler.tick();
+    }
+
+    expect(expireWrites).toBe(3);
+    await local.scheduler.stop();
+  });
+
+  it('does not let a retired replan overwrite the schedule written by its replacement', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      let releaseWedgedWrite!: () => void;
+      let replanReads = 0;
+      let replanWrites = 0;
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (inReplanPath()) {
+          replanWrites += 1;
+          if (replanWrites === 1) {
+            await new Promise<void>((resolve) => { releaseWedgedWrite = resolve; });
+          }
+        }
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(2);
+      const settledNextFireAt = h.storage.schedules.get(sch.id)?.nextFireAt;
+      expect(settledNextFireAt).toEqual(expect.any(Number));
+
+      releaseWedgedWrite();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBe(settledNextFireAt);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds the in-flight sweep requests while the sweep channel stays wedged', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    await local.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+
+    let sweepCalls = 0;
+    vi.spyOn(local.storage, 'markRunningAsInterrupted').mockImplementation(() => {
+      sweepCalls += 1;
+      return new Promise<string[]>(() => {});
+    });
+    const realListActive = local.storage.listActive.bind(local.storage);
+    let bulkFailed = false;
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() =>
+      bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(0);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    for (let i = 0; i < 6; i += 1) {
+      bulkFailed = true;
+      local.clock.advance(30_000);
+      await local.scheduler.tick();
+      bulkFailed = false;
+      local.clock.advance(30_000);
+      await local.scheduler.tick();
+    }
+    expect(sweepCalls).toBeLessThanOrEqual(3);
+
+    await local.scheduler.stop();
+  });
+
+  it('takes over the overdue schedule written by a retired replan that landed first', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let releaseOldWrite!: () => void;
+      let oldWriteLanded!: () => void;
+      const oldWriteLandedPromise = new Promise<void>((resolve) => { oldWriteLanded = resolve; });
+      let replanReads = 0;
+      let replanWrites = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 1) {
+          await new Promise<void>((resolve) => { releaseOldWrite = resolve; });
+          const beforeMetadataEdit = await realGet(id);
+          expect(beforeMetadataEdit).not.toBeNull();
+          await realUpdate(id, {
+            name: 'Renamed by another instance',
+            updatedAt: h.clock.now(),
+          }, beforeMetadataEdit!);
+          const out = await realUpdate(id, patch, expected);
+          oldWriteLanded();
+          return out;
+        }
+        if (replanWrites === 2) {
+          releaseOldWrite();
+          await oldWriteLandedPromise;
+          return null;
+        }
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      h.clock.advance(7_200_000);
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(3);
+      const persisted = h.storage.schedules.get(sch.id)?.nextFireAt;
+      expect(persisted).toEqual(expect.any(Number));
+      expect(persisted!).toBeGreaterThan(h.clock.now());
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a settled write from the previous lifecycle free the new expire write budget', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: createdAt + 2_000,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    const releases: Array<() => void> = [];
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        return new Promise<Schedule | null>((resolve) => { releases.push(() => resolve(null)); });
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    local.clock.setTo(createdAt + 2_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(1);
+
+    await local.scheduler.stop();
+    await local.scheduler.start();
+    expect(expireWrites).toBe(2);
+
+    for (let i = 0; i < 3; i += 1) {
+      local.clock.advance(30_000);
+      await local.scheduler.tick();
+    }
+    const beforeSettle = expireWrites;
+    expect(beforeSettle).toBe(4);
+
+    releases[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(beforeSettle);
+
+    await local.scheduler.stop();
+  });
+
+  it('keeps the user-edited row in the cache when the one-shot expiry loses the CAS', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (inReplanPath() && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+
+      await h.scheduler.update(sch.id, { recurring: true, intervalMs: 15_000 });
+
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      const firesBefore = h.fireCalls.length;
+      h.clock.advance(15_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.fireCalls.length).toBe(firesBefore + 1);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a due schedule that the user edited during a pending replan to the due loop', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      await h.scheduler.update(sch.id, { intervalMs: 45_000 });
+      const editedNextFireAt = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(editedNextFireAt).toBeGreaterThan(h.clock.now());
+
+      h.clock.setTo(editedNextFireAt + 1);
+      const firesBefore = h.fireCalls.length;
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.fireCalls.length).toBe(firesBefore + 1);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not re-arm the replan credential when a superseded replan fails late', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      let rejectWedgedRead!: (err: Error) => void;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        if (replanReads === 2) {
+          return new Promise<Schedule | null>((_resolve, reject) => { rejectWedgedRead = reject; });
+        }
+        return realGet(id);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(3);
+      const replannedNextFireAt = h.storage.schedules.get(sch.id)?.nextFireAt;
+      expect(replannedNextFireAt).toEqual(expect.any(Number));
+
+      h.clock.setTo(replannedNextFireAt! + 1);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      rejectWedgedRead(new Error('storage unavailable'));
+      await vi.advanceTimersByTimeAsync(100);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('probes a capped replan path once its orphaned requests age out', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        if (replanReads <= 4) return new Promise<Schedule | null>(() => {});
+        return realGet(id);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+
+      for (let i = 0; i < 3; i += 1) {
+        bulkFailed = true;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+        bulkFailed = false;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(replanReads).toBe(4);
+
+      h.clock.advance(11 * 60_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(replanReads).toBe(5);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replans a one-shot the user turned recurring while the expiry lost the CAS', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1 && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+
+      await h.scheduler.update(sch.id, { recurring: true });
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      const replanned = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(replanned).toBeGreaterThan(h.clock.now());
+
+      const firesBefore = h.fireCalls.length;
+      h.clock.setTo(replanned + 1);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.fireCalls.length).toBe(firesBefore + 1);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('expires a recurring schedule the user turned into a one-shot while the replan lost the CAS', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1 && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+
+      await h.scheduler.update(sch.id, { recurring: false });
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      const settled = h.storage.schedules.get(sch.id)!;
+      expect(settled.status).toBe('expired');
+      expect(settled.nextFireAt).toBeUndefined();
+      expect(settled.lastFiredAt).toEqual(expect.any(Number));
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replans a recurring row left without a schedule by a concurrent run-now', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1 && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+      expect(staleRow.nextFireAt).toBeUndefined();
+
+      const claimed = (await realGet(sch.id))!;
+      await h.storage.update(sch.id, { lastFiredAt: h.clock.now() }, claimed);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      const replanned = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(replanned).toBeGreaterThan(h.clock.now());
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the replan credential armed when a second run-now also loses the recovery CAS', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      let replanWrites = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1 && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 2) {
+          const row = await realGet(id);
+          if (row) await realUpdate(id, { lastFiredAt: h.clock.now() }, row);
+          return null;
+        }
+        return realUpdate(id, patch, expected);
+      });
+
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+      const claimed = (await realGet(sch.id))!;
+      await h.storage.update(sch.id, { lastFiredAt: h.clock.now() }, claimed);
+
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      expect(replanWrites).toBe(2);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      const replanned = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(replanned).toBeGreaterThan(h.clock.now());
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the slot a user resumed before the stalled replan retried', async () => {
+    vi.useFakeTimers();
+    try {
+      let runStarts = 0;
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => {
+          runStarts += 1;
+          return new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => {});
+          });
+        },
+      });
+      const sch = await h.scheduler.create({ ...baseInput });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      let replanWrites = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 1) return new Promise<Schedule | null>(() => {});
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      await h.scheduler.pause(sch.id);
+      await h.scheduler.resume(sch.id);
+      const userSlot = h.storage.schedules.get(sch.id)?.nextFireAt;
+      expect(userSlot).toBeGreaterThan(h.clock.now());
+
+      h.clock.advance(30_000);
+      bulkFailed = true;
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+      bulkFailed = false;
+
+      h.clock.advance(120_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(runStarts).toBe(2);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still takes over a retired replan write after a metadata-only edit', async () => {
+    vi.useFakeTimers();
+    try {
+      let runStarts = 0;
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => {
+          runStarts += 1;
+          return new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => {});
+          });
+        },
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let releaseOldWrite!: () => void;
+      let oldWriteLanded!: () => void;
+      const oldWriteLandedPromise = new Promise<void>((resolve) => { oldWriteLanded = resolve; });
+      let replanReads = 0;
+      let replanWrites = 0;
+      let staleValue = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 1) {
+          await new Promise<void>((resolve) => { releaseOldWrite = resolve; });
+          const row = (await realGet(id))!;
+          const out = await realUpdate(id, patch, row);
+          staleValue = out?.nextFireAt ?? 0;
+          oldWriteLanded();
+          return out;
+        }
+        if (replanWrites === 2) {
+          releaseOldWrite();
+          await oldWriteLandedPromise;
+          const row = (await realGet(id))!;
+          await realUpdate(id, { name: 'renamed by the user', updatedAt: h.clock.now() }, row);
+          expect(h.storage.schedules.get(id)?.nextFireAt).toBe(staleValue);
+          return null;
+        }
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      h.clock.advance(7_200_000);
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+
+      const persisted = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(runStarts).toBe(1);
+      expect(persisted).toEqual(expect.any(Number));
+      expect(persisted).toBeGreaterThan(h.clock.now());
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not take over a schedule the user edited into the same next fire time', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let releaseOldWrite!: () => void;
+      let oldWriteLanded!: () => void;
+      let oldWriteLandedSignal!: () => void;
+      let userEditDone!: () => void;
+      const oldWriteLandedPromise = new Promise<void>((resolve) => { oldWriteLanded = resolve; });
+      const oldWriteLandedSignalPromise = new Promise<void>((resolve) => { oldWriteLandedSignal = resolve; });
+      const userEditDonePromise = new Promise<void>((resolve) => { userEditDone = resolve; });
+      let replanReads = 0;
+      let replanWrites = 0;
+      let retiredValue = 0;
+      let performingUserEdit = false;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (performingUserEdit) return realUpdate(id, patch, expected);
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 1) {
+          retiredValue = patch.nextFireAt ?? 0;
+          await new Promise<void>((resolve) => { releaseOldWrite = resolve; });
+          const out = await realUpdate(id, patch, expected);
+          oldWriteLanded();
+          return out;
+        }
+        if (replanWrites === 2) {
+          releaseOldWrite();
+          await oldWriteLandedPromise;
+          oldWriteLandedSignal();
+          await userEditDonePromise;
+          return null;
+        }
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      await oldWriteLandedSignalPromise;
+
+      const rowBeforeEdit = h.storage.schedules.get(sch.id)!;
+      retiredValue = rowBeforeEdit.nextFireAt!;
+      h.clock.setTo(retiredValue - 600_000);
+      expect(h.clock.now()).toBeGreaterThan(rowBeforeEdit.updatedAt);
+      performingUserEdit = true;
+      try {
+        await h.scheduler.update(sch.id, { intervalMs: 123_000 });
+        await h.scheduler.update(sch.id, { intervalMs: 600_000 });
+      } finally {
+        performingUserEdit = false;
+      }
+      const userEdited = h.storage.schedules.get(sch.id)!;
+      expect(userEdited.nextFireAt).toBe(retiredValue);
+      expect(userEdited.intervalMs).toBe(rowBeforeEdit.intervalMs);
+      expect(userEdited.updatedAt).toBeGreaterThan(rowBeforeEdit.updatedAt);
+      userEditDone();
+
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(replanWrites).toBe(2);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBe(retiredValue);
+
+      const firesBefore = h.fireCalls.length;
+      h.clock.setTo(retiredValue + 1);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.fireCalls.length).toBe(firesBefore + 1);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the real in-flight requests of a wedged path bounded while probing for recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      let wedgedReads = 0;
+      let inFlightReads = 0;
+      const wedgedReadResolvers: Array<(value: Schedule | null) => void> = [];
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        wedgedReads += 1;
+        inFlightReads += 1;
+        return new Promise<Schedule | null>((resolve) => {
+          wedgedReadResolvers.push((value) => {
+            inFlightReads -= 1;
+            resolve(value);
+          });
+        });
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      for (let i = 0; i < 3; i += 1) {
+        bulkFailed = true;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+        bulkFailed = false;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(wedgedReads).toBe(3);
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      bulkFailed = false;
+      h.clock.advance(11 * 60_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wedgedReads).toBe(4);
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      bulkFailed = false;
+      h.clock.advance(6 * 60_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wedgedReads).toBe(5);
+      expect(inFlightReads).toBe(5);
+
+      wedgedReadResolvers[0]!(await realGet(sch.id));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(inFlightReads).toBe(4);
+
+      for (let i = 0; i < 2; i += 1) {
+        bulkFailed = true;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+        bulkFailed = false;
+        h.clock.advance(6 * 60_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(inFlightReads).toBe(5);
+      expect(wedgedReads).toBe(6);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops a dispatch guard read that predates the local snapshot', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 90_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+
+    let releaseRead!: (value: Schedule | null) => void;
+    let hangGet = true;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() => new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== schedule.id || !hangGet) return realGet(id);
+      return new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    hangGet = false;
+    await local.scheduler.update(schedule.id, { expireAt: createdAt + 60_000 });
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    releaseRead({ ...schedule, status: 'active', expireAt: createdAt + 90_000 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  it('reconciles every dispatch guard once the shared budget is spent', async () => {
+    const realNow = Date.now.bind(Date);
+    let wallOffset = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + wallOffset);
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 1,
+      logger: { warn: vi.fn() },
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const first = await local.scheduler.create({ ...baseInput, intervalMs: 15_000 });
+    const second = await local.scheduler.create({ ...baseInput, intervalMs: 15_000 });
+
+    local.clock.setTo(createdAt + 15_000);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(2);
+
+    const readIds: string[] = [];
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() => {
+      wallOffset = 1_000;
+      return new Promise<Schedule[]>(() => {});
+    });
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== first.id && id !== second.id) return Promise.resolve(null);
+      readIds.push(id);
+      return Promise.reject(new Error('storage unavailable'));
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+
+    expect(readIds).toEqual([first.id, second.id]);
+
+    nowSpy.mockRestore();
+    await local.scheduler.stop();
+  });
 
   it('preserves the primary binding on edits and recognizes a Contacts draft returned by an older mobile client', async () => {
     const prompt = '整理我的通讯录（cindy-contacts 插件）。maintenance begin run_id';
@@ -715,30 +3217,72 @@ describe('Scheduler', () => {
     await expect(h.scheduler.update(saved.id, { modelAgentDeviceId: 'other' })).rejects.toThrow('host');
   });
 
-  // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19): unit through Scheduler.create /
-  // update. A plugin engine only runs as a new task each run on the automation host; the minimal
-  // failing inputs are a bound/persistent/worktree/remote/script plugin schedule being saved, or an
-  // old peer rewriting only agentKind back to a built-in Harness (a silent engine switch).
-  it('saves a plugin engine only as a local new-task-each-run automation', async () => {
+  it('follows the bound task after a fresh ACP schedule changes only its binding', async () => {
+    const route = { agentKind: 'acp', modelAgentKind: 'acp', model: 'old-model',
+      providerId: 'acp-plugin:test:engine', effort: 'high', agentDeviceId: 'old-device',
+      modelAgentDeviceId: 'old-device' } as const;
+    const saved = await h.scheduler.create({ ...baseInput, ...route });
+    await h.scheduler.update(saved.id, { targetSessionId: 'buddy' });
+
+    const reloaded = makeHarness({ storage: h.storage });
+    const follows = { targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: false, agentDeviceId: undefined,
+      modelAgentDeviceId: undefined };
+    expect(await reloaded.scheduler.get(saved.id)).toMatchObject(follows);
+    await reloaded.scheduler.runNow(saved.id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([follows]);
+
+    const explicit = await h.scheduler.create({ ...baseInput, ...route });
+    await expect(h.scheduler.update(explicit.id, { targetSessionId: 'buddy', ...route }))
+      .resolves.toMatchObject(route);
+  });
+
+  it.each([
+    { modelAgentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'plugin-model' },
+    { modelAgentKind: 'codex', providerId: 'openai', model: 'gpt-5' },
+  ] as const)('keeps an explicit $modelAgentKind route when unbinding an ACP schedule', async route => {
+    const { id } = await h.scheduler.create({ ...baseInput, agentKind: 'acp', targetSessionId: 'buddy', ...route });
+    await h.scheduler.update(id, { targetSessionId: undefined });
+    const reloaded = makeHarness({ storage: h.storage });
+    const fresh = { ...route, agentKind: route.modelAgentKind, targetSessionId: undefined };
+    expect(await reloaded.scheduler.get(id)).toMatchObject(fresh);
+    await reloaded.scheduler.runNow(id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([fresh]);
+  });
+
+  it('saves a plugin engine as a local or remote fresh/bound automation and rejects unsupported shapes', async () => {
     const engine = { agentKind: 'acp', modelAgentKind: 'acp', providerId: 'acp-plugin:_ns__local__dsh-acp:dsh',
       model: 'deepseek-v4' } as const;
     const saved = await h.scheduler.create({ ...baseInput, ...engine });
     expect(saved).toMatchObject(engine);
+    await expect(h.scheduler.create({ ...baseInput, ...engine, useWorktree: true, workspaceKind: 'project', workingDir: '/repo' }))
+      .resolves.toMatchObject({ ...engine, useWorktree: true });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, agentDeviceId: 'studio-mac', modelAgentDeviceId: 'studio-mac' }))
+      .resolves.toMatchObject({ ...engine, agentDeviceId: 'studio-mac', modelAgentDeviceId: 'studio-mac' });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', modelAgentDeviceId: '' }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', modelAgentDeviceId: '' });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', modelAgentDeviceId: 'studio-mac' }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', modelAgentDeviceId: 'studio-mac' });
+    await expect(h.scheduler.create({ ...baseInput, agentKind: 'acp', targetSessionId: 'task-acp', model: undefined, providerId: undefined }))
+      .resolves.toMatchObject({ agentKind: 'acp', targetSessionId: 'task-acp' });
+    await expect(h.scheduler.create({ ...baseInput, agentKind: 'acp', modelAgentKind: 'codex', model: 'gpt-5', providerId: 'openai', targetSessionId: 'task-acp' }))
+      .resolves.toMatchObject({ agentKind: 'acp', modelAgentKind: 'codex', model: 'gpt-5', targetSessionId: 'task-acp' });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, persistentSession: true }))
+      .resolves.toMatchObject({ ...engine, persistentSession: true });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', persistentSession: true }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', persistentSession: true });
     for (const extra of [
-      { targetSessionId: 'task-1' },
-      { persistentSession: true },
-      { useWorktree: true, workspaceKind: 'project' as const, workingDir: '/repo' },
-      { agentDeviceId: 'studio-mac' },
+      { agentDeviceId: 'invalid/device id' },
+      { targetSessionId: 'task-1', modelAgentDeviceId: 'invalid/device id' },
+      { primaryHostKey: 'tidy-host', agentDeviceId: 'studio-mac' },
       { providerId: 'anthropic' },
       { modelAgentKind: 'claude-code' as const },
       { executionMode: 'script' as const, scriptConfig: { command: 'echo hi', capabilities: [] } },
     ]) {
       await expect(h.scheduler.create({ ...baseInput, ...engine, ...extra })).rejects.toThrow();
     }
-    // A half switch is refused (changing agentKind alone also drops the saved model).
     await expect(h.scheduler.update(saved.id, { agentKind: 'claude-code' })).rejects.toThrow();
     await expect(h.scheduler.update(saved.id, { agentKind: 'claude-code', model: 'deepseek-v4' })).rejects.toThrow(/plugin engine/);
-    // A complete switch back to a built-in Harness is an ordinary edit.
     const builtin = await h.scheduler.update(saved.id, {
       agentKind: 'claude-code', modelAgentKind: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic',
     });
@@ -754,22 +3298,17 @@ describe('Scheduler', () => {
     await expect(h.scheduler.create({ ...baseInput, modelAgentKind: 'pi', model: '' })).rejects.toThrow(/Harness/);
   });
 
-  // Unit: old-client prompt edits preserve remote routing, but incomplete model
-  // edits cannot silently keep a different device's credentials.
   it('preserves a saved shared route on partial edits and validates complete changes', async () => {
     const saved = await h.scheduler.create({ ...baseInput, modelAgentKind: 'pi',
       modelAgentDeviceId: 'shared:owner', providerId: 'shared-provider', model: 'remote-model' });
     expect((await h.scheduler.update(saved.id, { prompt: 'new prompt' })).modelAgentDeviceId).toBe('shared:owner');
     await expect(h.scheduler.update(saved.id, { model: 'other-model' })).rejects.toThrow('newer client');
-    // Main's older location field cannot silently edit a pinned override.
     await expect(h.scheduler.update(saved.id, { agentDeviceId: 'studio' })).rejects.toThrow('newer client');
     expect((await h.scheduler.get(saved.id))?.model).toBe('remote-model');
     expect((await h.scheduler.update(saved.id, { modelAgentDeviceId: '', model: 'local-model' })).modelAgentDeviceId).toBe('');
     await expect(h.scheduler.create({ ...baseInput, modelAgentDeviceId: 'shared:owner' })).rejects.toThrow('remote model selection');
   });
 
-  // Unit, PR #6830 review: a legacy bound automation has no explicit Harness.
-  // A location-only local patch used to save successfully but still run remotely.
   it('rejects an incomplete local selection on a bound automation without changing its saved route', async () => {
     const legacy = { ...baseInput, agentKind: 'codex' as const, targetSessionId: 'remote-task', model: 'same-model', providerId: 'openai' };
     const saved = await h.scheduler.create(legacy);
@@ -785,8 +3324,6 @@ describe('Scheduler', () => {
     expect(followed.modelAgentKind).toBeUndefined();
   });
 
-  // Unit: persistent schedules become bound after their first run. Accepting an
-  // incomplete local selection must not make that required internal update fail.
   it('requires an executable local selection before a persistent automation first binds', async () => {
     const persistent = { ...baseInput, persistentSession: true, modelAgentDeviceId: '', model: 'local-model' };
     await expect(h.scheduler.create(persistent)).rejects.toThrow('bound task');
@@ -795,10 +3332,6 @@ describe('Scheduler', () => {
       .toMatchObject({ targetSessionId: 'first-run-task', modelAgentDeviceId: '', modelAgentKind: 'codex' });
   });
 
-  // Unit (model-selector-unified.md §3): update/runNow must preserve an active
-  // run and history while later runs use the saved route. The former one-way
-  // case missed same-model/provider remote -> local -> remote -> local changes,
-  // including clearing effort/Fast; no real timers or vendor calls are needed.
   it('applies repeated location changes only to later runs', async () => {
     let finish!: (value: FireResult) => void;
     let entered!: () => void;
@@ -841,22 +3374,13 @@ describe('Scheduler', () => {
 
   it('create() computes nextFireAt and adds to active map', async () => {
     const sch = await h.scheduler.create({ ...baseInput });
-    // From 00:00:30, next minute boundary = 00:01:00
     expect(sch.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 0));
     expect(sch.status).toBe('active');
-    // baseInput 无 workingDir / worktree / targetSessionId → 推断为对话任务
     expect(sch.workspaceKind).toBe('dialogue');
     const list = await h.scheduler.list({ status: 'active' });
     expect(list).toHaveLength(1);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：Scheduler.tick 认领到期任务、运行 runner 并重排 nextFireAt；下一合法槽位前不得重复调用。
-  // - Bug／规则依据：#5924；重排结果必须严格晚于完成时刻。
-  // - 现有覆盖缺口：已有 tick/互斥测试未在 Lord Howe 亚小时回拨时区验证 cron 重排结果。
-  // - 最小失败输入：Lord Howe 回拨后的整点 cron，完成时刻 15:30Z。
-  // - tier：unit；内存 storage、假时钟、无副作用 runner。
-  // - 实测耗时：随现有 scheduler.test.ts 定向运行记录在 PR 验证项。
   it('Lord Howe 回拨后真实 tick 重排到未来且下一合法槽前不重复', async () => {
     const local = makeHarness();
     local.clock.setTo(Date.UTC(2026, 3, 4, 14, 0, 21));
@@ -904,25 +3428,18 @@ describe('Scheduler', () => {
   });
 
   it('create() 未传 workspaceKind 时按目标推断 dialogue/project', async () => {
-    // 给了 workingDir → project
     const withDir = await h.scheduler.create({ ...baseInput, workingDir: '/repo' });
     expect(withDir.workspaceKind).toBe('project');
-    // 开 worktree(目录由 runner 解析)→ project
     const withWorktree = await h.scheduler.create({ ...baseInput, useWorktree: true });
     expect(withWorktree.workspaceKind).toBe('project');
-    // heartbeat(绑已有会话)→ project,不归对话组
     const heartbeat = await h.scheduler.create({ ...baseInput, targetSessionId: 's-1' });
     expect(heartbeat.workspaceKind).toBe('project');
-    // 显式 workspaceKind 不被推断覆盖
     const explicit = await h.scheduler.create({ ...baseInput, workspaceKind: 'project' });
     expect(explicit.workspaceKind).toBe('project');
-    // 空白串 workingDir 等同未传 → dialogue
     const blankDir = await h.scheduler.create({ ...baseInput, workingDir: '  ' });
     expect(blankDir.workspaceKind).toBe('dialogue');
   });
 
-  // Unit: model admission must fail before persistence, not at the first timer fire.
-  // Previous target validation covered Harness changes, not model/location tuples.
   it('keeps storage unchanged when model admission rejects create or update', async () => {
     const validateModelSelection = vi.fn(async (candidate: Schedule, previous?: Schedule) => {
       if (candidate.model === 'unavailable') throw new Error('invalid model location');
@@ -1010,7 +3527,6 @@ describe('Scheduler', () => {
     expect(validateTargetSession).toHaveBeenLastCalledWith('bound', 'update',
       expect.objectContaining({ modelAgentKind: 'codex' }));
 
-    // A changed host capability must also be checked on automatic and manual runs.
     allowedAgent = 'pi';
     local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
     await local.scheduler.tick();
@@ -1054,8 +3570,6 @@ describe('Scheduler', () => {
     ).rejects.toThrow('Review tasks cannot be targets');
     expect((await local.storage.get(schedule.id))?.targetSessionId).toBe('session-normal');
 
-    // The source is durable session state, so a target that becomes a Review
-    // task after scheduling must still be rejected by a restarted host.
     sourceBySessionId.set('session-normal', 'review');
     const restarted = makeHarness({
       storage: local.storage,
@@ -1096,24 +3610,20 @@ describe('Scheduler', () => {
     const h2 = makeHarness({
       isManagedWorkspaceDir: (dir) => dir.startsWith('/managed/'),
     });
-    // agent 把对话自己的 cwd 当 workingDir 传入 → 归一:清目录 + dialogue
     const sch = await h2.scheduler.create({
       ...baseInput,
       workingDir: '/managed/2026-06-12/sess-1',
     });
     expect(sch.workspaceKind).toBe('dialogue');
     expect(sch.workingDir).toBeUndefined();
-    // 真实项目目录不受影响
     const proj = await h2.scheduler.create({ ...baseInput, workingDir: '/repo' });
     expect(proj.workspaceKind).toBe('project');
     expect(proj.workingDir).toBe('/repo');
-    // update 改成管理目录同样归一
     const updated = await h2.scheduler.update(proj.id, {
       workingDir: '/managed/2026-06-12/sess-2',
     });
     expect(updated.workspaceKind).toBe('dialogue');
     expect(updated.workingDir).toBeUndefined();
-    // 未注入谓词的实例不归一(默认 harness)
     const plain = await h.scheduler.create({
       ...baseInput,
       workingDir: '/managed/2026-06-12/sess-3',
@@ -1122,8 +3632,6 @@ describe('Scheduler', () => {
   });
 
   it('update() 换 agentKind 时丢弃上一引擎的 model / providerId / effort(回到默认路由)', async () => {
-    // 伙伴接管期把任务钉在 Codex 的 gpt-6-astra@openai 上,之后改回 Claude Code 却没法
-    // 清模型 → 任务带着 Claude Code 跑不了的路由,每轮 fire 都被上游拒绝。
     const sch = await h.scheduler.create({
       ...baseInput,
       agentKind: 'codex',
@@ -1137,18 +3645,15 @@ describe('Scheduler', () => {
     expect(switched.model).toBeUndefined();
     expect(switched.providerId).toBeUndefined();
     expect(switched.effort).toBeUndefined();
-    // 旧引擎的 Fast 开关不能潜伏到下次切回 Codex/Pi 时复活
     expect(switched.fastMode).toBe(false);
     const back = await h.scheduler.update(sch.id, { agentKind: 'codex' });
     expect(back.fastMode).toBe(false);
     expect(back.model).toBeUndefined();
-    // 落库 patch 必须带 key(storage 按 hasOwnProperty 清列),不能只是省略
     const stored = h.storage.schedules.get(sch.id)!;
     expect(Object.prototype.hasOwnProperty.call(stored, 'model')).toBe(true);
     expect(stored.model).toBeUndefined();
     expect(stored.providerId).toBeUndefined();
 
-    // 反证 1:agentKind 没变 → 路由原样保留
     const sch2 = await h.scheduler.create({
       ...baseInput,
       agentKind: 'codex',
@@ -1163,7 +3668,6 @@ describe('Scheduler', () => {
     const untouched = await h.scheduler.update(sch2.id, { prompt: 'p3' });
     expect(untouched.model).toBe('gpt-6-astra');
 
-    // 反证 2:换引擎同时显式给了新路由 → 按调用方意图
     const explicit = await h.scheduler.update(sch2.id, {
       agentKind: 'claude-code',
       model: 'claude-fable-5-1',
@@ -1173,14 +3677,11 @@ describe('Scheduler', () => {
     expect(explicit.providerId).toBe('anthropic');
     expect(explicit.effort).toBeUndefined();
     expect(explicit.fastMode).toBe(false);
-    // 显式带 fastMode 按调用方意图
     const keepFast = await h.scheduler.update(sch2.id, { agentKind: 'codex', fastMode: true });
     expect(keepFast.fastMode).toBe(true);
   });
 
   it('update() 改了模型或来源却没带运行位置时回到本机(旧版远程编辑的全量表单)', async () => {
-    // 来源属于运行位置那台电脑的目录。旧手机端 / 旧桌面远程编辑不认识 agentDeviceId,
-    // 它们选的是本机目录;沿用旧位置会把本机来源派到另一台电脑上。
     const sch = await h.scheduler.create({
       ...baseInput,
       modelAgentKind: 'claude-code',
@@ -1189,7 +3690,6 @@ describe('Scheduler', () => {
       agentDeviceId: 'studio',
     });
     expect(sch.agentDeviceId).toBe('studio');
-    // 路由原样回传(全量表单只改了名字)→ 位置保留
     const renamed = await h.scheduler.update(sch.id, {
       name: 'renamed', agentKind: 'claude-code', model: 'claude-opus-5-5', providerId: 'remote-sub',
     });
@@ -1197,19 +3697,45 @@ describe('Scheduler', () => {
     const moved = await h.scheduler.update(sch.id, { model: 'claude-sonnet-5-5', providerId: 'anthropic' });
     expect(moved.agentDeviceId).toBeUndefined();
     expect(Object.prototype.hasOwnProperty.call(h.storage.schedules.get(sch.id)!, 'agentDeviceId')).toBe(true);
-    // 远程位置只配显式模型(那台的默认模型本机解析不了)
     await expect(h.scheduler.create({ ...baseInput, agentDeviceId: 'studio' }))
       .rejects.toThrow('agentDeviceId requires an explicit model');
   });
 
+  it('update() 改了具体模型却没提模式时去掉模式，原样回传或显式给了按调用方', async () => {
+    const sch = await h.scheduler.create({
+      ...baseInput, modelAgentKind: 'codex', agentKind: 'codex', model: 'gpt-saved', providerId: 'openai', modelGroup: '  daily  ',
+    });
+    expect(sch.modelGroup).toBe('daily');
+    const echoed = await h.scheduler.update(sch.id, { name: 'renamed', model: 'gpt-saved', providerId: 'openai' });
+    expect(echoed.modelGroup).toBe('daily');
+    const kept = await h.scheduler.update(sch.id, { model: 'gpt-other', modelGroup: 'daily' });
+    expect(kept.modelGroup).toBe('daily');
+    const changed = await h.scheduler.update(sch.id, { model: 'gpt-third' });
+    expect(changed.modelGroup).toBeUndefined();
+    const again = await h.scheduler.update(sch.id, { modelGroup: 'review' });
+    expect(again.modelGroup).toBe('review');
+    const cleared = await h.scheduler.update(sch.id, { modelGroup: undefined });
+    expect(cleared.modelGroup).toBeUndefined();
+    await expect(h.scheduler.create({ ...baseInput, modelGroup: 'x'.repeat(65) })).rejects.toThrow('modelGroup');
+  });
+
+  it('update() 只换了运行位置却没提模式时也去掉模式，原样回传保留', async () => {
+    const sch = await h.scheduler.create({
+      ...baseInput, modelAgentKind: 'codex', agentKind: 'codex', model: 'gpt-saved', providerId: 'openai',
+      modelAgentDeviceId: '', modelGroup: 'daily',
+    });
+    const echoed = await h.scheduler.update(sch.id, { model: 'gpt-saved', providerId: 'openai', modelAgentDeviceId: '' });
+    expect(echoed.modelGroup).toBe('daily');
+    const moved = await h.scheduler.update(sch.id, { model: 'gpt-saved', providerId: 'openai', modelAgentDeviceId: 'desk-2' });
+    expect(moved.modelGroup).toBeUndefined();
+    expect(moved.modelAgentDeviceId).toBe('desk-2');
+  });
+
   it('update() 给了真实 workingDir 时翻成 project(与 create 推断对称)', async () => {
-    // 对话任务后来被显式改了项目目录 → 不能仍留 dialogue,否则 fire 时
-    // 新目录会被管理工作区分配覆盖,显式设置被静默丢弃
-    const sch = await h.scheduler.create({ ...baseInput }); // 推断 dialogue
+    const sch = await h.scheduler.create({ ...baseInput });
     const updated = await h.scheduler.update(sch.id, { workingDir: '/real/project' });
     expect(updated.workspaceKind).toBe('project');
     expect(updated.workingDir).toBe('/real/project');
-    // patch 显式指明 workspaceKind 时不被推断覆盖
     const sch2 = await h.scheduler.create({ ...baseInput });
     const updated2 = await h.scheduler.update(sch2.id, {
       workingDir: '/x',
@@ -1259,8 +3785,6 @@ describe('Scheduler', () => {
     expect(bound.targetSessionId).toBe('owner-session');
     expect(bound.executionMode).toBe('script');
 
-    // 堵 update 逃逸:script 任务(prompt 合法为空)只切 executionMode='agent'
-    // 不带 prompt → 会落库空提示词的 agent 任务,必须拒;带 prompt 一起切才放行。
     await expect(
       h.scheduler.update(script.id, { executionMode: 'agent', scriptConfig: null }),
     ).rejects.toThrow('prompt is required for agent execution mode');
@@ -1271,19 +3795,14 @@ describe('Scheduler', () => {
     });
     expect(converted.executionMode).toBe('agent');
     expect(converted.scriptConfig).toBeUndefined();
-    // 存量兼容:patch 不动 executionMode/prompt 时不触发该校验(改名等照常)
     const renamed = await h.scheduler.update(script.id, { name: 'renamed' });
     expect(renamed.name).toBe('renamed');
 
-    // create 兜底:agent 模式空 prompt 直接拒(工具层/UI 已拦,引擎是最后防线)
     await expect(
       h.scheduler.create({ ...baseInput, prompt: '   ' }),
     ).rejects.toThrow('prompt is required for agent execution mode');
   });
 
-  // Review regression (unit): script sessions.dispatch only resolves local
-  // defaults. Reject remote routes before persistence instead of charging a
-  // same-id local provider; prior shape tests did not cover a remote selection.
   it('rejects remote model routes in scripts and preserves the saved automation', async () => {
     const remote = { modelAgentKind: 'codex' as const, modelAgentDeviceId: 'shared:owner',
       model: 'same-model', providerId: 'openai' };
@@ -1293,14 +3812,11 @@ describe('Scheduler', () => {
     const saved = await h.scheduler.create({ ...baseInput, ...remote, agentDeviceId: 'legacy-studio' });
     await expect(h.scheduler.update(saved.id, script)).rejects.toThrow('script execution does not support remote model sources');
     expect(await h.scheduler.get(saved.id)).toEqual(saved);
-    // The explicit local choice remains supported; no new gate on local scripts.
     expect(await h.scheduler.update(saved.id, { ...script, modelAgentDeviceId: '' })).toMatchObject({
       ...script, ...remote, modelAgentDeviceId: '',
     });
   });
 
-  // #8886 / unit: existing cadence tests never set expireAt. Exercise the real
-  // create/update/tick/start entries with a deadline between two minute slots.
   it.each([undefined, 30_000])('stops automatic fires at expireAt (interval=%s)', async (intervalMs) => {
     const expireAt = h.clock.now() + 60_000;
     const sch = await h.scheduler.create({ ...baseInput, intervalMs, expireAt });
@@ -1338,8 +3854,6 @@ describe('Scheduler', () => {
     expect(renewed.nextFireAt).toBeGreaterThan(h.clock.now());
   });
 
-  // PR #9059 / unit: reactivation covered recurring schedules only. A deadline
-  // before the first Once fire must be reversible, while a consumed Once stays terminal.
   it.each([
     { consumed: false, clear: false }, { consumed: false, clear: true },
     { consumed: true, clear: false }, { consumed: true, clear: true },
@@ -1390,8 +3904,6 @@ describe('Scheduler', () => {
     expect((await local.scheduler.listRuns(sch.id))[0]?.status).toBe('success');
   });
 
-  // #8886 / unit: a runner can wait for a busy task before dispatching. The
-  // cadence cases above do not exercise edits during that preparation window.
   it.each(['elapsed', 'shortened', 'cleared'] as const)('checks the latest deadline before queued dispatch (%s)', async (change) => {
     let release!: () => void;
     let entered!: () => void;
@@ -1418,8 +3930,6 @@ describe('Scheduler', () => {
     expect(dispatched).toBe(change === 'cleared');
   });
 
-  // PR #9059 / unit: local edits covered the guard, but DB synchronization did
-  // not. Change the shared row while a real automatic attempt waits to dispatch.
   it.each(['shortened', 'cleared'] as const)('syncs another instance deadline into a queued dispatch (%s)', async (change) => {
     let release!: () => void;
     let entered!: () => void;
@@ -1444,6 +3954,108 @@ describe('Scheduler', () => {
     release();
     await fire;
     expect(dispatched).toBe(change === 'cleared');
+  });
+
+  it.each(['failed', 'succeeded'] as const)('preserves a due one-shot when its target move %s', async (outcome) => {
+    let moving = true;
+    const source = makeHarness({ runnerImpl: async () => moving
+      ? { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000, deferReason: TASK_MOVING_DEFER_REASON }
+      : { sessionId: 'source-task' } });
+    const target = makeHarness({ clock: source.clock });
+    const input = { ...baseInput, recurring: false, intervalMs: 1_000 };
+    try {
+      await source.scheduler.start();
+      const schedule = await source.scheduler.create({ ...input, targetSessionId: 'source-task' });
+      source.clock.setTo(schedule.nextFireAt!);
+      await source.scheduler.tick();
+      const pending = await source.scheduler.get(schedule.id);
+      expect(pending).toMatchObject({ status: 'active', nextFireAt: source.clock.now() + 2_000 });
+      expect(pending?.lastFiredAt).toBeUndefined();
+      expect(await source.scheduler.listRuns(schedule.id)).toEqual([]);
+
+      if (outcome === 'succeeded') {
+        await target.scheduler.start();
+        source.clock.setTo(pending!.nextFireAt! + 1_000);
+        const restored = await target.scheduler.restoreMovedSchedule(
+          { ...input, targetSessionId: 'target-task' },
+          { id: 'moved-once', paused: false, pendingFireAt: pending!.nextFireAt },
+        );
+        expect(restored.nextFireAt).toBe(pending!.nextFireAt);
+        await source.scheduler.delete(schedule.id);
+        await source.scheduler.tick();
+        await target.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(1);
+        expect(target.fireCalls).toHaveLength(1);
+        expect((await target.scheduler.get(restored.id))?.status).toBe('expired');
+      } else {
+        moving = false;
+        source.clock.setTo(pending!.nextFireAt!);
+        await source.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(2);
+        expect(await source.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+        expect((await source.scheduler.get(schedule.id))?.status).toBe('expired');
+      }
+    } finally {
+      await source.scheduler.stop();
+      await target.scheduler.stop();
+    }
+  });
+
+  it.each(['future', 'paused', 'manual', 'deadline'] as const)(
+    'restores one-shot fire times without changing scheduler eligibility (%s)', async (scenario) => {
+      const local = makeHarness();
+      const now = local.clock.now();
+      const pendingFireAt = now + 10_000;
+      const restored = await local.scheduler.restoreMovedSchedule({
+        ...baseInput, recurring: false, manual: scenario === 'manual', targetSessionId: 'target-task',
+        ...(scenario === 'deadline' ? { expireAt: now } : {}),
+      }, { id: 'moved-once', paused: scenario === 'paused', pendingFireAt });
+
+      expect(restored.nextFireAt).toBe(scenario === 'future' ? pendingFireAt : undefined);
+      expect(restored.status).toBe(scenario === 'paused' ? 'paused' : scenario === 'deadline' ? 'expired' : 'active');
+    },
+  );
+
+  it.each([true, false])('does not change a one-shot timer when Run now is blocked by a move (manual=%s)', async (manual) => {
+    const local = makeHarness({ runnerImpl: async () => ({
+      sessionId: 'moving-task', deferred: true, deferRetryMs: 90_000, deferReason: TASK_MOVING_DEFER_REASON,
+    }) });
+    const schedule = await local.scheduler.create({ ...baseInput, manual, recurring: false });
+
+    expect(await local.scheduler.runNow(schedule.id)).toMatchObject({ deferred: true });
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({ status: 'active' });
+    expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+    expect((await local.scheduler.get(schedule.id))?.lastFiredAt).toBeUndefined();
+    expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+  });
+
+  it('postpones an already armed manual retry while its task is moving', async () => {
+    let moving = false;
+    const local = makeHarness({ runnerImpl: async () => local.fireCalls.length === 3
+      ? { sessionId: 'source-task' }
+      : { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000,
+          ...(moving ? { deferReason: TASK_MOVING_DEFER_REASON } : {}) } });
+    try {
+      await local.scheduler.start();
+      const schedule = await local.scheduler.create({ ...baseInput, manual: true, recurring: false });
+      expect(schedule.nextFireAt).toBeUndefined();
+      await local.scheduler.runNow(schedule.id);
+      const firstRetry = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(firstRetry).toBe(local.clock.now() + 2_000);
+      moving = true;
+      local.clock.setTo(firstRetry!);
+      await local.scheduler.tick();
+      const postponed = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(postponed).toBeGreaterThan(local.clock.now());
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+      moving = false;
+      local.clock.setTo(postponed!);
+      await local.scheduler.tick();
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+      expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
+    } finally {
+      await local.scheduler.stop();
+    }
   });
 
   it.each([false, true])('bounds a deferred retry by the deadline (manual=%s)', async (manual) => {
@@ -1498,8 +4110,6 @@ describe('Scheduler', () => {
     expect(cleared.nextFireAt).toBeGreaterThan(h.clock.now());
   });
 
-  // PR #9059 / unit: queued-run tests only edited after runner.fire. Hold the
-  // earlier run persistence boundary and observe the actual dispatch decision.
   it.each(['shortened', 'cleared'] as const)('tracks deadline edits during insertRun (%s)', async (change) => {
     let dispatched = false;
     const local = makeHarness({ runnerImpl: async (_schedule, ctx) => {
@@ -1519,9 +4129,6 @@ describe('Scheduler', () => {
     expect(dispatched).toBe(change === 'cleared');
   });
 
-  // A rename can read either the due time or the cleared in-flight claim.
-  // Finish a real automatic run before that read returns; neither snapshot may
-  // overwrite its new cadence. Existing rename tests had no concurrent fire.
   it.each([false, true])('preserves completion scheduling during a rename (claimed=%s)', async (claimed) => {
     let release!: () => void;
     let entered!: () => void;
@@ -1553,8 +4160,6 @@ describe('Scheduler', () => {
     expect(local.fireCalls).toHaveLength(1);
   });
 
-  // PR #9059 / unit: the prior retry tests never changed the deadline between
-  // the read and UPDATE. Simulate another process extending/clearing that row.
   it.each([false, true])('recalculates a deferred retry after a deadline edit (manual=%s)', async (manual) => {
     const local = makeHarness({ runnerImpl: async () => {
       local.clock.setTo(expireAt);
@@ -1583,8 +4188,6 @@ describe('Scheduler', () => {
     expect(after?.lastFiredAt).toBeUndefined();
   });
 
-  // PR #9059 / unit: completion CAS failure used to discard the Once-consumed
-  // state. Clear its deadline through update exactly before the terminal write.
   it('consumes a one-shot even when its deadline changes during completion', async () => {
     const sch = await h.scheduler.create({ ...baseInput, recurring: false, expireAt: h.clock.now() + 120_000 });
     const update = h.storage.update.bind(h.storage);
@@ -1616,7 +4219,6 @@ describe('Scheduler', () => {
     expect(after?.status).toBe('active');
     expect(after?.lastFiredAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 5));
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
-    // Run row recorded
     const runs = await h.scheduler.listRuns(sch.id);
     expect(runs).toHaveLength(1);
     expect(runs[0].status).toBe('success');
@@ -1630,7 +4232,6 @@ describe('Scheduler', () => {
     const after = await h.storage.get(sch.id);
     expect(after?.status).toBe('expired');
     expect(after?.nextFireAt).toBeUndefined();
-    // No re-fire even after another tick
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 5, 0));
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
@@ -1654,15 +4255,13 @@ describe('Scheduler', () => {
     const after = await h.storage.get(sch.id);
     expect(after?.status).toBe('active');
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 6, 0));
-    await h.scheduler.tick(); // not yet due
+    await h.scheduler.tick();
     expect(h.runner.fire).not.toHaveBeenCalled();
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 6, 5));
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
   });
 
-  // Bug: resume armed the placeholder cron of a manual schedule, so a webhook-only task
-  // started firing on a timer after pause + resume. Public resume entry; unit.
   it('resume keeps a manual schedule off the timer', async () => {
     const sch = await h.scheduler.create({ ...baseInput, manual: true });
     await h.scheduler.pause(sch.id);
@@ -1673,8 +4272,6 @@ describe('Scheduler', () => {
     expect(h.runner.fire).not.toHaveBeenCalled();
   });
 
-  // Rule: docs/product-rules/schedule-webhook-trigger.md. The route must survive edits, or
-  // every forwarder configured with the old address silently stops delivering.
   it('generates the webhook route itself and keeps it across edits', async () => {
     const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: { endpointId: 'caller-chosen', events: ['issues'] } });
     const endpointId = sch.webhookTrigger!.endpointId;
@@ -1695,7 +4292,6 @@ describe('Scheduler', () => {
     await expect(h.scheduler.update(sch.id, { recurring: false })).rejects.toThrow('recurring');
   });
 
-  // The managed source is configured through the same Scheduler entry as UI, MCP and remote edits.
   it('preserves GitHub App subscriptions and invalidates queued scope when repositories change', async () => {
     const sch = await h.scheduler.create({ ...baseInput, manual: true,
       webhookTrigger: { source: { preset: 'github-app', repositories: ['Example/Project', 'example/project'] }, events: ['issue_comment.created'] } });
@@ -1709,8 +4305,6 @@ describe('Scheduler', () => {
     await expect(h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['https://github.com/owner/repo'] } } })).rejects.toThrow('repository');
   });
 
-  // PR #9378: UI deselect/reselect changes array order, not the subscription.
-  // Real Scheduler updates, unit tier: preserve the route for equivalent sets.
   it('keeps GitHub App queue identity for equivalent repository and event sets', async () => {
     const source = { preset: 'github-app' as const, repositories: ['example/project', 'other/project'] };
     const events = ['issues.opened', 'release.published'];
@@ -1727,12 +4321,46 @@ describe('Scheduler', () => {
     expect(changed.webhookTrigger?.endpointId).not.toBe(sch.webhookTrigger?.endpointId);
   });
 
+  it('stores plugin event sources, rotates queue identity only on real scope changes', async () => {
+    const source = { preset: 'plugin' as const, sources: [
+      { plugin: 'public/feishu', events: ['message.received', 'message.received'] },
+      { plugin: 'public/mail', filters: [{ field: 'label', operator: 'equals' as const, value: 'inbox' }] },
+    ] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source } });
+    expect(sch.webhookTrigger?.source).toEqual({ preset: 'plugin', sources: [
+      { plugin: 'public/feishu', events: ['message.received'] },
+      { plugin: 'public/mail', filters: [{ field: 'label', operator: 'equals', value: 'inbox' }] },
+    ] });
+    const reordered = await h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [...source.sources].reverse() } } });
+    expect(reordered.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const changed = await h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [{ plugin: 'public/feishu' }] } } });
+    expect(changed.webhookTrigger?.endpointId).not.toBe(sch.webhookTrigger?.endpointId);
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { events: ['message.received'] } })).rejects.toThrow('per plugin source');
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [] } } })).rejects.toThrow('plugin sources');
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [
+      { plugin: 'public/feishu', filters: [{ field: 'chatId', operator: 'regex' as never, value: '.*' }] }] } } })).rejects.toThrow('operator');
+  });
+
+  it('validates, preserves on omit, and clears webhookTrigger.maxRuns', async () => {
+    const source = { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source, maxRuns: 5 } });
+    expect(sch.webhookTrigger?.maxRuns).toBe(5);
+    const preserved = await h.scheduler.update(sch.id, { webhookTrigger: { source } });
+    expect(preserved.webhookTrigger?.maxRuns).toBe(5);
+    expect(preserved.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const updated = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: 10 } });
+    expect(updated.webhookTrigger?.maxRuns).toBe(10);
+    const cleared = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: null } });
+    expect(cleared.webhookTrigger?.maxRuns).toBeUndefined();
+    for (const invalid of [0, -1, 1.5, 1001]) {
+      await expect(h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: invalid } })).rejects.toThrow('maxRuns');
+    }
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });
 
-  // Rule: an edit that omits the sender, such as one from a client that predates senders,
-  // must not reset it; resetting would switch the server back to GitHub and reject every delivery.
   it('keeps the webhook sender when an edit omits it, and rejects unknown senders', async () => {
     const source = { preset: 'stripe' as const, signed: false };
     const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['invoice.paid'], source } });
@@ -1746,7 +4374,6 @@ describe('Scheduler', () => {
     ).rejects.toThrow('invalid webhook format');
   });
 
-  // Rule: the event reaches this fire only; a deferred attempt leaves no run and no cron replay.
   it('passes webhook events to the runner, marks the run, and leaves retries to the caller', async () => {
     const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
     const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
@@ -1767,8 +4394,6 @@ describe('Scheduler', () => {
     expect(await h.storage.listRuns(sch.id)).toHaveLength(1);
   });
 
-  // PR #8470: a durable-queue handoff failure must prevent runner effects. Unit:
-  // insertRun failure never hands off; handoff failure removes the unused run.
   it.each(['insert', 'handoff'] as const)('does not dispatch a webhook after %s fails', async (phase) => {
     const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
     const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
@@ -1782,9 +4407,7 @@ describe('Scheduler', () => {
     expect(h.runner.fire).toHaveBeenCalledOnce();
   });
 
-  // PR #8470: automatic Webhook calls used manual admission. Unit: one occupied
-  // slot, then two simultaneous Webhook calls; only explicit manual calls bypass.
-  it('gates webhook runs with the shared slots before the first storage await', async () => {
+  it('gates webhook runs with the shared slots while manual runs bypass admission', async () => {
     const gated = makeHarness({ maxConcurrentRuns: 1 });
     const a = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
     const b = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
@@ -1856,16 +4479,11 @@ describe('Scheduler', () => {
     expect(runs[0].status).toBe('failed');
     expect(runs[0].errorMsg).toBe('boom');
     const after = await local.storage.get(sch.id);
-    expect(after?.status).toBe('active'); // not paused/expired on failure
+    expect(after?.status).toBe('active');
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
   });
 
   it("script 任务失败消息含 'abort' 字样不误判成 aborted:记 failed 且照常重排(codex review 966)", async () => {
-    // script runner 第一方接了 signal(真 abort 时 signal 必已置位),而它的失败
-    // 消息携带脚本自己的 stderr——任意文本(如 "operation aborted by remote
-    // server")都可能撞上 agent 模式的 /abort/i 兜底。误判成 aborted 会走"不重排
-    // nextFireAt"的分支,而 claimDueFire 已把 nextFireAt 清空,recurring 任务就此
-    // 静默停摆到重启。
     const local = makeHarness({
       runnerImpl: async () => {
         throw new Error('script exited with code 1: fatal: operation aborted by remote server');
@@ -1883,11 +4501,11 @@ describe('Scheduler', () => {
     await local.scheduler.tick();
     const runs = await local.scheduler.listRuns(sch.id);
     expect(runs).toHaveLength(1);
-    expect(runs[0].status).toBe('failed'); // 不是 'aborted'
+    expect(runs[0].status).toBe('failed');
     expect(runs[0].errorMsg).toContain('operation aborted by remote server');
     const after = await local.storage.get(sch.id);
     expect(after?.status).toBe('active');
-    expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0)); // 照常重排,不停摆
+    expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
   });
 
   it("agent 任务错误文本 /abort/i 兜底保持原语义(runner 没接 signal 的存量路径)", async () => {
@@ -1901,7 +4519,6 @@ describe('Scheduler', () => {
     await local.scheduler.tick();
     const runs = await local.scheduler.listRuns(sch.id);
     expect(runs[0].status).toBe('aborted');
-    // aborted 分支不重排(schedule 大概率已被 delete/pause;resume 会自己重算)
     const after = await local.storage.get(sch.id);
     expect(after?.nextFireAt).toBeUndefined();
   });
@@ -1925,20 +4542,15 @@ describe('Scheduler', () => {
     await local.scheduler.tick();
 
     expect(local.runner.fire).toHaveBeenCalledTimes(1);
-    // 不留可见记录:预插的 running run 被 deleteRun
     expect(await local.scheduler.listRuns(sch.id)).toHaveLength(0);
-    // 不通知(completed/failed 都不 emit),emit deferred(清 UI running 态)+ changed(revalidate)
     expect(events).not.toContain('completed');
     expect(events).not.toContain('failed');
     expect(events).toContain('deferred');
     expect(events).toContain('changed');
-    // deferred 必须带与 fired 同一个 runId,renderer 才能精确清掉那条 ephemeral running
     expect(deferredRunId).toBe(firedRunId);
     const after = await local.storage.get(sch.id);
     expect(after?.status).toBe('active');
-    // nextFireAt 前移到 finishedAt + deferRetryMs(防忙循环),不是正常 cron 槽位
     expect(after?.nextFireAt).toBe(fireTime + RETRY);
-    // 没真跑 → 不写 lastFiredAt
     expect(after?.lastFiredAt).toBeUndefined();
   });
 
@@ -1962,15 +4574,183 @@ describe('Scheduler', () => {
     expect(await local.scheduler.listRuns(sch.id)).toHaveLength(0);
     const after = await local.storage.get(sch.id);
     expect(after?.nextFireAt).toBe(runAt + RETRY);
-    // runNow 顺延同样:不通知,emit deferred(配对 fired 的 runId)清 UI running 态
     expect(events).not.toContain('completed');
     expect(events).not.toContain('failed');
     expect(events).toContain('deferred');
     expect(deferredRunId).toBe(firedRunId);
-    // runNow 在 fire 前乐观写了 lastFiredAt=runAt;顺延必须还原回 fire 前的值
-    // (这里 baseInput 没跑过 → undefined),否则顺延却显示成"已触发",且 Once 任务
-    // 重启会因 lastFiredAt 已设而吞掉重试。
     expect(after?.lastFiredAt).toBeUndefined();
+  });
+
+  it('escalates retry delay and logs warning on sustained consecutive deferrals, then resets after running', async () => {
+    const RETRY = 90_000;
+    let shouldDefer = true;
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const local = makeHarness({
+      logger,
+      runnerImpl: async (s) =>
+        shouldDefer
+          ? { sessionId: `sess-${s.id}`, deferred: true, deferRetryMs: RETRY, deferReason: 'already-queued' }
+          : { sessionId: `sess-${s.id}`, resultText: 'ok' },
+    });
+    const deferredEvents: Array<{ deferReason?: string; consecutiveDeferrals?: number }> = [];
+    local.scheduler.on('deferred', (e) => {
+      deferredEvents.push({ deferReason: e.deferReason, consecutiveDeferrals: e.consecutiveDeferrals });
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    const observedDelays: number[] = [];
+    let now = Date.UTC(2026, 0, 1, 0, 1, 5);
+    for (let i = 0; i < 11; i += 1) {
+      local.clock.setTo(now);
+      await local.scheduler.tick();
+      const row = await local.storage.get(sch.id);
+      const delay = (row?.nextFireAt ?? 0) - now;
+      observedDelays.push(delay);
+      now = row!.nextFireAt!;
+    }
+    expect(observedDelays).toEqual([
+      90_000, 90_000, 90_000,
+      180_000, 180_000, 180_000,
+      360_000, 360_000, 360_000, 360_000,
+      900_000,
+    ]);
+    expect(deferredEvents[0]).toEqual({ deferReason: 'already-queued', consecutiveDeferrals: 1 });
+    expect(deferredEvents[4]).toEqual({ deferReason: 'already-queued', consecutiveDeferrals: 5 });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'schedule repeatedly deferred without running',
+      expect.objectContaining({
+        scheduleId: sch.id,
+        consecutiveDeferrals: 5,
+        deferReason: 'already-queued',
+        nextRetryMs: 180_000,
+      }),
+    );
+
+    shouldDefer = false;
+    local.clock.setTo(now);
+    await local.scheduler.tick();
+    const afterSuccess = await local.storage.get(sch.id);
+    shouldDefer = true;
+    const nextDue = afterSuccess!.nextFireAt!;
+    local.clock.setTo(nextDue);
+    await local.scheduler.tick();
+    const afterResetDefer = await local.storage.get(sch.id);
+    expect(afterResetDefer!.nextFireAt! - nextDue).toBe(RETRY);
+  });
+
+  it('resets deferral streak at stall force-release and ignores late settles of abandoned fireOne and runNow runs', async () => {
+    vi.useFakeTimers();
+    try {
+      const RETRY = 90_000;
+      let mode: 'defer' | 'hang' = 'defer';
+      const lateResolvers: Array<(result: FireResult) => void> = [];
+      const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+      const local = makeHarness({
+        logger,
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        runnerImpl: async (s, ctx) => {
+          if (mode === 'defer') {
+            return { sessionId: `sess-${s.id}`, deferred: true, deferRetryMs: RETRY, deferReason: 'already-queued' };
+          }
+          return new Promise<FireResult>((resolve) => {
+            ctx.signal.addEventListener('abort', () => {});
+            lateResolvers.push(resolve);
+          });
+        },
+      });
+      const deferredCounts: number[] = [];
+      local.scheduler.on('deferred', (e) => {
+        if (e.consecutiveDeferrals !== undefined) deferredCounts.push(e.consecutiveDeferrals);
+      });
+      const sch = await local.scheduler.create({ ...baseInput });
+
+      const deferOnce = async (at: number): Promise<{ delay: number; nextAt: number; count: number }> => {
+        local.clock.setTo(at);
+        await local.scheduler.tick();
+        const row = await local.storage.get(sch.id);
+        return {
+          delay: (row?.nextFireAt ?? 0) - at,
+          nextAt: row!.nextFireAt!,
+          count: deferredCounts[deferredCounts.length - 1]!,
+        };
+      };
+
+      let now = Date.UTC(2026, 0, 1, 0, 1, 5);
+      for (let i = 0; i < 4; i += 1) {
+        const res = await deferOnce(now);
+        now = res.nextAt;
+      }
+      expect(deferredCounts.slice(-1)).toEqual([4]);
+
+      mode = 'hang';
+      local.clock.setTo(now);
+      const stalledAuto = local.scheduler.tick();
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      now += 60_001;
+      local.clock.setTo(now);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      now += 30_001;
+      local.clock.setTo(now);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      mode = 'defer';
+      now = (await local.storage.get(sch.id))!.nextFireAt!;
+      const autoPost1 = await deferOnce(now);
+      expect(autoPost1.count).toBe(1);
+      expect(autoPost1.delay).toBe(RETRY);
+      now = autoPost1.nextAt;
+      const autoPost2 = await deferOnce(now);
+      expect(autoPost2.count).toBe(2);
+      now = autoPost2.nextAt;
+
+      lateResolvers.shift()!({ sessionId: `sess-${sch.id}`, resultText: 'late-auto' });
+      await stalledAuto;
+
+      const autoPost3 = await deferOnce(now);
+      expect(autoPost3.count).toBe(3);
+      expect(autoPost3.delay).toBe(RETRY);
+      now = autoPost3.nextAt;
+      const autoPost4 = await deferOnce(now);
+      expect(autoPost4.count).toBe(4);
+      expect(autoPost4.delay).toBe(RETRY * 2);
+      now = autoPost4.nextAt;
+
+      mode = 'hang';
+      local.clock.setTo(now - 10_000);
+      const stalledManual = local.scheduler.runNow(sch.id);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      local.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      local.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      mode = 'defer';
+      now = Math.max(local.clock.now(), (await local.storage.get(sch.id))!.nextFireAt!);
+      const manualPost1 = await deferOnce(now);
+      expect(manualPost1.count).toBe(1);
+      expect(manualPost1.delay).toBe(RETRY);
+      now = manualPost1.nextAt;
+      const manualPost2 = await deferOnce(now);
+      expect(manualPost2.count).toBe(2);
+      now = manualPost2.nextAt;
+
+      lateResolvers.shift()!({ sessionId: `sess-${sch.id}`, resultText: 'late-manual' });
+      await stalledManual;
+
+      const manualPost3 = await deferOnce(now);
+      expect(manualPost3.count).toBe(3);
+      expect(manualPost3.delay).toBe(RETRY);
+      now = manualPost3.nextAt;
+      const manualPost4 = await deferOnce(now);
+      expect(manualPost4.count).toBe(4);
+      expect(manualPost4.delay).toBe(RETRY * 2);
+
+      await local.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('heartbeat schedule passes targetSessionId through to runner.fire', async () => {
@@ -2058,8 +4838,6 @@ describe('Scheduler', () => {
   });
 
   it('runNow updates lastFiredAt but keeps nextFireAt; emits changed', async () => {
-    // 设计说明：lastFiredAt 语义包含手动 fire（UI "Last X ago" 应反映实际执行）；
-    // nextFireAt 不动是因为手动触发不该改变 cron 排定的下一次时间。
     const sch = await h.scheduler.create({ ...baseInput });
     const beforeNext = sch.nextFireAt;
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 0, 45));
@@ -2107,7 +4885,6 @@ describe('Scheduler', () => {
   });
 
   it('start() loads active schedules and recomputes nextFireAt for stale ones', async () => {
-    // 用 daily cron 避免触发 interval 自动迁移分支（那是另一个测试覆盖）
     h.storage.schedules.set('preseeded', {
       id: 'preseeded',
       name: 'old',
@@ -2124,13 +4901,124 @@ describe('Scheduler', () => {
       status: 'active',
       createdAt: 0,
       updatedAt: 0,
-      nextFireAt: Date.UTC(2020, 0, 1, 0, 0, 0), // way in the past
+      nextFireAt: Date.UTC(2020, 0, 1, 0, 0, 0),
     });
     await h.scheduler.start();
     const after = await h.storage.get('preseeded');
-    // Recomputed forward to next 09:00 UTC
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 9, 0, 0));
     await h.scheduler.stop();
+  });
+
+  it('leaves a fresh running recurring claim owned by the other engine', async () => {
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const first = makeHarness({ storage, clock });
+    await first.scheduler.start();
+    const schedule = await first.scheduler.create(baseInput);
+    await storage.update(schedule.id, { nextFireAt: undefined });
+    await storage.insertRun({ id: 'other-live-run', scheduleId: schedule.id,
+      firedAt: clock.now(), heartbeatAt: clock.now(), status: 'running' });
+    const second = makeHarness({ storage, clock });
+    await second.scheduler.start();
+    expect((await storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+    clock.setTo(schedule.nextFireAt!);
+    await second.scheduler.tick();
+    expect(second.fireCalls).toHaveLength(0);
+    await second.scheduler.stop();
+    await first.scheduler.stop();
+  });
+
+  it('supplies due schedule timing to a shadow tick observer without blocking the run', async () => {
+    const canTick = vi.fn(() => true);
+    const local = makeHarness({ canTick });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      local.clock.setTo(schedule.nextFireAt! + 2_000);
+      await local.scheduler.tick();
+      expect(canTick).toHaveBeenCalledWith({ scheduleId: schedule.id,
+        plannedFireAt: schedule.nextFireAt, lateMs: 2_000 });
+      expect(local.fireCalls).toHaveLength(1);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('holds missed automatic ticks and coalesces recurring occurrences into one run on wake', async () => {
+    let held = true;
+    const local = makeHarness({ canTick: () => !held });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      const first = schedule.nextFireAt!;
+      local.clock.setTo(first + 5 * 60_000);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBe(first);
+      held = false;
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBeGreaterThan(local.clock.now());
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('keeps a gated pre-run schedule eligible without waiting for a storage refresh', async () => {
+    let online = false;
+    const local = makeHarness({
+      canTick: due => !due || online,
+      runnerImpl: async () => {
+        if (!online) throw new Error('pre-run hook requires outbound network');
+        return { sessionId: 'network-ready' };
+      },
+    });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create({ ...baseInput, preRunHook: { command: 'check-network' } });
+      local.clock.setTo(schedule.nextFireAt!);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+      local.clock.setTo(schedule.nextFireAt! + 10_000);
+      online = true;
+      await local.scheduler.tick();
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      expect((await local.scheduler.listRuns(schedule.id, 1))[0]).toMatchObject({ status: 'success', sessionId: 'network-ready' });
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
+    let tickAllowed = false;
+    const local = makeHarness({ canTick: () => tickAllowed,
+      canManageAutomaticSchedule: schedule => schedule.name !== 'desktop-only',
+      assertScheduleAvailable: schedule => {
+        if (schedule.name === 'desktop-only') throw new Error('unsupported on Host');
+      } });
+    await local.scheduler.start();
+    const ordinary = await local.scheduler.create(baseInput);
+    const desktopOnly = await local.storage.insert({ ...ordinary, id: 'desktop-only-existing',
+      name: 'desktop-only', manual: true, nextFireAt: undefined });
+    await local.scheduler.pause(desktopOnly.id);
+    expect((await local.scheduler.resume(desktopOnly.id)).status).toBe('active');
+    local.clock.setTo(ordinary.nextFireAt!);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    tickAllowed = true;
+    const claim = local.storage.claimDueFire.bind(local.storage);
+    vi.spyOn(local.storage, 'claimDueFire').mockImplementation(async (id, next, expected) => {
+      await local.storage.update(id, { updatedAt: (expected ?? 0) + 1 });
+      return claim(id, next, expected);
+    });
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    expect((await local.storage.get(ordinary.id))?.nextFireAt).toBe(ordinary.nextFireAt);
+    await local.scheduler.stop();
   });
 
   it('start() isolates legacy invalid interval cron records instead of blocking valid schedules', async () => {
@@ -2267,9 +5155,6 @@ describe('Scheduler', () => {
     await local.scheduler.start();
     const sch = await local.scheduler.create({ ...baseInput, intervalMs: 10_000 });
 
-    // Simulate a second instance writing invalid metadata while retaining the
-    // same due time. The first instance still has the valid cached copy and
-    // reaches claimDueFire before its 30s DB refresh.
     await local.storage.update(sch.id, { cronExpr: '5abc * * * *' });
     local.clock.advance(10_000);
     await local.scheduler.tick();
@@ -2280,11 +5165,7 @@ describe('Scheduler', () => {
     await local.scheduler.stop();
   });
 
-  // ── intervalMs（"上次完成 + N" 语义）──
-  // 这条线和 cron-槽位 完全分支：fireOne / start / resume / create 都要分别覆盖。
-
   it('intervalMs create() schedules first fire at createdAt + intervalMs', async () => {
-    // clock = 00:00:30, intervalMs = 5min → first fire at 00:05:30
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
     expect(sch.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 5, 30));
     expect(sch.intervalMs).toBe(5 * 60_000);
@@ -2347,19 +5228,14 @@ describe('Scheduler', () => {
 
   it('intervalMs recurring fire schedules nextFireAt at finishedAt + intervalMs', async () => {
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 30 * 60_000 });
-    // 触发到 next: 00:30:30, runner 立即 resolve（同一时刻 finishedAt = firedAt）
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 30, 30));
     await h.scheduler.tick();
     const after = await h.storage.get(sch.id);
     expect(after?.lastFinishedAt).toBe(Date.UTC(2026, 0, 1, 0, 30, 30));
-    // 关键断言：next = finishedAt + 30min（不是壁钟槽位 01:00）
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 1, 0, 30));
   });
 
   it('start() does NOT backfill intervalMs onto interval-shaped cron schedules', async () => {
-    // 回归：曾有"老数据迁移"在 start() 时给 `*/N` 形态的纯 cron 任务回填 intervalMs，
-    // 误伤 MCP 新建的任务（被转成 interval 语义后，后续改 cron 永远不生效）。
-    // 现在 start() 必须保持纯 cron 任务原样，只重算过期的 nextFireAt。
     h.storage.schedules.set('cron-30m', {
       id: 'cron-30m',
       name: 'pure cron 30m',
@@ -2382,15 +5258,11 @@ describe('Scheduler', () => {
     await h.scheduler.start();
     const after = await h.storage.get('cron-30m');
     expect(after?.intervalMs).toBeUndefined();
-    // 壁钟槽位语义保持：下一次仍是 00:30:00 整
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 30, 0));
     await h.scheduler.stop();
   });
 
   it('start() preserves planned nextFireAt when it is still in the future (no restart-bump)', async () => {
-    // 复刻线上 bug：上次跑完 17:22:25，原计划 18:22:25。app 在 18:11 重启时，
-    // 旧逻辑 max(base+N, now+N) 永远取 now+N → next 被错误推到 19:11。
-    // 修复后：planned > now 时尊重原计划，next 仍是 18:22:25。
     h.clock.setTo(Date.UTC(2026, 0, 1, 17, 22, 25));
     h.storage.schedules.set('hourly', {
       id: 'hourly',
@@ -2413,7 +5285,6 @@ describe('Scheduler', () => {
       lastFinishedAt: Date.UTC(2026, 0, 1, 17, 22, 25),
       nextFireAt: Date.UTC(2026, 0, 1, 18, 22, 25),
     });
-    // 模拟 49 分钟后冷启动
     h.clock.setTo(Date.UTC(2026, 0, 1, 18, 11, 0));
     await h.scheduler.start();
     const after = await h.storage.get('hourly');
@@ -2427,17 +5298,10 @@ describe('Scheduler', () => {
     h.clock.setTo(Date.UTC(2026, 0, 1, 5, 0, 0));
     await h.scheduler.resume(sch.id);
     const after = await h.storage.get(sch.id);
-    // 没跑过，base = createdAt = 00:00:30。max(00:10:30, 05:10:00) = 05:10:00
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 5, 10, 0));
   });
 
   it('resume() with intervalMs cold-starts from now even when the last run is recent', async () => {
-    // Regression: resume is documented as a cold start ("起新一轮 N 倒计时"), matching
-    // update()'s `now + intervalMs`. A schedule that finished 17:22:25 with a 1h
-    // interval, resumed at 17:40:00 (well within that hour), must re-arm at
-    // now + 1h = 18:40:00 — NOT lastFinishedAt + 1h = 18:22:25. The latter is
-    // start()/restart's "respect the original cadence" semantics, which must not
-    // leak into a user-initiated resume.
     h.storage.schedules.set('hourly', {
       id: 'hourly',
       name: 'every hour',
@@ -2465,19 +5329,12 @@ describe('Scheduler', () => {
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 18, 40, 0));
   });
 
-  // ── update() 在用户编辑时是否立刻取消 pending fire ──
-  // 用户体感："Next 13:50" 还有 9 分钟到，我把 Every 10min 改成 Every 5min，
-  // 应该看到 nextFireAt 立刻刷成 now+5min（取消旧的 13:50）。
-
   it('update(intervalMs) cancels pending fire and reschedules from now', async () => {
-    // create at 00:00:30 with intervalMs=10min → nextFireAt = 00:10:30
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 10 * 60_000 });
     expect(sch.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 10, 30));
-    // advance to 00:01:00 and shrink interval to 5min
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
     await h.scheduler.update(sch.id, { intervalMs: 5 * 60_000, cronExpr: '*/5 * * * *' });
     const after = await h.storage.get(sch.id);
-    // pending fire is cancelled; new fire scheduled at now+5min = 00:06:00
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 6, 0));
   });
 
@@ -2485,35 +5342,18 @@ describe('Scheduler', () => {
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 10 * 60_000 });
     expect(sch.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 10, 30));
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
-    // switch to daily 09:00 UTC; explicitly pass intervalMs:undefined like form does
     await h.scheduler.update(sch.id, { cronExpr: '0 9 * * *', intervalMs: undefined });
     const after = await h.storage.get(sch.id);
-    // should be next 09:00, NOT old 00:10:30 and NOT now+10min
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 9, 0, 0));
     expect(after?.intervalMs).toBeUndefined();
   });
 
-  // ── intervalMs 真 partial 契约：没带 key 就不动，显式带 key(undefined)才清空 ──
-  // 历史演进（两个方向都栽过，改这里前先读完）：
-  //   1. 最早：cronExpr-only patch 保留旧 intervalMs → interval 永远获胜，改 cron
-  //      形同虚设（当时 MCP schema 不暴露 intervalMs，调用方无法表达清空）。
-  //   2. 于是加了隐式清空：cronExpr 在场且没带 intervalMs key → 清。intervalMs 对
-  //      调用方开放后，它反过来成为静默事故源：只更新 prompt + cronExpr（cadence
-  //      展示对齐的常见形态）就把 interval 任务打回 cron 槽位语义（2026-07-29 #211
-  //      心跳实测），所有调用方被迫背「三件套一起带」。
-  //   3. 现在：真 partial。清空唯一表达 = 显式带 key 且值 undefined（JSON 边界为
-  //      null，由 MCP 工具层翻译）。GUI 表单恒带 key，行为不变。
-  // 仍然**不做**"按形态推导 interval"：cron 就是 cron，与 create() 对称。
-
   it('update(cronExpr only) keeps interval authority and re-arms from now', async () => {
     const sch = await h.scheduler.create({ ...baseInput, cronExpr: '*/10 * * * *', intervalMs: 10 * 60_000 });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
-    // 模拟 MCP patch：只带 cronExpr（cadence 展示对齐），没有 intervalMs key
     await h.scheduler.update(sch.id, { cronExpr: '*/30 * * * *' });
     const after = await h.storage.get(sch.id);
-    // interval 语义保持权威，不被隐式清空
     expect(after?.intervalMs).toBe(10 * 60_000);
-    // 触发字段变了 → 按 interval 冷启动重排：now + 10min = 00:11:00（不是 */30 壁钟槽位）
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 11, 0));
   });
 
@@ -2543,7 +5383,6 @@ describe('Scheduler', () => {
   });
 
   it('update(prompt only) leaves intervalMs and nextFireAt completely untouched', async () => {
-    // 2026-07-29 #211 事故形态的回归：改 prompt 绝不能动 interval 语义
     const sch = await h.scheduler.create({ ...baseInput, cronExpr: '*/10 * * * *', intervalMs: 10 * 60_000 });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
     await h.scheduler.update(sch.id, { prompt: 'new prompt' });
@@ -2555,31 +5394,25 @@ describe('Scheduler', () => {
   it('update with explicit intervalMs:undefined key alone clears and falls back to cron slots', async () => {
     const sch = await h.scheduler.create({ ...baseInput, cronExpr: '*/10 * * * *', intervalMs: 10 * 60_000 });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
-    // 显式清空不需要同时改 cronExpr
     await h.scheduler.update(sch.id, { intervalMs: undefined });
     const after = await h.storage.get(sch.id);
     expect(after?.intervalMs).toBeUndefined();
-    // 回到现有 cron 的壁钟槽位：下一个 */10 = 00:10:00
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 10, 0));
   });
 
   it('update with explicit intervalMs key still wins over cron-derived value', async () => {
     const sch = await h.scheduler.create({ ...baseInput, cronExpr: '*/10 * * * *', intervalMs: 10 * 60_000 });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
-    // 表单形态：cronExpr 和 intervalMs 都显式带（与 cron 不一致也尊重调用方）
     await h.scheduler.update(sch.id, { cronExpr: '*/30 * * * *', intervalMs: 5 * 60_000 });
     const after = await h.storage.get(sch.id);
     expect(after?.intervalMs).toBe(5 * 60_000);
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 6, 0));
   });
 
-  // 模拟真实表单 patch 形态：full CreateScheduleInput 字段全量带过来
-  // （form.toInput() 总是返回所有字段，而不是 diff）
   it('update with full form-shaped patch recomputes nextFireAt', async () => {
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 10 * 60_000 });
     expect(sch.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 10, 30));
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
-    // 模拟 useScheduleForm.toInput() 的输出：所有字段都带，intervalMs 改 5min
     await h.scheduler.update(sch.id, {
       name: 'test',
       prompt: 'do thing',
@@ -2595,7 +5428,6 @@ describe('Scheduler', () => {
       notify: { desktop: false, feishu: false },
     });
     const after = await h.storage.get(sch.id);
-    // 期望取消旧的 00:10:30，重排到 now(00:01:00) + 5min = 00:06:00
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 6, 0));
     expect(after?.intervalMs).toBe(5 * 60_000);
   });
@@ -2611,7 +5443,6 @@ describe('Scheduler', () => {
     expect(revived.status).toBe('active');
     expect(revived.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 3, 0));
 
-    // 模拟重启：新 Scheduler 必须能从 storage.listActive() 重新加载并按新排期触发。
     const restarted = makeHarness({ storage: h.storage, clock: h.clock });
     await restarted.scheduler.start();
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 3, 0));
@@ -2621,9 +5452,6 @@ describe('Scheduler', () => {
     await restarted.scheduler.stop();
   });
 
-  // Rule (plugin pre-run check, 2026-10-31): a newly chosen plugin is resolved to its instance id
-  // and rejected when unusable, but keeping the same plugin never re-validates, so a later-disabled
-  // plugin does not lock the user out of editing; null clears it. No prior case covers preRunPlugin.
   it('resolves a newly chosen pre-run plugin and only re-checks it when the plugin changes', async () => {
     const resolve = vi.fn((id: string) => {
       if (id === 'gone') throw new Error('not installed');
@@ -2706,8 +5534,6 @@ describe('Scheduler', () => {
     await revivalPersistedPromise;
     const pausePromise = h.scheduler.pause(sch.id);
 
-    // 让 pause 的 microtask 有机会推进；同一 schedule 的 mutation 临界区仍被 revival 占用，
-    // 因此 pause 不能越过它先写 DB / 删除缓存。
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(pauseWriteCalls).toBe(0);
 
@@ -2738,13 +5564,6 @@ describe('Scheduler', () => {
     expect(updated.nextFireAt).toBeUndefined();
   });
 
-  // ── delete/pause abort in-flight runs ─────────────────────────────────────
-  //
-  // 这组用例覆盖"删除/暂停时彻底中断已在跑的 run"。
-  // runner.fire 永远不自然 resolve,只 await ctx.signal abort —— 模拟真实 agent
-  // 长时间挂在 turnFinished 上的场景。test 用 ctx.signal abort 触发 reject,
-  // 验证 engine 把 run 标 'aborted'、map 清空、schedule 状态正确。
-
   it('delete aborts in-flight run, marks status=aborted, leaks no entries', async () => {
     const local = makeHarness({
       runnerImpl: (_s, ctx) =>
@@ -2756,12 +5575,9 @@ describe('Scheduler', () => {
     });
     const sch = await local.scheduler.create({ ...baseInput });
     local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
-    // 不 await —— tick 起飞 runner 但 runner 永远不 resolve
     const tickPromise = local.scheduler.tick();
-    // 让 microtask queue 跑一圈,确保 fireOne 已注册 controller
     await new Promise((r) => setTimeout(r, 10));
     expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
-    // delete 触发 abort,等 fireOne 走完 finally + storage.updateRun
     await local.scheduler.delete(sch.id);
     await tickPromise;
     expect(await local.storage.get(sch.id)).toBeNull();
@@ -2771,6 +5587,31 @@ describe('Scheduler', () => {
     expect(runs[0].status).toBe('aborted');
     expect(runs[0].errorMsg).toMatch(/cancelled by user/);
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
+  });
+
+  it.each([false, true])('keeps the next timed run after a queue drop (concurrent Run now=%s)', async (runNow) => {
+    const local = makeHarness({
+      runnerImpl: async (schedule, ctx) => {
+        if (!ctx.timed) return { sessionId: 'manual-task' };
+        if (runNow) {
+          local.clock.advance(1_000);
+          await local.scheduler.runNow(schedule.id);
+        }
+        throw new ScheduleQueueInterruptedError('queued heartbeat prompt was dropped (aborted)');
+      },
+    });
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    local.clock.setTo(schedule.nextFireAt!);
+    await local.scheduler.tick();
+
+    const run = (await local.scheduler.listRuns(schedule.id)).find((entry) => entry.firedAt === schedule.nextFireAt)!;
+    expect(run.status).toBe('aborted');
+    expect(run.readAt).toBe(run.finishedAt);
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({
+      status: 'active',
+      lastFiredAt: local.clock.now(),
+      nextFireAt: local.clock.now() + 60_000,
+    });
   });
 
   it('pause aborts in-flight run, keeps schedule with status=paused', async () => {
@@ -2791,7 +5632,6 @@ describe('Scheduler', () => {
     await tickPromise;
     const after = await local.storage.get(sch.id);
     expect(after?.status).toBe('paused');
-    // pause 不应该把 lastFinishedAt / nextFireAt 写脏(aborted 短路了重排)
     expect(after?.lastFinishedAt).toBeUndefined();
     const runs = await local.scheduler.listRuns(sch.id);
     expect(runs).toHaveLength(1);
@@ -2827,13 +5667,11 @@ describe('Scheduler', () => {
     });
     const sch = await local.scheduler.create({ ...baseInput });
     local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
-    // 先 cron tick 起一个,再 runNow 起第二个 —— 并发 2 个 in-flight
     const tickPromise = local.scheduler.tick();
     await new Promise((r) => setTimeout(r, 5));
     const runNowPromise = local.scheduler.runNow(sch.id);
     await new Promise((r) => setTimeout(r, 5));
     expect(local.scheduler.getInflightCount(sch.id)).toBe(2);
-    // delete 一次性 abort 两条
     await local.scheduler.delete(sch.id);
     await Promise.allSettled([tickPromise, runNowPromise]);
     expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
@@ -2841,17 +5679,6 @@ describe('Scheduler', () => {
     expect(runs).toHaveLength(2);
     expect(runs.every((r) => r.status === 'aborted')).toBe(true);
   });
-
-  // ── delete/pause 的 caller-run 豁免(exemptRunId)────────────────────────────
-  //
-  // 场景:agent 在任务 run 内 delete/pause 自己所属的 schedule(心跳收口的标准
-  // 动作)。不豁免的话 delete 会 abort 发起方自己这轮 run —— turn 被强杀、收尾
-  // 汇报被掐断(2026-07-03 PR #471 心跳实锤)。豁免后该 run 自然跑完。
-  //
-  // 注意:InMemoryStorage.delete 不模拟 SQLite 的 ON DELETE CASCADE(上面
-  // aborted 断言依赖非级联行为),所以豁免 run 的 success 落库在这里可见;
-  // 真实 SQLite 下 run 行已随 schedule 级联删除,updateRun 是 no-op —— 两种
-  // 语义下 fireOne 收尾都不抛错,这正是本组用例要固化的行为。
 
   it('delete with exemptRunId leaves caller run running; it completes normally', async () => {
     const signalAborted: boolean[] = [];
@@ -2871,27 +5698,21 @@ describe('Scheduler', () => {
     expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
     const callerRunId = local.fireCalls[0].ctx.runId;
 
-    // 豁免 caller run:delete 立即返回(不 abort 它、不等它 settle)
     const receipt = { errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' as const, firedAt: 1, laterRunSucceeded: false };
     local.storage.latestClosureFailure = async (scheduleId, sessionId) =>
       scheduleId === sch.id && sessionId === 'sess-caller' ? receipt : undefined;
     expect(await local.scheduler.delete(sch.id, { exemptRunId: callerRunId })).toEqual(receipt);
     expect(signalAborted).toHaveLength(0);
     expect(await local.storage.get(sch.id)).toBeNull();
-    // caller run 仍在 in-flight(fireOne 还没走完 finally)
     expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
-    // run 行已随 schedule 级联删除,但引擎内存仍报它在跑 —— renderer 的通知抑制标记
-    // 对账靠这份快照区分「查不到 = 跑完了」与「查不到 = 自删除后仍在跑」。
     expect(local.scheduler.listInflightRunIds()).toContain(callerRunId);
 
-    // caller run 自然跑完:fireOne 收尾不抛错,run 走 success 分支
     resolveRunner({ sessionId: 'sess-caller' });
     await tickPromise;
     expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
     expect(local.scheduler.listInflightRunIds()).not.toContain(callerRunId);
     const run = local.storage.runs.get(callerRunId);
     expect(run?.status).toBe('success');
-    // schedule 行已删,fireOne 尾部重排的 storage.update 是 no-op,不会复活 schedule
     expect(await local.storage.get(sch.id)).toBeNull();
   });
 
@@ -2918,8 +5739,54 @@ describe('Scheduler', () => {
     const callerRunId = local.fireCalls[0].ctx.runId;
     const siblingRunId = local.fireCalls[1].ctx.runId;
 
-    // 豁免 caller,兄弟 run 照常 abort;delete 等兄弟 settle 后返回
     await local.scheduler.delete(sch.id, { exemptRunId: callerRunId });
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(await local.storage.get(sch.id)).toBeNull();
+
+    resolvers.get(callerRunId)!({ sessionId: 'sess-caller' });
+    await Promise.allSettled([tickPromise, runNowPromise]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
+    expect(local.storage.runs.get(siblingRunId)?.status).toBe('aborted');
+    expect(local.storage.runs.get(callerRunId)?.status).toBe('success');
+  });
+
+  it('delete/pause with exemptRunIds exempts matching caller run and still aborts unexempt sibling runs', async () => {
+    const abortedRunIds: string[] = [];
+    const resolvers = new Map<string, (v: { sessionId: string }) => void>();
+    const receipt = {
+      errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' as const,
+      firedAt: Date.UTC(2026, 0, 1, 0, 0, 0),
+      laterRunSucceeded: true,
+    };
+    const local = makeHarness({
+      runnerImpl: (_s, ctx) =>
+        new Promise<{ sessionId: string }>((resolve, reject) => {
+          resolvers.set(ctx.runId, resolve);
+          ctx.onTurnActive?.(ctx.runId === local.fireCalls[0]?.ctx.runId ? 'sess-caller' : 'sess-sibling');
+          ctx.signal.addEventListener('abort', () => {
+            abortedRunIds.push(ctx.runId);
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        }),
+    });
+    local.storage.latestClosureFailure = vi.fn(async () => receipt);
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    const tickPromise = local.scheduler.tick();
+    await new Promise((r) => setTimeout(r, 5));
+    const runNowPromise = local.scheduler.runNow(sch.id);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(2);
+    const callerRunId = local.fireCalls[0].ctx.runId;
+    const siblingRunId = local.fireCalls[1].ctx.runId;
+
+    const paused = await local.scheduler.pause(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] });
+    expect(paused.status).toBe('paused');
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
+
+    expect(await local.scheduler.delete(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] })).toEqual(receipt);
+    expect(local.storage.latestClosureFailure).toHaveBeenCalledWith(sch.id, 'sess-caller');
     expect(abortedRunIds).toEqual([siblingRunId]);
     expect(await local.storage.get(sch.id)).toBeNull();
 
@@ -2945,7 +5812,6 @@ describe('Scheduler', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
 
-    // exemptRunId 不属于本 schedule 的 in-flight set → 豁免不命中,全部 abort
     await local.scheduler.delete(sch.id, { exemptRunId: 'run-of-another-schedule' });
     await tickPromise;
     expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
@@ -2976,18 +5842,14 @@ describe('Scheduler', () => {
 
     resolveRunner({ sessionId: 'sess-caller' });
     await tickPromise;
-    // run 正常 success 落库;schedule 保持 paused,fireOne 尾部不会把它加回 active
     expect(local.storage.runs.get(callerRunId)?.status).toBe('success');
     expect((await local.storage.get(sch.id))?.status).toBe('paused');
-    // 旧 fire 时间再到也不触发(activeSchedules 已摘除)
     local.clock.setTo(Date.UTC(2026, 0, 2, 0, 1, 5));
     await local.scheduler.tick();
     expect(local.runner.fire).toHaveBeenCalledTimes(1);
   });
 
   it('one-shot schedule paused by its own run stays paused after run completes', async () => {
-    // 回归：recurring=false 的 run 调 pause(exemptRunId=self) → fireOne 收尾不得把
-    // 'paused' 覆盖成 'expired'。
     let resolveRunner!: (v: { sessionId: string }) => void;
     const ref: { scheduler?: Scheduler } = {};
     const local = makeHarness({
@@ -3004,41 +5866,30 @@ describe('Scheduler', () => {
     await new Promise((r) => setTimeout(r, 10));
     const callerRunId = local.fireCalls[0].ctx.runId;
 
-    // run 内 pause 已将 schedule 标为 paused
     expect((await local.storage.get(sch.id))?.status).toBe('paused');
 
-    // runner 完成 → fireOne 收尾不得把 paused 覆盖成 expired
     resolveRunner({ sessionId: 'sess-one-shot' });
     await tickPromise;
     expect(local.storage.runs.get(callerRunId)?.status).toBe('success');
     expect((await local.storage.get(sch.id))?.status).toBe('paused');
   });
 
-  // tick 验证：编辑后旧时间到了不会再触发（nextFireAt 已被重排）
   it('after update, old pending fire time is skipped by tick', async () => {
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 10 * 60_000 });
     expect(sch.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 10, 30));
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
     await h.scheduler.update(sch.id, { intervalMs: 5 * 60_000, cronExpr: '*/5 * * * *' });
-    // 推进到原来的 00:10:30 触发点
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 10, 30));
     await h.scheduler.tick();
-    // 新 nextFireAt = 00:06:00，已经过了 → 应该 fire 一次（new schedule 触发）
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
     const after = await h.storage.get(sch.id);
-    // fireOne 完成后，nextFireAt = finishedAt + 5min = 00:10:30 + 5min = 00:15:30
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 15, 30));
   });
-
-  // ── fireOne 收尾重排必须用 DB 最新行，不能用 fire 时刻的快照 ──
-  // 真实场景：PR 跟进任务在 run 内调 schedule_update 自适应降档改 cron，
-  // 修复前 run 结束的重排按旧快照把 nextFireAt 覆盖回旧 cron 的槽位。
 
   it('mid-run cronExpr update is not clobbered by post-run recompute', async () => {
     const ref: { scheduler?: Scheduler } = {};
     const local = makeHarness({
       runnerImpl: async (s) => {
-        // run 内 agent 把节奏从 */10 降档到每天 09:00
         await ref.scheduler!.update(s.id, { cronExpr: '0 9 * * *' });
         return { sessionId: 'sess-mid-update' };
       },
@@ -3048,16 +5899,11 @@ describe('Scheduler', () => {
     local.clock.setTo(Date.UTC(2026, 0, 1, 0, 10, 5));
     await local.scheduler.tick();
     const after = await local.storage.get(sch.id);
-    // 按新 cron 排到 09:00，而不是旧 */10 的下一个槽位 00:20:00
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 9, 0, 0));
     expect(after?.intervalMs).toBeUndefined();
   });
 
-  // ---------- 静默 run(silenceRun / isRunSilenced)----------
-
   it('silenced run lands with readAt set (success path, fireOne)', async () => {
-    // runnerImpl 在 fire 期间用本轮 ctx.runId 调 silenceRun —— 模拟任务内 agent
-    // 经 MCP 工具声明"本轮无需关注"
     h = makeHarness({
       runnerImpl: async (_s, ctx) => {
         ctx.onTurnActive?.('sess-x');
@@ -3075,7 +5921,6 @@ describe('Scheduler', () => {
     const runs = await h.scheduler.listRuns(sch.id);
     expect(runs).toHaveLength(1);
     expect(runs[0].status).toBe('success');
-    // 生而已读:readAt = finishedAt,小红点计算(!readAt && 终态)排除本条
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
     expect(events).toEqual([
       { type: 'silenced', scheduleId: sch.id, runId: runs[0].id, sessionId: 'sess-x' },
@@ -3087,7 +5932,6 @@ describe('Scheduler', () => {
         silenced: true,
       },
     ]);
-    // 终态后清理内存标记,不泄漏
     expect(h.scheduler.isRunSilenced(runs[0].id)).toBe(false);
   });
 
@@ -3191,17 +6035,14 @@ describe('Scheduler', () => {
     const runs = await h.scheduler.listRuns(sch.id);
     expect(runs[0].status).toBe('failed');
     expect(runs[0].readAt).toBeUndefined();
-    // 失败路径同样清理标记
     expect(h.scheduler.isRunSilenced(runs[0].id)).toBe(false);
   });
 
   it('silenceRun 只静默指定 run,不误伤同 schedule 的其它并发 run', async () => {
-    // 两条 run 并发在跑:只静默第一条,第二条照常通知(线程 3 的回归)
     const gates: Array<() => void> = [];
     h = makeHarness({
       runnerImpl: (_s, ctx) =>
         new Promise((resolve) => {
-          // 第一条 run 静默自己,第二条不静默;都挂起等闸门放行
           ctx.onTurnActive?.(`sess-${ctx.runId}`);
           if (gates.length === 0) expect(h.scheduler.silenceRun(ctx.runId)).toBe(true);
           gates.push(() => resolve({ sessionId: `sess-${ctx.runId}` }));
@@ -3216,8 +6057,8 @@ describe('Scheduler', () => {
     const runs = await h.scheduler.listRuns(sch.id);
     const run1 = runs.find((r) => r.id === r1.runId)!;
     const run2 = runs.find((r) => r.id === r2.runId)!;
-    expect(run1.readAt).toBe(run1.finishedAt); // 静默 → 已读
-    expect(run2.readAt).toBeUndefined(); // 未静默 → 保持未读,会通知
+    expect(run1.readAt).toBe(run1.finishedAt);
+    expect(run2.readAt).toBeUndefined();
   });
 
   it('silenceRun 对不存在 / 已结束的 runId 返回 false', () => {
@@ -3281,15 +6122,12 @@ describe('Scheduler', () => {
     ]);
   });
 
-  // ---------- 按 session 解析 in-flight run(resolveInflightRunForSession)----------
-
   it('resolveInflightRunForSession 返回本会话 in-flight runId,run 结束后清空', async () => {
     let gate: (() => void) | undefined;
     let boundRunId: string | undefined;
     h = makeHarness({
       runnerImpl: async (_s, ctx) => {
         boundRunId = ctx.runId;
-        // 反向映射在 turn 被接受时写(onTurnActive),不在 onSessionBound(send 前)
         ctx.onTurnActive?.('sess-A');
         await new Promise<void>((r) => {
           gate = r;
@@ -3300,11 +6138,9 @@ describe('Scheduler', () => {
     const sch = await h.scheduler.create({ ...baseInput });
     const p = h.scheduler.runNow(sch.id);
     await vi.waitFor(() => expect(gate).toBeDefined());
-    // in-flight 期间:按 sessionId 反查到本轮 runId
     expect(h.scheduler.resolveInflightRunForSession('sess-A')).toBe(boundRunId);
     gate!();
     await p;
-    // 结束后清空,不泄漏
     expect(h.scheduler.resolveInflightRunForSession('sess-A')).toBeUndefined();
   });
 
@@ -3312,7 +6148,6 @@ describe('Scheduler', () => {
     h = makeHarness({
       runnerImpl: async (_s, ctx) => {
         ctx.onTurnActive?.('sess-S');
-        // 模拟 MCP 工具:不读 ctx.runId,纯按 sessionId 反查并静默
         const rid = h.scheduler.resolveInflightRunForSession('sess-S');
         expect(rid).toBe(ctx.runId);
         expect(h.scheduler.silenceRun(rid!)).toBe(true);
@@ -3343,9 +6178,7 @@ describe('Scheduler', () => {
     await vi.waitFor(() => expect(gates).toHaveLength(1));
     const p2 = h.scheduler.runNow(sch.id);
     await vi.waitFor(() => expect(gates).toHaveLength(2));
-    // 第二轮覆盖:resolve 返回最新 runId
     expect(h.scheduler.resolveInflightRunForSession('sess-D')).toBe(runIds[1]);
-    // 先放行先绑定的第一轮 —— 其 cleanup 不能误删指向第二轮的映射
     gates[0]();
     await p1;
     expect(h.scheduler.resolveInflightRunForSession('sess-D')).toBe(runIds[1]);
@@ -3355,9 +6188,6 @@ describe('Scheduler', () => {
   });
 
   it('同 session 重叠:被拒 run(只 onSessionBound 未 onTurnActive)不污染活跃 run 映射(codex P2)', async () => {
-    // 复刻 review 场景:run A 已被接受并执行中(onTurnActive 落映射);run B 撞同
-    // session,send 被 SESSION_RUNNING 拒 —— B 只走到 onSessionBound(send 前),never
-    // onTurnActive,随后抛错失败。断言:A 的映射不被 B 覆盖/带走,A 仍能解析到自己。
     let releaseA: (() => void) | undefined;
     let runIdA: string | undefined;
     let n = 0;
@@ -3366,13 +6196,12 @@ describe('Scheduler', () => {
         n += 1;
         if (n === 1) {
           runIdA = ctx.runId;
-          ctx.onTurnActive?.('sess-O'); // A 被接受,落映射
+          ctx.onTurnActive?.('sess-O');
           await new Promise<void>((r) => {
             releaseA = r;
           });
           return { sessionId: 'sess-O' };
         }
-        // B:send 被拒 —— 只调 onSessionBound(早于 send),不调 onTurnActive,然后失败
         await ctx.onSessionBound?.('sess-O');
         throw new Error('SESSION_RUNNING: session busy');
       },
@@ -3381,9 +6210,7 @@ describe('Scheduler', () => {
     const pA = h.scheduler.runNow(sch.id);
     await vi.waitFor(() => expect(runIdA).toBeDefined());
     expect(h.scheduler.resolveInflightRunForSession('sess-O')).toBe(runIdA);
-    // B 触发并失败
     await h.scheduler.runNow(sch.id);
-    // A 仍在执行,映射必须还指向 A(没被 B 覆盖、也没被 B 的 cleanup 删掉)
     expect(h.scheduler.resolveInflightRunForSession('sess-O')).toBe(runIdA);
     releaseA!();
     await pA;
@@ -3412,9 +6239,6 @@ describe('Scheduler', () => {
   });
 });
 
-// ── 多实例共库互斥(dev / release 双开)────────────────────────────────────
-// 两个 Scheduler 实例共享同一 storage,模拟两个 app 进程共用同一 SQLite。
-// 触发互斥靠 fireOne 的 claimDueFire CAS;这里验证同一次到点只会真跑一次。
 describe('Scheduler cross-instance dedupe', () => {
   it('两个实例同时 tick 同一到点任务,只有一个真正执行', async () => {
     const storage = new InMemoryStorage();
@@ -3422,19 +6246,17 @@ describe('Scheduler cross-instance dedupe', () => {
     const a = makeHarness({ storage, clock, generateId: (() => { let n = 0; return () => `a-${++n}`; })() });
     const b = makeHarness({ storage, clock, generateId: (() => { let n = 0; return () => `b-${++n}`; })() });
     const sch = await a.scheduler.create({ ...baseInput });
-    // 模拟实例 B 冷启动:从共享 DB 加载 actives 进自己的内存
     await b.scheduler.start();
-    await b.scheduler.stop(); // 停掉真实 interval;stop 会清内存,重新手动灌入
+    await b.scheduler.stop();
     const fromDb = await storage.get(sch.id);
     // @ts-expect-error 访问私有 map 仅测试用:模拟 B 内存里已有这条任务
     b.scheduler.activeSchedules.set(sch.id, fromDb!);
 
-    clock.advance(60_000); // 双方都判定到点
+    clock.advance(60_000);
     await Promise.all([a.scheduler.tick(), b.scheduler.tick()]);
 
     const totalFires = a.fireCalls.length + b.fireCalls.length;
     expect(totalFires).toBe(1);
-    // run 记录也只有一条(没有重复触发的双记录)
     const runs = await storage.listRuns(sch.id);
     expect(runs).toHaveLength(1);
     expect(runs[0].status).toBe('success');
@@ -3445,7 +6267,6 @@ describe('Scheduler cross-instance dedupe', () => {
     const sch = await h.scheduler.create({ ...baseInput });
     const firedEvents: unknown[] = [];
     h.scheduler.on('fired', (e) => firedEvents.push(e));
-    // 模拟另一进程在本进程 CAS 前一瞬抢先认领
     vi.spyOn(h.storage, 'claimDueFire').mockResolvedValueOnce(null);
     h.clock.advance(60_000);
     await h.scheduler.tick();
@@ -3461,7 +6282,6 @@ describe('Scheduler cross-instance dedupe', () => {
     h.clock.advance(60_000);
     await h.scheduler.tick();
     expect(h.runner.fire).not.toHaveBeenCalled();
-    // 第二个 tick:spy 只挡一次,这次 CAS 正常走 → 真跑
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
     expect(await h.storage.listRuns(sch.id)).toHaveLength(1);
@@ -3470,8 +6290,7 @@ describe('Scheduler cross-instance dedupe', () => {
   it('周期性 DB 同步:另一实例新建/接管的任务,本实例 30s 后能看到并接管触发', async () => {
     const h = makeHarness();
     await h.scheduler.start();
-    await h.scheduler.stop(); // 关掉真实 interval,手动 tick
-    // stop 清空了内存;直接往共享 storage 写入一条"另一实例创建"的任务
+    await h.scheduler.stop();
     const now = h.clock.now();
     await h.storage.insert({
       ...baseInput,
@@ -3479,7 +6298,6 @@ describe('Scheduler cross-instance dedupe', () => {
       manual: false,
       persistentSession: false,
       silentWhenIdle: false,
-      // CreateScheduleInput.preRunHook / scriptConfig / webhookTrigger 允许 null(JSON 边界),Schedule 只有两态
       preRunHook: undefined,
       preRunPlugin: undefined,
       scriptConfig: undefined,
@@ -3490,7 +6308,6 @@ describe('Scheduler cross-instance dedupe', () => {
       updatedAt: now,
       nextFireAt: now + 60_000,
     });
-    // 越过 DB 同步间隔(30s)+ 到点时刻
     h.clock.advance(61_000);
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
@@ -3498,7 +6315,6 @@ describe('Scheduler cross-instance dedupe', () => {
   });
 });
 
-// ── 被动模式(双开时 dev 端让出自动触发)──────────────────────────────────
 describe('Scheduler passive mode', () => {
   it('reports passive mode so host triggers can stay out', () => {
     expect(makeHarness({ passive: true }).scheduler.isPassive()).toBe(true);
@@ -3513,7 +6329,6 @@ describe('Scheduler passive mode', () => {
     await h.scheduler.start();
     expect(markSpy).not.toHaveBeenCalled();
     expect(listActiveSpy).not.toHaveBeenCalled();
-    // 手动触发不受被动模式影响
     await h.scheduler.runNow(sch.id);
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
     await h.scheduler.stop();
@@ -3590,12 +6405,15 @@ describe('Scheduler preRunHook results', () => {
     expect(run?.preRunHookResult).toEqual(preRunHookResult);
   });
 
-  it('cron fire skipped: run 保留为 skipped(生而已读)、照常重排、发 skipped 事件', async () => {
+  it.each([
+    'exit 2: no new PRs',
+    '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.',
+  ])('cron fire skipped with %s: remains read and emits only skipped, not completed or failed', async (resultText) => {
     const h = makeHarness({
       runnerImpl: async () => ({
         sessionId: '',
         skipped: true,
-        resultText: 'exit 2: no new PRs',
+        resultText,
       }),
     });
     const sch = await h.scheduler.create({
@@ -3615,18 +6433,17 @@ describe('Scheduler preRunHook results', () => {
     const runs = await h.scheduler.listRuns(sch.id);
     expect(runs).toHaveLength(1);
     expect(runs[0].status).toBe('skipped');
-    // 生而已读:不产生未读红点
     expect(runs[0].readAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 5));
-    expect(runs[0].resultText).toBe('exit 2: no new PRs');
+    expect(runs[0].resultText).toBe(resultText);
     expect(runs[0].sessionId).toBeUndefined();
 
-    // 与 deferred 不同:照常按 cron 重排下一槽位,不是短延重试
     const after = await h.storage.get(sch.id);
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
     expect(after?.lastFiredAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 5));
 
     expect(skippedEvents).toHaveLength(1);
     expect(skippedEvents[0].sessionId).toBe('');
+    expect(skippedEvents[0]).not.toHaveProperty('preRunCheckSucceeded');
     expect(completedEvents).toHaveLength(0);
     expect(failedEvents).toHaveLength(0);
   });
@@ -3645,24 +6462,354 @@ describe('Scheduler preRunHook results', () => {
     const run = (await h.scheduler.listRuns(sch.id)).find((r) => r.id === runId);
     expect(run?.status).toBe('skipped');
     expect(run?.readAt).toBeDefined();
-    expect(run?.sessionId).toBeUndefined(); // 空串 sessionId 不落库
+    expect(run?.sessionId).toBeUndefined();
     expect(skippedEvents).toHaveLength(1);
     expect(skippedEvents[0].sessionId).toBe('');
-    // runNow 不动 cron 排期(与 success 路径一致)
     const after = await h.storage.get(sch.id);
     expect(after?.nextFireAt).toBe(before?.nextFireAt);
   });
 
-  it('one-shot skipped: 与 success 一致,消费掉本次触发并 expired', async () => {
+  it('suppresses redundant changed on recurring skipped runs, resets intervalMs after automatic watch runs, and tags legacy PR hooks as pr-check', async () => {
+    const url = 'https://github.com/makecindy/cindy-official-plugins/pull/324';
     const h = makeHarness({
-      runnerImpl: async () => ({ sessionId: '', skipped: true }),
+      runnerImpl: async (_s, ctx) => {
+        await ctx.onPreRunHookCompleted?.({
+          status: 'skipped',
+          decision: 'skip',
+          checkSucceeded: true,
+          exitCode: 2,
+          durationMs: 40,
+          stdout: 'CINDY_PRECHECK_OK\n',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        });
+        return { sessionId: '', skipped: true, resultText: 'not-due' };
+      },
     });
-    const sch = await h.scheduler.create({ ...baseInput, recurring: false });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+      preRunHook: { command: `node "/skills/pr-heartbeat-gate.mjs" ${url}` },
+    });
+
+    const changedEvents: string[] = [];
+    const skippedEvents: Array<Record<string, unknown>> = [];
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+    h.scheduler.on('skipped', (e) => skippedEvents.push(e as unknown as Record<string, unknown>));
+
+    const watchAt = h.clock.now() + 240_000;
+    h.clock.setTo(watchAt);
+    await h.scheduler.runNow(sch.id, {
+      deferToCaller: true,
+      trigger: { kind: 'watch', source: 'pr-status', detail: url },
+    });
+
+    expect(changedEvents).toEqual([]);
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      sessionId: '',
+      lastFiredAt: watchAt,
+      lastFinishedAt: watchAt,
+      nextFireAt: watchAt + 300_000,
+      preRunCheckSucceeded: true,
+    });
+
+    h.clock.setTo(watchAt + 60_000);
+    await h.scheduler.tick();
+    expect(await h.scheduler.listRuns(sch.id)).toHaveLength(1);
+
+    h.clock.setTo(watchAt + 300_000);
+    await h.scheduler.tick();
+    const runs = await h.scheduler.listRuns(sch.id);
+    expect(runs).toHaveLength(2);
+    expect(runs.map((r) => r.triggerSource)).toEqual(['pr-check', 'pr-status']);
+    expect(changedEvents).toEqual([]);
+
+    const once = await h.scheduler.create({ ...baseInput, recurring: false });
+    changedEvents.length = 0;
+    h.clock.setTo(once.nextFireAt!);
+    await h.scheduler.tick();
+    expect((await h.storage.get(once.id))?.status).toBe('expired');
+    expect(changedEvents).toEqual([once.id]);
+  });
+
+  it('propagates FireResult.preRunCheckSucceeded on skipped automatic and runNow fires without hook callback', async () => {
+    let shouldFail = true;
+    const h = makeHarness({
+      runnerImpl: async () => {
+        if (shouldFail) throw new Error('pre-run hook failed: spawn /bin/sh ENOENT');
+        return {
+          sessionId: '',
+          skipped: true,
+          resultText: 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412',
+          preRunCheckSucceeded: true,
+        };
+      },
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+    });
+
+    const skippedEvents: Array<Record<string, unknown>> = [];
+    const changedEvents: string[] = [];
+    h.scheduler.on('skipped', (e) => skippedEvents.push(e as unknown as Record<string, unknown>));
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+
+    h.clock.setTo((await h.storage.get(sch.id))!.nextFireAt!);
+    await h.scheduler.tick();
+    shouldFail = false;
+    changedEvents.length = 0;
+
+    h.clock.setTo((await h.storage.get(sch.id))!.nextFireAt!);
+    await h.scheduler.tick();
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(changedEvents).toEqual([sch.id]);
+
+    shouldFail = true;
+    await h.scheduler.runNow(sch.id);
+    shouldFail = false;
+    skippedEvents.length = 0;
+    changedEvents.length = 0;
+
+    await h.scheduler.runNow(sch.id);
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(changedEvents).toEqual([sch.id]);
+
+    let expireOnSkip = false;
+    const hExpire = makeHarness({
+      runnerImpl: async (s) => {
+        if (expireOnSkip) {
+          const current = await hExpire.storage.get(s.id);
+          await hExpire.storage.update(s.id, { expireAt: hExpire.clock.now() }, current ?? undefined);
+          return {
+            sessionId: '',
+            skipped: true,
+            resultText: 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412',
+            preRunCheckSucceeded: true,
+          };
+        }
+        return { sessionId: '', skipped: true, preRunCheckSucceeded: true };
+      },
+    });
+    const expiring = await hExpire.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+    });
+    const expireSkipped: Array<Record<string, unknown>> = [];
+    const expireChanged: string[] = [];
+    hExpire.scheduler.on('skipped', (e) => expireSkipped.push(e as unknown as Record<string, unknown>));
+    hExpire.scheduler.on('changed', (e) => expireChanged.push(e.scheduleId));
+
+    hExpire.clock.setTo((await hExpire.storage.get(expiring.id))!.nextFireAt!);
+    await hExpire.scheduler.tick();
+    expireSkipped.length = 0;
+    expireChanged.length = 0;
+    expireOnSkip = true;
+
+    hExpire.clock.setTo((await hExpire.storage.get(expiring.id))!.nextFireAt!);
+    await hExpire.scheduler.tick();
+    expect((await hExpire.storage.get(expiring.id))?.status).toBe('expired');
+    expect(expireSkipped).toHaveLength(1);
+    expect(expireSkipped[0]).toMatchObject({
+      scheduleId: expiring.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(expireSkipped[0].nextFireAt).toBeUndefined();
+    expect(expireChanged).toEqual([expiring.id]);
+  });
+
+  it('keeps independent intervalMs/cron schedules on time across continuous ordinary webhook or non-matching watch runs', async () => {
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: 'sess-webhook', resultText: 'handled' }),
+    });
+    const webhookSchedule = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+      webhookTrigger: { endpointId: 'ep-independent', events: ['push'] },
+    });
+    const initialNextFireAt = (await h.storage.get(webhookSchedule.id))!.nextFireAt!;
+
+    for (const offsetMs of [60_000, 120_000, 240_000]) {
+      h.clock.setTo(initialNextFireAt - 300_000 + offsetMs);
+      await h.scheduler.runNow(webhookSchedule.id, {
+        webhook: {
+          events: [{ deliveryId: `d-${offsetMs}`, event: 'push', receivedAt: h.clock.now() }],
+          omitted: 0,
+        },
+      });
+      expect((await h.storage.get(webhookSchedule.id))?.nextFireAt).toBe(initialNextFireAt);
+    }
+
+    h.clock.setTo(initialNextFireAt);
+    await h.scheduler.tick();
+    expect(await h.scheduler.listRuns(webhookSchedule.id)).toHaveLength(4);
+
+    const urlA = 'https://github.com/example/project/pull/1';
+    const urlB = 'https://github.com/example/project/pull/2';
+    const multiPr = await h.scheduler.create({
+      ...baseInput,
+      intervalMs: 300_000,
+      preRunHook: { command: `node "/skills/multi-gate.mjs" ${urlA} ${urlB}` },
+    });
+    const multiInitialNext = (await h.storage.get(multiPr.id))!.nextFireAt!;
+    h.clock.setTo(multiInitialNext - 60_000);
+    await h.scheduler.runNow(multiPr.id, {
+      deferToCaller: true,
+      trigger: { kind: 'watch', source: 'pr-status', detail: urlA },
+    });
+    expect((await h.storage.get(multiPr.id))?.nextFireAt).toBe(multiInitialNext);
+  });
+
+  it.each(['tick', 'runNow'] as const)('emits a bare skipped event if %s cannot persist the new schedule timing', async (source) => {
+    const h = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+    const schedule = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    const update = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (patch.lastFinishedAt !== undefined) throw new Error('schedule write failed');
+      return update(id, patch, expected);
+    });
+    const fired = vi.fn();
+    const skipped = vi.fn();
+    const changed = vi.fn();
+    h.scheduler.on('fired', fired).on('skipped', skipped).on('changed', changed);
+    h.clock.setTo(schedule.nextFireAt!);
+    const run = source === 'tick' ? h.scheduler.tick() : h.scheduler.runNow(schedule.id);
+    await expect(run).rejects.toThrow('schedule write failed');
+    expect(fired).toHaveBeenCalledTimes(1);
+    const [record] = await h.scheduler.listRuns(schedule.id);
+    expect(record?.status).toBe('skipped');
+    expect(skipped).toHaveBeenCalledExactlyOnceWith({
+      type: 'skipped', scheduleId: schedule.id, runId: record?.id, sessionId: '',
+    });
+    expect(changed).toHaveBeenLastCalledWith({ type: 'changed', scheduleId: schedule.id });
+  });
+
+  it('emits immediate changed when a healthy skipped run recovers a failure or cold-start unknown check state', async () => {
+    let shouldFail = true;
+    const h = makeHarness({
+      runnerImpl: async (_s, ctx) => {
+        if (shouldFail) {
+          throw new Error('pre-run check failed');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          status: 'skipped',
+          decision: 'skip',
+          checkSucceeded: true,
+          exitCode: 2,
+          durationMs: 20,
+          stdout: 'CINDY_PRECHECK_OK\n',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        });
+        return { sessionId: '', skipped: true, resultText: 'unchanged' };
+      },
+    });
+    const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    const changedEvents: string[] = [];
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    expect((await h.scheduler.listRuns(sch.id))[0]?.status).toBe('failed');
+    changedEvents.length = 0;
+
+    shouldFail = false;
+    h.clock.advance(60_000);
+    await h.scheduler.tick();
+    expect(changedEvents).toEqual([sch.id]);
+
+    changedEvents.length = 0;
+    h.clock.advance(60_000);
+    await h.scheduler.tick();
+    expect(changedEvents).toEqual([]);
+
+    await h.scheduler.stop();
+    const coldScheduler = new Scheduler({
+      storage: h.storage,
+      clock: h.clock,
+      tickIntervalMs: 3_600_000,
+      runner: {
+        fire: async (_s, ctx) => {
+          await ctx.onPreRunHookCompleted?.({
+            status: 'skipped',
+            decision: 'skip',
+            checkSucceeded: true,
+            exitCode: 2,
+            durationMs: 20,
+            stdout: 'CINDY_PRECHECK_OK\n',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            timedOut: false,
+            aborted: false,
+          });
+          return { sessionId: '', skipped: true, resultText: 'unchanged' };
+        },
+      },
+    });
+    const coldChanged: string[] = [];
+    coldScheduler.on('changed', (e) => coldChanged.push(e.scheduleId));
+    await coldScheduler.start();
+    try {
+      h.clock.advance(60_000);
+      await coldScheduler.tick();
+      expect(coldChanged).toEqual([sch.id]);
+
+      coldChanged.length = 0;
+      h.clock.advance(60_000);
+      await coldScheduler.tick();
+      expect(coldChanged).toEqual([]);
+    } finally {
+      await coldScheduler.stop();
+    }
+  });
+
+  it('one-shot undispatched skip retains its reason and permits manual recovery after expiry', async () => {
+    const reason = '[QUEUE_WAIT_TIMEOUT] queued heartbeat was not dispatched within 30min';
+    let recovered = false;
+    const h = makeHarness({
+      runnerImpl: async () => recovered
+        ? { sessionId: 'bound-session', resultText: 'Recovered prompt' }
+        : { sessionId: 'bound-session', skipped: true, resultText: reason },
+    });
+    const sch = await h.scheduler.create({ ...baseInput, recurring: false, targetSessionId: 'bound-session' });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
     await h.scheduler.tick();
     const after = await h.storage.get(sch.id);
     expect(after?.status).toBe('expired');
     expect(after?.nextFireAt).toBeUndefined();
+    expect(await h.scheduler.listRuns(sch.id)).toMatchObject([{
+      status: 'skipped', resultText: reason, sessionId: 'bound-session',
+      costAttribution: 'zero', readAt: h.clock.now(),
+    }]);
+    expect((await h.scheduler.listRuns(sch.id))[0]?.errorMsg).toBeUndefined();
+    recovered = true;
+    h.clock.advance(60_000);
+    await h.scheduler.runNow(sch.id);
+    const runs = await h.scheduler.listRuns(sch.id);
+    expect(runs).toHaveLength(2);
+    expect(runs.find(run => run.status === 'success')?.resultText).toBe('Recovered prompt');
+    expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
   });
 
   it.each([
@@ -3706,16 +6853,11 @@ describe('Scheduler preRunHook results', () => {
       preRunHook: { command: 'python check.py', timeoutMs: 5000 },
     });
     expect(sch.preRunHook).toEqual({ command: 'python check.py', timeoutMs: 5000 });
-    // 未配置的任务字段为 undefined,零行为变化
     const plain = await h.scheduler.create({ ...baseInput });
     expect(plain.preRunHook).toBeUndefined();
   });
 });
 
-// ── 心跳租约与僵尸 run 清理(多实例共库安全)──────────────────────────────
-// 回归背景:markRunningAsInterrupted 曾无条件把所有 'running' 行标 interrupted,
-// 双开时一个实例启动会误杀另一个活实例正在执行的 run(对方静默完成后,本实例
-// UI 留下永远消不掉的假失败红点 + errorMsg 残留)。现在只回收心跳过期的行。
 describe('Scheduler run heartbeat lease & zombie sweep', () => {
   function insertRunningRun(
     storage: InMemoryStorage,
@@ -3739,11 +6881,8 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
     const a = makeHarness({ storage, clock });
     const sch = await a.scheduler.create({ ...baseInput, manual: true });
     const now = clock.now();
-    // 对方活实例正在跑(心跳刚续过)
     insertRunningRun(storage, 'run-alive', sch.id, now - 300_000, now - 5_000);
-    // 真僵尸:心跳停在过期窗口之外
     insertRunningRun(storage, 'run-dead', sch.id, now - 300_000, now - RUN_HEARTBEAT_STALE_MS - 1_000);
-    // 老版本写入的行(无心跳字段):按 firedAt 兜底,同样过期
     insertRunningRun(storage, 'run-legacy', sch.id, now - RUN_HEARTBEAT_STALE_MS - 1_000);
 
     const b = makeHarness({ storage, clock });
@@ -3761,20 +6900,13 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
     await h.scheduler.start();
     const changedIds: string[] = [];
     h.scheduler.on('changed', (e: { scheduleId: string }) => changedIds.push(e.scheduleId));
-    // 启动后才出现的僵尸(另一实例此刻崩溃):心跳停在 start 时刻
     insertRunningRun(h.storage, 'run-dead', sch.id, h.clock.now(), h.clock.now());
-    // 老版本实例正在跑的 run(无心跳字段):它活着也不会续心跳,60s 心跳窗口内
-    // 绝不能按 firedAt 秒杀 —— NULL 行走独立的 RUN_LEGACY_STALE_MS 宽窗口。
     insertRunningRun(h.storage, 'run-old-version', sch.id, h.clock.now());
-    // 以 ≤SUSPEND_GAP 的步长推进(模拟正常连续 tick,不触发挂起宽限):
-    // 暖场窗口(start + RUN_HEARTBEAT_STALE_MS)内清扫不动手 ——
     h.clock.advance(25_000);
     await h.scheduler.tick();
     h.clock.advance(25_000);
     await h.scheduler.tick();
     expect(h.storage.runs.get('run-dead')?.status).toBe('running');
-    // —— 过了暖场窗口且心跳过期后,清扫在下一个 DB-sync 周期(清扫挂在它上面,
-    // 30s 一轮)改写并广播
     h.clock.advance(25_000);
     await h.scheduler.tick();
     h.clock.advance(25_000);
@@ -3799,8 +6931,6 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
     await h.scheduler.start();
     const p = h.scheduler.runNow(sch.id);
     await vi.waitFor(() => expect(gate).toBeDefined());
-    // 真实心跳定时器在 fake clock 下永不触发 → heartbeatAt 停在 firedAt,
-    // 从 DB 视角看已"过期";但它在本进程 inflight 名单里,清扫必须放过。
     for (let i = 0; i < 5; i++) {
       h.clock.advance(25_000);
       await h.scheduler.tick();
@@ -3819,16 +6949,12 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
     const sch = await h.scheduler.create({ ...baseInput, manual: true });
     await h.scheduler.start();
     insertRunningRun(h.storage, 'run-dead', sch.id, h.clock.now(), h.clock.now());
-    // 一次性跳 10 分钟模拟系统睡眠:同机所有实例的心跳都停在睡前,
-    // 唤醒后的第一波 tick 不许清扫(对方可能马上续心跳)。
     h.clock.advance(600_000);
     await h.scheduler.tick();
     expect(h.storage.runs.get('run-dead')?.status).toBe('running');
-    // 宽限窗口内继续小步 tick 仍不动手
     h.clock.advance(25_000);
     await h.scheduler.tick();
     expect(h.storage.runs.get('run-dead')?.status).toBe('running');
-    // 宽限过后(且撞上下一个 DB-sync 周期)恢复清扫
     for (let i = 0; i < 3; i++) {
       h.clock.advance(25_000);
       await h.scheduler.tick();
@@ -3855,14 +6981,11 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
       await vi.waitFor(() => expect(gate).toBeDefined());
       const runId = (await h.storage.listRuns(sch.id))[0].id;
       const firedAt = (await h.storage.listRuns(sch.id))[0].firedAt;
-      // 初始 run 落库即带心跳(= firedAt),不给"插入后第一拍前"留过期空窗
       expect(h.storage.runs.get(runId)?.heartbeatAt).toBe(firedAt);
-      // 推进一个心跳周期:touch 落到 storage,时间戳取引擎时钟
       h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(touchSpy).toHaveBeenCalledWith([runId], h.clock.now());
       expect(h.storage.runs.get(runId)?.heartbeatAt).toBe(h.clock.now());
-      // run 结束 → inflight 清空 → 定时器停止,不再 touch
       gate!();
       await p;
       const callsAfterDone = touchSpy.mock.calls.length;
@@ -3873,13 +6996,7 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
     }
   });
 
-  // ── 清扫善后:恢复崩溃认领悬置的排期(codex review P1)────────────────────
-  // claimDueFire 认领会把 nextFireAt 置空,认领方崩溃后没有 fireOne 收口重排;
-  // 只标 run 不补排的话,幸存实例的 DB 同步会一直重灌回"active 但无排期"的
-  // schedule,任务无声停摆直到某个实例重启。
   async function advancePastSweep(h: Harness): Promise<void> {
-    // 25s × 4 步:跨过暖场窗口(start + 60s)并命中 DB-sync 周期(30s,清扫挂其上),
-    // 步长 ≤ SUSPEND_GAP 不触发挂起宽限。
     for (let i = 0; i < 4; i++) {
       h.clock.advance(25_000);
       await h.scheduler.tick();
@@ -3888,15 +7005,12 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
 
   it('清扫崩溃认领的僵尸后,按 start() 归一语义恢复 nextFireAt', async () => {
     const h = makeHarness();
-    // interval 1h:测试窗口内不会自然触发,专注清扫路径
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
     await h.scheduler.start();
-    // 模拟另一实例认领后崩溃:nextFireAt 被置空 + 留下心跳过期的 running 行
     await h.storage.update(sch.id, { nextFireAt: undefined });
     insertRunningRun(h.storage, 'run-claimed-dead', sch.id, h.clock.now(), h.clock.now());
     await advancePastSweep(h);
     expect(h.storage.runs.get('run-claimed-dead')?.status).toBe('interrupted');
-    // 排期已恢复:interval 语义 = base(createdAt,没跑完过) + intervalMs
     const after = await h.storage.get(sch.id);
     expect(after?.nextFireAt).toBe(sch.createdAt + 3_600_000);
     await h.scheduler.stop();
@@ -3907,35 +7021,26 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
     await h.scheduler.start();
     await h.storage.update(sch.id, { nextFireAt: undefined });
-    // 心跳过期的僵尸 + 心跳新鲜的活 run 并存(如 runNow 僵尸 + 认领执行中)
     insertRunningRun(h.storage, 'run-dead', sch.id, h.clock.now(), h.clock.now());
     insertRunningRun(h.storage, 'run-live', sch.id, h.clock.now(), h.clock.now() + 90_000);
     await advancePastSweep(h);
     expect(h.storage.runs.get('run-dead')?.status).toBe('interrupted');
     expect(h.storage.runs.get('run-live')?.status).toBe('running');
-    // 执行方 fireOne 收口时会按 recurring 语义重排,这里不抢
     expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
     await h.scheduler.stop();
   });
 
   it('老版本 NULL 心跳残留:60s 窗口内放过,超过 RUN_LEGACY_STALE_MS 后运行期收掉', async () => {
-    // 回归(codex review P2):NULL 行曾被运行期清扫一刀切跳过 —— 启动时未过期的
-    // 老版本崩溃残留(如老 app 崩溃后 60s 内新版本就启动)将永远无人收,running
-    // 行永久卡死,auto-relaunch busy probe 一直看到"忙"。现在 NULL 行按 firedAt
-    // 走独立的 2h 宽窗口:短期内不误杀跨版本活 run,真僵尸有界回收。
     const h = makeHarness();
     const sch = await h.scheduler.create({ ...baseInput, manual: true });
     await h.scheduler.start();
     const bornAt = h.clock.now();
     insertRunningRun(h.storage, 'run-legacy-zombie', sch.id, bornAt);
-    // 心跳窗口(60s)过后仍在宽限内:不收
     for (let i = 0; i < 4; i++) {
       h.clock.advance(25_000);
       await h.scheduler.tick();
     }
     expect(h.storage.runs.get('run-legacy-zombie')?.status).toBe('running');
-    // 跨过 RUN_LEGACY_STALE_MS(以 ≤SUSPEND_GAP 步长推进避免挂起宽限;步进本身
-    // 远超 2h,末段小步 tick 让 DB-sync 周期命中清扫)
     const target = bornAt + RUN_LEGACY_STALE_MS + 120_000;
     while (h.clock.now() < target) {
       h.clock.advance(25_000);
@@ -3946,17 +7051,12 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
   });
 
   it('活 run 被 10+ 条更新的终态行挤出 listRuns 窗口时,守卫仍能看见它、不误补排', async () => {
-    // 回归(codex review P2):守卫曾用 listRuns(scheduleId, 10) 查活 run,长跑的
-    // claim run 之后又落了 10+ 条 runNow/终态行时会被挤出窗口 → 漏判 → 误补排 →
-    // due 循环在原认领仍在执行时再开一轮。现在必须走无上限的 hasRunningRuns。
     const h = makeHarness();
     const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
     await h.scheduler.start();
     await h.storage.update(sch.id, { nextFireAt: undefined });
     const t0 = h.clock.now();
-    // 长跑中的活 claim run(心跳新鲜),firedAt 最老
     insertRunningRun(h.storage, 'run-live-old', sch.id, t0 - 600_000, t0 + 90_000);
-    // 其后落库的 12 条终态行,把活 run 挤出 listRuns(…, 10) 的窗口
     for (let i = 0; i < 12; i++) {
       h.storage.runs.set(`run-done-${i}`, {
         id: `run-done-${i}`,
@@ -3966,12 +7066,10 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
         status: 'success',
       });
     }
-    // 心跳过期的僵尸,触发清扫善后
     insertRunningRun(h.storage, 'run-dead', sch.id, t0, t0);
     await advancePastSweep(h);
     expect(h.storage.runs.get('run-dead')?.status).toBe('interrupted');
     expect(h.storage.runs.get('run-live-old')?.status).toBe('running');
-    // 活 run 仍在 → 绝不能补排
     expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
     await h.scheduler.stop();
   });
@@ -3991,7 +7089,6 @@ describe('Scheduler run heartbeat lease & zombie sweep', () => {
 });
 
 describe('Scheduler concurrency gate(并发闸门)', () => {
-  /** runner.fire 挂起直到测试手动 resolve —— 模拟长跑 run 占用槽位。 */
   function makePendingRunner(): {
     impl: (s: Schedule, ctx: FireContext) => Promise<FireResult>;
     resolveNext: () => void;
@@ -4014,24 +7111,20 @@ describe('Scheduler concurrency gate(并发闸门)', () => {
   it('in-flight 达上限时 tick 扣住到点任务;槽位释放后按等待最久优先接力', async () => {
     const runnerCtl = makePendingRunner();
     const h = makeHarness({ maxConcurrentRuns: 1, runnerImpl: runnerCtl.impl });
-    // A 先到点(00:01:00),B 后到点(00:02:00)
     const a = await h.scheduler.create({ ...baseInput, name: 'A' });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 10));
     const b = await h.scheduler.create({ ...baseInput, name: 'B' });
     expect(a.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 0));
     expect(b.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
 
-    // 两个都到点,cap=1 → 只放行等得最久的 A
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 2, 5));
     const tick1 = h.scheduler.tick();
     await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(1));
     expect(h.fireCalls[0].schedule.id).toBe(a.id);
 
-    // A 还在跑 → 后续 tick 不放行 B(B 留在队列,不丢)
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
 
-    // A 跑完释放槽位 → 下个 tick 接力放行 B
     runnerCtl.resolveNext();
     await tick1;
     const tick2 = h.scheduler.tick();
@@ -4053,10 +7146,8 @@ describe('Scheduler concurrency gate(并发闸门)', () => {
     await vi.waitFor(() =>
       expect(h.runner.fire).toHaveBeenCalledTimes(DEFAULT_MAX_CONCURRENT_RUNS),
     );
-    // 再 tick 也不超发
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(DEFAULT_MAX_CONCURRENT_RUNS);
-    // 首批跑完释放槽位 → 下个 tick 放行剩余 2 个
     for (let i = 0; i < DEFAULT_MAX_CONCURRENT_RUNS; i++) runnerCtl.resolveNext();
     await tick1;
     const tick2 = h.scheduler.tick();
@@ -4072,13 +7163,11 @@ describe('Scheduler concurrency gate(并发闸门)', () => {
     const a = await h.scheduler.create({ ...baseInput, name: 'A' });
     const b = await h.scheduler.create({ ...baseInput, name: 'B' });
 
-    // A 经 tick 占满唯一槽位
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
     const tick1 = h.scheduler.tick();
     await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(1));
     expect(h.fireCalls[0].schedule.id).toBe(a.id);
 
-    // 槽位已满,runNow(B) 仍然立即执行
     const runNowP = h.scheduler.runNow(b.id);
     await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(2));
     expect(h.fireCalls[1].schedule.id).toBe(b.id);
@@ -4088,10 +7177,6 @@ describe('Scheduler concurrency gate(并发闸门)', () => {
     await tick1;
     await runNowP;
 
-    // 锁定既有语义:手动 runNow **不消耗** cron 槽位(runNow 注释:「nextFireAt
-    // 不动 —— 手动触发不应改变下一次按 cron 排定的时间」)。B 排队期间被手动跑过,
-    // 槽位释放后下个 tick 仍按计划把 B 的这次到点触发补上 —— 闸门只延后计划触发,
-    // 不改变「手动与计划相互独立」的语义。
     const tick2 = h.scheduler.tick();
     await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(3));
     expect(h.fireCalls[2].schedule.id).toBe(b.id);
@@ -4160,6 +7245,282 @@ describe('Scheduler concurrency gate(并发闸门)', () => {
     await tick;
   });
 
+  it('并发闸门状态不变持续拥塞 10 分钟仅输出首次与 5 分钟心跳（含 suppressedCount 且忽略进度/耗时漂移与行序重排）', async () => {
+    const activeCtxs: FireContext[] = [];
+    const resolvers: Array<() => void> = [];
+    const pendingTicks: Array<Promise<void>> = [];
+    const infoCalls: Array<[string, unknown]> = [];
+    const receiverBoundLogger: Logger = {
+      info(this: Logger, msg: string, meta?: unknown) {
+        if (this !== receiverBoundLogger) throw new TypeError('logger.info lost receiver');
+        infoCalls.push([msg, meta]);
+      },
+    };
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      logger: receiverBoundLogger,
+      runnerImpl: (s, ctx) =>
+        new Promise<FireResult>((resolve) => {
+          activeCtxs.push(ctx);
+          resolvers.push(() => resolve({ sessionId: `sess-${s.id}` }));
+        }),
+    });
+
+    try {
+      const a = await h.scheduler.create({ ...baseInput, name: 'A' });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
+      pendingTicks.push(h.scheduler.tick());
+      await vi.waitFor(() => expect(activeCtxs).toHaveLength(1));
+
+      const b = await h.scheduler.create({ ...baseInput, name: 'B' });
+      const c = await h.scheduler.create({ ...baseInput, name: 'C' });
+      const congestionStart = Date.UTC(2026, 0, 1, 0, 2, 0);
+      h.clock.setTo(congestionStart);
+
+      const origListActive = h.storage.listActive.bind(h.storage);
+      let reversedRowSyncExecuted = false;
+      await h.scheduler.tick();
+      for (let step = 1; step <= 20; step += 1) {
+        const t = congestionStart + step * 30_000;
+        h.clock.setTo(t);
+        if (step === 2) {
+          vi.spyOn(h.storage, 'listActive').mockImplementationOnce(async () => {
+            reversedRowSyncExecuted = true;
+            return (await origListActive()).reverse();
+          });
+        }
+        activeCtxs[0]!.onProgress?.();
+        await h.scheduler.tick();
+        if (step === 1) {
+          h.clock.setTo(t + 1_000);
+          await h.scheduler.tick();
+          h.clock.setTo(t + 2_000);
+          await h.scheduler.tick();
+        }
+      }
+
+      expect(reversedRowSyncExecuted).toBe(true);
+      const gateLogs = infoCalls.filter(
+        ([message]) => message === 'scheduler: concurrency gate holding due fires',
+      );
+      expect(gateLogs).toHaveLength(3);
+      expect(gateLogs[0]![1]).toMatchObject({
+        schedulerInstanceId: 'test-scheduler',
+        processId: 1234,
+        inFlight: 1,
+        slotsInUse: 1,
+        maxConcurrentRuns: 1,
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [
+          expect.objectContaining({ scheduleId: b.id, scheduleName: 'B' }),
+          expect.objectContaining({ scheduleId: c.id, scheduleName: 'C' }),
+        ],
+      });
+      expect(gateLogs[0]![1]).not.toHaveProperty('suppressedCount');
+      expect(gateLogs[1]![1]).toMatchObject({
+        suppressedCount: 9,
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [
+          expect.objectContaining({ scheduleId: b.id, scheduleName: 'B' }),
+          expect.objectContaining({ scheduleId: c.id, scheduleName: 'C' }),
+        ],
+      });
+      expect(gateLogs[2]![1]).toMatchObject({ suppressedCount: 9 });
+    } finally {
+      await h.scheduler.stop();
+      while (resolvers.length > 0) resolvers.shift()?.();
+      await Promise.allSettled(pendingTicks);
+    }
+  });
+
+  it('拥塞期间阶段变化、新任务入队或旧任务顶替在 30s 节流窗后立即输出', async () => {
+    const runnerCtl = makePendingRunner();
+    const pendingTicks: Array<Promise<void>> = [];
+    const info = vi.fn();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      runnerImpl: runnerCtl.impl,
+      logger: { info },
+    });
+    const gateLogs = () =>
+      info.mock.calls.filter(
+        ([message]) => message === 'scheduler: concurrency gate holding due fires',
+      );
+
+    try {
+      const a = await h.scheduler.create({ ...baseInput, name: 'A' });
+      const b = await h.scheduler.create({ ...baseInput, name: 'B' });
+      const t0 = Date.UTC(2026, 0, 1, 0, 1, 0);
+      h.clock.setTo(t0);
+
+      const tick1 = h.scheduler.tick();
+      pendingTicks.push(tick1);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(1));
+      expect(gateLogs()).toHaveLength(1);
+      expect(gateLogs()[0]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'claiming' })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: b.id })],
+      });
+
+      h.clock.setTo(t0 + 15_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(1);
+
+      h.clock.setTo(t0 + 30_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(2);
+      expect(gateLogs()[1]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: b.id })],
+      });
+
+      h.clock.setTo(t0 + 60_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(2);
+
+      const c = await h.scheduler.create({ ...baseInput, name: 'C', intervalMs: 1_000 });
+      h.clock.setTo(t0 + 90_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(3);
+      expect(gateLogs()[2]![1]).toMatchObject({
+        suppressedCount: 1,
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [
+          expect.objectContaining({ scheduleId: b.id }),
+          expect.objectContaining({ scheduleId: c.id }),
+        ],
+      });
+
+      h.clock.setTo(t0 + 120_000);
+      runnerCtl.resolveNext();
+      await tick1;
+      const tick2 = h.scheduler.tick();
+      pendingTicks.push(tick2);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(2));
+      expect(gateLogs()).toHaveLength(4);
+      expect(gateLogs()[3]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: b.id })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: c.id })],
+      });
+    } finally {
+      await h.scheduler.stop();
+      while (runnerCtl.pendingCount() > 0) runnerCtl.resolveNext();
+      await Promise.allSettled(pendingTicks);
+    }
+  });
+
+  it('拥塞解除后重入、stop 重启与时钟回拨均正确复位门控日志状态且保留 30s 防抖动保护', async () => {
+    const runnerCtl = makePendingRunner();
+    const pendingTicks: Array<Promise<void>> = [];
+    const info = vi.fn();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      runnerImpl: runnerCtl.impl,
+      logger: { info },
+    });
+    const gateLogs = () =>
+      info.mock.calls.filter(
+        ([message]) => message === 'scheduler: concurrency gate holding due fires',
+      );
+
+    try {
+      await h.scheduler.start();
+      const a = await h.scheduler.create({ ...baseInput, name: 'A' });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
+      const aTick = h.scheduler.tick();
+      pendingTicks.push(aTick);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(1));
+
+      const b = await h.scheduler.create({ ...baseInput, name: 'B', intervalMs: 1_000 });
+      const t0 = Date.UTC(2026, 0, 1, 0, 1, 10);
+      h.clock.setTo(t0);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(1);
+
+      h.clock.setTo(t0 + 30_000);
+      await h.scheduler.pause(b.id);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(1);
+
+      h.clock.setTo(t0 + 55_000);
+      await h.scheduler.resume(b.id);
+      h.clock.setTo(t0 + 60_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(2);
+      expect(gateLogs()[1]![1]).not.toHaveProperty('suppressedCount');
+      expect(gateLogs()[1]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: b.id })],
+      });
+
+      h.clock.setTo(t0 + 65_000);
+      await h.scheduler.pause(b.id);
+      await h.scheduler.tick();
+      h.clock.setTo(t0 + 68_000);
+      await h.scheduler.resume(b.id);
+      h.clock.setTo(t0 + 70_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(2);
+
+      h.clock.setTo(t0 + 90_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(3);
+      h.clock.setTo(t0 + 120_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(3);
+      runnerCtl.resolveNext();
+      await aTick;
+      h.clock.setTo(t0 + 125_000);
+      const bTick = h.scheduler.tick();
+      pendingTicks.push(bTick);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(2));
+      const c = await h.scheduler.create({ ...baseInput, name: 'C', intervalMs: 1_000 });
+      h.clock.setTo(t0 + 130_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(4);
+      expect(gateLogs()[3]![1]).not.toHaveProperty('suppressedCount');
+      expect(gateLogs()[3]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: b.id, phase: 'running' })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: c.id })],
+      });
+
+      await h.scheduler.stop();
+      runnerCtl.resolveNext();
+      await bTick;
+      await h.scheduler.pause(a.id);
+      await h.scheduler.pause(b.id);
+      await h.scheduler.pause(c.id);
+      h.clock.setTo(t0 + 135_000);
+      await h.scheduler.start();
+      const d = await h.scheduler.create({ ...baseInput, name: 'D', intervalMs: 1_000 });
+      const e = await h.scheduler.create({ ...baseInput, name: 'E', intervalMs: 1_000 });
+      h.clock.setTo(t0 + 136_000);
+      const restartTick = h.scheduler.tick();
+      pendingTicks.push(restartTick);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(3));
+      expect(gateLogs()).toHaveLength(5);
+      expect(gateLogs()[4]![1]).not.toHaveProperty('suppressedCount');
+      expect(gateLogs()[4]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: d.id })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: e.id })],
+      });
+
+      h.clock.setTo(t0 + 166_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(6);
+      h.clock.setTo(t0 + 150_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(7);
+      h.clock.setTo(t0 + 160_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(7);
+    } finally {
+      await h.scheduler.stop();
+      while (runnerCtl.pendingCount() > 0) runnerCtl.resolveNext();
+      await Promise.allSettled(pendingTicks);
+    }
+  });
+
   it('runNow 合法超额时标明来源，完成终态仍配对释放', async () => {
     const info = vi.fn();
     const runnerCtl = makePendingRunner();
@@ -4225,10 +7586,6 @@ describe('Scheduler concurrency gate(并发闸门)', () => {
   });
 });
 
-// ── 纯等待不占槽 + 卡死守卫 ───────────────────────────────────────────────
-// 2026-07-29 事故:4 个心跳 run 排在忙会话的队列里等派发,各挂 3.5 小时,占满全部
-// 执行槽,其余任务全部停摆。两道修复:① 'queued' 的纯等待项不计入并发闸门;
-// ② 占槽的 run 连续无进展就 abort,abort 不生效则强制收回槽位。
 describe('Scheduler: 排队不占槽与卡死守卫', () => {
   it("排队中的 run 不占并发槽,闸门照常放行新触发", async () => {
     const queued: FireContext[] = [];
@@ -4236,12 +7593,10 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       maxConcurrentRuns: 2,
       runnerImpl: (_s, ctx) =>
         new Promise<FireResult>(() => {
-          // 进入纯等待后永不 settle —— 模拟目标会话长时间不空闲。
           ctx.onQueueWaitStart?.();
           queued.push(ctx);
         }),
     });
-    // 上限 2:先让两条任务进入排队等待
     const a = await h.scheduler.create({ ...baseInput, manual: true });
     const b = await h.scheduler.create({ ...baseInput, manual: true });
     void h.scheduler.runNow(a.id);
@@ -4249,11 +7604,10 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
     await vi.waitFor(() => expect(queued).toHaveLength(2));
 
     const snap = h.scheduler.getRuntimeSnapshot();
-    expect(snap.inFlight).toBe(2); // 两条 in-flight 记录仍在
-    expect(snap.slotsInUse).toBe(0); // 但都不占槽
+    expect(snap.inFlight).toBe(2);
+    expect(snap.slotsInUse).toBe(0);
     expect(snap.inFlightRuns.every((r) => r.phase === 'queued')).toBe(true);
 
-    // 闸门此刻应视作"零占用":两个到点的自动任务都能放行。
     const c = await h.scheduler.create({ ...baseInput });
     const d = await h.scheduler.create({ ...baseInput });
     h.clock.advance(60_000);
@@ -4279,7 +7633,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
     await vi.waitFor(() => expect(ctxRef).toBeDefined());
     expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0);
 
-    // 派发被接受 → 要回槽位（有空槽，必然成功）
     expect(ctxRef!.endQueueWait?.(true)).toBe(true);
     const snap = h.scheduler.getRuntimeSnapshot();
     expect(snap.slotsInUse).toBe(1);
@@ -4319,7 +7672,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       const error = vi.fn();
       let sawAbort = false;
       const h = makeHarness({
-        // interval 模式:重排结果可预期(finishedAt + intervalMs)
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
         logger: { warn, error },
@@ -4330,24 +7682,18 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
             });
           }),
       });
-      // 走自动触发路径（不是 runNow）：只有它会经 claimDueFire 清空 nextFireAt，
-      // 也只有它需要守卫补排 —— manual 任务按语义本就不该被续命。
       const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
       h.clock.advance(3_600_000);
       void h.scheduler.tick();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
       const runId = (await h.storage.listRuns(sch.id))[0].id;
-      // 认领已把 nextFireAt 清空 —— 不补排的话这条任务会永久停摆
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
 
-      // 跨过无进展阈值 → 心跳 loop 上的守卫发出 abort
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(sawAbort).toBe(true);
-      // 仍未 settle,但槽位还在(宽限期内)
       expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
 
-      // 跨过宽限 → 强制收回
       h.clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
@@ -4355,7 +7701,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       const run = h.storage.runs.get(runId);
       expect(run?.status).toBe('failed');
       expect(run?.errorMsg).toMatch(/stalled/);
-      // 重排:claimDueFire 清空过 nextFireAt,守卫必须补排,否则任务永久停摆
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeDefined();
       expect(error).toHaveBeenCalledWith(
         'scheduler: force-releasing stalled run slot (runner never settled)',
@@ -4385,7 +7730,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       const sch = await h.scheduler.create({ ...baseInput, manual: true });
       void h.scheduler.runNow(sch.id);
       await vi.waitFor(() => expect(ctxRef).toBeDefined());
-      // 总时长远超阈值,但每个心跳周期都有进展 → 不该被判卡死
       for (let i = 0; i < 6; i++) {
         h.clock.advance(30_000);
         ctxRef!.onProgress?.();
@@ -4450,7 +7794,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       await vi.waitFor(() => expect(h.storage.runs.get(runId)?.status).toBe('failed'));
       const finishedAt = h.storage.runs.get(runId)?.finishedAt;
 
-      // runner 几小时后才 settle:不得把 failed 改回 success
       release!({ sessionId: 'sess-late' });
       await p;
       const run = h.storage.runs.get(runId);
@@ -4463,11 +7806,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
     }
   });
 
-  // ── review #944 抓到的回归 ────────────────────────────────────────────────
   it('守卫 abort 被 runner 响应时:记 failed(不是 aborted)且照常重排 nextFireAt', async () => {
-    // 这是最严重的一条:守卫「正常工作」(runner 老实响应 abort)时,原实现把它当成
-    // 用户 pause/delete —— 记 aborted 且跳过重排,而 claimDueFire 已清空 nextFireAt,
-    // recurring 任务就此永久停摆,比不加守卫更糟。
     vi.useFakeTimers();
     try {
       const h = makeHarness({
@@ -4475,7 +7814,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         runStallAbortGraceMs: 30_000,
         runnerImpl: (_s, ctx) =>
           new Promise<FireResult>((_resolve, reject) => {
-            // 老实响应 abort:抛 AbortError（真实 runner 的约定行为）
             ctx.signal.addEventListener('abort', () => {
               reject(new Error('aborted by signal'));
             });
@@ -4488,15 +7826,13 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       const runId = (await h.storage.listRuns(sch.id))[0].id;
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
 
-      // 跨过无进展阈值 → 守卫 abort → runner 立刻响应并 settle
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.waitFor(() => expect(h.storage.runs.get(runId)?.status).not.toBe('running'));
 
       const run = h.storage.runs.get(runId);
-      expect(run?.status).toBe('failed'); // 不是 aborted —— 卡死是异常,必须可见
+      expect(run?.status).toBe('failed');
       expect(run?.errorMsg).toMatch(/stall guard/);
-      // 关键断言:schedule 排期必须被恢复,否则任务永久停摆
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeDefined();
       expect((await h.storage.get(sch.id))?.status).toBe('active');
       await h.scheduler.stop();
@@ -4525,7 +7861,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('stop() 之后迟到的 settle 仍不覆写被强制收口的 run', async () => {
-    // stop() 曾清空 abandonedRuns,导致这条保护在切账号/退出路径上失效。
     vi.useFakeTimers();
     try {
       let release: ((r: FireResult) => void) | undefined;
@@ -4547,7 +7882,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.waitFor(() => expect(h.storage.runs.get(runId)?.status).toBe('failed'));
 
-      await h.scheduler.stop(); // ← 曾在这里丢掉保护
+      await h.scheduler.stop();
       release!({ sessionId: 'sess-late-after-stop' });
       await p;
 
@@ -4559,8 +7894,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('强制收口时同 schedule 还有 runNow 在跑,也要恢复排期', async () => {
-    // rescheduleAfterSweep 遇到「该 schedule 仍有 running 行」就放弃补排,而 runNow
-    // 收口从不重排 —— 两者叠加会让任务永久停摆。
     vi.useFakeTimers();
     try {
       const gates: Array<(r: FireResult) => void> = [];
@@ -4573,16 +7906,13 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
           }),
       });
       const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
-      // 自动触发占一个槽
       h.clock.advance(3_600_000);
       void h.scheduler.tick();
       await vi.waitFor(() => expect(gates).toHaveLength(1));
-      // 同 schedule 再来一个手动 runNow（它会一直挂着 → hasRunningRuns 恒为 true）
       const manual = h.scheduler.runNow(sch.id);
       await vi.waitFor(() => expect(gates).toHaveLength(2));
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
 
-      // 让自动那条被守卫强制收口
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       h.clock.advance(30_001);
@@ -4611,7 +7941,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         clock,
         generateId: makeIdGen(),
         tickIntervalMs: 60_000_000,
-        suspendGapMs: 0, // 见 makeHarness 同名注释:假时钟跳表 ≠ 系统睡眠
+        suspendGapMs: 0,
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
         notifyForcedFailure: (input) => {
@@ -4648,13 +7978,11 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       const sch = await h.scheduler.create({ ...baseInput, manual: true });
       void h.scheduler.runNow(sch.id);
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
-      // 让终态写入失败
       vi.spyOn(h.storage, 'updateRun').mockRejectedValue(new Error('disk on fire'));
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       h.clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
-      // 槽位仍然要收回（目的达到），但不得广播一个 DB 里不存在的终态
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
       expect(failedEvents).toHaveLength(0);
       await h.scheduler.stop();
@@ -4697,8 +8025,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('排队 run 恢复派发时要不到槽 → endQueueWait(true) 返回 false,峰值严格不超上限', async () => {
-    // 排队 run 让出的槽会被 tick 补上新任务。恢复派发时必须重新过闸门:拿不到就由
-    // runner 在 vendor dispatch 之前站下(顺延),否则实际并发突破 maxConcurrentRuns。
     const ctxs: FireContext[] = [];
     const h = makeHarness({
       maxConcurrentRuns: 2,
@@ -4713,11 +8039,9 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
     void h.scheduler.runNow(b.id);
     await vi.waitFor(() => expect(ctxs).toHaveLength(2));
 
-    // 两条都进纯等待 → 槽位全部让出
     for (const ctx of ctxs) ctx.onQueueWaitStart?.();
     expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0);
 
-    // 让出的两个槽被新的自动任务补满
     const c = await h.scheduler.create({ ...baseInput });
     const d = await h.scheduler.create({ ...baseInput });
     h.clock.advance(60_000);
@@ -4727,14 +8051,10 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
     void c;
     void d;
 
-    // 此刻两条排队 run 都要不回槽 —— 必须被拒
     expect(ctxs[0]!.endQueueWait?.(true)).toBe(false);
     expect(ctxs[1]!.endQueueWait?.(true)).toBe(false);
-    expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(2); // 没有超发
+    expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(2);
 
-    // 站下(reclaimSlot=false)只复位记账:转 'cancelling' —— 卡死守卫看得住它,但它
-    // 明确不会执行,所以**不占槽**。曾经复位成 'running',于是这里会变成 3/2、UI 上冒出
-    // 9/8,也与 endQueueWait 契约里"只复位记账"矛盾(review #944 第十五轮)。
     expect(ctxs[0]!.endQueueWait?.(false)).toBe(true);
     expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(2);
     expect(
@@ -4744,8 +8064,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('守卫 abort 被 runner 响应时不重复投通知(runner 自己已投过)', async () => {
-    // 判据是 runner 有没有经 onRunnerNotified 上报"我投过失败通知",不是"它有没有
-    // 抛错" —— 后者会把"abort 落在通知之前"的那批 run 一并当成已通知(见下一个用例)。
     vi.useFakeTimers();
     try {
       const notified: unknown[] = [];
@@ -4756,7 +8074,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         runner: {
           fire: (_s, ctx) =>
             new Promise<FireResult>((_resolve, reject) => {
-              // 老实响应守卫 abort:先按自己的 notify 配置投一条失败通知,再 settle
               ctx.signal.addEventListener('abort', () => {
                 ctx.onRunnerNotified?.('failure');
                 reject(new Error('aborted by signal'));
@@ -4766,7 +8083,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         clock,
         generateId: makeIdGen(),
         tickIntervalMs: 60_000_000,
-        suspendGapMs: 0, // 见 makeHarness 同名注释:假时钟跳表 ≠ 系统睡眠
+        suspendGapMs: 0,
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
         notifyForcedFailure: (input) => {
@@ -4783,7 +8100,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await p;
 
-      // run 仍记 failed（可见），但通知出口不被调用（避免与 runner 侧重复）
       expect(storage.runs.get(runId)?.status).toBe('failed');
       expect(notified).toHaveLength(0);
       await scheduler.stop();
@@ -4793,10 +8109,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('守卫 abort 落在 runner 投通知之前时补发失败通知', async () => {
-    // 守卫的 abort 可能命中前置检查脚本、workspace / session 创建这类 setup await:
-    // runner 从那里抛出,压根没走到任何 notifier 调用 —— 有 runError 却一条通知都没投。
-    // 旧判据(runError !== undefined 即视为已通知)会静默吞掉唯一的失败提醒,配了桌面/
-    // 飞书通知的用户什么都收不到(review #944 第五轮 P1)。
     vi.useFakeTimers();
     try {
       const notified: { scheduleId: string; runId: string; errorMsg: string }[] = [];
@@ -4807,8 +8119,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         runner: {
           fire: (_s, ctx) =>
             new Promise<FireResult>((_resolve, reject) => {
-              // 响应 abort 并 settle,但**不**调 onRunnerNotified:复刻"还没走到通知
-              // 就被打断"的 setup 阶段失败。
               ctx.signal.addEventListener('abort', () =>
                 reject(new Error('aborted while creating the session')),
               );
@@ -4817,7 +8127,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         clock,
         generateId: makeIdGen(),
         tickIntervalMs: 60_000_000,
-        suspendGapMs: 0, // 见 makeHarness 同名注释:假时钟跳表 ≠ 系统睡眠
+        suspendGapMs: 0,
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
         notifyForcedFailure: (input) => {
@@ -4844,10 +8154,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('终态落库卡死时保持追踪:controller 缺席不等于这条 fire 结束了', async () => {
-    // runner 返回后 unregisterInflight 已经摘掉 controller、phase 进 'finalizing',此时
-    // 终态落库(updateRun / get / update)若卡住,"controller 缺席"会被误读成"已 settle":
-    // 旧实现删掉 attempt 就返回,于是这条仍在往下写的 fire 从槽位记账和守卫视野里一起
-    // 消失,run 行停在 'running'、自动认领清空的 nextFireAt 也没人补(第六轮 P1)。
     vi.useFakeTimers();
     try {
       const notified: unknown[] = [];
@@ -4861,12 +8167,11 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         });
       const scheduler = new Scheduler({
         storage,
-        // runner 正常返回;卡住的是它之后的终态落库
         runner: { fire: async (s) => ({ sessionId: `sess-${s.id}` }) },
         clock,
         generateId: makeIdGen(),
         tickIntervalMs: 60_000_000,
-        suspendGapMs: 0, // 见 makeHarness 同名注释:假时钟跳表 ≠ 系统睡眠
+        suspendGapMs: 0,
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
         notifyForcedFailure: (input) => {
@@ -4878,12 +8183,11 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       const p = scheduler.runNow(sch.id);
       const runId = await vi.waitFor(async () => {
         const runs = await storage.listRuns(sch.id);
-        expect(releaseUpdateRun).not.toBeNull(); // 已经卡在终态落库上
+        expect(releaseUpdateRun).not.toBeNull();
         return runs[0].id;
       });
       expect(scheduler.getRuntimeSnapshot().inFlightRuns[0]?.phase).toBe('finalizing');
 
-      // 走完"超阈值 → 宽限到点"两拍:旧实现在这里就把 attempt 删了
       clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       clock.advance(30_001);
@@ -4893,7 +8197,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(1);
       expect(notified).toHaveLength(0);
 
-      // 落库最终返回后走正常收口,槽位由 fire 自己的 finally 释放
       releaseUpdateRun!();
       await p;
       expect(scheduler.getRuntimeSnapshot().slotsInUse).toBe(0);
@@ -4905,8 +8208,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('第一拍心跳之前就睡下去,醒来同样不判卡死', async () => {
-    // 基准若等第一拍回调才播种,醒来那一拍还没有可比的间隔 → 整段睡眠被当成无反馈,
-    // 一条健康 run 直接被砍(review #944 第十四轮 P1)。
     vi.useFakeTimers();
     try {
       let sawAbort = false;
@@ -4924,7 +8225,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       void h.scheduler.tick();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
 
-      // 还没跑过任何一拍心跳就合盖睡 8 小时,醒来第一拍
       h.clock.advance(8 * 3_600_000);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(sawAbort).toBe(false);
@@ -4935,16 +8235,13 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('系统挂起(合盖睡眠)醒来后不把睡着的时间当成无反馈', async () => {
-    // 判据用壁钟:机器睡 8 小时,醒来第一次心跳看到的 noProgressMs 就是 8 小时,于是把
-    // 一条完全健康、睡前正在跑长工具的 run 直接 abort(review #944 第十二轮 P1)。
-    // 心跳每 15s 一拍,间隔突然出现远大于它的缺口只可能是进程被冻结过。
     vi.useFakeTimers();
     try {
       let sawAbort = false;
       const h = makeHarness({
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
-        suspendGapMs: 30_000, // 本用例专门验挂起吸收,显式打开
+        suspendGapMs: 30_000,
         runnerImpl: (_s, ctx) =>
           new Promise<FireResult>(() => {
             ctx.signal.addEventListener('abort', () => { sawAbort = true; });
@@ -4955,17 +8252,14 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       void h.scheduler.tick();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
 
-      // 第一拍心跳:建立基准(此时还没有可比的间隔)
       h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(sawAbort).toBe(false);
 
-      // 合盖睡 8 小时:定时器在睡眠期间不跑,醒来这一拍的壁钟间隔是 8 小时
       h.clock.advance(8 * 3_600_000);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
-      expect(sawAbort).toBe(false); // 睡着的时间不算无反馈
+      expect(sawAbort).toBe(false);
 
-      // 醒来后继续静默,额度要从醒来那一刻重新算:再睡前额度已用掉 15s,还差 ~60s
       h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(sawAbort).toBe(false);
@@ -4973,7 +8267,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
         await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       }
-      // 真正连续静默满一分钟(清醒时间)之后,守卫照常开火 —— 吸收不等于豁免
       expect(sawAbort).toBe(true);
       await h.scheduler.stop();
     } finally {
@@ -4982,10 +8275,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('终态落库抛错不吞掉排期恢复', async () => {
-    // 守卫已中断 run、runner 在强制收口前老实返回,而这一步的 updateRun 撞上存储瞬时
-    // 错误 → 异常直接冒出 fireOneInner,把下面的 schedule 重排一起跳过。claimDueFire
-    // 已清空 nextFireAt,这条活跃的 recurring 任务就此静默停摆到进程重启
-    // (review #944 第九轮 P1)。
     vi.useFakeTimers();
     try {
       const storage = new InMemoryStorage();
@@ -4996,7 +8285,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         runStallAbortGraceMs: 30_000,
         runnerImpl: (_s, ctx) =>
           new Promise<FireResult>((_resolve, reject) => {
-            // 老实响应守卫 abort 并 settle → 走 fireOneInner 的 stallAborted 分支
             ctx.signal.addEventListener('abort', () => reject(new Error('aborted by signal')));
           }),
       });
@@ -5004,12 +8292,11 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       h.clock.advance(3_600_000);
       void h.scheduler.tick();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
-      expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined(); // 认领已清空
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
 
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
 
-      // 落库失败(run 行留给僵尸清扫兜底),但排期必须已恢复
       await vi.waitFor(async () =>
         expect((await h.storage.get(sch.id))?.nextFireAt).toBeDefined(),
       );
@@ -5021,22 +8308,17 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('补排本身失败时挂进重试队列,后续 tick 就地修好(不停摆到重启)', async () => {
-    // 补排的存储调用抛瞬时错误时,旧实现只记一行 warn 就放手,理由写的是"周期清扫 / 重启
-    // 归一会兜底" —— 那是错的:周期 DB sync 只把行重新灌进内存,nextFireAt 仍是空、tick
-    // 永远选不到它;僵尸清扫只看 'running' 的 run 行,而这条已是终态。于是一条活跃的
-    // recurring 任务静默停摆到**进程重启**(第十八轮 P1)。
     vi.useFakeTimers();
     try {
       const h = makeHarness({
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
-        runnerImpl: () => new Promise<FireResult>(() => {}), // 卡死且不理 abort
+        runnerImpl: () => new Promise<FireResult>(() => {}),
       });
       const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
       const realUpdate = h.storage.update.bind(h.storage);
       let failNextReplanWrite = true;
       h.storage.update = (id: string, patch: Partial<Schedule>) => {
-        // 只打掉补排那一次写(nextFireAt),别的写照常
         if (failNextReplanWrite && patch.nextFireAt !== undefined) {
           failNextReplanWrite = false;
           return Promise.reject(new Error('database is locked'));
@@ -5053,12 +8335,10 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       h.clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
 
-      // 槽位已收回,但补排那次写被打掉 → 这条 recurring 任务此刻没有排期
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
-      expect((await h.storage.get(sch.id))?.status).toBe('active'); // 仍是活跃任务,不是过期
+      expect((await h.storage.get(sch.id))?.status).toBe('active');
 
-      // 下一个 tick 就地重试 → 排期被修好
       await h.scheduler.tick();
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeDefined();
       await h.scheduler.stop();
@@ -5068,16 +8348,12 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('重试发现别的路径已补好排期:凭据必须摘除,不能永久上膛', async () => {
-    // 重试的每一个"确定性结论"(补上了 / 行已删 / 已 paused / 已消耗 / 别人已补过)都要摘
-    // 凭据。留着的话它永久上膛:等那次合法触发被认领、nextFireAt 又被清空时,重叠的 tick
-    // 会把这条陈旧重试再应用一次,凭空排出一次触发并与正在跑的那一轮重叠
-    // (第十八轮 P1 —— 这是我上一版修法自己引入的洞:早退分支绕过了 delete)。
     vi.useFakeTimers();
     try {
       const h = makeHarness({
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
-        runnerImpl: () => new Promise<FireResult>(() => {}), // 卡死且不理 abort
+        runnerImpl: () => new Promise<FireResult>(() => {}),
       });
       const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
       const realUpdate = h.storage.update.bind(h.storage);
@@ -5099,13 +8375,11 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
 
-      // 别的路径先把排期补好(用户改了 cron / 另一实例重排),重试于是走"已有排期"早退
       const repairedAt = h.clock.now() + 3_600_000;
       await h.storage.update(sch.id, { nextFireAt: repairedAt });
       await h.scheduler.tick();
-      expect((await h.storage.get(sch.id))?.nextFireAt).toBe(repairedAt); // 没被覆盖
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBe(repairedAt);
 
-      // 那次合法触发被认领 → nextFireAt 又成空。此刻若凭据还在,tick 会凭空补一次触发。
       h.clock.advance(3_600_001);
       await h.storage.update(sch.id, { nextFireAt: undefined });
       await h.scheduler.tick();
@@ -5117,16 +8391,13 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('强制收口一次性任务:过期而不是又排一次', async () => {
-    // 强制收口不走 fireOneInner 的正常终态段,lastFiredAt 从未落定,computeNextFireAt 会
-    // 把 Once 当成"还没跑过"又排一次 —— 一个失败的一次性任务自己再跑一遍(第七轮 P1)。
     vi.useFakeTimers();
     try {
       const h = makeHarness({
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
-        runnerImpl: () => new Promise<FireResult>(() => {}), // 卡死且不理 abort
+        runnerImpl: () => new Promise<FireResult>(() => {}),
       });
-      // recurring=false 的一次性任务(cron 到点触发一次就该消耗掉)
       const sch = await h.scheduler.create({ ...baseInput, recurring: false });
       h.clock.advance(60_000);
       void h.scheduler.tick();
@@ -5140,8 +8411,8 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       await vi.waitFor(() => expect(h.storage.runs.get(runId)?.status).toBe('failed'));
 
       const row = await h.storage.get(sch.id);
-      expect(row?.status).toBe('expired'); // 已消耗
-      expect(row?.nextFireAt).toBeUndefined(); // 不得又排一次
+      expect(row?.status).toBe('expired');
+      expect(row?.nextFireAt).toBeUndefined();
       expect(row?.lastFiredAt).toBeDefined();
       expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0);
       await h.scheduler.stop();
@@ -5151,19 +8422,15 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('强制收口的终态落库失败时仍要投失败通知', async () => {
-    // 不广播 'failed' 事件是为了不让 UI 和 DB 分叉,但通知是另一条通道:这一轮确实失败了,
-    // 用户配的桌面 / 飞书提醒不该因为一次写盘失败就消失。尤其当 runner 迟到 settle 并已
-    // 因 isRunAbandoned 主动让出通知权时,这里再跳过就等于两边都不投
-    // (review #944 第十五轮 P1)。
     vi.useFakeTimers();
     try {
       const notified: unknown[] = [];
       const storage = new InMemoryStorage();
-      storage.updateRun = () => Promise.resolve(null); // 行不存在 / 写失败
+      storage.updateRun = () => Promise.resolve(null);
       const clock = new FakeClock();
       const scheduler = new Scheduler({
         storage,
-        runner: { fire: () => new Promise<FireResult>(() => {}) }, // 卡死且不理 abort
+        runner: { fire: () => new Promise<FireResult>(() => {}) },
         clock,
         generateId: makeIdGen(),
         tickIntervalMs: 60_000_000,
@@ -5185,7 +8452,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
 
-      // 落库失败 → 不广播 failed,但通知照投,且排期照恢复
       await vi.waitFor(() => expect(notified).toHaveLength(1));
       expect((await storage.get(sch.id))?.nextFireAt).toBeDefined();
       await scheduler.stop();
@@ -5195,11 +8461,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('守卫 abort 被响应后终态落库抛错:通知不被外层 catch 一起吞掉', async () => {
-    // 上一个用例走的是"runner 完全不理 abort → 强制收口"那条路;这里 runner 老实响应
-    // abort,走的是 fireOneInner 自己的 stallAborted 分支。该分支整段包在一层 catch 里
-    // (职责是保住 claimDueFire 清空的排期),落库一抛错控制流就跳出分支 —— 补发通知被
-    // 顺带跳过,而"abort 落在 setup、runner 一条通知都没投"恰恰是最需要补发的场景:
-    // 用户配了桌面 / 飞书通知却什么都收不到(review #944 第十八轮 P1)。
     vi.useFakeTimers();
     try {
       const notified: { scheduleId: string; runId: string; errorMsg: string }[] = [];
@@ -5211,8 +8472,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         runner: {
           fire: (_s, ctx) =>
             new Promise<FireResult>((_resolve, reject) => {
-              // 响应 abort 并 settle,但**不**调 onRunnerNotified:复刻"还没走到通知
-              // 就被打断"的 setup 阶段失败。
               ctx.signal.addEventListener('abort', () =>
                 reject(new Error('aborted while creating the session')),
               );
@@ -5239,7 +8498,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
 
       await vi.waitFor(() => expect(notified).toHaveLength(1));
       expect(notified[0]?.scheduleId).toBe(sch.id);
-      // 外层 catch 的既有职责不能因这次改动回归:排期照恢复、槽位照释放
       expect((await storage.get(sch.id))?.nextFireAt).toBeDefined();
       expect(scheduler.getRuntimeSnapshot().slotsInUse).toBe(0);
       await scheduler.stop();
@@ -5249,8 +8507,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('runNow 守卫 abort:落库抛错照旧向调用方冒泡,但通知已经投出', async () => {
-    // runNow 那条分支没有(也不该有)吞错的 catch —— 用户主动触发,写盘失败必须让调用方
-    // 知道。补发通知因此要放在 finally,而不是靠"落库成功"顺序执行(第十八轮 P1)。
     vi.useFakeTimers();
     try {
       const notified: { scheduleId: string; runId: string; errorMsg: string }[] = [];
@@ -5279,7 +8535,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         instanceId: 'test-runnow-notify-when-write-throws',
       });
       const sch = await scheduler.create({ ...baseInput, manual: true });
-      // 立刻挂 handler:落库的拒绝发生在下面推时钟的那一拍,晚接会被记成 unhandled rejection
       const settled = scheduler.runNow(sch.id).then(
         () => null,
         (err: unknown) => err,
@@ -5299,8 +8554,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('强制收口已投通知后,迟到 settle 的 runner 不再重复投', async () => {
-    // 常见顺序:引擎先投失败通知,runner 几分钟后才 settle 并走自己的 finalizeRun ——
-    // 用户为同一轮收到两条通知。runner 侧必须自查 isRunAbandoned(review #944 第十四轮 P1)。
     vi.useFakeTimers();
     try {
       const notified: unknown[] = [];
@@ -5314,7 +8567,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
           fire: (_s, ctx) =>
             new Promise<FireResult>((resolve) => {
               settleRunner = () => {
-                // runner 在真正投通知前查询引擎(生产里就是 finalizeRun 的那次自查)
                 abandonedSeenByRunner = scheduler.isRunAbandoned(ctx.runId);
                 resolve({ sessionId: 'sess-late' });
               };
@@ -5339,14 +8591,11 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
-      // 引擎已强制收口并投过通知
       await vi.waitFor(() => expect(notified).toHaveLength(1));
 
-      // runner 现在才 settle:它自查到本轮已被强制收口 → 生产里据此跳过自己的通知
       settleRunner!();
       await p;
       expect(abandonedSeenByRunner).toBe(true);
-      // 引擎侧也没有再补第二条
       expect(notified).toHaveLength(1);
       await scheduler.stop();
     } finally {
@@ -5355,10 +8604,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('收口期间迟到的 settle 不得替强制收口删掉 attempt', async () => {
-    // runner 在 abandonedRuns 标记之后、收口 await 期间才 settle:fireOne 自己的外层
-    // finally 会调 finishInflightAttempt 把同一条 attempt 删掉,未完成的收口就此从槽位
-    // 记账和守卫视野里消失 —— 落库若卡住,run 行停在 'running'、自动认领清空的 nextFireAt
-    // 也没人补,而新任务照常放行(review #944 第十三轮 P1)。
     vi.useFakeTimers();
     try {
       const errorLogs: string[] = [];
@@ -5379,7 +8624,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         logger,
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
-        // 一直不理 abort,直到测试显式放它 settle
         runnerImpl: () =>
           new Promise<FireResult>((resolve) => {
             settleRunner = () => resolve({ sessionId: 'sess-late' });
@@ -5390,7 +8634,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       void h.scheduler.tick();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
 
-      // 走到强制收口,并卡在它自己的 updateRun 上
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       h.clock.advance(30_001);
@@ -5398,19 +8641,15 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       await vi.waitFor(() => expect(releaseUpdateRun).not.toBeNull());
       expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
 
-      // 此刻 runner 迟到 settle → fireOne 的外层 finally 跑起来
       settleRunner!();
       await vi.advanceTimersByTimeAsync(0);
 
-      // 收口还没结束:attempt 必须仍在账上(旧实现这里已经是 0 了)
       expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
       expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(1);
-      // 落库继续卡着 → 超过阈值仍要有存储卡死诊断
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(errorLogs.filter((m) => m.includes('storage await appears wedged'))).toHaveLength(1);
 
-      // 放行落库 → 收口走完,槽位由强制收口这一个出口释放,排期已恢复
       releaseUpdateRun!();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeDefined();
@@ -5421,9 +8660,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('强制收口自己的落库卡住时也保持追踪', async () => {
-    // forceReleaseStalledRun 曾经先删 attempt 再 await 落库/重排。落库卡住时:run 行还停在
-    // 'running'、自动认领清空的 nextFireAt 还没补,而这条 run 已经从槽位记账和守卫视野里
-    // 一起消失 —— 与第六轮修的 runner-finalization 同一个坑(第七轮 P1)。
     vi.useFakeTimers();
     try {
       const errorLogs: string[] = [];
@@ -5443,33 +8679,29 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         logger,
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
-        runnerImpl: () => new Promise<FireResult>(() => {}), // 卡死且不理 abort
+        runnerImpl: () => new Promise<FireResult>(() => {}),
       });
       const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
       h.clock.advance(3_600_000);
       void h.scheduler.tick();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
 
-      // 走到强制收口,然后卡在它自己的 updateRun 上
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       h.clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.waitFor(() => expect(releaseUpdateRun).not.toBeNull());
 
-      // 收口没结束 → 仍在账上、仍受守卫观测(旧实现这里已经是 0 了)
       expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
       expect(h.scheduler.getRuntimeSnapshot().inFlightRuns[0]?.phase).toBe('finalizing');
 
-      // 落库一直卡着 → 超过阈值后要有存储卡死诊断,不能静默
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(errorLogs.filter((m) => m.includes('storage await appears wedged'))).toHaveLength(1);
 
-      // 落库返回后走完收口,槽位由统一出口释放
       releaseUpdateRun!();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
-      expect((await h.storage.get(sch.id))?.nextFireAt).toBeDefined(); // 排期已恢复
+      expect((await h.storage.get(sch.id))?.nextFireAt).toBeDefined();
       await h.scheduler.stop();
     } finally {
       vi.useRealTimers();
@@ -5477,9 +8709,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('守卫 abort 被响应后的正常落库不报存储卡死', async () => {
-    // finalizing 卡死若按 lastProgressAt 判定,守卫 abort 生效的正常路径会在落库刚开始那
-    // 一刻就误报:此时 lastProgressAt 已经旧了整个 runStallMs。判定必须从进入 finalizing
-    // 起算(finalizingSince)。
     vi.useFakeTimers();
     try {
       const errorLogs: string[] = [];
@@ -5487,8 +8716,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         debug() {}, info() {}, warn() {},
         error(msg: string) { errorLogs.push(msg); },
       } as unknown as Logger;
-      // 落库刻意慢一拍,好让心跳在 finalizing 期间抓到这条 attempt —— 真机上 SQLite 忙时
-      // 就是这个窗口。InMemoryStorage 太快,不挂住的话根本复现不出误报。
       const storage = new InMemoryStorage();
       let releaseUpdateRun: (() => void) | null = null;
       const realUpdateRun = storage.updateRun.bind(storage);
@@ -5512,7 +8739,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
       const runId = (await h.storage.listRuns(sch.id))[0].id;
 
-      // 无进展超阈值 → 守卫 abort → runner 立刻响应 → 进 finalizing 并卡在终态落库
       h.clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.waitFor(() => {
@@ -5520,8 +8746,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         expect(releaseUpdateRun).not.toBeNull();
       });
 
-      // 再走一拍心跳:此刻 lastProgressAt 已经旧了整个阈值,但 finalizing 才刚开始 ——
-      // 按 lastProgressAt 判定会在这里误报卡死。
       h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(errorLogs.filter((m) => m.includes('storage await appears wedged'))).toHaveLength(0);
@@ -5535,19 +8759,14 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('强制收口一条手动 run 时不替自动 claim 补排', async () => {
-    // runNow 从不认领自动触发、也从不改 nextFireAt。强制收口手动 run 时顺手补排等于替一个
-    // 自己没持有的 claim 写排期:同 schedule 上真正在跑的自动 run 会与新排出来的这次重叠,
-    // 一次性任务还会因为 lastFiredAt 尚未落定而被当成没消耗过、就此复活(第六轮 P1)。
     vi.useFakeTimers();
     try {
       const h = makeHarness({
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
-        // 手动 run 卡死且不理 abort → 走到强制收口
         runnerImpl: () => new Promise<FireResult>(() => {}),
       });
       const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
-      // 模拟同 schedule 上的自动 run 已经认领本次触发(claimDueFire 会清空 nextFireAt)
       await h.storage.update(sch.id, { nextFireAt: undefined });
 
       const p = h.scheduler.runNow(sch.id);
@@ -5559,10 +8778,8 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       h.clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
 
-      // 自己的槽位和 run 行照常收口
       await vi.waitFor(() => expect(h.storage.runs.get(runId)?.status).toBe('failed'));
       expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0);
-      // 但**不得**替自动 claim 补排 —— 那个 claim 不归这条手动 run 管
       expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
       void p;
       await h.scheduler.stop();
@@ -5572,11 +8789,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 
   it('前置 await 卡死时保持追踪:不删 attempt、不强制收口', async () => {
-    // attempt 在第一次 await 前就登记,而 AbortController 只在 run 行插入之后注册。
-    // 卡在这段前置窗口(claimDueFire / insertRun / runNow 的 storage.get)时,守卫既
-    // 无从 abort(没有 controller),也**不能**强制收口 —— 删掉 attempt 后,挂起的
-    // await 一旦返回,fire 会照原路启动 runner,此时它既不计入 maxConcurrentRuns、
-    // 也不再受守卫保护,正是本 PR 要消灭的隐形泄漏(review #944 第五轮 P1)。
     vi.useFakeTimers();
     try {
       const notified: unknown[] = [];
@@ -5599,7 +8811,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
         clock,
         generateId: makeIdGen(),
         tickIntervalMs: 60_000_000,
-        suspendGapMs: 0, // 见 makeHarness 同名注释:假时钟跳表 ≠ 系统睡眠
+        suspendGapMs: 0,
         runStallMs: 60_000,
         runStallAbortGraceMs: 30_000,
         logger,
@@ -5612,24 +8824,19 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       const p = scheduler.runNow(sch.id);
       await vi.waitFor(() => expect(scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
 
-      // 阈值之内的前置窗口是正常形态(每次 fire 都会有几毫秒),不许报卡死
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       expect(errorLogs).toHaveLength(0);
 
-      // 走完"无进展超阈值 → 宽限也到点"的完整两拍:强制收口的条件已经齐了
       clock.advance(60_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
 
-      // 仍在账上(继续占槽、继续出现在诊断快照里),也没被记成 failed / 投通知
       expect(scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
       expect(scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(1);
       expect(notified).toHaveLength(0);
-      // 但必须留下诊断:静默占槽才是这个洞真正的危险处。节流后仍只有一条。
       expect(errorLogs.filter((m) => m.includes('before its abort controller'))).toHaveLength(1);
 
-      // 挂起的写入返回后照常跑完,槽位由正常路径释放
       releaseInsert!();
       await p;
       expect(scheduler.getRuntimeSnapshot().slotsInUse).toBe(0);
@@ -5665,7 +8872,6 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
   });
 });
 
-// ── #1016:attempt 生命周期状态机(转移统一入口 + 单一出口清单) ──────────────
 describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
   function spyLogger(): { logger: Logger; warns: unknown[][] } {
     const warns: unknown[][] = [];
@@ -5689,7 +8895,6 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
           ctxRef = ctx;
           ctx.onQueueWaitStart?.();
           release = () => {
-            // 排队 → 回收槽位 → 正常完成:覆盖 running→queued→running→finalizing 全链。
             expect(ctx.endQueueWait?.(true)).toBe(true);
             resolve({ sessionId: 'sess-full-lifecycle' });
           };
@@ -5704,7 +8909,6 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     const snap = h.scheduler.getRuntimeSnapshot();
     expect(snap.inFlight).toBe(0);
     expect(snap.slotsInUse).toBe(0);
-    // 单一出口清单未发现任何残留登记(残留 = 某条路径漏了收口,响亮告警)。
     expect(
       warns.some((args) => String(args[0]).includes('unreaped registrations')),
     ).toBe(false);
@@ -5757,7 +8961,6 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
       h.clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().inFlight).toBe(0));
-      // 强制收口已完成,runner 的 continuation 迟到调排队回调:必须是安静的 no-op。
       expect(() => ctxRef?.onQueueWaitStart?.()).not.toThrow();
       expect(() => ctxRef?.endQueueWait?.(true)).not.toThrow();
       await h.scheduler.stop();
@@ -5787,13 +8990,9 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
       h.clock.advance(30_001);
       await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().inFlight).toBe(0));
-      // attempt 已删并 reap:迟到的 turn-active / session-bound 上报必须整体 no-op,
-      // 不写 session 映射 / 绑定映射(悬挂登记会让下一次 begin 的不变量断言抛错)。
       expect(() => ctxRef?.onTurnActive?.('sess-late-turn')).not.toThrow();
       await ctxRef?.onSessionBound?.('sess-late-bind');
       expect(h.scheduler.resolveInflightRunForSession('sess-late-turn')).toBeUndefined();
-      // 下一轮 fire 的 beginInflightAttempt 会跑 assertAttemptRegistryInvariants
-      // (含 bound-session / silenced 覆盖)——迟到写入若真落了账,这里会响亮抛错。
       h.clock.advance(3_600_000);
       void h.scheduler.tick();
       await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
@@ -5815,9 +9014,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     const [running] = await h.scheduler.listRuns(sch.id);
     expect(h.scheduler.isRunSilenced(running.id)).toBe(true);
     await h.scheduler.stop();
-    // stop 清空 attempts 的同时必须一并清 silencedRuns:留着的话,同实例后续第一次
-    // beginInflightAttempt 的不变量断言会把它当悬挂登记抛错(codex review P1)。
     expect(h.scheduler.isRunSilenced(running.id)).toBe(false);
+    await h.scheduler.start();
     const second = h.scheduler.runNow(sch.id);
     second.catch(() => {});
     await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().inFlight).toBe(1));
@@ -5825,9 +9023,6 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
   });
 
   it('stop() 打在前置 await 期间:恢复的 continuation 不登记悬挂 controller(#1016 review)', async () => {
-    // stop() 清 attempt 时 continuation 还没有 controller,无从 abort;恢复后若照常
-    // registerInflight,controller/索引就成了没有 attempt 的悬挂登记,此后同实例每次
-    // begin 都被不变量断言拦下(codex review P1)。守卫应放弃本轮并(runNow 契约)抛错。
     const storage = new InMemoryStorage();
     let releaseInsert: (() => void) | null = null;
     let gated = true;
@@ -5853,7 +9048,7 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     gated = false;
     releaseInsert!();
     expect(await firstOutcome).toMatch(/stopped while starting runNow/);
-    // 无悬挂登记:同实例再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    await h.scheduler.start();
     const second = await h.scheduler.runNow(sch.id);
     expect(second.runId).toBeTruthy();
     await h.scheduler.stop();
@@ -5918,4 +9113,1955 @@ it('keeps internal routine schedules out of public management while retaining ho
   await h.scheduler.runNow(publicSchedule.id);
   expect(h.runner.fire).toHaveBeenCalledTimes(2);
   await h.scheduler.stop();
+});
+
+describe('interval phase preservation and pr-status watch concurrency guard', () => {
+  it('preserves staggered intervalMs phases across restart recovery and overdue backlog drain', async () => {
+    const intervalMs = 5 * 60_000;
+    const baseCreated = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const offsets = [10_000, 110_000, 210_000];
+    const local = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+
+    for (let i = 0; i < offsets.length; i += 1) {
+      const createdAt = baseCreated + offsets[i]!;
+      local.storage.schedules.set(`pr-${i}`, {
+        id: `pr-${i}`,
+        name: `PR #${i}`,
+        prompt: 'p',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        intervalMs,
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        agentKind: 'claude-code',
+        workspaceKind: 'project',
+        useWorktree: false,
+        notify: { desktop: false, feishu: false },
+        status: 'active',
+        createdAt,
+        updatedAt: createdAt,
+        lastFinishedAt: Date.UTC(2026, 0, 1, 1, 0, 0),
+        nextFireAt: Date.UTC(2026, 0, 1, 1, 5, 0),
+      });
+    }
+
+    const restartAt = Date.UTC(2026, 0, 1, 2, 0, 0);
+    local.clock.setTo(restartAt);
+    await local.scheduler.start();
+    const afterRestart = await Promise.all([0, 1, 2].map((i) => local.storage.get(`pr-${i}`)));
+    expect(afterRestart.map((s) => s?.nextFireAt)).toEqual([
+      restartAt + 10_000,
+      restartAt + 110_000,
+      restartAt + 210_000,
+    ]);
+    await local.scheduler.stop();
+
+    const clumpedDueAt = Date.UTC(2026, 0, 1, 3, 0, 0);
+    for (let i = 0; i < offsets.length; i += 1) {
+      await local.storage.update(`pr-${i}`, {
+        lastFinishedAt: clumpedDueAt - intervalMs,
+        nextFireAt: clumpedDueAt,
+      });
+    }
+    local.clock.setTo(clumpedDueAt - 10_000);
+    await local.scheduler.start();
+    const drainAt = clumpedDueAt + 60_000;
+    local.clock.setTo(drainAt);
+    await local.scheduler.tick();
+    const afterDrain = await Promise.all([0, 1, 2].map((i) => local.storage.get(`pr-${i}`)));
+    for (let i = 0; i < offsets.length; i += 1) {
+      const next = afterDrain[i]!.nextFireAt!;
+      expect(next).toBeGreaterThan(drainAt + intervalMs / 2);
+      expect(next).toBeLessThanOrEqual(drainAt + intervalMs * 1.5);
+      expect((next - (baseCreated + offsets[i]!)) % intervalMs).toBe(0);
+    }
+    expect(new Set(afterDrain.map((s) => s!.nextFireAt! % intervalMs)).size).toBe(3);
+    await local.scheduler.stop();
+  });
+
+  it('retains staggered nextFireAt across immediate and partial-miss restarts after backlog drain', async () => {
+    const intervalMs = 5 * 60_000;
+    const baseCreated = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const offsets = [10_000, 110_000, 210_000];
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const clumpedDueAt = Date.UTC(2026, 0, 1, 3, 0, 0);
+
+    for (let i = 0; i < offsets.length; i += 1) {
+      const createdAt = baseCreated + offsets[i]!;
+      storage.schedules.set(`pr-${i}`, {
+        id: `pr-${i}`,
+        name: `PR #${i}`,
+        prompt: 'p',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        intervalMs,
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        agentKind: 'claude-code',
+        workspaceKind: 'project',
+        useWorktree: false,
+        notify: { desktop: false, feishu: false },
+        status: 'active',
+        createdAt,
+        updatedAt: createdAt,
+        lastFinishedAt: clumpedDueAt - intervalMs,
+        nextFireAt: clumpedDueAt,
+      });
+    }
+
+    const first = makeHarness({
+      storage,
+      clock,
+      runnerImpl: async () => ({ sessionId: '', skipped: true }),
+    });
+    clock.setTo(clumpedDueAt - 10_000);
+    await first.scheduler.start();
+    const drainAt = clumpedDueAt + 60_000;
+    clock.setTo(drainAt);
+    await first.scheduler.tick();
+    const drainedNext = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(drainedNext).toEqual([
+      Date.UTC(2026, 0, 1, 3, 5, 10),
+      Date.UTC(2026, 0, 1, 3, 6, 50),
+      Date.UTC(2026, 0, 1, 3, 8, 30),
+    ]);
+    await first.scheduler.stop();
+
+    clock.setTo(drainAt + 10_000);
+    const immediateRestart = makeHarness({ storage, clock });
+    await immediateRestart.scheduler.start();
+    const afterImmediate = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(afterImmediate).toEqual(drainedNext);
+    await immediateRestart.scheduler.stop();
+
+    clock.setTo(Date.UTC(2026, 0, 1, 3, 5, 30));
+    const partialMissRestart = makeHarness({ storage, clock });
+    await partialMissRestart.scheduler.start();
+    const afterPartialMiss = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(afterPartialMiss).toEqual([
+      Date.UTC(2026, 0, 1, 3, 10, 10),
+      Date.UTC(2026, 0, 1, 3, 6, 50),
+      Date.UTC(2026, 0, 1, 3, 8, 30),
+    ]);
+    await partialMissRestart.scheduler.stop();
+
+    await storage.update('pr-0', { nextFireAt: Date.UTC(2026, 0, 2, 0, 0, 0) });
+    clock.setTo(Date.UTC(2026, 0, 1, 3, 12, 0));
+    const clampedRestart = makeHarness({ storage, clock });
+    await clampedRestart.scheduler.start();
+    expect((await storage.get('pr-0'))?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 3, 15, 10));
+    await clampedRestart.scheduler.stop();
+  });
+
+  it('enforces maxConcurrentRuns synchronously for automatic pr-status watch runNow without blocking manual runs', async () => {
+    const releases: Array<() => void> = [];
+    let active = 0;
+    let peak = 0;
+    const local = makeHarness({
+      maxConcurrentRuns: 2,
+      runnerImpl: async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => {
+          releases.push(() => {
+            active -= 1;
+            resolve();
+          });
+        });
+        return { sessionId: 's' };
+      },
+    });
+    const schedules = await Promise.all(
+      [1, 2, 3, 4].map((n) =>
+        local.scheduler.create({
+          ...baseInput,
+          name: `PR #${n}`,
+          prTrigger: { url: `https://github.com/acme/repo/pull/${n}`, change: 'any' },
+        }),
+      ),
+    );
+    const prRun = (s: typeof schedules[number]) =>
+      local.scheduler.runNow(s.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: s.prTrigger!.url },
+      });
+
+    const p1 = prRun(schedules[0]!);
+    const p2 = prRun(schedules[1]!);
+    const p3 = await prRun(schedules[2]!);
+    const p4 = await prRun(schedules[3]!);
+    const dup = await prRun(schedules[0]!);
+
+    expect(p3.deferred).toBe(true);
+    expect(p4.deferred).toBe(true);
+    expect(dup.deferred).toBe(true);
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    expect(peak).toBe(2);
+
+    const manual = local.scheduler.runNow(schedules[2]!.id);
+    await vi.waitFor(() => expect(releases).toHaveLength(3));
+    expect(peak).toBe(3);
+
+    while (releases.length > 0) releases.shift()!();
+    await Promise.all([p1, p2, manual]);
+
+    const retry = prRun(schedules[3]!);
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    releases.shift()!();
+    const retryResult = await retry;
+    expect(retryResult.deferred).toBeUndefined();
+    expect(retryResult.runId).toBeTruthy();
+  });
+
+  it.each([
+    {
+      name: 'daily cron within grace window catches up once and advances to next day',
+      cronExpr: '0 9 * * *',
+      recurring: true,
+      elapsedAfterFireMs: 10_000,
+      expectFires: 1,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
+    },
+    {
+      name: 'one-shot within grace window catches up once and finishes instead of slipping a year',
+      cronExpr: '0 9 2 12 *',
+      recurring: false,
+      elapsedAfterFireMs: 10_000,
+      expectFires: 1,
+      expectStatus: 'expired' as const,
+      expectNextFireAt: undefined,
+    },
+    {
+      name: 'daily cron past grace window does not catch up and advances to next day',
+      cronExpr: '0 9 * * *',
+      recurring: true,
+      elapsedAfterFireMs: STARTUP_MISFIRE_GRACE_MS + 1_000,
+      expectFires: 0,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
+    },
+    {
+      name: 'already-fired slot within grace window does not double fire',
+      cronExpr: '0 9 * * *',
+      recurring: true,
+      elapsedAfterFireMs: 10_000,
+      lastFiredOffsetMs: 0,
+      expectFires: 0,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
+    },
+    {
+      name: 'mismatched persisted nextFireAt inside grace window is recomputed instead of preserved',
+      cronExpr: '0 9 * * *',
+      recurring: true,
+      elapsedAfterFireMs: 10_000,
+      nextFireOffsetMs: -60_000,
+      expectFires: 0,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
+    },
+    {
+      name: 'intervalMs schedule keeps existing phase-alignment semantics without catch-up',
+      cronExpr: '*/10 * * * *',
+      recurring: true,
+      intervalMs: 10 * 60_000,
+      elapsedAfterFireMs: 10_000,
+      expectFires: 0,
+      expectStatus: 'active' as const,
+      expectNextFireAt: Date.UTC(2026, 11, 2, 9, 10, 0),
+    },
+    {
+      name: 'expired one-shot within grace window still expires without firing',
+      cronExpr: '0 9 * * *',
+      recurring: false,
+      elapsedAfterFireMs: 10_000,
+      expireOffsetMs: 5_000,
+      expectFires: 0,
+      expectStatus: 'expired' as const,
+      expectNextFireAt: undefined,
+    },
+  ])('startup misfire grace: $name', async (tc) => {
+    const fireAt = Date.UTC(2026, 11, 2, 9, 0, 0);
+    const restartAt = fireAt + tc.elapsedAfterFireMs;
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(restartAt);
+    const local = makeHarness({ storage, clock });
+    storage.schedules.set('misfire-case', {
+      id: 'misfire-case',
+      name: tc.name,
+      prompt: 'p',
+      kind: 'cron',
+      cronExpr: tc.cronExpr,
+      timezone: 'UTC',
+      recurring: tc.recurring,
+      manual: false,
+      intervalMs: tc.intervalMs,
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      useWorktree: false,
+      notify: { desktop: false, feishu: false },
+      status: 'active',
+      createdAt: fireAt - 60 * 60_000,
+      updatedAt: fireAt - 60 * 60_000,
+      nextFireAt: fireAt + (tc.nextFireOffsetMs ?? 0),
+      ...(tc.lastFiredOffsetMs !== undefined ? { lastFiredAt: fireAt + tc.lastFiredOffsetMs } : {}),
+      ...(tc.expireOffsetMs !== undefined ? { expireAt: fireAt + tc.expireOffsetMs } : {}),
+    });
+
+    await local.scheduler.start();
+    await local.scheduler.tick();
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(tc.expectFires));
+    const after = await storage.get('misfire-case');
+    expect(after?.status).toBe(tc.expectStatus);
+    expect(after?.nextFireAt).toBe(tc.expectNextFireAt);
+    await local.scheduler.stop();
+  });
+
+  it('startup misfire grace deduplicates catch-up across two instances sharing storage', async () => {
+    const fireAt = Date.UTC(2026, 11, 2, 9, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(fireAt + 10_000);
+    storage.schedules.set('shared-misfire', {
+      id: 'shared-misfire',
+      name: 'shared daily',
+      prompt: 'p',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      useWorktree: false,
+      notify: { desktop: false, feishu: false },
+      status: 'active',
+      createdAt: fireAt - 60 * 60_000,
+      updatedAt: fireAt - 60 * 60_000,
+      nextFireAt: fireAt,
+    });
+    const a = makeHarness({ storage, clock });
+    const b = makeHarness({ storage, clock });
+    await Promise.all([a.scheduler.start(), b.scheduler.start()]);
+    await Promise.all([a.scheduler.tick(), b.scheduler.tick()]);
+    expect(a.fireCalls.length + b.fireCalls.length).toBe(1);
+    expect((await storage.get('shared-misfire'))?.nextFireAt).toBe(Date.UTC(2026, 11, 3, 9, 0, 0));
+    await Promise.all([a.scheduler.stop(), b.scheduler.stop()]);
+  });
+});
+
+describe('transient precheck failures stay quiet for 24h and escalate after', () => {
+  const baseHook = {
+    status: 'failed' as const,
+    decision: 'block' as const,
+    exitCode: 1,
+    durationMs: 12,
+    stdout: '',
+    stderr: '',
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    aborted: false,
+  };
+
+  it.each([
+    ['prCheck rate-limit', { ...baseHook, prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 2000 } }, true],
+    ['prCheck timeout', { ...baseHook, prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
+    ['prCheck dns', { ...baseHook, prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
+    ['generic stderr rate limit', { ...baseHook, stderr: 'API rate limit exceeded' }, true],
+    ['generic stderr truncated JSON', { ...baseHook, stderr: 'main-scan failed (status 1): unexpected end of JSON input' }, true],
+    ['generic stderr EAI_AGAIN', { ...baseHook, stderr: 'getaddrinfo EAI_AGAIN api.github.com' }, true],
+    ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
+    ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
+    ['generic stderr no route to host', { ...baseHook, stderr: 'Get "https://api.github.com/repos/a/b/pulls/1": dial tcp 4.237.22.34:443: connect: no route to host' }, true],
+    ['generic stderr network is unreachable', { ...baseHook, stderr: 'Post "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: network is unreachable' }, true],
+    ['generic stderr network is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: network is down' }, true],
+    ['generic stderr host is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: host is down' }, true],
+    ['generic stderr connection refused', { ...baseHook, stderr: 'proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused' }, true],
+    ['generic stderr ERR_INTERNET_DISCONNECTED', { ...baseHook, stderr: 'net::ERR_INTERNET_DISCONNECTED' }, true],
+    ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
+    ['prCheck auth with route error stderr', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'dial tcp 4.237.22.34:443: connect: no route to host' }, false],
+    ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
+    ['prCheck unknown with no route to host', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with wrapped broken pipe network summary', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: write tcp 192.168.1.2:55123->140.82.121.6:443: write: broken pipe; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with HTTP 502', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 502 Bad Gateway; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with persistent HTTP 404', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 404 Not Found' }, false],
+    ['prCheck unknown with shell syntax error', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
+    ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
+    ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],
+    ['ordinary auth error', { ...baseHook, stderr: 'HTTP 401 Unauthorized' }, false],
+  ])('classifies %s as transient=%s', (_label, hook, expected) => {
+    expect(isTransientPrecheckHookFailure(hook)).toBe(expected);
+  });
+
+  it('keeps transient precheck failures born-read within 24h, escalates past 24h, and resets after recovery', async () => {
+    const rateLimitHook = {
+      ...baseHook,
+      stderr: 'GitHub API rate limit reached',
+      prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 100_000 },
+    };
+    const dnsHook = {
+      ...baseHook,
+      stderr: 'lookup api.github.com: no such host',
+      prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 200_000 },
+    };
+    const authHook = {
+      ...baseHook,
+      stderr: 'gh auth login required',
+      prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 200_000 },
+    };
+    let nextStep:
+      | { kind: 'block'; hook: NonNullable<ScheduleRun['preRunHookResult']>; error: string }
+      | { kind: 'skip'; checkSucceeded?: true } = {
+        kind: 'block',
+        hook: rateLimitHook,
+        error: 'pre-run hook failed: rate limit',
+      };
+    const outcomes: Array<{ quietFailure?: boolean; activeInScheduler: boolean }> = [];
+    const failedEvents: Array<Extract<SchedulerEvent, { type: 'failed' }>> = [];
+
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        if (nextStep.kind === 'skip') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'skipped',
+            decision: 'skip',
+            exitCode: 2,
+            ...(nextStep.checkSucceeded ? { checkSucceeded: true as const } : {}),
+          });
+          return { sessionId: '', skipped: true, resultText: 'skip' };
+        }
+        const outcome = await ctx.onPreRunHookCompleted?.(nextStep.hook);
+        outcomes.push({
+          quietFailure: outcome?.quietFailure,
+          activeInScheduler: h.scheduler.isRunQuietFailure(ctx.runId),
+        });
+        throw new Error(nextStep.error);
+      },
+    });
+    h.scheduler.on('failed', (ev) => failedEvents.push(ev));
+
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      targetSessionId: 'task-pr-1',
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    const t0 = Date.UTC(2026, 10, 27, 0, 0, 0);
+    h.clock.setTo(t0);
+    const r1 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.scheduler.isRunQuietFailure(r1.runId)).toBe(false);
+    expect(h.storage.runs.get(r1.runId)).toMatchObject({
+      status: 'failed',
+      readAt: t0,
+      preRunHookResult: { transientQuiet: true },
+    });
+    expect(failedEvents.at(-1)).toMatchObject({ runId: r1.runId, silenced: true });
+
+    h.clock.setTo(t0 + 6 * 3600_000);
+    nextStep = { kind: 'skip' };
+    await h.scheduler.runNow(sch.id);
+
+    h.clock.setTo(t0 + 12 * 3600_000);
+    nextStep = { kind: 'block', hook: dnsHook, error: 'pre-run hook failed: dns' };
+    const r2 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r2.runId)).toMatchObject({
+      status: 'failed',
+      readAt: t0 + 12 * 3600_000,
+      preRunHookResult: { transientQuiet: true },
+    });
+    expect(failedEvents.at(-1)).toMatchObject({ runId: r2.runId, silenced: true });
+
+    h.clock.setTo(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 60_000);
+    nextStep = { kind: 'block', hook: rateLimitHook, error: 'pre-run hook failed: rate limit 24h' };
+    const r3 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r3.runId)?.readAt).toBeUndefined();
+    expect(h.storage.runs.get(r3.runId)?.preRunHookResult?.transientQuiet).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    h.clock.setTo(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 30 * 60_000);
+    const r4 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r4.runId)?.readAt).toBe(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 30 * 60_000);
+
+    h.clock.setTo(t0 + 2 * TRANSIENT_PRECHECK_ESCALATION_MS + 60_000);
+    const r4b = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r4b.runId)?.readAt).toBeUndefined();
+    expect(h.storage.runs.get(r4b.runId)?.preRunHookResult?.transientQuiet).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    h.clock.setTo(t0 + 50 * 3600_000);
+    nextStep = { kind: 'skip', checkSucceeded: true };
+    await h.scheduler.runNow(sch.id);
+
+    h.clock.setTo(t0 + 55 * 3600_000);
+    nextStep = { kind: 'block', hook: rateLimitHook, error: 'pre-run hook failed: new outage' };
+    const r5 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r5.runId)?.readAt).toBe(t0 + 55 * 3600_000);
+
+    h.clock.setTo(t0 + 56 * 3600_000);
+    nextStep = { kind: 'block', hook: authHook, error: 'pre-run hook failed: auth' };
+    const r6 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r6.runId)?.readAt).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+
+  it('surfaces consecutive deferrals in runtimeSnapshot and clears them on run or pause', async () => {
+    let shouldDefer = true;
+    const h = makeHarness({
+      runnerImpl: async () =>
+        shouldDefer
+          ? { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'session-running' }
+          : { sessionId: 'sess-busy' },
+    });
+    const runtimeSnapshots: ReturnType<typeof h.scheduler.getRuntimeSnapshot>[] = [];
+    h.scheduler.on('runtime-state', (ev) => {
+      runtimeSnapshots.push(ev.snapshot);
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      name: 'Follow PR #122',
+      targetSessionId: 'sess-busy',
+    });
+
+    const t0 = Date.UTC(2026, 10, 28, 1, 0, 0);
+    h.clock.setTo(t0);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([
+      {
+        scheduleId: sch.id,
+        scheduleName: 'Follow PR #122',
+        targetSessionId: 'sess-busy',
+        count: 1,
+        firstAt: t0,
+        lastReason: 'session-running',
+      },
+    ]);
+    expect(runtimeSnapshots.at(-1)?.deferredSchedules).toHaveLength(1);
+
+    h.clock.setTo(t0 + 90_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([
+      {
+        scheduleId: sch.id,
+        scheduleName: 'Follow PR #122',
+        targetSessionId: 'sess-busy',
+        count: 2,
+        firstAt: t0,
+        lastReason: 'session-running',
+      },
+    ]);
+
+    const beforePause = runtimeSnapshots.length;
+    await h.scheduler.pause(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+    expect(runtimeSnapshots.length).toBeGreaterThan(beforePause);
+    expect(runtimeSnapshots.at(-1)?.deferredSchedules).toEqual([]);
+
+    await h.scheduler.resume(sch.id);
+    h.clock.setTo(t0 + 180_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules?.[0]?.count).toBe(1);
+
+    shouldDefer = false;
+    h.clock.setTo(t0 + 240_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+
+    await h.scheduler.stop();
+  });
+
+  it('normalizes, updates, and clears groupDelivery on create and update', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+
+    const groupA = '20000000-0000-4000-8000-000000000001';
+    const groupB = '20000000-0000-4000-8000-000000000002';
+    const threadRoot = '30000000-0000-4000-8000-000000000009';
+
+    const created = await h.scheduler.create({
+      ...baseInput,
+      groupDelivery: {
+        groupId: `  ${groupA}  `,
+        threadRootId: ` ${threadRoot} `,
+        sender: 'bot',
+        botId: ' bot-alpha ',
+        groupName: ' Product Feedback ',
+      },
+    });
+    expect(created.groupDelivery).toEqual({
+      groupId: groupA,
+      threadRootId: threadRoot,
+      sender: 'bot',
+      botId: 'bot-alpha',
+      groupName: 'Product Feedback',
+    });
+
+    const updated = await h.scheduler.update(created.id, {
+      groupDelivery: {
+        groupId: groupB,
+        sender: 'assistant',
+      },
+    });
+    expect(updated.groupDelivery).toEqual({
+      groupId: groupB,
+      sender: 'assistant',
+    });
+
+    const cleared = await h.scheduler.update(created.id, { groupDelivery: null });
+    expect(cleared.groupDelivery).toBeUndefined();
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: groupA, sender: 'bot' },
+      }),
+    ).rejects.toThrow(/botId/i);
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: 'not-a-uuid', sender: 'assistant' },
+      }),
+    ).rejects.toThrow(/groupId/i);
+
+    await h.scheduler.stop();
+  });
+
+  it('decouples preRunHook precheck pool from heavy Agent slots and promotes via acquireExecutionSlot', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const agentGate = Promise.withResolvers<void>();
+    const precheckStarted = Promise.withResolvers<void>();
+    const precheckGate = Promise.withResolvers<void>();
+    let promoteMode: 'skip' | 'promote' = 'skip';
+    let slotResult: boolean | undefined;
+
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 4,
+      runnerImpl: async (schedule, ctx) => {
+        if (schedule.name === 'Heavy Agent') {
+          await agentGate.promise;
+          return { sessionId: 'sess-heavy' };
+        }
+        precheckStarted.resolve();
+        await precheckGate.promise;
+        if (promoteMode === 'skip') {
+          return { sessionId: '', skipped: true, resultText: 'no changes' };
+        }
+        slotResult = ctx.acquireExecutionSlot?.();
+        if (!slotResult) {
+          return { sessionId: '', deferred: true, deferRetryMs: 15_000, deferReason: 'concurrency-gate' };
+        }
+        return { sessionId: 'sess-promoted' };
+      },
+    });
+    h.clock.setTo(t0);
+    await h.scheduler.start();
+
+    const heavy = await h.scheduler.create({
+      ...baseInput,
+      name: 'Heavy Agent',
+      cronExpr: '*/5 * * * *',
+    });
+    const prFollow = await h.scheduler.create({
+      ...baseInput,
+      name: 'PR Gate',
+      cronExpr: '*/5 * * * *',
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    h.clock.setTo(Math.max(heavy.nextFireAt!, prFollow.nextFireAt!) + 1000);
+    const tickPromise = h.scheduler.tick();
+    await precheckStarted.promise;
+
+    const snap = h.scheduler.getRuntimeSnapshot();
+    expect(snap.slotsInUse).toBe(1);
+    expect(snap.prechecksInUse).toBe(1);
+    expect(snap.maxConcurrentPrechecks).toBe(4);
+    expect(h.scheduler.hasFreeSlot()).toBe(false);
+    expect(h.scheduler.hasFreePrecheckSlot()).toBe(true);
+
+    precheckGate.resolve();
+    await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().prechecksInUse).toBe(0));
+    expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
+
+    promoteMode = 'promote';
+    const deferredRun = await h.scheduler.runNow(prFollow.id, { deferToCaller: true });
+    expect(slotResult).toBe(false);
+    expect(deferredRun.deferred).toBe(true);
+    expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
+
+    agentGate.resolve();
+    await tickPromise;
+    await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+    const promoted = await h.scheduler.runNow(prFollow.id, { deferToCaller: true });
+    expect(slotResult).toBe(true);
+    expect(promoted.deferred).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+
+  it.each([
+    { pool: 'precheck', duplicates: false },
+    { pool: 'agent', duplicates: false },
+    { pool: 'precheck', duplicates: true },
+    { pool: 'agent', duplicates: true },
+  ])('atomically admits automatic runNow arrivals in the $pool pool (duplicates=$duplicates)', async ({ pool, duplicates }) => {
+    const cap = 2;
+    const total = 6;
+    const expectedStarts = duplicates ? 1 : cap;
+    const runGate = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: cap,
+      maxConcurrentPrechecks: cap,
+      runnerImpl: async () => {
+        await runGate.promise;
+        return { sessionId: '', skipped: true };
+      },
+    });
+    const input = { ...baseInput, ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}) };
+    const first = await h.scheduler.create(input);
+    const schedules = [first];
+    for (let index = 1; index < total; index++) {
+      schedules.push(duplicates ? first : await h.scheduler.create(input));
+    }
+    const get = h.storage.get.bind(h.storage);
+    const reads = vi.spyOn(h.storage, 'get').mockImplementation(async (id) => {
+      const schedule = await get(id);
+      await readGate.promise;
+      return schedule;
+    });
+    const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const watch = { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' } as const;
+    const runs = schedules.map((schedule, index) => h.scheduler.runNow(schedule.id, index % 2 === 0
+      ? { webhook, deferToCaller: true }
+      : { trigger: watch, deferToCaller: true }));
+    try {
+      expect(reads).toHaveBeenCalledTimes(total);
+      readGate.resolve();
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(expectedStarts));
+      const snapshot = h.scheduler.getRuntimeSnapshot();
+      expect(snapshot.prechecksInUse).toBe(pool === 'precheck' ? expectedStarts : 0);
+      expect(snapshot.slotsInUse).toBe(pool === 'agent' ? expectedStarts : 0);
+      runGate.resolve();
+      const results = await Promise.all(runs);
+      expect(results.filter((result) => !result.deferred)).toHaveLength(expectedStarts);
+      expect(h.runner.fire).toHaveBeenCalledTimes(expectedStarts);
+      if (duplicates) expect(await h.storage.listRuns(first.id)).toHaveLength(1);
+    } finally {
+      readGate.resolve();
+      runGate.resolve();
+      await Promise.all(runs);
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([false, true] as const)('preserves manual runNow bypass on precheck promotion when Agent pool is full (passive=%s)', async (passive) => {
+    const blockerStarted = Promise.withResolvers<void>();
+    const blockerGate = Promise.withResolvers<void>();
+    const promotionResults: Array<boolean | undefined> = [];
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 4,
+      passive,
+      runnerImpl: async (schedule, ctx) => {
+        if (!schedule.preRunHook) {
+          blockerStarted.resolve();
+          await blockerGate.promise;
+          return { sessionId: 'blocker-session' };
+        }
+        const acquired = ctx.acquireExecutionSlot?.();
+        promotionResults.push(acquired);
+        return acquired
+          ? { sessionId: 'manual-promoted-session' }
+          : { sessionId: '', deferred: true, deferReason: 'concurrency-gate' };
+      },
+    });
+    const blocker = await h.scheduler.create(baseInput);
+    const hooked = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const blockerRun = h.scheduler.runNow(blocker.id);
+    try {
+      await blockerStarted.promise;
+      expect(h.scheduler.hasFreeSlot()).toBe(false);
+
+      const autoWatch = await h.scheduler.runNow(hooked.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' },
+        deferToCaller: true,
+      });
+      expect(autoWatch.deferred).toBe(true);
+      expect(promotionResults).toEqual([false]);
+
+      const manual = await h.scheduler.runNow(hooked.id);
+      expect(manual.deferred).toBeUndefined();
+      expect(promotionResults).toEqual([false, true]);
+    } finally {
+      blockerGate.resolve();
+      await blockerRun;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('accounts a manual precheck in the precheck pool while its run is being persisted', async () => {
+    const persisting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 1,
+      runnerImpl: async () => ({ sessionId: '', skipped: true }),
+    });
+    const hooked = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const another = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const insert = h.storage.insertRun.bind(h.storage);
+    vi.spyOn(h.storage, 'insertRun').mockImplementation(async (run) => {
+      if (run.scheduleId === hooked.id) {
+        persisting.resolve();
+        await release.promise;
+      }
+      return insert(run);
+    });
+    const running = h.scheduler.runNow(hooked.id);
+    try {
+      await persisting.promise;
+      expect(h.scheduler.getRuntimeSnapshot()).toMatchObject({ slotsInUse: 0, prechecksInUse: 1 });
+      expect(await h.scheduler.runNow(another.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' },
+      })).toMatchObject({ deferred: true });
+      expect(await h.storage.listRuns(another.id)).toEqual([]);
+    } finally {
+      release.resolve();
+      await running;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('reserves webhook prechecks from storage and holds no Agent slot after refused promotion', async () => {
+    const agent = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const agentStarted = Promise.withResolvers<void>();
+    const gateStarting = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 1,
+      runnerImpl: async (schedule, ctx) => {
+        if (!schedule.preRunHook) {
+          agentStarted.resolve();
+          await agent.promise;
+          return { sessionId: 'agent' };
+        }
+        gateStarting.resolve();
+        await gate.promise;
+        return ctx.acquireExecutionSlot?.()
+          ? { sessionId: 'promoted' }
+          : { sessionId: '', deferred: true, deferReason: 'concurrency-gate' };
+      },
+    });
+    const agentSchedule = await h.scheduler.create(baseInput);
+    const first = await h.scheduler.create(baseInput);
+    await h.storage.update(first.id, { preRunHook: { command: 'gate' } });
+    const second = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const agentRun = h.scheduler.runNow(agentSchedule.id);
+    await agentStarted.promise;
+    const firstRun = h.scheduler.runNow(first.id, { webhook, deferToCaller: true });
+    try {
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().prechecksInUse).toBe(1));
+      await gateStarting.promise;
+      const secondRun = await h.scheduler.runNow(second.id, { webhook, deferToCaller: true });
+      expect(secondRun.deferred).toBe(true);
+      expect(await h.scheduler.listRuns(second.id)).toEqual([]);
+      const slotCounts: number[] = [];
+      const deleteRun = h.storage.deleteRun.bind(h.storage);
+      vi.spyOn(h.storage, 'deleteRun').mockImplementation((...args) => {
+        slotCounts.push(h.scheduler.getRuntimeSnapshot().slotsInUse);
+        return deleteRun(...args);
+      });
+      gate.resolve();
+      expect(await firstRun).toMatchObject({ deferred: true });
+      expect(slotCounts).toEqual([1]);
+    } finally {
+      gate.resolve();
+      agent.resolve();
+      await Promise.all([firstRun, agentRun]);
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([
+    { label: 'long interval', intervalMs: 300_000, hintMs: 4 * 3_600_000 },
+    { label: 'short cron', intervalMs: undefined, hintMs: 30_000 },
+  ])('keeps a $label hook hint across restart', async ({ intervalMs, hintMs }) => {
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + hintMs }),
+    });
+    try {
+      await h.scheduler.start();
+      const schedule = await h.scheduler.create({
+        ...baseInput, intervalMs, cronExpr: '*/5 * * * *', preRunHook: { command: 'gate' },
+      });
+      h.clock.setTo(schedule.nextFireAt!);
+      const nextCheckAt = h.clock.now() + hintMs;
+      await h.scheduler.tick();
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(nextCheckAt);
+      await h.scheduler.stop();
+      h.clock.setTo(h.clock.now() + 1_000);
+      await h.scheduler.start();
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(nextCheckAt);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([
+    { cadence: 'interval', hintOffset: 360_000, deadlineOffset: 360_000, expectedOffset: 300_000 },
+    { cadence: 'interval', hintOffset: 4 * 3_600_000, deadlineOffset: 360_000, expectedOffset: 300_000 },
+    { cadence: 'interval', hintOffset: 360_000, deadlineOffset: 240_000, expectedOffset: undefined },
+    { cadence: 'cron', hintOffset: 360_000, deadlineOffset: 360_000, expectedOffset: 300_000 },
+    { cadence: 'cron', hintOffset: 4 * 3_600_000, deadlineOffset: 360_000, expectedOffset: 300_000 },
+    { cadence: 'cron', hintOffset: 360_000, deadlineOffset: 300_000, expectedOffset: undefined },
+  ])('restores $cadence cadence for a persisted hint at +$hintOffset with deadline +$deadlineOffset', async ({
+    cadence, hintOffset, deadlineOffset, expectedOffset,
+  }) => {
+    const h = makeHarness();
+    const now = Date.UTC(2026, 6, 1, 10);
+    h.clock.setTo(now);
+    try {
+      const schedule = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '*/5 * * * *',
+        intervalMs: cadence === 'interval' ? 300_000 : undefined,
+        preRunHook: { command: 'gate' },
+      });
+      await h.storage.update(schedule.id, {
+        lastFinishedAt: now,
+        nextFireAt: now + hintOffset,
+        expireAt: now + deadlineOffset,
+      });
+
+      await h.scheduler.start();
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(expectedOffset === undefined ? undefined : now + expectedOffset);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['timer', 'pr-watch'] as const)('publishes the pulled-back %s skip nextFireAt when webhook delivery degrades during a precheck', async (source) => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const h = makeHarness({
+      runnerImpl: async () => {
+        started.resolve();
+        await gate.promise;
+        return { sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * 3_600_000 };
+      },
+    });
+    await h.scheduler.start();
+    const url = 'https://github.com/example/project/pull/1';
+    const schedule = await h.scheduler.create({
+      ...baseInput,
+      intervalMs: 300_000,
+      prTrigger: { url, change: 'any' },
+      preRunHook: { command: 'gate' },
+    });
+    h.clock.setTo(schedule.nextFireAt!);
+    const normalNextAt = h.clock.now() + 300_000;
+    const skipped = vi.fn();
+    h.scheduler.on('skipped', skipped);
+    const running = source === 'timer'
+      ? h.scheduler.tick()
+      : h.scheduler.runNow(schedule.id, {
+          trigger: { kind: 'watch', source: 'pr-status', detail: url },
+          deferToCaller: true,
+        });
+    try {
+      await started.promise;
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      gate.resolve();
+      await running;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNextAt);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id,
+        nextFireAt: normalNextAt,
+      }));
+    } finally {
+      gate.resolve();
+      await running;
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([
+    { source: 'timer', cadence: 'interval', hint: 'beyond', hasNext: true },
+    { source: 'timer', cadence: 'cron', hint: 'at', hasNext: true },
+    { source: 'pr-watch', cadence: 'interval', hint: 'at', hasNext: true },
+    { source: 'pr-watch', cadence: 'cron', hint: 'beyond', hasNext: true },
+    { source: 'timer', cadence: 'interval', hint: 'beyond', hasNext: false },
+    { source: 'pr-watch', cadence: 'cron', hint: 'at', hasNext: false },
+  ])('uses the remaining $cadence cadence after a $source hint $hint the deadline (remaining slot=$hasNext)', async ({ source, cadence, hint, hasNext }) => {
+    const fireAt = Date.UTC(2026, 6, 1, 10, 5);
+    const intervalMs = 300_000;
+    const nextAt = fireAt + intervalMs;
+    const expireAt = hasNext ? nextAt + intervalMs : nextAt;
+    const url = 'https://github.com/example/project/pull/1';
+    const h = makeHarness({
+      runnerImpl: async () => ({
+        sessionId: '', skipped: true, nextCheckAt: expireAt + (hint === 'beyond' ? intervalMs : 0),
+      }),
+    });
+    h.clock.setTo(fireAt - intervalMs);
+    await h.scheduler.start();
+    try {
+      const schedule = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '*/5 * * * *',
+        intervalMs: cadence === 'interval' ? intervalMs : undefined,
+        expireAt,
+        prTrigger: { url, change: 'any' },
+        preRunHook: { command: 'gate' },
+      });
+      expect(schedule.nextFireAt).toBe(fireAt);
+      h.clock.setTo(fireAt);
+      const skipped = vi.fn();
+      h.scheduler.on('skipped', skipped);
+      if (source === 'timer') await h.scheduler.tick();
+      else await h.scheduler.runNow(schedule.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: url }, deferToCaller: true,
+      });
+      const expectedNext = hasNext ? nextAt : undefined;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(expectedNext);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id, nextFireAt: expectedNext,
+      }));
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      h.clock.setTo(nextAt);
+      await h.scheduler.tick();
+      expect(h.runner.fire).toHaveBeenCalledTimes(hasNext ? 2 : 1);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['timer', 'pr-watch'] as const)('publishes the corrected %s skip time when webhook delivery degrades during persistence', async (source) => {
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    const url = 'https://github.com/example/project/pull/1';
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * 3_600_000 }),
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({
+      ...baseInput, intervalMs: 300_000, prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
+    });
+    h.clock.setTo(schedule.nextFireAt!);
+    const stretchedAt = h.clock.now() + 4 * 3_600_000;
+    const normalNextAt = h.clock.now() + 300_000;
+    const update = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (patch.nextFireAt === stretchedAt) {
+        writeStarted.resolve();
+        await writeGate.promise;
+      }
+      return update(id, patch, expected);
+    });
+    const skipped = vi.fn();
+    h.scheduler.on('skipped', skipped);
+    const running = source === 'timer' ? h.scheduler.tick() : h.scheduler.runNow(schedule.id, {
+      trigger: { kind: 'watch', source: 'pr-status', detail: url }, deferToCaller: true,
+    });
+    try {
+      await writeStarted.promise;
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      writeGate.resolve();
+      await running;
+      expect((await h.scheduler.get(schedule.id))?.nextFireAt).toBe(normalNextAt);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id, nextFireAt: normalNextAt,
+      }));
+    } finally {
+      writeGate.resolve();
+      await running;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('honors dynamic getMaxConcurrentRuns, nextCheckAt skip replanning, and rearmDeferredPrSchedules', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    let dynamicCap = 12;
+    let skipNextCheckAt: number | undefined;
+    const h = makeHarness({
+      getMaxConcurrentRuns: () => dynamicCap,
+      runnerImpl: async () => ({
+        sessionId: '',
+        skipped: true,
+        resultText: 'not-due',
+        ...(skipNextCheckAt !== undefined ? { nextCheckAt: skipNextCheckAt } : {}),
+      }),
+    });
+    h.clock.setTo(t0);
+    await h.scheduler.start();
+
+    expect(h.scheduler.getRuntimeSnapshot().maxConcurrentRuns).toBe(12);
+    dynamicCap = 20;
+    expect(h.scheduler.getRuntimeSnapshot().maxConcurrentRuns).toBe(20);
+
+    const prUrl = 'https://github.com/makecindy/cindy/pull/15600';
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      name: 'Follow PR #15600',
+      cronExpr: '*/5 * * * *',
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    const fireTime = sch.nextFireAt!;
+    h.clock.setTo(fireTime);
+    skipNextCheckAt = fireTime + 4 * 3_600_000;
+    await h.scheduler.tick();
+    await vi.waitFor(async () => {
+      const updated = await h.scheduler.get(sch.id);
+      expect(updated?.nextFireAt).toBe(skipNextCheckAt);
+    });
+
+    skipNextCheckAt = fireTime + 72 * 3_600_000;
+    await h.scheduler.runNow(sch.id, {
+      trigger: { kind: 'watch', source: 'pr-status', detail: prUrl },
+      deferToCaller: true,
+    });
+    await vi.waitFor(async () => {
+      const updated = await h.scheduler.get(sch.id);
+      expect(updated?.nextFireAt).toBe(fireTime + 24 * 3_600_000);
+    });
+
+    const rearmed = await h.scheduler.rearmDeferredPrSchedules([prUrl]);
+    expect(rearmed).toBe(1);
+    const afterRearm = await h.scheduler.get(sch.id);
+    expect(afterRearm!.nextFireAt!).toBeLessThanOrEqual(fireTime + 5 * 60_000);
+
+    await h.scheduler.stop();
+  });
+
+  it('does not rearm a normal PR interval aligned to its original phase after backlog', async () => {
+    const h = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+    const intervalMs = 300_000;
+    const url = 'https://github.com/example/project/pull/1';
+    try {
+      await h.scheduler.start();
+      const schedule = await h.scheduler.create({
+        ...baseInput, intervalMs, prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
+      });
+      h.clock.setTo(schedule.nextFireAt! + intervalMs / 2);
+      await h.scheduler.tick();
+      const normalNext = h.clock.now() + intervalMs * 1.5;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('invokes storage.pruneOldSkippedRuns opportunistically on a 6h cadence', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const pruneCalls: Array<{ olderThanMs: number; keepPerSchedule?: number }> = [];
+    const h = makeHarness();
+    h.clock.setTo(t0);
+    h.storage.pruneOldSkippedRuns = async (olderThanMs, keepPerSchedule) => {
+      pruneCalls.push({ olderThanMs, keepPerSchedule });
+      return 5;
+    };
+    await h.scheduler.start();
+
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(pruneCalls.length).toBe(1));
+    expect(pruneCalls[0]).toEqual({
+      olderThanMs: t0 - 8 * 24 * 60 * 60_000,
+      keepPerSchedule: 50,
+    });
+
+    h.clock.setTo(t0 + 2 * 3_600_000);
+    await h.scheduler.tick();
+    expect(pruneCalls.length).toBe(1);
+
+    h.clock.setTo(t0 + 6 * 3_600_000 + 1);
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(pruneCalls.length).toBe(2));
+
+    await h.scheduler.stop();
+  });
+});
+
+describe('persistent pre-run hook failure bounded exponential backoff', () => {
+  const baseBlockHook = {
+    status: 'failed' as const,
+    decision: 'block' as const,
+    exitCode: null as number | null,
+    durationMs: 5,
+    stdout: '',
+    stderr: '',
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    aborted: false,
+  };
+
+  it('backs off 15m -> 30m -> 60m after 3 consecutive same-class failures, ignores hostOnly synthetic passes, and resets on recovery/manual/update', async () => {
+    const startMs = Date.UTC(2026, 6, 1, 12, 0, 0);
+    let nextOutcome:
+      | { kind: 'persistent'; spawnError?: string; error?: string; includeHostOnly?: boolean }
+      | { kind: 'transient' }
+      | { kind: 'skip'; nextCheckAt?: number } = {
+        kind: 'persistent',
+        spawnError: 'working directory does not exist: /removed/wt',
+        includeHostOnly: true,
+      };
+
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        if (nextOutcome.kind === 'persistent') {
+          if (nextOutcome.includeHostOnly) {
+            await ctx.onPreRunHookCompleted?.({
+              ...baseBlockHook,
+              status: 'passed',
+              decision: 'run',
+              exitCode: 0,
+              automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+            });
+          }
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            spawnError: nextOutcome.spawnError,
+            error: nextOutcome.error ?? nextOutcome.spawnError,
+          });
+          throw new Error(`pre-run hook failed: ${nextOutcome.error ?? nextOutcome.spawnError}`);
+        }
+        if (nextOutcome.kind === 'transient') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            exitCode: 1,
+            stderr: 'HTTP 503 Service Unavailable',
+          });
+          throw new Error('pre-run hook failed: HTTP 503 Service Unavailable');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseBlockHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+          ...(nextOutcome.nextCheckAt !== undefined ? { nextCheckAt: nextOutcome.nextCheckAt } : {}),
+        });
+        return {
+          sessionId: '',
+          skipped: true,
+          ...(nextOutcome.nextCheckAt !== undefined ? { nextCheckAt: nextOutcome.nextCheckAt } : {}),
+        };
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+
+      const fireDue = async () => {
+        const current = (await h.storage.get(sch.id))!;
+        h.clock.setTo(current.nextFireAt!);
+        await h.scheduler.tick();
+        return (await h.storage.get(sch.id))!;
+      };
+
+      const after1 = await fireDue();
+      expect(after1.nextFireAt! - after1.lastFinishedAt!).toBe(5 * 60_000);
+      const after2 = await fireDue();
+      expect(after2.nextFireAt! - after2.lastFinishedAt!).toBe(5 * 60_000);
+      const after3 = await fireDue();
+      expect(after3.nextFireAt! - after3.lastFinishedAt!).toBe(15 * 60_000);
+      const after4 = await fireDue();
+      expect(after4.nextFireAt! - after4.lastFinishedAt!).toBe(30 * 60_000);
+      const after5 = await fireDue();
+      expect(after5.nextFireAt! - after5.lastFinishedAt!).toBe(60 * 60_000);
+      const after6 = await fireDue();
+      expect(after6.nextFireAt! - after6.lastFinishedAt!).toBe(60 * 60_000);
+
+      const updated = await h.scheduler.update(sch.id, {
+        preRunHook: { command: 'node /skills/fixed-check.mjs' },
+      });
+      expect(updated.nextFireAt! - h.clock.now()).toBe(5 * 60_000);
+
+      const afterReset1 = await fireDue();
+      expect(afterReset1.nextFireAt! - afterReset1.lastFinishedAt!).toBe(5 * 60_000);
+
+      nextOutcome = { kind: 'transient' };
+      const afterTransient = await fireDue();
+      expect(afterTransient.nextFireAt! - afterTransient.lastFinishedAt!).toBe(5 * 60_000);
+
+      nextOutcome = {
+        kind: 'persistent',
+        spawnError: 'working directory does not exist: /removed/wt',
+      };
+      const afterPostTransient1 = await fireDue();
+      expect(afterPostTransient1.nextFireAt! - afterPostTransient1.lastFinishedAt!).toBe(5 * 60_000);
+      const afterPostTransient2 = await fireDue();
+      expect(afterPostTransient2.nextFireAt! - afterPostTransient2.lastFinishedAt!).toBe(5 * 60_000);
+      const afterPostTransient3 = await fireDue();
+      expect(afterPostTransient3.nextFireAt! - afterPostTransient3.lastFinishedAt!).toBe(15 * 60_000);
+
+      nextOutcome = { kind: 'skip' };
+      await h.scheduler.runNow(sch.id);
+      const afterManualRecovery = (await h.storage.get(sch.id))!;
+      expect(afterManualRecovery.nextFireAt! - h.clock.now()).toBe(5 * 60_000);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('classifies persistent env/config failures and excludes transient, aborted, timed_out, hostOnly, and generic failures', () => {
+    const base = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: 1 as number | null,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+    };
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      missingPlugin: { ghostId: 'cindy-github' },
+    })).toBe('missing-plugin');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      spawnError: 'working directory does not exist: /removed/wt',
+    })).toBe('workdir-unavailable');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      error: 'shell syntax error in command: unexpected EOF',
+    })).toBe('shell-syntax');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      spawnError: 'spawn /missing/bin ENOENT',
+    })).toBe('spawn-error');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: 127,
+      stderr: '/bin/sh: node: command not found',
+    })).toBe('command-not-found');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: 1,
+      stderr: 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module /x.mjs',
+    })).toBe('command-not-found');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      prCheckDiagnosis: { kind: 'auth' },
+    })).toBe('auth-config');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'You are not logged into any GitHub hosts. Run gh auth login',
+    })).toBe('auth-config');
+
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+      spawnError: 'working directory does not exist: /x',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'aborted',
+      aborted: true,
+      spawnError: 'working directory does not exist: /x',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'timed_out',
+      timedOut: true,
+      stderr: 'command not found',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'HTTP 503 Service Unavailable',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      prCheckDiagnosis: { kind: 'rate-limit' },
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'custom business check failed',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'skipped',
+      decision: 'skip',
+      exitCode: 2,
+    })).toBeNull();
+
+    for (const code of ['ETIMEDOUT', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'ENOMEM', 'ECONNRESET', 'EPIPE']) {
+      const transientSpawn = { ...base, exitCode: null, spawnError: `spawn /bin/sh ${code}` };
+      expect(isTransientPrecheckHookFailure(transientSpawn)).toBe(true);
+      expect(classifyPersistentPrecheckHookFailure(transientSpawn)).toBeNull();
+      const uvTransientSpawn = {
+        ...base,
+        exitCode: null,
+        spawnError: `${code}: resource temporarily unavailable, spawn '/bin/sh'`,
+      };
+      expect(isTransientPrecheckHookFailure(uvTransientSpawn)).toBe(true);
+      expect(classifyPersistentPrecheckHookFailure(uvTransientSpawn)).toBeNull();
+    }
+    const workdirNamedLikeErrno = {
+      ...base,
+      exitCode: null,
+      spawnError: 'working directory does not exist: /tmp/EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(workdirNamedLikeErrno)).toBe(false);
+    expect(classifyPersistentPrecheckHookFailure(workdirNamedLikeErrno)).toBe('workdir-unavailable');
+    const multilineWorkdirNamedLikeErrno = {
+      ...base,
+      exitCode: null,
+      spawnError: 'cannot access /foo\nworking directory EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(multilineWorkdirNamedLikeErrno)).toBe(false);
+    expect(classifyPersistentPrecheckHookFailure(multilineWorkdirNamedLikeErrno)).toBe('workdir-unavailable');
+    const hyphenPathSpawn = {
+      ...base,
+      exitCode: null,
+      spawnError: 'spawn /tmp/cannot access-working directory EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(hyphenPathSpawn)).toBe(true);
+    expect(classifyPersistentPrecheckHookFailure(hyphenPathSpawn)).toBeNull();
+    for (const nonTransientSpawnError of [
+      'spawn /tmp/EAGAIN/nonexistent-review-shell ENOENT',
+      'spawn /tmp/my EAGAIN ENOENT',
+      'spawn /tmp/EAGAIN',
+    ]) {
+      const exeNamedLikeErrno = {
+        ...base,
+        exitCode: null,
+        spawnError: nonTransientSpawnError,
+      };
+      expect(isTransientPrecheckHookFailure(exeNamedLikeErrno)).toBe(false);
+      expect(classifyPersistentPrecheckHookFailure(exeNamedLikeErrno)).toBe('spawn-error');
+    }
+
+    expect(isTransientPrecheckSpawnError(' \t\r\nError: EAGAIN: temporary failure\r\n\t ')).toBe(true);
+    expect(isTransientPrecheckSpawnError('  spawn /bin/sh (ETIMEDOUT)]. \n')).toBe(true);
+    expect(isTransientPrecheckSpawnError(' \t\r\n ')).toBe(false);
+    expect(isTransientPrecheckSpawnError(`${'\t'.repeat(50_000)}ENOENT`)).toBe(false);
+    expect(isTransientPrecheckSpawnError(`spawn /bin/sh ${' '.repeat(50_000)}ENOENT`)).toBe(false);
+    expect(isTransientPrecheckSpawnError(`${'cannot access '.repeat(10_000)}EAGAIN`)).toBe(true);
+    expect(isTransientPrecheckSpawnError(`${'cannot access '.repeat(10_000)}working directory EAGAIN`)).toBe(false);
+
+    expect(computePersistentPrecheckBackoffMs(1)).toBeUndefined();
+    expect(computePersistentPrecheckBackoffMs(2)).toBeUndefined();
+    expect(computePersistentPrecheckBackoffMs(3)).toBe(15 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(4)).toBe(30 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(5)).toBe(60 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(9)).toBe(60 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(5, 20 * 60_000)).toBe(20 * 60_000);
+  });
+
+  it('never pulls a slow daily cron earlier and resets streak when failure category changes', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 8, 59, 0);
+    const categories: Array<'workdir' | 'syntax'> = ['workdir', 'workdir', 'syntax', 'syntax', 'syntax'];
+    let callIdx = 0;
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        const mode = categories[callIdx] ?? 'workdir';
+        callIdx += 1;
+        if (mode === 'workdir') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            spawnError: 'working directory does not exist: /removed',
+            error: 'working directory does not exist: /removed',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseBlockHook,
+          error: 'shell syntax error in command: bad token',
+        });
+        throw new Error('pre-run hook failed: shell syntax error');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const fast = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+      const fireDue = async (id: string) => {
+        const current = (await h.storage.get(id))!;
+        h.clock.setTo(current.nextFireAt!);
+        await h.scheduler.tick();
+        return (await h.storage.get(id))!;
+      };
+
+      const f1 = await fireDue(fast.id);
+      expect(f1.nextFireAt! - f1.lastFinishedAt!).toBe(5 * 60_000);
+      const f2 = await fireDue(fast.id);
+      expect(f2.nextFireAt! - f2.lastFinishedAt!).toBe(5 * 60_000);
+      const f3 = await fireDue(fast.id);
+      expect(f3.nextFireAt! - f3.lastFinishedAt!).toBe(5 * 60_000);
+      const f4 = await fireDue(fast.id);
+      expect(f4.nextFireAt! - f4.lastFinishedAt!).toBe(5 * 60_000);
+      const f5 = await fireDue(fast.id);
+      expect(f5.nextFireAt! - f5.lastFinishedAt!).toBe(15 * 60_000);
+
+      await h.scheduler.pause(fast.id);
+      callIdx = 10;
+      const daily = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        preRunHook: { command: 'node /skills/daily.mjs' },
+      });
+      for (let i = 0; i < 4; i += 1) {
+        const after = await fireDue(daily.id);
+        expect(after.nextFireAt! - after.lastFinishedAt!).toBe(24 * 60 * 60_000);
+      }
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('rearms persisted persistentBackoffUntil across restart even after hostOnly or manual failures, while preserving healthy 6h nextCheckAt hints', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'fail' | 'hostOnlyFail' | 'skip6h' | 'skipPlain' = 'fail';
+    const baseHook = {
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const runner: ScheduleRunner = {
+      fire: async (_sch, ctx) => {
+        if (mode === 'fail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            spawnError: 'working directory does not exist: /gone',
+            error: 'working directory does not exist: /gone',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        if (mode === 'hostOnlyFail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+            error: 'host offline',
+          });
+          throw new Error('host offline');
+        }
+        const nextCheckAt = mode === 'skip6h' ? clock.now() + 6 * 60 * 60_000 : undefined;
+        await ctx.onPreRunHookCompleted?.({
+          ...baseHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+          ...(nextCheckAt !== undefined ? { nextCheckAt } : {}),
+        });
+        return { sessionId: '', skipped: true, ...(nextCheckAt !== undefined ? { nextCheckAt } : {}) };
+      },
+    };
+    const s1 = new Scheduler({ storage, runner, clock });
+    await s1.start();
+    const backedOffSch = await s1.create({
+      ...baseInput,
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/check.mjs' },
+    });
+
+    for (let i = 0; i < 3; i += 1) {
+      const cur = (await storage.get(backedOffSch.id))!;
+      clock.setTo(cur.nextFireAt!);
+      await s1.tick();
+    }
+    const after3 = (await storage.get(backedOffSch.id))!;
+    expect(after3.nextFireAt! - after3.lastFinishedAt!).toBe(15 * 60_000);
+    const runsAfter3 = await storage.listRuns(backedOffSch.id, 5);
+    expect(runsAfter3[0]?.preRunHookResult?.persistentBackoffUntil).toBe(after3.nextFireAt);
+
+    mode = 'hostOnlyFail';
+    await s1.runNow(backedOffSch.id);
+    mode = 'fail';
+    await s1.runNow(backedOffSch.id);
+
+    const healthySch = await s1.create({
+      ...baseInput,
+      name: 'healthy-6h',
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/pr-check.mjs' },
+    });
+    mode = 'skip6h';
+    const healthyCur = (await storage.get(healthySch.id))!;
+    clock.setTo(healthyCur.nextFireAt!);
+    await s1.tick();
+    const healthyAfter6h = (await storage.get(healthySch.id))!;
+    const expectedHealthyNext = healthyAfter6h.nextFireAt!;
+    expect(expectedHealthyNext - healthyAfter6h.lastFinishedAt!).toBe(6 * 60 * 60_000);
+
+    mode = 'fail';
+    await s1.runNow(healthySch.id);
+    expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+    await s1.stop();
+
+    const s2 = new Scheduler({ storage, runner, clock });
+    await s2.start();
+    try {
+      expect((await storage.get(backedOffSch.id))!.nextFireAt).toBe(after3.nextFireAt);
+      expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+      const updatedHealthy = await s2.update(healthySch.id, { workingDir: '/new/dir' });
+      expect(updatedHealthy.nextFireAt).toBe(expectedHealthyNext);
+
+      mode = 'skipPlain';
+      await s2.runNow(healthySch.id);
+      expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+      await s2.runNow(backedOffSch.id);
+      expect((await storage.get(backedOffSch.id))!.nextFireAt! - clock.now()).toBe(5 * 60_000);
+
+      mode = 'fail';
+      for (let i = 0; i < 3; i += 1) {
+        const cur = (await storage.get(backedOffSch.id))!;
+        clock.setTo(cur.nextFireAt!);
+        await s2.tick();
+      }
+      const backedOffAgain = (await storage.get(backedOffSch.id))!;
+      expect(backedOffAgain.nextFireAt! - backedOffAgain.lastFinishedAt!).toBe(15 * 60_000);
+      await s2.stop();
+
+      const s3 = new Scheduler({ storage, runner, clock });
+      await s3.start();
+      try {
+        const fixedByUpdate = await s3.update(backedOffSch.id, { workingDir: '/restored/dir' });
+        expect(fixedByUpdate.nextFireAt! - clock.now()).toBe(5 * 60_000);
+      } finally {
+        await s3.stop();
+      }
+    } finally {
+      await s2.stop();
+    }
+  });
+
+  it('prevents a late in-flight persistent failure from applying backoff or recreating a streak after update()', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    let callCount = 0;
+    let releaseThirdBeforeHook!: () => void;
+    let releaseThirdAfterHook!: () => void;
+    let thirdHookCompleted!: () => void;
+    const thirdHookDone = new Promise<void>((resolve) => { thirdHookCompleted = resolve; });
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+      spawnError: 'working directory does not exist: /removed',
+      error: 'working directory does not exist: /removed',
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        callCount += 1;
+        if (callCount === 3) {
+          await new Promise<void>((resolve) => { releaseThirdBeforeHook = resolve; });
+          await ctx.onPreRunHookCompleted?.(baseBlockHook);
+          thirdHookCompleted();
+          await new Promise<void>((resolve) => { releaseThirdAfterHook = resolve; });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        await ctx.onPreRunHookCompleted?.(baseBlockHook);
+        throw new Error('pre-run hook failed: working directory does not exist');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/broken.mjs' },
+      });
+      for (let i = 0; i < 2; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+      }
+      const cur3 = (await h.storage.get(sch.id))!;
+      h.clock.setTo(cur3.nextFireAt!);
+      const thirdTick = h.scheduler.tick();
+      await vi.waitFor(() => expect(releaseThirdBeforeHook).toBeTypeOf('function'));
+      releaseThirdBeforeHook();
+      await thirdHookDone;
+      h.clock.advance(1_000);
+      await h.scheduler.update(sch.id, { preRunHook: { command: 'node /skills/fixed.mjs' } });
+      releaseThirdAfterHook();
+      await thirdTick;
+
+      const afterThird = (await h.storage.get(sch.id))!;
+      expect(afterThird.nextFireAt! - afterThird.lastFinishedAt!).toBe(5 * 60_000);
+      const runs = await h.storage.listRuns(sch.id, 5);
+      expect(runs[0]?.preRunHookResult?.persistentBackoffUntil).toBeUndefined();
+
+      h.clock.setTo(afterThird.nextFireAt!);
+      await h.scheduler.tick();
+      const afterFourth = (await h.storage.get(sch.id))!;
+      expect(afterFourth.nextFireAt! - afterFourth.lastFinishedAt!).toBe(5 * 60_000);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('retries CAS and drops persistent backoff when update() commits after patch construction but before scheduling write', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+      spawnError: 'working directory does not exist: /removed',
+      error: 'working directory does not exist: /removed',
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        await ctx.onPreRunHookCompleted?.(baseBlockHook);
+        throw new Error('pre-run hook failed: working directory does not exist');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/broken.mjs' },
+      });
+      for (let i = 0; i < 2; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+      }
+
+      let intercepted = false;
+      const rawUpdate = h.storage.update.bind(h.storage);
+      h.storage.update = async (id, patch, expected) => {
+        if (!intercepted && expected && patch.nextFireAt !== undefined && patch.lastFinishedAt !== undefined) {
+          intercepted = true;
+          await h.scheduler.update(sch.id, { preRunHook: { command: 'node /skills/fixed.mjs' } });
+        }
+        return rawUpdate(id, patch, expected);
+      };
+
+      const cur3 = (await h.storage.get(sch.id))!;
+      h.clock.setTo(cur3.nextFireAt!);
+      await h.scheduler.tick();
+
+      expect(intercepted).toBe(true);
+      const afterThird = (await h.storage.get(sch.id))!;
+      expect(afterThird.preRunHook?.command).toBe('node /skills/fixed.mjs');
+      expect(afterThird.nextFireAt! - afterThird.lastFinishedAt!).toBe(5 * 60_000);
+      const runs = await h.storage.listRuns(sch.id, 5);
+      expect(runs[0]?.preRunHookResult?.persistentBackoffUntil).toBeUndefined();
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('does not trigger persistent backoff for transient spawnError errnos like ETIMEDOUT or EAGAIN', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const errors = ['spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh EAGAIN'];
+    let idx = 0;
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        const spawnError = errors[idx % errors.length]!;
+        idx += 1;
+        await ctx.onPreRunHookCompleted?.({
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 10,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError,
+          error: spawnError,
+        });
+        throw new Error(`pre-run hook failed: ${spawnError}`);
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+      for (let i = 0; i < 4; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+        const after = (await h.storage.get(sch.id))!;
+        expect(after.nextFireAt! - after.lastFinishedAt!).toBe(5 * 60_000);
+      }
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('rearms persisted persistent backoff across restart even after 12 intervening hostOnly runs', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'fail' | 'hostOnly' | 'skip' = 'fail';
+    const baseHook = {
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const runner: ScheduleRunner = {
+      fire: async (_sch, ctx) => {
+        if (mode === 'fail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            spawnError: 'working directory does not exist: /removed',
+            error: 'working directory does not exist: /removed',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        if (mode === 'hostOnly') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+          });
+          throw new Error('host unavailable');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+        });
+        return { sessionId: '', skipped: true };
+      },
+    };
+
+    const s1 = new Scheduler({ storage, runner, clock });
+    await s1.start();
+    const sch = await s1.create({
+      ...baseInput,
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/check.mjs' },
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const cur = (await storage.get(sch.id))!;
+      clock.setTo(cur.nextFireAt!);
+      await s1.tick();
+    }
+    const backedOff = (await storage.get(sch.id))!;
+    expect(backedOff.nextFireAt! - backedOff.lastFinishedAt!).toBe(15 * 60_000);
+
+    mode = 'hostOnly';
+    for (let i = 0; i < 12; i += 1) {
+      clock.advance(1_000);
+      await s1.runNow(sch.id);
+    }
+    await s1.stop();
+
+    const s2 = new Scheduler({ storage, runner, clock });
+    await s2.start();
+    try {
+      expect((await storage.get(sch.id))!.nextFireAt).toBe(backedOff.nextFireAt);
+      mode = 'skip';
+      await s2.runNow(sch.id);
+      const recovered = (await storage.get(sch.id))!;
+      expect(recovered.nextFireAt! - clock.now()).toBe(5 * 60_000);
+    } finally {
+      await s2.stop();
+    }
+  });
 });

@@ -1,0 +1,1978 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import nodeFs from 'node:fs/promises';
+import path from 'node:path';
+
+import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
+import type {
+  WorktreeCleanupCandidate,
+  WorktreeCleanupCandidatesResponse,
+  WorktreeDirectCleanupItemResult,
+  WorktreeDirectCleanupRequest,
+  WorktreeDirectCleanupResult,
+  WorktreeRepoStorageOverview,
+  WorktreeStorageOverviewResponse,
+} from '../../shared/worktreeWorkspaceClutter';
+import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
+import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
+import { createLogger } from '../logger';
+import { getWorktreeAutoCleanupPolicy } from './autoCleanupPolicyCore';
+import { hasActiveGitOperation } from './conflictSnapshot';
+import { captureWorktreeContent, hasTrackedPathsMaskedByIndex } from './contentSnapshot';
+import { resolveExistingDirectory } from './existingDirectory';
+import { createGitUnavailableCheck, isGitSpawnEnoent } from './gitAvailability';
+import { gitExec, GitExecError } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { runWithLowPriorityGit } from './gitPriority';
+import {
+  CONSECUTIVE_STATUS_TIMEOUT_LIMIT,
+  createConsecutiveTimeoutBreaker,
+  type ConsecutiveTimeoutBreaker,
+} from './gitProbeBreaker';
+import {
+  hasLiveSessionReference,
+  loadLiveSessionPathKeys,
+  type LiveSessionPathKeys,
+} from './liveSessionRefs';
+import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, shouldUseMultibox } from './multibox';
+import {
+  listRecycleRecords,
+  readRecycleRecord,
+  writeRecycleRecord,
+  type WorktreeRecycleRecord,
+} from './recycleJournal';
+import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
+import { removeDirectoryWithBoundedRetries } from './removeDirectory';
+import {
+  readDirectoryIdentity,
+  verifyFailedRecycleResidual,
+  type ResidualRecoveryCheck,
+} from './residualRecovery';
+import {
+  reapAbandonedWorktreeRuntimeLeases,
+  readWorktreeRuntimePaths,
+} from './runtimeLeases';
+import { hasKeepSentinel } from './safety';
+import * as store from './worktreeStore';
+
+let fs: typeof nodeFs = nodeFs;
+export function configureWorktreeCleanupFs(next: typeof nodeFs): void { fs = next; }
+
+type RuntimeGuard = <T>(task: (isHeld: () => boolean) => Promise<T>) => Promise<T>;
+let runtimeGuard: RuntimeGuard = (task) => task(() => false);
+export function configureWorktreeCleanupRuntimeGuard(next: RuntimeGuard): void { runtimeGuard = next; }
+const log = createLogger('idleWorktreeCleanup');
+
+const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
+const DISK_CACHE_TTL_MS = 60_000;
+const DU_TIMEOUT_MS = 2_000;
+const WALK_TIME_BUDGET_MS = 1_500;
+const WALK_MAX_ENTRIES = 40_000;
+const PROBE_CONCURRENCY = 4;
+const OVERVIEW_REPO_CONCURRENCY = 2;
+const OVERVIEW_MAX_CONCURRENT_GIT = 4;
+const AUTO_CLEANUP_REPO_CONCURRENCY = 1;
+const AUTO_CLEANUP_MAX_CONCURRENT_GIT = 2;
+const MAX_OVERVIEW_REPOS = 24;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const GIT_READ_OPTS = {
+  timeoutMs: 5_000,
+  disableFsMonitor: true,
+  extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+};
+const GIT_LISTING_READ_OPTS = { ...GIT_READ_OPTS, maxBuffer: GIT_LISTING_MAX_BUFFER };
+const LOCKED_REMOVAL_ERRNO_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+const LOCKED_REMOVAL_STDERR_PATTERN =
+  /permission denied|device or resource busy|resource busy|being used by another process|access is denied|editor has .+ open|datastore still has its database open|failed to delete|could not unlink|unable to unlink/i;
+
+async function hasOwnGitLink(wtPath: string): Promise<boolean> {
+  try {
+    await fs.lstat(path.join(wtPath, '.git'));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    return true;
+  }
+}
+
+function classifyDirectCleanupRemovalFailure(err: unknown): 'file-locked' | 'failed' {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (code && LOCKED_REMOVAL_ERRNO_CODES.has(code)) return 'file-locked';
+  const causeCode = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+  if (typeof causeCode === 'string' && LOCKED_REMOVAL_ERRNO_CODES.has(causeCode)) {
+    return 'file-locked';
+  }
+  const text = err instanceof GitExecError
+    ? `${err.stderr}\n${err.message}`
+    : err instanceof Error
+      ? err.message
+      : String(err);
+  if (LOCKED_REMOVAL_STDERR_PATTERN.test(text)) return 'file-locked';
+  return 'failed';
+}
+
+interface CachedSizeEntry {
+  bytes: number;
+  approximate: boolean;
+  expiresAt: number;
+}
+
+const sizeCache = new Map<string, CachedSizeEntry>();
+
+function normalizePathKey(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+async function safeRealpath(
+  target: string,
+  realpathFn: (p: string) => Promise<string>,
+): Promise<string> {
+  try {
+    return await realpathFn(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const out = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      out[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+function createConcurrencyLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const acquire = (): Promise<void> => {
+    if (active < limit) {
+      active += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      queue.push(() => {
+        active += 1;
+        resolve();
+      });
+    });
+  };
+  const release = () => {
+    active -= 1;
+    const next = queue.shift();
+    if (next) next();
+  };
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    await acquire();
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+}
+
+function wrapGitExecWithLimiter(
+  exec: typeof gitExec,
+  limit: number,
+): typeof gitExec {
+  const runLimited = createConcurrencyLimiter(limit);
+  return (args, cwd, opts) => runLimited(() => exec(args, cwd, opts));
+}
+
+export interface ParsedPorcelainWorktree {
+  path: string;
+  branch?: string;
+  locked?: boolean;
+  prunable?: boolean;
+}
+
+export function parseMainPorcelainBranch(porcelain: string): string | undefined {
+  const isNul = porcelain.includes('\0');
+  const firstBlock = (isNul ? porcelain.split('\0\0') : porcelain.split(/\r?\n\r?\n/))[0];
+  if (!firstBlock?.trim()) return undefined;
+  const lines = isNul ? firstBlock.split('\0') : firstBlock.split(/\r?\n/);
+  for (const line of lines) {
+    if (line.startsWith('branch refs/heads/')) {
+      const branch = line.slice('branch refs/heads/'.length).trim();
+      return branch || undefined;
+    }
+  }
+  return undefined;
+}
+
+function localBranchNameFromRef(ref: string | undefined): string | undefined {
+  if (!ref) return undefined;
+  if (ref.startsWith('refs/remotes/origin/')) {
+    return ref.slice('refs/remotes/origin/'.length) || undefined;
+  }
+  if (ref.startsWith('refs/heads/')) {
+    return ref.slice('refs/heads/'.length) || undefined;
+  }
+  return undefined;
+}
+
+export function parsePorcelainWorktrees(
+  porcelain: string,
+  repoRootKey: string,
+): ParsedPorcelainWorktree[] {
+  const isNul = porcelain.includes('\0');
+  const blocks = isNul ? porcelain.split('\0\0') : porcelain.split(/\r?\n\r?\n/);
+  const out: ParsedPorcelainWorktree[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (!block.trim()) continue;
+    const lines = isNul ? block.split('\0') : block.split(/\r?\n/);
+    let wtPath = '';
+    let branch: string | undefined;
+    let locked = false;
+    let prunable = false;
+    for (const line of lines) {
+      if (line.startsWith('worktree ')) {
+        const rawPath = line.slice('worktree '.length);
+      wtPath = isNul ? rawPath : rawPath.trim();
+      } else if (line.startsWith('branch refs/heads/')) {
+        branch = line.slice('branch refs/heads/'.length).trim();
+      } else if (line === 'locked' || line.startsWith('locked ')) {
+        locked = true;
+      } else if (line === 'prunable' || line.startsWith('prunable ')) {
+        prunable = true;
+      }
+    }
+    if (!wtPath) continue;
+    if (i === 0 || normalizePathKey(wtPath) === repoRootKey) continue;
+    out.push({
+      path: wtPath,
+      ...(branch ? { branch } : {}),
+      ...(locked ? { locked: true } : {}),
+      ...(prunable ? { prunable: true } : {}),
+    });
+  }
+  return out;
+}
+
+async function resolveMainRepoRoot(
+  input: string,
+  exec: typeof gitExec,
+  realpathFn: (p: string) => Promise<string>,
+  options: { requireGitRepo: true },
+): Promise<string | null>;
+async function resolveMainRepoRoot(
+  input: string,
+  exec: typeof gitExec,
+  realpathFn: (p: string) => Promise<string>,
+  options?: { requireGitRepo?: false },
+): Promise<string>;
+async function resolveMainRepoRoot(
+  input: string,
+  exec: typeof gitExec,
+  realpathFn: (p: string) => Promise<string>,
+  options?: { requireGitRepo?: boolean },
+): Promise<string | null> {
+  const physical = await resolveExistingDirectory(input, realpathFn);
+  if (!physical) {
+    if (options?.requireGitRepo) return null;
+    throw Object.assign(new Error(`Repository directory does not exist: ${input}`), { code: 'ENOENT' });
+  }
+  let confirmedNotGitOrMissing = false;
+  let resolvedCommonDir: string | null = null;
+  try {
+    const commonRaw = (
+      await exec(['rev-parse', '--path-format=absolute', '--git-common-dir'], physical, GIT_READ_OPTS)
+    ).stdout.trim();
+    if (commonRaw) {
+      const commonDir = await safeRealpath(commonRaw, realpathFn);
+      resolvedCommonDir = commonDir;
+      if (path.basename(commonDir).toLowerCase() === '.git') {
+        return await safeRealpath(path.dirname(commonDir), realpathFn);
+      }
+    }
+  } catch (err) {
+    if (options?.requireGitRepo && isGitSpawnEnoent(err)) throw err;
+    if (
+      err instanceof GitExecError &&
+      (err.exitCode === 128 || (err.exitCode === null && err.cause?.code === 'ENOENT'))
+    ) {
+      confirmedNotGitOrMissing = true;
+    }
+  }
+  if (confirmedNotGitOrMissing) {
+    return options?.requireGitRepo ? null : physical;
+  }
+  try {
+    const topRaw = (
+      await exec(['rev-parse', '--show-toplevel'], physical, GIT_READ_OPTS)
+    ).stdout.trim();
+    if (topRaw) return await safeRealpath(topRaw, realpathFn);
+  } catch (err) {
+    if (resolvedCommonDir) {
+      return resolvedCommonDir;
+    }
+    if (options?.requireGitRepo && isGitSpawnEnoent(err)) throw err;
+    if (
+      options?.requireGitRepo &&
+      err instanceof GitExecError &&
+      (err.exitCode === 128 || (err.exitCode === null && err.cause?.code === 'ENOENT'))
+    ) {
+      return null;
+    }
+  }
+  return resolvedCommonDir ?? physical;
+}
+
+export function isDirectManagedWorktreeChild(physicalRepo: string, physicalWorktree: string): boolean {
+  const wtKey = normalizePathKey(physicalWorktree);
+  for (const dirName of MANAGED_WORKTREE_DIR_NAMES) {
+    const parent = normalizePathKey(path.join(physicalRepo, dirName));
+    const prefix = parent + path.sep;
+    if (!wtKey.startsWith(prefix)) continue;
+    const rel = wtKey.slice(prefix.length);
+    if (rel.length > 0 && !rel.includes(path.sep)) return true;
+  }
+  return false;
+}
+
+function countPorcelainEntries(porcelain: string): number {
+  const fields = porcelain.split('\0');
+  let count = 0;
+  for (let i = 0; i < fields.length; i++) {
+    if (!fields[i]) continue;
+    count += 1;
+    if (/[RC]/.test(fields[i].slice(0, 2))) i += 1;
+  }
+  return count;
+}
+
+async function estimateViaDuPosix(dirPath: string): Promise<{ bytes: number; approximate: boolean } | null> {
+  if (process.platform === 'win32') return null;
+  return new Promise((resolve) => {
+    execFile(
+      'du',
+      ['-sk', dirPath],
+      { timeout: DU_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve(null);
+          return;
+        }
+        const match = /^\s*(\d+)/.exec(stdout);
+        if (!match) {
+          resolve(null);
+          return;
+        }
+        const kb = Number(match[1]);
+        if (!Number.isFinite(kb) || kb < 0) {
+          resolve(null);
+          return;
+        }
+        resolve({ bytes: kb * 1024, approximate: false });
+      },
+    );
+  });
+}
+
+async function estimateViaBoundedWalk(
+  dirPath: string,
+): Promise<{ bytes: number; approximate: boolean }> {
+  const deadline = Date.now() + WALK_TIME_BUDGET_MS;
+  let totalBytes = 0n;
+  let seen = 0;
+  let approximate = false;
+  const stack: string[] = [dirPath];
+
+  while (stack.length > 0) {
+    if (seen >= WALK_MAX_ENTRIES || Date.now() >= deadline) {
+      approximate = true;
+      break;
+    }
+    const current = stack.pop()!;
+    let entries;
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      seen += 1;
+      if (seen >= WALK_MAX_ENTRIES || Date.now() >= deadline) {
+        approximate = true;
+        break;
+      }
+      const fullPath = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+        continue;
+      }
+      try {
+        const stat = await fs.lstat(fullPath, { bigint: true });
+        if (!stat.isSymbolicLink() && stat.isFile()) {
+          totalBytes += stat.size;
+        }
+      } catch {
+      }
+    }
+  }
+  const safeNum = totalBytes > BigInt(Number.MAX_SAFE_INTEGER)
+    ? Number.MAX_SAFE_INTEGER
+    : Number(totalBytes);
+  return { bytes: safeNum, approximate };
+}
+
+export async function estimateDirectoryDiskBytes(
+  dirPath: string,
+): Promise<{ bytes: number; approximate: boolean } | null> {
+  const key = normalizePathKey(dirPath);
+  const now = Date.now();
+  const cached = sizeCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return { bytes: cached.bytes, approximate: cached.approximate };
+  }
+  try {
+    const stat = await fs.lstat(dirPath, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+  } catch {
+    return null;
+  }
+  const result = (await estimateViaDuPosix(dirPath)) ?? (await estimateViaBoundedWalk(dirPath));
+  sizeCache.set(key, {
+    bytes: result.bytes,
+    approximate: result.approximate,
+    expiresAt: now + DISK_CACHE_TTL_MS,
+  });
+  return result;
+}
+
+export function invalidateWorktreeSizeCache(dirPath?: string): void {
+  if (!dirPath) {
+    sizeCache.clear();
+    return;
+  }
+  sizeCache.delete(normalizePathKey(dirPath));
+}
+
+export interface IdleCleanupDeps {
+  gitExec?: typeof gitExec;
+  realpath?: (p: string) => Promise<string>;
+  resolveCheckout?: (p: string) => Promise<string | null>;
+  resolveMissingCheckout?: (p: string) => Promise<string | null>;
+  primaryRepoResolved?: boolean;
+  protectUninspectable?: boolean;
+  readActiveSessionPaths?: () => Promise<Array<{ path: string; running: boolean }>>;
+  loadLiveSessionKeys?: (contextPath?: string) => Promise<LiveSessionPathKeys>;
+  listFailedRecyclePaths?: () => Promise<string[]>;
+  listKeptRecyclePaths?: () => Promise<string[]>;
+  hasKeepSentinel?: (p: string) => boolean;
+  hasActiveGitOperation?: (wtPath: string) => Promise<boolean>;
+  estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean } | null>;
+  now?: () => number;
+  readDefaultRef?: (baseRepo: string) => Promise<string | undefined>;
+  captureRecoverySnapshot?: (wtPath: string, ref: string) => Promise<void>;
+  withLock?: <T>(wtPath: string, fn: () => Promise<T>) => Promise<T>;
+  withLegacyGuard?: <T>(fn: (isHeld: () => boolean) => Promise<T>) => Promise<T>;
+  listKnownBaseRepos?: () => Promise<string[]>;
+  isMacOs?: boolean;
+  usesMultibox?: boolean;
+  readDiskSpace?: (dirPath: string) => Promise<{ freeBytes: number; totalBytes: number } | null>;
+  readRuntimeLeasePaths?: () => Promise<ReadonlySet<string> | null>;
+  readRunningSessionPaths?: () => Promise<readonly string[] | null>;
+  verifyFailedRecycleResidual?: (
+    worktreePath: string,
+    physicalRepo: string,
+    preloadedRecord?: WorktreeRecycleRecord | null,
+  ) => Promise<ResidualRecoveryCheck>;
+}
+
+async function readVolumeDiskSpace(
+  dirPath: string,
+): Promise<{ freeBytes: number; totalBytes: number } | null> {
+  const statfsFn = (fs as { statfs?: typeof nodeFs.statfs }).statfs;
+  if (typeof statfsFn !== 'function') return null;
+  try {
+    const stats = await statfsFn(dirPath, { bigint: true });
+    const bsize = BigInt(stats.bsize);
+    const total = bsize * BigInt(stats.blocks);
+    const free = bsize * BigInt(stats.bavail);
+    if (total <= 0n || free < 0n) return null;
+    const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+    return {
+      freeBytes: Number(free > maxSafe ? maxSafe : free),
+      totalBytes: Number(total > maxSafe ? maxSafe : total),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readDefaultLocalWorktreeReferences(
+  contextPath?: string,
+): Promise<readonly LocalWorktreeReference[] | null> {
+  try {
+    const db = getDbClient();
+    if (!db.readLocalWorktreeReferences) return null;
+    return await db.readLocalWorktreeReferences();
+  } catch (err) {
+    const suffix = contextPath ? ` for ${contextPath}` : '';
+    log.warn(
+      `failed to read local worktree references${suffix}; preserving all worktrees`,
+      { error: err instanceof Error ? err.message : String(err) },
+    );
+    return null;
+  }
+}
+
+async function readDefaultRecycleRecords(): Promise<readonly WorktreeRecycleRecord[]> {
+  try {
+    return await listRecycleRecords();
+  } catch {
+    return [];
+  }
+}
+
+async function resolveFallbackDefaultRef(
+  exec: typeof gitExec,
+  physicalRepo: string,
+  readDefaultRef?: (repo: string) => Promise<string | undefined>,
+): Promise<string | undefined> {
+  if (readDefaultRef) {
+    const injectedRef = await readDefaultRef(physicalRepo).catch(() => undefined);
+    if (injectedRef) return injectedRef;
+  } else {
+    let symbolic: string | undefined;
+    try {
+      symbolic = (
+        await exec(['symbolic-ref', 'refs/remotes/origin/HEAD'], physicalRepo, GIT_READ_OPTS)
+      ).stdout.trim();
+    } catch {
+      symbolic = undefined;
+    }
+    for (const ref of [symbolic, 'refs/remotes/origin/main', 'refs/remotes/origin/master']) {
+      if (!ref?.startsWith('refs/remotes/origin/')) continue;
+      try {
+        await exec(['rev-parse', '--verify', `${ref}^{commit}`], physicalRepo, GIT_READ_OPTS);
+        return ref;
+      } catch {
+      }
+    }
+  }
+  for (const candidate of ['refs/heads/main', 'refs/heads/master']) {
+    try {
+      await exec(['rev-parse', '--verify', `${candidate}^{commit}`], physicalRepo, GIT_READ_OPTS);
+      return candidate;
+    } catch {
+    }
+  }
+  return undefined;
+}
+
+async function readWorktreeStatMtimeMs(wtPath: string): Promise<number> {
+  let latestMs = 0;
+  try {
+    const stat = await fs.lstat(wtPath, { bigint: true });
+    latestMs = Math.max(latestMs, Number(stat.mtimeMs));
+  } catch {
+  }
+  try {
+    const gitLinkStat = await fs.lstat(path.join(wtPath, '.git'), { bigint: true });
+    latestMs = Math.max(latestMs, Number(gitLinkStat.mtimeMs));
+  } catch {
+  }
+  return latestMs;
+}
+
+async function computeIdleDays(
+  wtPath: string,
+  exec: typeof gitExec,
+  nowMs: number,
+  precomputedStatMtimeMs?: number,
+): Promise<number> {
+  let latestMs = precomputedStatMtimeMs ?? (await readWorktreeStatMtimeMs(wtPath));
+  try {
+    const { stdout } = await exec(['log', '-1', '--format=%ct'], wtPath, GIT_READ_OPTS);
+    const sec = Number(stdout.trim());
+    if (Number.isFinite(sec) && sec > 0) {
+      latestMs = Math.max(latestMs, sec * 1000);
+    }
+  } catch {
+  }
+  try {
+    const { stdout } = await exec(
+      ['reflog', 'show', '-1', '--date=unix', '--format=%gd', 'HEAD'],
+      wtPath,
+      GIT_READ_OPTS,
+    );
+    const seconds = Number(/^HEAD@\{([0-9]+)\}$/.exec(stdout.trim())?.[1]);
+    if (!Number.isSafeInteger(seconds) || seconds <= 0) return 0;
+    latestMs = Math.max(latestMs, seconds * 1000);
+  } catch {
+    return 0;
+  }
+  return Math.max(0, Math.floor((nowMs - latestMs) / MS_PER_DAY));
+}
+
+async function readCleanupDirtyFiles(
+  worktreePath: string,
+  exec: typeof gitExec,
+  checkActiveGitOp: (worktreePath: string) => Promise<boolean>,
+  managed: boolean,
+  protectUninspectable = false,
+  timeoutBreaker?: ConsecutiveTimeoutBreaker,
+): Promise<number | null> {
+  const inspect = async (): Promise<number> => {
+    const statusRes = await exec(
+      ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none'],
+      worktreePath,
+      GIT_LISTING_READ_OPTS,
+    );
+    const count = countPorcelainEntries(statusRes.stdout);
+    if (count > 0) return count;
+    if (await checkActiveGitOp(worktreePath)) return 1;
+    if (managed && await hasTrackedPathsMaskedByIndex(worktreePath, {
+      ...GIT_LISTING_READ_OPTS, repairSafeDirectory: false,
+    }, exec)) return 1;
+    return 0;
+  };
+  try {
+    if (!timeoutBreaker) return await inspect();
+    const outcome = await timeoutBreaker.run(inspect);
+    if (outcome.skipped) return protectUninspectable ? null : 1;
+    return outcome.value;
+  } catch {
+    return protectUninspectable ? null : 1;
+  }
+}
+
+interface SharedCleanupSnapshot {
+  activeResolved: Array<{ key: string; running: boolean }>;
+  liveSessionKeys: LiveSessionPathKeys | undefined;
+  runningPathKeys: ReadonlySet<string> | null;
+  runtimeLeaseKeys: ReadonlySet<string> | null;
+  activeReadFailed: boolean;
+  failedKeySet: ReadonlySet<string>;
+  failedRecordsByKey: ReadonlyMap<string, WorktreeRecycleRecord>;
+  keptKeySet: ReadonlySet<string>;
+}
+
+function matchesPathKeySet(entryKey: string, keys: ReadonlySet<string>): boolean {
+  if (keys.has(entryKey)) return true;
+  const prefix = `${entryKey}${path.sep}`;
+  for (const key of keys) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+interface InspectCandidatesOptions {
+  targetKey?: string;
+  outMissingGitLinkKeys?: Set<string>;
+  sharedSnapshot?: SharedCleanupSnapshot;
+  gitExecOverride?: typeof gitExec;
+  probeConcurrency?: number;
+  skipProtectedDiskSize?: boolean;
+  skipAllDiskSize?: boolean;
+  skipCautionDetails?: boolean;
+  autoCleanupMinIdleDays?: number;
+}
+
+export async function listWorktreeCleanupCandidates(
+  baseRepo: string,
+  deps?: IdleCleanupDeps,
+): Promise<WorktreeCleanupCandidatesResponse> {
+  const exec = deps?.gitExec ?? gitExec;
+  const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
+  const physicalRepo = deps?.primaryRepoResolved
+    ? baseRepo
+    : await resolveMainRepoRoot(baseRepo, exec, realpathFn, { requireGitRepo: true });
+  if (!physicalRepo) {
+    return {
+      baseRepo,
+      items: [],
+      totalIdleBytes: 0,
+      safeReclaimableBytes: 0,
+      isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
+    };
+  }
+  return inspectCleanupCandidates(physicalRepo, deps);
+}
+
+async function resolveSnapshotSets(
+  deps: IdleCleanupDeps | undefined,
+  realpathFn: (p: string) => Promise<string>,
+  activeEntriesRaw: Array<{ path: string; running: boolean }>,
+  liveSessionKeys: LiveSessionPathKeys | undefined,
+  failedPathsRaw: string[],
+  keptPathsRaw: string[],
+  extra?: {
+    activeReadFailed?: boolean;
+    runningPathsRaw?: readonly string[] | null;
+    runtimeLeasePathsRaw?: ReadonlySet<string> | null;
+    failedRecords?: readonly WorktreeRecycleRecord[];
+  },
+): Promise<SharedCleanupSnapshot> {
+  const resolveKey = async (p: string): Promise<string> => {
+    if (deps?.realpath) return normalizePathKey(await safeRealpath(p, realpathFn));
+    return physicalWorktreeKey(p).catch(() => normalizePathKey(p));
+  };
+  const failedRecordsRaw = extra?.failedRecords ?? [];
+  const [activeResolved, failedKeys, keptKeys, runningKeys, runtimeLeaseKeys, failedRecordEntries] = await Promise.all([
+    mapBounded(activeEntriesRaw, 16, async (entry) => ({
+      key: await resolveKey(entry.path),
+      running: entry.running,
+    })),
+    mapBounded(failedPathsRaw, 16, resolveKey),
+    mapBounded(keptPathsRaw, 16, resolveKey),
+    extra?.runningPathsRaw === null
+      ? Promise.resolve(null)
+      : mapBounded(extra?.runningPathsRaw ?? [], 16, resolveKey).then((keys) => new Set(keys)),
+    extra?.runtimeLeasePathsRaw === null
+      ? Promise.resolve(null)
+      : mapBounded([...(extra?.runtimeLeasePathsRaw ?? [])], 16, resolveKey).then((keys) => new Set(keys)),
+    mapBounded(failedRecordsRaw, 16, async (record) => [await resolveKey(record.meta.path), record] as const),
+  ]);
+  return {
+    activeResolved,
+    liveSessionKeys,
+    runningPathKeys: runningKeys,
+    runtimeLeaseKeys,
+    activeReadFailed: extra?.activeReadFailed === true,
+    failedKeySet: new Set(failedKeys),
+    failedRecordsByKey: new Map(failedRecordEntries),
+    keptKeySet: new Set(keptKeys),
+  };
+}
+
+async function inspectCleanupCandidates(
+  physicalRepo: string,
+  deps?: IdleCleanupDeps,
+  options?: InspectCandidatesOptions,
+): Promise<WorktreeCleanupCandidatesResponse> {
+  const targetKey = options?.targetKey;
+  const exec = options?.gitExecOverride ?? deps?.gitExec ?? gitExec;
+  const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
+  const checkKeep = deps?.hasKeepSentinel ?? hasKeepSentinel;
+  const checkActiveGitOp =
+    deps?.hasActiveGitOperation ??
+    (deps?.gitExec
+      ? async () => false
+      : (wtPath: string) =>
+          hasActiveGitOperation(
+            wtPath,
+            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
+            exec,
+          ));
+  const estimateDisk = deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes;
+  const nowMs = deps?.now?.() ?? Date.now();
+  const probeConcurrency = options?.probeConcurrency ?? PROBE_CONCURRENCY;
+  const autoCleanupMinIdleDays = options?.autoCleanupMinIdleDays;
+  const skipCautionDetails = options?.skipCautionDetails === true;
+  const skipProtectedDiskSize = options?.skipProtectedDiskSize === true;
+  const skipAllDiskSize = options?.skipAllDiskSize === true;
+
+  const repoRootKey = normalizePathKey(physicalRepo);
+
+  let worktreesRes: { stdout: string };
+  let snapshot: SharedCleanupSnapshot;
+  if (options?.sharedSnapshot) {
+    worktreesRes = await exec(['worktree', 'list', '--porcelain', '-z'], physicalRepo, GIT_READ_OPTS);
+    snapshot = options.sharedSnapshot;
+  } else {
+    const needsLiveKeysViaDefaultLoader = !deps?.loadLiveSessionKeys && !deps?.readActiveSessionPaths;
+    const needsDefaultRefs = !deps?.readActiveSessionPaths || needsLiveKeysViaDefaultLoader;
+    const needsDefaultRecords = !deps?.listFailedRecyclePaths || !deps?.listKeptRecyclePaths;
+    const [wtRes, defaultRefs, defaultRecords] = await Promise.all([
+      exec(['worktree', 'list', '--porcelain', '-z'], physicalRepo, GIT_READ_OPTS),
+      needsDefaultRefs
+        ? readDefaultLocalWorktreeReferences(physicalRepo)
+        : Promise.resolve([] as readonly LocalWorktreeReference[]),
+      needsDefaultRecords
+        ? readDefaultRecycleRecords()
+        : Promise.resolve([] as readonly WorktreeRecycleRecord[]),
+    ]);
+    const [activeEntriesResult, liveSessionKeys, runningPathsRaw, runtimeLeasePathsRaw, failedPathsRaw, keptPathsRaw] =
+      await Promise.all([
+        deps?.readActiveSessionPaths
+          ? deps
+              .readActiveSessionPaths()
+              .then((entries) => ({ entries, failed: false }))
+              .catch(() => ({ entries: [] as Array<{ path: string; running: boolean }>, failed: true }))
+          : Promise.resolve({
+              entries: extractActiveSessionPaths(defaultRefs ?? []),
+              failed: defaultRefs === null,
+            }),
+        deps?.loadLiveSessionKeys
+          ? deps.loadLiveSessionKeys(physicalRepo).catch(() => null)
+          : needsLiveKeysViaDefaultLoader
+            ? loadLiveSessionPathKeys({ contextPath: physicalRepo, preloadedReferences: defaultRefs })
+            : Promise.resolve(undefined),
+        deps?.readRunningSessionPaths
+          ? deps.readRunningSessionPaths().catch(() => null)
+          : Promise.resolve([] as readonly string[]),
+        deps?.readRuntimeLeasePaths
+          ? deps.readRuntimeLeasePaths().catch(() => null)
+          : needsLiveKeysViaDefaultLoader
+            ? readWorktreeRuntimePaths().catch(() => null)
+            : Promise.resolve(new Set<string>()),
+        deps?.listFailedRecyclePaths
+          ? deps.listFailedRecyclePaths()
+          : Promise.resolve(extractFailedRecyclePaths(defaultRecords)),
+        deps?.listKeptRecyclePaths
+          ? deps.listKeptRecyclePaths()
+          : Promise.resolve(extractKeptRecyclePaths(defaultRecords)),
+      ]);
+    worktreesRes = wtRes;
+    snapshot = await resolveSnapshotSets(
+      deps,
+      realpathFn,
+      activeEntriesResult.entries,
+      liveSessionKeys,
+      failedPathsRaw,
+      keptPathsRaw,
+      {
+        activeReadFailed: activeEntriesResult.failed,
+        runningPathsRaw,
+        runtimeLeasePathsRaw,
+        failedRecords: deps?.listFailedRecyclePaths ? [] : extractFailedRecycleRecords(defaultRecords),
+      },
+    );
+  }
+
+  const parsed = parsePorcelainWorktrees(worktreesRes.stdout, repoRootKey);
+  const deduped: Array<{
+    physical: string;
+    key: string;
+    branch?: string;
+    locked: boolean;
+    prunable: boolean;
+    missing: boolean;
+  }> = [];
+  const seenKeys = new Set<string>([repoRootKey]);
+  for (const item of parsed) {
+    const checkout = deps?.resolveCheckout
+      ? await deps.resolveCheckout(item.path) : await safeRealpath(item.path, realpathFn);
+    const physical = checkout ?? await deps?.resolveMissingCheckout?.(item.path);
+    if (!physical) continue;
+    const key = normalizePathKey(physical);
+    if (targetKey !== undefined && key !== targetKey) continue;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    deduped.push({
+      physical,
+      key,
+      branch: item.branch,
+      locked: item.locked === true,
+      prunable: item.prunable === true,
+      missing: checkout === null,
+    });
+    if (targetKey !== undefined) break;
+  }
+
+  const {
+    activeResolved,
+    liveSessionKeys,
+    runningPathKeys,
+    runtimeLeaseKeys,
+    activeReadFailed,
+    failedKeySet,
+    failedRecordsByKey,
+    keptKeySet,
+  } = snapshot;
+  const runtimeCheckUnavailable =
+    activeReadFailed ||
+    liveSessionKeys === null ||
+    runningPathKeys === null ||
+    runtimeLeaseKeys === null;
+
+  let defaultRefPromise: Promise<string | undefined> | null = null;
+  const getDefaultRef = (): Promise<string | undefined> => {
+    defaultRefPromise ??= resolveFallbackDefaultRef(exec, physicalRepo, deps?.readDefaultRef);
+    return defaultRefPromise;
+  };
+  const dirtyProbeBreaker =
+    targetKey === undefined
+      ? createConsecutiveTimeoutBreaker(CONSECUTIVE_STATUS_TIMEOUT_LIMIT)
+      : undefined;
+
+  const items = await mapBounded(deduped, probeConcurrency, async (entry): Promise<WorktreeCleanupCandidate> => {
+    let dirExists = false;
+    let dirMissing = entry.missing;
+    let isSymlink = false;
+    if (!dirMissing) {
+      try {
+        const st = await fs.lstat(entry.physical, { bigint: true });
+        isSymlink = st.isSymbolicLink();
+        dirExists = st.isDirectory() && !isSymlink;
+      } catch (error) {
+        dirMissing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+      }
+    }
+
+    const managed = !isSymlink && isDirectManagedWorktreeChild(physicalRepo, entry.physical);
+    const keepSentinel = (dirExists && checkKeep(entry.physical)) || keptKeySet.has(entry.key);
+    const matchingActive = activeResolved.filter(
+      (a) => a.key === entry.key || a.key.startsWith(`${entry.key}${path.sep}`),
+    );
+    const hasRuntimeLease = runtimeLeaseKeys !== null && matchesPathKeySet(entry.key, runtimeLeaseKeys);
+    const hasLiveRunningSession = runningPathKeys !== null && matchesPathKeySet(entry.key, runningPathKeys);
+    const hasRunningSession =
+      matchingActive.some((a) => a.running) || hasLiveRunningSession || hasRuntimeLease;
+    const referencedByLiveAuthority =
+      liveSessionKeys !== undefined
+        ? hasLiveSessionReference({ path: entry.physical }, liveSessionKeys)
+        : false;
+    const hasActiveSession = matchingActive.length > 0 || referencedByLiveAuthority;
+    const failedRecycle = failedKeySet.has(entry.key);
+
+    const protectedReason: WorktreeCleanupCandidate['protectedReason'] = hasRunningSession
+      ? 'running-session'
+      : runtimeCheckUnavailable
+        ? 'check-unavailable'
+        : hasActiveSession
+          ? 'active-session'
+          : entry.locked
+            ? 'locked'
+            : keepSentinel
+              ? 'keep-sentinel'
+              : undefined;
+    const isProtected = protectedReason !== undefined;
+
+    const buildCandidate = (fields: {
+      category: WorktreeCleanupCandidate['category'];
+      sizeEst: { bytes: number; approximate: boolean } | null;
+      dirtyFiles?: number;
+      unpushedCommits?: number;
+      merged?: boolean;
+      idleDays?: number;
+      protectedReason?: WorktreeCleanupCandidate['protectedReason'];
+    }): WorktreeCleanupCandidate => ({
+      path: entry.physical,
+      name: entry.branch ?? path.basename(entry.physical),
+      ...(entry.branch ? { branch: entry.branch } : {}),
+      managed,
+      category: fields.category,
+      ...(fields.sizeEst ? { sizeBytes: fields.sizeEst.bytes, sizeApproximate: fields.sizeEst.approximate } : {}),
+      dirtyFiles: fields.dirtyFiles ?? 0,
+      unpushedCommits: fields.unpushedCommits ?? 0,
+      merged: fields.merged ?? false,
+      hasKeepSentinel: keepSentinel,
+      failedRecycle,
+      idleDays: fields.idleDays ?? 0,
+      ...(fields.protectedReason ? { protectedReason: fields.protectedReason } : {}),
+    });
+
+    if (isProtected) {
+      const sizeEst =
+        targetKey !== undefined || skipAllDiskSize || skipProtectedDiskSize
+          ? null
+          : dirExists
+            ? await estimateDisk(entry.physical)
+            : { bytes: 0, approximate: false };
+      return buildCandidate({ category: 'protected', sizeEst, protectedReason });
+    }
+
+    if (!managed && (skipCautionDetails || autoCleanupMinIdleDays !== undefined)) {
+      const sizeEst =
+        targetKey !== undefined || skipAllDiskSize
+          ? null
+          : dirExists
+            ? await estimateDisk(entry.physical)
+            : { bytes: 0, approximate: false };
+      return buildCandidate({ category: 'caution', sizeEst });
+    }
+
+    const missingGitLink = Boolean(
+      dirExists && (entry.prunable || (!deps?.gitExec && !(await hasOwnGitLink(entry.physical)))),
+    );
+    if (missingGitLink) {
+      options?.outMissingGitLinkKeys?.add(entry.key);
+    }
+
+    if (autoCleanupMinIdleDays !== undefined) {
+      if (!dirExists || missingGitLink) {
+        return buildCandidate({ category: 'caution', sizeEst: null });
+      }
+      const statMtimeMs = await readWorktreeStatMtimeMs(entry.physical);
+      const statIdleDays = statMtimeMs > 0
+        ? Math.max(0, Math.floor((nowMs - statMtimeMs) / MS_PER_DAY))
+        : Number.POSITIVE_INFINITY;
+      if (statIdleDays < autoCleanupMinIdleDays) {
+        return buildCandidate({ category: 'caution', sizeEst: null, idleDays: statIdleDays });
+      }
+      if (dirtyProbeBreaker?.trySkip()) {
+        return buildCandidate({ category: 'caution', sizeEst: null, dirtyFiles: 1 });
+      }
+      const idleDays = await computeIdleDays(entry.physical, exec, nowMs, statMtimeMs);
+      if (idleDays < autoCleanupMinIdleDays) {
+        return buildCandidate({ category: 'caution', sizeEst: null, idleDays });
+      }
+      const dirtyFiles = await readCleanupDirtyFiles(
+        entry.physical,
+        exec,
+        checkActiveGitOp,
+        managed,
+        false,
+        dirtyProbeBreaker,
+      );
+      if (dirtyFiles === null || dirtyFiles > 0) {
+        return buildCandidate({ category: 'caution', sizeEst: null, dirtyFiles: dirtyFiles ?? 0, idleDays });
+      }
+      const { merged, unpushedCommits } = await inspectMergeAndUnpushed(
+        entry.physical,
+        exec,
+        await getDefaultRef(),
+      );
+      const category = merged || unpushedCommits === 0 ? 'safe' : 'caution';
+      return buildCandidate({
+        category,
+        sizeEst: null,
+        dirtyFiles,
+        unpushedCommits,
+        merged,
+        idleDays,
+      });
+    }
+
+    let dirtyFiles = 0;
+    let merged = false;
+    let unpushedCommits = 0;
+    if (dirExists && !missingGitLink) {
+      const inspectedDirtyFiles = await readCleanupDirtyFiles(
+        entry.physical,
+        exec,
+        checkActiveGitOp,
+        managed,
+        deps?.protectUninspectable,
+        dirtyProbeBreaker,
+      );
+      if (inspectedDirtyFiles === null) {
+        const sizeEst = targetKey !== undefined || skipAllDiskSize || skipProtectedDiskSize
+          ? null : await estimateDisk(entry.physical);
+        return buildCandidate({ category: 'protected', sizeEst, protectedReason: 'check-unavailable' });
+      }
+      dirtyFiles = inspectedDirtyFiles;
+      if (!(skipCautionDetails && dirtyFiles > 0)) {
+        const refState = await inspectMergeAndUnpushed(entry.physical, exec, await getDefaultRef());
+        merged = refState.merged;
+        unpushedCommits = refState.unpushedCommits;
+      }
+    }
+
+    const [sizeEst, idleDays] = await Promise.all([
+      targetKey !== undefined || skipAllDiskSize
+        ? Promise.resolve(null)
+        : dirExists
+          ? estimateDisk(entry.physical)
+          : Promise.resolve({ bytes: 0, approximate: false }),
+      dirExists && targetKey === undefined && !skipCautionDetails
+        ? missingGitLink
+          ? readWorktreeStatMtimeMs(entry.physical).then((statMtimeMs) =>
+              statMtimeMs > 0 ? Math.max(0, Math.floor((nowMs - statMtimeMs) / MS_PER_DAY)) : 0,
+            )
+          : computeIdleDays(entry.physical, exec, nowMs)
+        : Promise.resolve(0),
+    ]);
+
+    let residualCovered = false;
+    if (missingGitLink && managed && failedRecycle) {
+      const verifyResidual =
+        deps?.verifyFailedRecycleResidual ??
+        ((wtPath: string, repoPath: string, preloadedRecord?: WorktreeRecycleRecord | null) =>
+          verifyFailedRecycleResidual(wtPath, repoPath, preloadedRecord, fs));
+      const residualCheck = await verifyResidual(
+        entry.physical,
+        physicalRepo,
+        failedRecordsByKey.get(entry.key),
+      ).catch(() => ({ covered: false, identity: null }));
+      residualCovered = residualCheck.covered;
+    }
+
+    const category: WorktreeCleanupCandidate['category'] = missingGitLink
+      ? managed && failedRecycle && residualCovered
+        ? 'safe'
+        : 'caution'
+      : (dirExists || dirMissing) && managed && dirtyFiles === 0 && (merged || unpushedCommits === 0)
+        ? 'safe'
+        : 'caution';
+
+    return buildCandidate({
+      category,
+      sizeEst,
+      dirtyFiles,
+      unpushedCommits,
+      merged,
+      idleDays,
+    });
+  });
+
+  if (dirtyProbeBreaker && dirtyProbeBreaker.skippedCount > 0) {
+    log.info('idle worktree status probe circuit tripped for scan; failing closed for remaining entries', {
+      timeoutCount: dirtyProbeBreaker.timeoutCount,
+      skippedCount: dirtyProbeBreaker.skippedCount,
+    });
+  }
+
+  const order: Record<WorktreeCleanupCandidate['category'], number> = {
+    safe: 0,
+    caution: 1,
+    protected: 2,
+  };
+  items.sort((a, b) => {
+    if (order[a.category] !== order[b.category]) return order[a.category] - order[b.category];
+    return (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0);
+  });
+
+  let totalIdleBytes = 0;
+  let safeReclaimableBytes = 0;
+  for (const item of items) {
+    if (item.category !== 'protected') {
+      totalIdleBytes += item.sizeBytes ?? 0;
+      if (item.category === 'safe') safeReclaimableBytes += item.sizeBytes ?? 0;
+    }
+  }
+
+  const shouldCollectRepoMeta = targetKey === undefined && autoCleanupMinIdleDays === undefined;
+  const mainBranch = shouldCollectRepoMeta
+    ? parseMainPorcelainBranch(worktreesRes.stdout)
+    : undefined;
+  const resolveLocalDefaultBranch = async (): Promise<string | undefined> => {
+    if (!shouldCollectRepoMeta || !mainBranch || (deps?.gitExec && !deps.readDefaultRef)) {
+      return undefined;
+    }
+    const defaultRef = await getDefaultRef();
+    const candidateName = localBranchNameFromRef(defaultRef);
+    if (!candidateName) return undefined;
+    if (candidateName === mainBranch || deps?.gitExec) return candidateName;
+    try {
+      await exec(['rev-parse', '--verify', `refs/heads/${candidateName}^{commit}`], physicalRepo, GIT_READ_OPTS);
+      return candidateName;
+    } catch {
+      return undefined;
+    }
+  };
+  const [usesMultibox, diskSpace, defaultBranch] = await Promise.all([
+    deps?.usesMultibox !== undefined
+      ? Promise.resolve(deps.usesMultibox)
+      : shouldCollectRepoMeta && !deps?.gitExec
+        ? shouldUseMultibox(physicalRepo, { purpose: 'remove' }).catch(() => false)
+        : Promise.resolve(false),
+    deps?.readDiskSpace !== undefined
+      ? deps.readDiskSpace(physicalRepo).catch(() => null)
+      : shouldCollectRepoMeta && !deps?.gitExec
+        ? readVolumeDiskSpace(physicalRepo)
+        : Promise.resolve(null),
+    resolveLocalDefaultBranch(),
+  ]);
+
+  return {
+    baseRepo: physicalRepo,
+    items,
+    totalIdleBytes,
+    safeReclaimableBytes,
+    isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
+    ...(usesMultibox ? { usesMultibox: true } : {}),
+    ...(diskSpace ? { diskFreeBytes: diskSpace.freeBytes, diskTotalBytes: diskSpace.totalBytes } : {}),
+    ...(mainBranch ? { mainBranch } : {}),
+    ...(defaultBranch ? { defaultBranch } : {}),
+  };
+}
+
+async function inspectMergeAndUnpushed(
+  worktreePath: string,
+  exec: typeof gitExec,
+  defaultRef: string | undefined,
+): Promise<{ merged: boolean; unpushedCommits: number }> {
+  let merged = false;
+  let unpushedCommits = 0;
+  if (defaultRef) {
+    try {
+      await exec(['merge-base', '--is-ancestor', 'HEAD', defaultRef], worktreePath, GIT_READ_OPTS);
+      merged = true;
+    } catch {
+      merged = false;
+    }
+  }
+
+  if (!merged) {
+    let compareRef: string | undefined;
+    try {
+      const up = await exec(
+        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+        worktreePath,
+        GIT_READ_OPTS,
+      );
+      compareRef = up.stdout.trim() || defaultRef;
+    } catch {
+      compareRef = defaultRef;
+    }
+    if (compareRef) {
+      try {
+        const countRes = await exec(
+          ['rev-list', '--count', `${compareRef}..HEAD`],
+          worktreePath,
+          GIT_READ_OPTS,
+        );
+        const count = Number(countRes.stdout.trim());
+        unpushedCommits = Number.isFinite(count) && count >= 0 ? count : 1;
+      } catch {
+        unpushedCommits = 1;
+      }
+    } else {
+      unpushedCommits = 1;
+    }
+  }
+  return { merged, unpushedCommits };
+}
+
+export async function cleanupIdleWorktrees(
+  req: WorktreeDirectCleanupRequest,
+  deps?: IdleCleanupDeps,
+): Promise<WorktreeDirectCleanupResult> {
+  return cleanupWorktrees(req, deps, false);
+}
+
+async function cleanupWorktrees(
+  req: WorktreeDirectCleanupRequest,
+  deps: IdleCleanupDeps | undefined,
+  automatic: boolean,
+): Promise<WorktreeDirectCleanupResult> {
+  const exec = deps?.gitExec ?? gitExec;
+  const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
+  const withLock = deps?.withLock ?? withWorktreeResourceLock;
+  const withLegacyGuard =
+    deps?.withLegacyGuard ??
+    (deps?.gitExec ? <T>(fn: (isHeld: () => boolean) => Promise<T>) => fn(() => true) : runtimeGuard);
+  const checkActiveGitOp =
+    deps?.hasActiveGitOperation ??
+    (deps?.gitExec
+      ? async () => false
+      : (wtPath: string) =>
+          hasActiveGitOperation(
+            wtPath,
+            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
+            exec,
+          ));
+  const allowUnpushed = req.allowUnpushed === true;
+  const force = !automatic && req.force === true;
+  const readAutoPolicy = automatic ? getWorktreeAutoCleanupPolicy : undefined;
+
+  const physicalRepo = await resolveMainRepoRoot(req.baseRepo, exec, realpathFn);
+  const repoRootKey = normalizePathKey(physicalRepo);
+  const useMultibox = !deps?.gitExec && await shouldUseMultibox(physicalRepo, { purpose: 'remove' });
+
+  const requestedPaths = new Map<string, { physicalPath: string; isSymlink: boolean }>();
+  const resolvedEntries = await mapBounded(req.paths, 16, async (requestedPath) => {
+    let isSymlink = false;
+    try {
+      isSymlink = (await fs.lstat(requestedPath, { bigint: true })).isSymbolicLink();
+    } catch {
+    }
+    const physicalPath = await safeRealpath(requestedPath, realpathFn);
+    return { physicalPath, isSymlink };
+  });
+  for (const entry of resolvedEntries) {
+    const key = normalizePathKey(entry.physicalPath);
+    if (!requestedPaths.has(key)) requestedPaths.set(key, entry);
+  }
+
+  const findMatchingStoreRecords = async (targetKey: string) => {
+    const matching: ReturnType<typeof store.getAll> = [];
+    try {
+      for (const meta of store.getAll()) {
+        const metaKey = normalizePathKey(await safeRealpath(meta.path, realpathFn));
+        if (metaKey === targetKey) matching.push(meta);
+      }
+    } catch {
+    }
+    return matching;
+  };
+
+  const cleanStaleStoreRecords = async (matching: ReturnType<typeof store.getAll>) => {
+    try {
+      for (const meta of matching) {
+        await store.del(meta.sessionId, meta);
+      }
+    } catch {
+    }
+  };
+
+  const results: WorktreeDirectCleanupItemResult[] = [];
+  let removedCount = 0;
+  let reclaimedBytes = 0;
+
+  await withLegacyGuard(async (isLegacyGuardHeld) => {
+    for (const [targetKey, { physicalPath: targetPath, isSymlink: requestedSymlink }] of requestedPaths) {
+      if (readAutoPolicy && !readAutoPolicy().enabled) break;
+      if (!isLegacyGuardHeld()) {
+        results.push({
+          path: targetPath,
+          name: path.basename(targetPath),
+          ok: false,
+          reclaimedBytes: 0,
+          skippedReason: 'failed',
+        });
+        continue;
+      }
+
+      const candidate = { path: targetPath, name: path.basename(targetPath) };
+      if (
+        requestedSymlink ||
+        targetKey === repoRootKey ||
+        (!force && !isDirectManagedWorktreeChild(physicalRepo, targetPath))
+      ) {
+        results.push({
+          path: candidate.path,
+          name: candidate.name,
+          ok: false,
+          reclaimedBytes: 0,
+          skippedReason: 'not-managed',
+        });
+        continue;
+      }
+
+      let itemResult: WorktreeDirectCleanupItemResult;
+      try {
+        itemResult = await withLock(candidate.path, async (): Promise<WorktreeDirectCleanupItemResult> => {
+          if (!isLegacyGuardHeld()) {
+            return { path: candidate.path, name: candidate.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+          }
+          const missingGitLinkKeys = new Set<string>();
+          const { items: [fresh] } = await inspectCleanupCandidates(physicalRepo, deps, {
+            targetKey,
+            outMissingGitLinkKeys: missingGitLinkKeys,
+          });
+          if (!fresh) {
+            return { path: candidate.path, name: candidate.name, ok: false, reclaimedBytes: 0, skippedReason: 'missing' };
+          }
+          if (!force && (!fresh.managed || !isDirectManagedWorktreeChild(physicalRepo, fresh.path))) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'not-managed' };
+          }
+          if (fresh.category === 'protected') {
+            if (
+              !force ||
+              fresh.protectedReason === 'running-session' ||
+              fresh.protectedReason === 'check-unavailable'
+            ) {
+              return {
+                path: fresh.path,
+                name: fresh.name,
+                ok: false,
+                reclaimedBytes: 0,
+                skippedReason:
+                  fresh.protectedReason === 'locked'
+                    ? 'locked'
+                    : fresh.hasKeepSentinel
+                      ? 'keep-sentinel'
+                      : fresh.protectedReason === 'check-unavailable'
+                        ? 'failed'
+                        : 'active-session',
+              };
+            }
+          }
+          if (!force && fresh.dirtyFiles > 0) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };
+          }
+          if (!force && fresh.unpushedCommits > 0 && !allowUnpushed) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'unpushed' };
+          }
+
+          let beforeDirectoryIdentity: string | null = null;
+          try {
+            const st = await fs.lstat(fresh.path, { bigint: true });
+            if (st.isSymbolicLink() || !st.isDirectory()) {
+              return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'not-managed' };
+            }
+            beforeDirectoryIdentity = await readDirectoryIdentity(fresh.path, fs);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+              return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'missing' };
+            }
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+          }
+
+          const freshMissingGitLink =
+            missingGitLinkKeys.has(targetKey) ||
+            (!deps?.gitExec && !(await hasOwnGitLink(fresh.path)));
+
+          let actualDirtyFiles = fresh.dirtyFiles;
+          let actualUnpushedCommits = fresh.unpushedCommits;
+          let actualMerged = fresh.merged;
+          let needsForceBackup = force && fresh.dirtyFiles > 0;
+          if (force && fresh.category === 'protected' && !freshMissingGitLink) {
+            const inspectedDirty = await readCleanupDirtyFiles(fresh.path, exec, checkActiveGitOp, fresh.managed);
+            actualDirtyFiles = inspectedDirty ?? 1;
+            const refState = await inspectMergeAndUnpushed(
+              fresh.path,
+              exec,
+              await resolveFallbackDefaultRef(exec, physicalRepo, deps?.readDefaultRef),
+            );
+            actualMerged = refState.merged;
+            actualUnpushedCommits = refState.unpushedCommits;
+            needsForceBackup = actualDirtyFiles > 0 || actualUnpushedCommits > 0;
+          }
+
+          const size = automatic ? null : await (deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes)(fresh.path);
+
+          if (!freshMissingGitLink && (actualUnpushedCommits > 0 || needsForceBackup)) {
+            const snapshotRef = `refs/cindy/worktree-recovery/direct-cleanup/${randomUUID()}`;
+            try {
+              if (deps?.captureRecoverySnapshot) {
+                await deps.captureRecoverySnapshot(fresh.path, snapshotRef);
+              } else {
+                await captureWorktreeContent(fresh.path, snapshotRef, {
+                  includeUntracked: true,
+                  captureConflictState: true,
+                });
+              }
+            } catch (err) {
+              log.warn('direct cleanup snapshot failed', {
+                path: fresh.path,
+                force,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              if (!force) {
+                return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+              }
+            }
+          }
+
+          const matchingStoreRecords = await findMatchingStoreRecords(targetKey);
+
+          if (!force && !freshMissingGitLink && await readCleanupDirtyFiles(fresh.path, exec, checkActiveGitOp, true)) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };
+          }
+
+          const idleDays = automatic
+            ? await computeIdleDays(fresh.path, exec, deps?.now?.() ?? Date.now())
+            : 0;
+          if (!isLegacyGuardHeld()) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+          }
+          if (!force && (deps?.hasKeepSentinel ?? hasKeepSentinel)(fresh.path)) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'keep-sentinel' };
+          }
+          const policyBeforeRemove = readAutoPolicy?.();
+          if (policyBeforeRemove && (!policyBeforeRemove.enabled || fresh.category !== 'safe' || idleDays < policyBeforeRemove.idleDays)) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0 };
+          }
+
+          const preRemoveLeaseReader =
+            deps?.readRuntimeLeasePaths ??
+            (!deps?.readActiveSessionPaths && !deps?.loadLiveSessionKeys ? readWorktreeRuntimePaths : undefined);
+          if (preRemoveLeaseReader) {
+            const preRemoveLeases = await preRemoveLeaseReader().catch(() => null);
+            if (preRemoveLeases === null) {
+              return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+            }
+            const preRemoveKeys = new Set(
+              await mapBounded([...preRemoveLeases], 16, async (p) =>
+                deps?.realpath
+                  ? normalizePathKey(await safeRealpath(p, realpathFn))
+                  : physicalWorktreeKey(p).catch(() => normalizePathKey(p)),
+              ),
+            );
+            if (matchesPathKeySet(targetKey, preRemoveKeys)) {
+              return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'active-session' };
+            }
+          }
+          if (deps?.readRunningSessionPaths) {
+            const preRemoveRunning = await deps.readRunningSessionPaths().catch(() => null);
+            if (preRemoveRunning === null) {
+              return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+            }
+            const preRemoveRunningKeys = new Set(
+              await mapBounded(preRemoveRunning, 16, async (p) =>
+                deps?.realpath
+                  ? normalizePathKey(await safeRealpath(p, realpathFn))
+                  : physicalWorktreeKey(p).catch(() => normalizePathKey(p)),
+              ),
+            );
+            if (matchesPathKeySet(targetKey, preRemoveRunningKeys)) {
+              return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'active-session' };
+            }
+          }
+
+          try {
+            if (freshMissingGitLink) {
+              if (
+                automatic ||
+                !fresh.managed ||
+                !isDirectManagedWorktreeChild(physicalRepo, fresh.path) ||
+                !beforeDirectoryIdentity
+              ) {
+                return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+              }
+              if (!force) {
+                const verifyResidual =
+                  deps?.verifyFailedRecycleResidual ??
+                  ((wtPath: string, repoPath: string, preloadedRecord?: WorktreeRecycleRecord | null) =>
+                    verifyFailedRecycleResidual(wtPath, repoPath, preloadedRecord, fs));
+                const residual = await verifyResidual(fresh.path, physicalRepo).catch(() => ({
+                  covered: false,
+                  identity: null,
+                }));
+                if (
+                  !fresh.failedRecycle ||
+                  !residual.covered ||
+                  !residual.identity ||
+                  residual.identity !== beforeDirectoryIdentity
+                ) {
+                  return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };
+                }
+              }
+              await reapAbandonedWorktreeRuntimeLeases(fresh.path);
+              if (force && fresh.protectedReason === 'locked') {
+                await exec(['worktree', 'unlock', fresh.path], physicalRepo).catch(() => {});
+              }
+              const currentIdentity = await readDirectoryIdentity(fresh.path, fs).catch(() => null);
+              if (!currentIdentity || currentIdentity !== beforeDirectoryIdentity) {
+                return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
+              }
+              await removeDirectoryWithBoundedRetries(fs.rm, fresh.path);
+              await exec(['worktree', 'prune'], physicalRepo).catch(() => {});
+            } else if (useMultibox) {
+              await reapAbandonedWorktreeRuntimeLeases(fresh.path);
+              if (force && fresh.protectedReason === 'locked') {
+                await exec(['worktree', 'unlock', fresh.path], physicalRepo).catch(() => {});
+              }
+              await exec(buildMultiboxRemoveArgs(fresh.path, { force }), physicalRepo, { extraEnv: buildMultiboxGitEnv() });
+            } else if (force && fresh.protectedReason === 'locked') {
+              await exec(['worktree', 'remove', '--force', '--force', fresh.path], physicalRepo);
+            } else if (force) {
+              await exec(['worktree', 'remove', '--force', fresh.path], physicalRepo);
+            } else {
+              await exec(['worktree', 'remove', fresh.path], physicalRepo);
+            }
+          } catch (err) {
+            log.warn('worktree removal command failed', {
+              path: fresh.path,
+              useMultibox,
+              force,
+              missingGitLink: freshMissingGitLink,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            return {
+              path: fresh.path,
+              name: fresh.name,
+              ok: false,
+              reclaimedBytes: 0,
+              skippedReason: classifyDirectCleanupRemovalFailure(err),
+            };
+          }
+
+          invalidateWorktreeSizeCache(fresh.path);
+          await cleanStaleStoreRecords(matchingStoreRecords);
+          if (fresh.failedRecycle && !deps?.listFailedRecyclePaths) {
+            try {
+              const recycleRecord = await readRecycleRecord(fresh.path);
+              if (
+                recycleRecord &&
+                !['removed', 'restoring', 'restored'].includes(recycleRecord.phase)
+              ) {
+                recycleRecord.phase = 'removed';
+                recycleRecord.reason = undefined;
+                recycleRecord.nextAttemptAt = 0;
+                await writeRecycleRecord(recycleRecord);
+              }
+            } catch {
+            }
+          }
+
+          let branchDeleted = false;
+          const currentPolicy = readAutoPolicy?.();
+          const deleteMergedBranches = currentPolicy
+            ? currentPolicy.enabled && currentPolicy.deleteMergedBranches && idleDays >= currentPolicy.idleDays
+            : req.deleteMergedBranches !== false;
+          if (
+            deleteMergedBranches &&
+            fresh.branch &&
+            CINDY_BRANCH_PATTERN.test(fresh.branch) &&
+            (actualMerged || actualUnpushedCommits === 0)
+          ) {
+            try {
+              await exec(['branch', '-d', fresh.branch], physicalRepo, GIT_READ_OPTS);
+              branchDeleted = true;
+            } catch {
+            }
+          }
+
+          return {
+            path: fresh.path,
+            name: fresh.name,
+            ok: true,
+            reclaimedBytes: size?.bytes ?? 0,
+            ...(branchDeleted ? { branchDeleted } : {}),
+          };
+        });
+      } catch (err) {
+        const errorMessage = err instanceof Error ? err.message : String(err);
+        log.warn('direct cleanup failed to acquire worktree lock', {
+          path: candidate.path,
+          error: errorMessage,
+        });
+        itemResult = {
+          path: candidate.path,
+          name: candidate.name,
+          ok: false,
+          reclaimedBytes: 0,
+          skippedReason: /busy/i.test(errorMessage) ? 'busy' : 'failed',
+        };
+      }
+
+      results.push(itemResult);
+      if (itemResult.ok) {
+        removedCount += 1;
+        reclaimedBytes += itemResult.reclaimedBytes;
+      }
+    }
+  });
+
+  return { removedCount, reclaimedBytes, results };
+}
+
+export { getWorktreeAutoCleanupPolicy, setWorktreeAutoCleanupPolicy } from './autoCleanupPolicyCore.js';
+export { configureWorktreeAutoCleanupPolicyStore as _setWorktreeAutoCleanupPolicyStoreForTest } from './autoCleanupPolicyCore.js';
+
+function extractActiveSessionPaths(
+  refs: readonly LocalWorktreeReference[],
+): Array<{ path: string; running: boolean }> {
+  const out: Array<{ path: string; running: boolean }> = [];
+  for (const ref of refs) {
+    if (ref.status === 'archived' || ref.status === 'deleted') continue;
+    const running = ref.status === 'running';
+    if (ref.worktreePath) out.push({ path: ref.worktreePath, running });
+    if (ref.workingDir) out.push({ path: ref.workingDir, running });
+  }
+  return out;
+}
+
+function extractFailedRecycleRecords(records: readonly WorktreeRecycleRecord[]): WorktreeRecycleRecord[] {
+  return records.filter(
+    (record) =>
+      !['removed', 'restoring', 'restored'].includes(record.phase) &&
+      !record.meta.ephemeral &&
+      record.retryPolicy?.state !== 'kept' &&
+      (record.attempts > 0 || !!record.reason),
+  );
+}
+
+function extractFailedRecyclePaths(records: readonly WorktreeRecycleRecord[]): string[] {
+  return extractFailedRecycleRecords(records).map((record) => record.meta.path);
+}
+
+function extractKeptRecyclePaths(records: readonly WorktreeRecycleRecord[]): string[] {
+  return records
+    .filter((record) => record.retryPolicy?.state === 'kept' || record.phase === 'restoring')
+    .map((record) => record.meta.path);
+}
+
+function collectKnownBaseReposFromEvidence(
+  records: readonly WorktreeRecycleRecord[],
+  refs: readonly LocalWorktreeReference[],
+): string[] {
+  const candidates = new Set<string>();
+  for (const meta of store.getAll()) {
+    if (meta.baseRepo) candidates.add(meta.baseRepo);
+  }
+  for (const record of records) {
+    if (record.meta.baseRepo) candidates.add(record.meta.baseRepo);
+  }
+  for (const ref of refs) {
+    const rawDir = ref.worktreePath || ref.workingDir;
+    if (!rawDir) continue;
+    const normalized = rawDir.replace(/\\/g, '/');
+    if (normalized.includes('/dialogues/')) continue;
+    let candidate = rawDir;
+    for (const dirName of MANAGED_WORKTREE_DIR_NAMES) {
+      const idx = normalized.indexOf(`/${dirName}/`);
+      if (idx > 0) {
+        candidate = rawDir.slice(0, idx);
+        break;
+      }
+    }
+    candidates.add(normalizePathKey(candidate));
+  }
+  return [...candidates].slice(0, MAX_OVERVIEW_REPOS * 4);
+}
+
+interface AdmittedStorageRepos {
+  roots: readonly string[];
+  listCandidates: (root: string) => Promise<WorktreeCleanupCandidatesResponse>;
+}
+
+async function scanStorageOverview(
+  deps: IdleCleanupDeps | undefined,
+  mode: { kind: 'ui' } | { kind: 'auto'; minIdleDays: number },
+  admittedRepos?: AdmittedStorageRepos,
+): Promise<WorktreeStorageOverviewResponse> {
+  const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
+  const rawExec = deps?.gitExec ?? gitExec;
+  const maxConcurrentGit =
+    mode.kind === 'auto' ? AUTO_CLEANUP_MAX_CONCURRENT_GIT : OVERVIEW_MAX_CONCURRENT_GIT;
+  const repoConcurrency =
+    mode.kind === 'auto' ? AUTO_CLEANUP_REPO_CONCURRENCY : OVERVIEW_REPO_CONCURRENCY;
+  const limitedExec = wrapGitExecWithLimiter(rawExec, maxConcurrentGit);
+
+  const needsLiveKeysViaDefaultLoader = !admittedRepos && !deps?.loadLiveSessionKeys && !deps?.readActiveSessionPaths;
+  const needsDefaultRefs = !admittedRepos && (
+    !deps?.listKnownBaseRepos || !deps?.readActiveSessionPaths || needsLiveKeysViaDefaultLoader
+  );
+  const needsDefaultRecords = !admittedRepos && (
+    !deps?.listKnownBaseRepos || !deps?.listFailedRecyclePaths || !deps?.listKeptRecyclePaths
+  );
+
+  const [defaultRefs, defaultRecords] = await Promise.all([
+    needsDefaultRefs
+      ? readDefaultLocalWorktreeReferences()
+      : Promise.resolve([] as readonly LocalWorktreeReference[]),
+    needsDefaultRecords
+      ? readDefaultRecycleRecords()
+      : Promise.resolve([] as readonly WorktreeRecycleRecord[]),
+  ]);
+
+  const [rawRepos, activeEntriesResult, liveSessionKeys, runningPathsRaw, runtimeLeasePathsRaw, failedPathsRaw, keptPathsRaw] =
+    await Promise.all([
+      admittedRepos
+        ? Promise.resolve(admittedRepos.roots)
+        : deps?.listKnownBaseRepos
+          ? deps.listKnownBaseRepos()
+          : Promise.resolve(collectKnownBaseReposFromEvidence(defaultRecords, defaultRefs ?? [])),
+      deps?.readActiveSessionPaths
+        ? deps
+            .readActiveSessionPaths()
+            .then((entries) => ({ entries, failed: false }))
+            .catch(() => ({ entries: [] as Array<{ path: string; running: boolean }>, failed: true }))
+        : Promise.resolve({
+            entries: extractActiveSessionPaths(defaultRefs ?? []),
+            failed: defaultRefs === null,
+          }),
+      deps?.loadLiveSessionKeys
+        ? deps.loadLiveSessionKeys().catch(() => null)
+        : needsLiveKeysViaDefaultLoader
+          ? loadLiveSessionPathKeys({ preloadedReferences: defaultRefs })
+          : Promise.resolve(undefined),
+      deps?.readRunningSessionPaths
+        ? deps.readRunningSessionPaths().catch(() => null)
+        : Promise.resolve([] as readonly string[]),
+      deps?.readRuntimeLeasePaths
+        ? deps.readRuntimeLeasePaths().catch(() => null)
+        : needsLiveKeysViaDefaultLoader
+          ? readWorktreeRuntimePaths().catch(() => null)
+          : Promise.resolve(new Set<string>()),
+      deps?.listFailedRecyclePaths
+        ? deps.listFailedRecyclePaths()
+        : Promise.resolve(extractFailedRecyclePaths(defaultRecords)),
+      deps?.listKeptRecyclePaths
+        ? deps.listKeptRecyclePaths()
+        : Promise.resolve(extractKeptRecyclePaths(defaultRecords)),
+    ]);
+
+  const uniqueRoots: string[] = [];
+  const seenKeys = new Set<string>();
+  const isGitUnavailable = createGitUnavailableCheck(limitedExec, GIT_READ_OPTS);
+  for (const raw of rawRepos) {
+    if (uniqueRoots.length >= MAX_OVERVIEW_REPOS) break;
+    try {
+      const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, limitedExec, realpathFn, { requireGitRepo: true });
+      if (!repoRoot) continue;
+      const key = normalizePathKey(repoRoot);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      uniqueRoots.push(repoRoot);
+    } catch (err) {
+      if (await isGitUnavailable(err)) break;
+    }
+  }
+
+  if (uniqueRoots.length === 0) {
+    return {
+      repos: [],
+      totalIdleBytes: 0,
+      safeReclaimableBytes: 0,
+      isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
+    };
+  }
+
+  const sharedSnapshot = await resolveSnapshotSets(
+    deps,
+    realpathFn,
+    activeEntriesResult.entries,
+    liveSessionKeys,
+    failedPathsRaw,
+    keptPathsRaw,
+    {
+      activeReadFailed: activeEntriesResult.failed,
+      runningPathsRaw,
+      runtimeLeasePathsRaw,
+      failedRecords: deps?.listFailedRecyclePaths ? [] : extractFailedRecycleRecords(defaultRecords),
+    },
+  );
+
+  const inspectOptions: InspectCandidatesOptions =
+    mode.kind === 'auto'
+      ? {
+          sharedSnapshot,
+          gitExecOverride: limitedExec,
+          probeConcurrency: AUTO_CLEANUP_MAX_CONCURRENT_GIT,
+          skipAllDiskSize: true,
+          autoCleanupMinIdleDays: mode.minIdleDays,
+        }
+      : {
+          sharedSnapshot,
+          gitExecOverride: limitedExec,
+          probeConcurrency: OVERVIEW_MAX_CONCURRENT_GIT,
+          skipProtectedDiskSize: true,
+          skipCautionDetails: true,
+        };
+
+  const perRepo = await mapBounded(
+    uniqueRoots,
+    repoConcurrency,
+    async (repoRoot): Promise<{ repo?: WorktreeRepoStorageOverview; unavailableCount: number } | null> => {
+      try {
+        const listing = admittedRepos
+          ? await admittedRepos.listCandidates(repoRoot)
+          : await inspectCleanupCandidates(repoRoot, deps, inspectOptions);
+        const safeItems = listing.items.filter((i) => i.category === 'safe');
+        const idleItems = listing.items.filter((i) => i.category !== 'protected');
+        const unavailableCount = listing.items.filter((i) => i.protectedReason === 'check-unavailable').length;
+        if (idleItems.length === 0) return { unavailableCount };
+        const activeCount = listing.items.length - idleItems.length;
+        return {
+          unavailableCount,
+          repo: {
+            baseRepo: listing.baseRepo,
+            name: path.basename(listing.baseRepo),
+            idleCount: idleItems.length,
+            safeCount: safeItems.length,
+            activeCount,
+            totalIdleBytes: listing.totalIdleBytes,
+            safeReclaimableBytes: listing.safeReclaimableBytes,
+            safePaths: safeItems.map((i) => i.path),
+          },
+        };
+      } catch {
+        return null;
+      }
+    },
+  );
+
+  const repos = perRepo
+    .flatMap(item => item?.repo ? [item.repo] : [])
+    .sort((a, b) => b.totalIdleBytes - a.totalIdleBytes);
+
+  const totalIdleBytes = repos.reduce((sum, r) => sum + r.totalIdleBytes, 0);
+  const safeReclaimableBytes = repos.reduce((sum, r) => sum + r.safeReclaimableBytes, 0);
+  const unavailableCount = perRepo.reduce((sum, item) => sum + (item?.unavailableCount ?? 0), 0);
+
+  return {
+    repos,
+    totalIdleBytes,
+    safeReclaimableBytes,
+    ...(unavailableCount > 0 ? { unavailableCount } : {}),
+    isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
+  };
+}
+
+const storageOverviewInFlight = new Map<string, Promise<WorktreeStorageOverviewResponse>>();
+
+function currentOverviewOwnerScopeKey(): string {
+  const snap = getCurrentDbClientSnapshot();
+  return snap ? `${snap.userId ?? ''}:${snap.clientEpoch}` : '';
+}
+
+export async function listWorktreeStorageOverview(
+  deps?: IdleCleanupDeps,
+  admittedRepos?: AdmittedStorageRepos,
+): Promise<WorktreeStorageOverviewResponse> {
+  if (admittedRepos) return scanStorageOverview(undefined, { kind: 'ui' }, admittedRepos);
+  if (deps !== undefined) {
+    return scanStorageOverview(deps, { kind: 'ui' });
+  }
+  const scopeKey = currentOverviewOwnerScopeKey();
+  const existing = storageOverviewInFlight.get(scopeKey);
+  if (existing) return existing;
+  const promise = scanStorageOverview(undefined, { kind: 'ui' });
+  const tracked = promise.finally(() => {
+    if (storageOverviewInFlight.get(scopeKey) === tracked) {
+      storageOverviewInFlight.delete(scopeKey);
+    }
+  });
+  storageOverviewInFlight.set(scopeKey, tracked);
+  return tracked;
+}
+
+let autoCleanupInFlight: Promise<number> | null = null;
+let autoCleanupDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_000): void {
+  if (autoCleanupDebounceTimer) {
+    clearTimeout(autoCleanupDebounceTimer);
+    autoCleanupDebounceTimer = null;
+  }
+  if (!getWorktreeAutoCleanupPolicy().enabled) return;
+  autoCleanupDebounceTimer = setTimeout(() => {
+    autoCleanupDebounceTimer = null;
+    void runIdleWorktreeAutoCleanupIfEnabled().catch(() => undefined);
+  }, delayMs);
+  autoCleanupDebounceTimer.unref?.();
+}
+
+export async function runIdleWorktreeAutoCleanupIfEnabled(
+  deps?: IdleCleanupDeps,
+): Promise<number> {
+  const initialPolicy = getWorktreeAutoCleanupPolicy();
+  if (!initialPolicy.enabled) return 0;
+  if (autoCleanupInFlight) return autoCleanupInFlight;
+
+  const task = runWithLowPriorityGit(async () => {
+    let totalRemoved = 0;
+    try {
+      const overview = await scanStorageOverview(deps, {
+        kind: 'auto',
+        minIdleDays: initialPolicy.idleDays,
+      });
+      for (const repo of overview.repos) {
+        if (!getWorktreeAutoCleanupPolicy().enabled) break;
+        if (repo.safePaths.length === 0) continue;
+        try {
+          const res = await cleanupWorktrees(
+            { baseRepo: repo.baseRepo, paths: repo.safePaths },
+            deps,
+            true,
+          );
+          totalRemoved += res.removedCount;
+        } catch (err) {
+          log.warn('idle worktree auto-cleanup skipped a repository due to error', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      if (totalRemoved > 0) {
+        log.info('idle worktree auto-cleanup completed', {
+          totalRemoved,
+          idleDays: getWorktreeAutoCleanupPolicy().idleDays,
+        });
+      }
+    } catch (err) {
+      log.warn('idle worktree auto-cleanup skipped due to error', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return totalRemoved;
+  });
+
+  autoCleanupInFlight = task.finally(() => {
+    autoCleanupInFlight = null;
+  });
+  return autoCleanupInFlight;
+}

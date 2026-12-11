@@ -1,9 +1,10 @@
 # 模型选型依据
 
-`CatalogModel.membershipSource` 是 OpenAI 订阅 Pi 候选的可选运行时字段，按供应商连接
-计算。值为 `account-catalog`、`public-catalog` 或 `user-configured`；语义见
-[模型资料与成员规则](../../product-rules/model-metadata-precedence.md)。它不是授权状态，
-不进入公共 `ModelMetadata`、成员准入或凭证配置，也不覆盖 API-key／自定义连接。
+`CatalogModel.membershipSource` 是 OpenAI 订阅 Pi 候选按连接计算的可选字段。
+`account-catalog` 表示当前或恢复的账号目录列出，`public-catalog` 表示仅公共声明或随包目录提供成员，
+`user-configured` 表示用户显式添加。该字段不证明实时授权，不进入公共 `ModelMetadata`、成员准入或凭证配置，
+也不覆盖 API-key／自定义连接。自动选型在符合任务需求和用户指定路线的具体候选中优先参考账号目录，
+不据此缩小 Pi 的模型并集、拒绝显式选择或切换账号及计费来源。
 
 - `maker:provider:list` 沿现有 `ProviderView.models` 携带字段；读取端
   `parseDeviceProviderViews` 保留模型的增量字段，分享投影仍按现有规则去敏。
@@ -23,5 +24,5 @@
   官方与自建中转均传输原业务 payload，无需服务端发布或升级窗口。
 - 回归入口：`openAiAccountCatalogParity.test.ts`、
   `subscriptionPoolCatalog.test.ts`、`orcaProviderRoutingSnapshotWiring.test.ts`、
-  `listAvailableModelsTool.test.ts`。
+  `orcaWorkerCreationService.test.ts`、`listAvailableModelsTool.test.ts`。
   这些验证目录与工具数据契约，不代替真实账号请求或承诺模型每次调用成功。

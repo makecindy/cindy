@@ -1,46 +1,20 @@
-//! 线上格式。接入产品之前不做兼容承诺。
-//!
-//! 包：`[版本 3 位][逐包确认 1 位][包号低 20 位]`，共 3 字节，后跟若干帧。
-//! DATA：`[1][分片序号 4][长度 2][内容]`，长度的最高位表示内容前面带流头（见 `stream.rs`）。
-//! ACK： `[2][最大包号低 24 位 3][确认延迟 2][una 低 24 位 3][窗口 2][首段长度 2][段数 1]` 后跟 `[间隔 2][长度 2]`
-//! PING：`[3]`
-//! CREDIT：`[5][流号 4][允许发到的流内序号低 32 位 4]`
-//! PARITY：`[4][首分片序号低 16 位 2][覆盖分片数 1][校验包序号 1][长度校验 2][校验内容]`，内容一直到包尾，所以只能是最后一帧。
-//! PATH_CHALLENGE / PATH_RESPONSE：`[6、8 或 7][值 8]`，只用在加密连接的路径验证里，单独成包，后面全是填充的零，见 `secure.rs`。
-//! 8 是验证一个只换了端口的地址（来源 IP 和数据路径相同），被验证的一端不用从头量往返和带宽。
-//! CLOSE：`[9]`，只用在加密连接里，单独成包：发包的一端已经关掉这条连接，对端收到就停，不用等判死，见 `secure.rs`。
-//! ID_UPDATE：`[10][代次 8][本地号个数 1][作废请求个数 1][序号 4、号 4]…[要作废的对端序号 4]…`。
-//! ID_ACK：`[11][代次 8]`。两种均为大端、单独加密成包；完整快照按代次重发／确认，编解码见 `ids.rs`。
-//!
-//! 每次发送都用新包号，重传也不例外：这样 RTT 没有歧义，第 4 步也能用包号做加密 nonce。
-
 use crate::parity::{MAX_COVERED, SYMBOLS};
 use crate::stream::{HEADED_LENGTH_BIT, STREAM_HEADER_LEN};
 
 const VERSION_BITS: u8 = 0xA0;
 const VERSION_MASK: u8 = 0xE0;
-/// 首字节的这一位：发送方请对端逐包确认。
 const EAGER_ACK_FLAG: u8 = 0x10;
 pub(crate) const PACKET_HEADER_LEN: usize = 3;
 pub(crate) const DATA_HEADER_LEN: usize = 7;
 pub(crate) const PARITY_HEADER_LEN: usize = 7;
 const ACK_FIXED_LEN: usize = 14;
-/// 线上序号的位数。接收方取离期望值最近的那个，所以差距不能超过一半：
-/// 包号的差距受发送窗口限制，确认和校验覆盖的序号都落在窗口内。
 pub(crate) const PACKET_NUMBER_BITS: u32 = 20;
 pub(crate) const ACK_NUMBER_BITS: u32 = 24;
 pub(crate) const PARITY_FIRST_BITS: u32 = 16;
 pub(crate) const SEQUENCE_BITS: u32 = 32;
 const ACK_RANGE_LEN: usize = 4;
-/// 解析时接受的区间数上限。
 pub(crate) const MAX_ACK_RANGES: usize = 32;
-/// 发送时最多带的区间数。重传用新包号，旧空洞永远填不上，全带的话确认帧常年 149 字节；
-/// 每个新区间会出现在后续好几个确认里，只带最新的就够了。
 const MAX_SENT_ACK_RANGES: usize = 8;
-/// 区间最后一次变化以后，再跟着这么多个确认发出去就不再带：对端早就知道了。
-/// 不限的话，随机丢包的路径上每个确认都带满 8 个旧区间，慢速链路上光确认就占流量的 4%。
-/// 也不能太少：确认在回程上同样会丢、会乱序，留得太短，发送方会把已经收到的包当成丢了重传（跨境乱序路径上 8 个就嫌少）。
-/// 按确认个数而不是包号距离算：高速链路上一阵突发丢包就隔开几百个包号，按距离会把还没送到的区间提前扔掉。
 pub(crate) const RANGE_REPORT_ACKS: u32 = 32;
 
 const FRAME_DATA: u8 = 1;
@@ -56,7 +30,6 @@ pub(crate) const CREDIT_FRAME_LEN: usize = 9;
 pub(crate) const PATH_FRAME_LEN: usize = 9;
 pub(crate) const CLOSE_FRAME_LEN: usize = 1;
 
-/// 确认延迟的单位。两字节能表示约 4.2 秒，再长就饱和。
 const ACK_DELAY_UNIT_US: u64 = 64;
 
 pub(crate) struct AckFrame<'a> {
@@ -65,7 +38,6 @@ pub(crate) struct AckFrame<'a> {
     pub(crate) una: u32,
     pub(crate) window: u32,
     pub(crate) first_run: u32,
-    /// 尚未解码的 `[间隔 2][长度 2]` 列表，长度已校验。
     ranges: &'a [u8],
 }
 
@@ -194,7 +166,6 @@ pub(crate) fn write_ping(out: &mut [u8], used: usize) -> usize {
     used + 1
 }
 
-/// 路径验证帧占满 `out`：帧后面填零，填充让验证包本身也测一测这条路径能过多长的包。
 pub(crate) fn write_path_frame(out: &mut [u8], frame: PathFrame, value: u64) {
     out[0] = match frame {
         PathFrame::Challenge { same_route: false } => FRAME_PATH_CHALLENGE,
@@ -209,24 +180,20 @@ pub(crate) fn write_close_frame(out: &mut [u8]) {
     out[0] = FRAME_CLOSE;
 }
 
-/// 包头之后是不是关闭帧。
 pub(crate) fn is_close_frame(frames: &[u8]) -> bool {
     frames == [FRAME_CLOSE]
 }
 
-/// 包头之后是不是路径验证帧。
 pub(crate) fn is_path_frame(frames: &[u8]) -> bool {
     matches!(frames.first(), Some(&FRAME_PATH_CHALLENGE | &FRAME_PATH_RESPONSE | &FRAME_PATH_CHALLENGE_SAME_ROUTE))
 }
 
-/// 路径验证帧的种类。`same_route` 是验证方看出来新地址只换了端口。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathFrame {
     Challenge { same_route: bool },
     Response,
 }
 
-/// 解出路径验证帧：种类、值。填充不全是零时格式不对。
 pub(crate) fn parse_path_frame(frames: &[u8]) -> Option<(PathFrame, u64)> {
     let value = u64::from_be_bytes(frames.get(1..PATH_FRAME_LEN)?.try_into().ok()?);
     if frames[PATH_FRAME_LEN..].iter().any(|&byte| byte != 0) {
@@ -240,7 +207,6 @@ pub(crate) fn parse_path_frame(frames: &[u8]) -> Option<(PathFrame, u64)> {
     Some((frame, value))
 }
 
-/// 已收到的包号区间，升序、闭区间。写入时优先保留最新的区间。
 pub(crate) fn write_ack(
     out: &mut [u8],
     used: usize,
@@ -273,7 +239,6 @@ pub(crate) fn write_ack(
         if cursor + ACK_RANGE_LEN > out.len() {
             break;
         }
-        // 晚到的包落在最新几个区间之外时也要带上，否则发送方永远等不到它的确认，只能白白重传。
         let stale = count >= MAX_SENT_ACK_RANGES || !fresh;
         if stale && !late_packets.iter().any(|&number| low <= number && number <= high) {
             continue;
@@ -293,7 +258,6 @@ pub(crate) fn write_ack(
     cursor
 }
 
-/// 把线上的低 `bits` 位还原成完整序号，取离期望值最近的那个。
 pub(crate) fn expand(truncated: u32, expected: u64, bits: u32) -> u64 {
     let window = 1u64 << bits;
     let half = window / 2;

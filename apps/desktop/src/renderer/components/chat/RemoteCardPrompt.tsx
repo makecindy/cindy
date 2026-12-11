@@ -4,17 +4,12 @@ import { toast } from '@/lib/toast';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   answerRemoteCardConfirm, answerRemoteCardModel, claimRemoteCardPrompt,
-  getRemoteCardPrompt, routeForPicker, subscribeRemoteCardPrompts, type RemoteCardPrompt,
+  getRemoteCardPrompt, subscribeRemoteCardPrompts, type RemoteCardPrompt,
 } from '@/cindy-brain/ghostCardActions';
 import { GhostCardModelSelect } from './GhostCardModelSelect';
 
-/**
- * A request the remote plugin made while handling this card's click. One view answers it:
- * confirmations use the app's dialog here; a model request is returned for the caller to show.
- */
 export function useRemoteCardPromptFor(callId: string): Extract<RemoteCardPrompt, { kind: 'model' }> | undefined {
   const prompt = useSyncExternalStore(subscribeRemoteCardPrompts, () => getRemoteCardPrompt(callId));
-  // Some card views (the detached mail editor) have no app dialog; another view of the card answers.
   const confirm = useOptionalConfirmDialog()?.confirm;
   const [owned, setOwned] = useState<RemoteCardPrompt>();
   useEffect(() => {
@@ -37,17 +32,17 @@ export function useRemoteCardPromptFor(callId: string): Extract<RemoteCardPrompt
   return owned?.kind === 'model' && owned === prompt ? owned : undefined;
 }
 
-/** The plugin asked for a model; the menu opens at the card's top edge. */
-export function RemoteCardModelRequest({ prompt, inDialog }: { prompt: Extract<RemoteCardPrompt, { kind: 'model' }>; inDialog?: boolean }) {
+export function RemoteCardModelRequest({ prompt }: { prompt: Extract<RemoteCardPrompt, { kind: 'model' }> }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(true);
   const chosen = useRef(false);
   const [attempt, setAttempt] = useState(0);
   if (!open) return null;
   return (
-    <GhostCardModelSelect key={attempt} inDialog={inDialog}
+    <GhostCardModelSelect key={attempt}
       rect={{ top: 0, left: 0, width: 0, height: 0 }}
-      initial={routeForPicker(prompt.request.initial ?? null, prompt.remote)}
+      deviceId={prompt.remote.deviceId}
+      initial={prompt.request.initial ?? null}
       onSelect={(route) => {
         chosen.current = true;
         void answerRemoteCardModel(prompt, route).then((answer) => {

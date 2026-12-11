@@ -1,19 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 「允许被远程调用」cards of a plugin's task engines (docs/plans/acp-plugin-bridge.md, third phase).
- *
- * 测试价值
- * - 生产入口与可观察结果：真实的 usePluginRemoteUseEngines + PluginEngineRemoteUseCards(插件详情页「配置」
- *   区块用的就是这一对)，引擎列表与远程控制状态来自预加载接口的内存替身。用户看到的是：开关能不能点、
- *   不能点时写的是哪一种原因、点了以后写给主进程的是哪个引擎和什么值。
- * - 规则依据：供应商分享规则「允许远程控制 → 允许被远程调用」逐级开启；插件引擎只对自己的其他电脑开放，
- *   开关必须由宿主画、由用户在装着插件的电脑上操作。
- * - 现有覆盖缺口：ProvidersSection 的测试只覆盖普通供应商那一行；插件引擎的三种状态(可开、插件不支持、
- *   本机未允许远程控制)与「只列本插件的引擎」没有覆盖。
- * - 最小失败输入：插件不支持时开关仍可点；未允许远程控制时开关可点；点开关写成别的插件的引擎；
- *   没有引擎的插件也出现卡片。
- * - tier：unit(jsdom，渲染真实组件)。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -46,8 +31,8 @@ const engine = (key: string, name: string, remoteUse?: PluginEngineView['remoteU
   ...(remoteUse ? { remoteUse } : {}),
 });
 
-function Cards({ ghostId }: { ghostId: string }) {
-  return <PluginEngineRemoteUseCards engines={usePluginRemoteUseEngines(ghostId)} surfaceClassName="" />;
+function Cards({ ghostId, onManageShare }: { ghostId: string; onManageShare?: (engine: PluginEngineView) => void }) {
+  return <PluginEngineRemoteUseCards engines={usePluginRemoteUseEngines(ghostId)} onManageShare={onManageShare} surfaceClassName="" />;
 }
 
 async function renderCards(input: {
@@ -55,6 +40,7 @@ async function renderCards(input: {
   engines: PluginEngineView[];
   remoteControlEnabled?: boolean;
   setPluginEngineRemoteUse?: ReturnType<typeof vi.fn>;
+  onManageShare?: (engine: PluginEngineView) => void;
 }) {
   const setPluginEngineRemoteUse = input.setPluginEngineRemoteUse
     ?? vi.fn(async (_key: string, enabled: boolean) => ({ supported: true, enabled }));
@@ -66,8 +52,7 @@ async function renderCards(input: {
     },
     deviceLink: { getState: vi.fn(async () => ({ remoteControlEnabled: input.remoteControlEnabled ?? true })) },
   });
-  render(<MemoryRouter><Cards ghostId={input.ghostId ?? 'dsh-plugin'} /></MemoryRouter>);
-  // The engine list and this computer's remote-control state both arrive asynchronously.
+  render(<MemoryRouter><Cards ghostId={input.ghostId ?? 'dsh-plugin'} onManageShare={input.onManageShare} /></MemoryRouter>);
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   return { setPluginEngineRemoteUse };
 }
@@ -87,7 +72,6 @@ describe('remote use of a plugin’s task engines', () => {
         engine('other-plugin:other', 'Other engine', { supported: true, enabled: true }),
       ],
     });
-    // One card: the other plugin's engine does not belong on this plugin's page.
     const toggle = await screen.findByRole('switch');
     expect(screen.getAllByRole('switch')).toHaveLength(1);
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -114,6 +98,24 @@ describe('remote use of a plugin’s task engines', () => {
     expect(setPluginEngineRemoteUse).not.toHaveBeenCalled();
   });
 
+  it('shows the stored switch but locks it while the provider is turned off in the provider settings', async () => {
+    const { setPluginEngineRemoteUse } = await renderCards({
+      engines: [{
+        ...engine('dsh-plugin:dsh', 'DeepSeek Harness', { supported: true, enabled: true }),
+        suspended: true as const,
+        availability: { state: 'unavailable' as const, reason: 'suspended' },
+      }],
+    });
+    const toggle = await screen.findByRole('switch');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('settings.ghosts.detail.engineRemoteUse.providerDisabled', { exact: false })).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.detail.engineRemoteUse.description')).toBeNull();
+    fireEvent.click(toggle);
+    expect(setPluginEngineRemoteUse).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'settings.ghosts.detail.engineRemoteUse.openProviders' })).toBeTruthy();
+  });
+
   it('restores the switch and says why when the plugin turned out not to support it', async () => {
     const setPluginEngineRemoteUse = vi.fn(async () => {
       throw new Error("Error invoking remote method: [PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED] This plugin engine can only run tasks on this computer");
@@ -130,5 +132,33 @@ describe('remote use of a plugin’s task engines', () => {
   it('shows nothing for a plugin that provides no engine', async () => {
     await renderCards({ ghostId: 'no-engines', engines: [engine('dsh-plugin:dsh', 'DeepSeek Harness', { supported: true, enabled: true })] });
     expect(screen.queryByRole('switch')).toBeNull();
+  });
+
+  it('omits remote-use cards for pure host-routed harnesses while keeping standalone engines', async () => {
+    await renderCards({
+      ghostId: 'grok-acp',
+      engines: [{
+        ...engine('grok-acp:grok', 'Grok Harness', { supported: true, enabled: false, shareSupported: true }),
+        hostModelRoutingDeclared: true,
+      }],
+    });
+    expect(screen.queryByRole('switch')).toBeNull();
+  });
+
+  it('shows the Remote & sharing button only when shareSupported is true and routes clicks to onManageShare', async () => {
+    const onManageShare = vi.fn();
+    await renderCards({
+      engines: [engine('dsh-plugin:dsh', 'DeepSeek Harness', { supported: true, enabled: true })],
+      onManageShare,
+    });
+    expect(screen.queryByTestId('provider-share-entry')).toBeNull();
+    cleanup();
+    resetPluginEnginesStoreForTests();
+
+    const shareable = engine('dsh-plugin:dsh', 'DeepSeek Harness', { supported: true, shareSupported: true, enabled: true });
+    await renderCards({ engines: [shareable], onManageShare });
+    expect(screen.getByText('settings.ghosts.detail.engineRemoteUse.descriptionShareable')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('provider-share-entry'));
+    expect(onManageShare).toHaveBeenCalledWith(shareable);
   });
 });

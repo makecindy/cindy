@@ -19,8 +19,6 @@ import { createHostIdleRelease } from './idle-release.ts';
 
 const MINUTE = 60_000;
 
-// Ordinary tasks in this owner's real (migrated) database: the desktop's ordinary-task SQL and the Pi
-// candidate queries run against the schema the Host opens, not a hand-made table.
 async function fixture(t) {
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -76,7 +74,6 @@ async function fixture(t) {
     configureHostOwner({ userDataDir: profile, ownerId: null });
     rmSync(root, { recursive: true, force: true });
   });
-  /** A task row and its live runtime, idle since now. */
   async function task(id, agentKind) {
     const dbKind = agentKind === 'claude-code' ? 'cc' : agentKind;
     await storage.create({ id, title: id, agentKind, model: 'model', workDir: root });
@@ -93,13 +90,11 @@ async function fixture(t) {
       countPendingWakeContinuations: () => 0, manageAsyncUserQuestions: () => ({ questions: [] }),
       onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
       closeIfIdle: async () => true, close: async () => {}, hasLiveBackgroundWork: async () => false,
-      /** A send started a new turn on this runtime. */
       startTurn() { generation += 1; for (const listener of listeners) listener({ type: 'status', data: { isRunning: true } }); },
     };
     live.set(id, session);
     return session;
   }
-  /** Moves both clocks forward, as idle time passes. */
   function pass(ms) { clock.monotonic += ms; clock.wall += ms; }
   const released = () => closes.filter(close => !live.has(close.id)).map(close => close.id).sort();
   return { db: opened.db, task, pass, release, closes, released, queued, running, interactions, live,
@@ -109,6 +104,8 @@ async function fixture(t) {
 test('idle release: ordinary Claude, Codex and Pi tasks release their runtimes after 30 idle minutes, idle-only and resumable', async t => {
   const f = await fixture(t);
   await f.task('claude', 'claude-code');
+  await f.task('plugin', 'claude-code');
+  f.db.prepare("UPDATE sessions SET source = 'plugin', hidden_at = 1, status = 'archived' WHERE id = 'plugin'").run();
   await f.task('codex', 'codex');
   await f.task('pi', 'pi');
   await f.release.scanNow();
@@ -117,7 +114,7 @@ test('idle release: ordinary Claude, Codex and Pi tasks release their runtimes a
   assert.deepEqual(f.released(), [], 'not before 30 minutes');
   f.pass(2 * MINUTE);
   await f.release.scanNow();
-  assert.deepEqual(f.released(), ['claude', 'codex', 'pi']);
+  assert.deepEqual(f.released(), ['claude', 'codex', 'pi', 'plugin']);
   for (const close of f.closes) {
     assert.equal(close.reason, 'runtime-refresh', 'a transient close: task resources and native identity stay');
     assert.deepEqual(close.options, { onlyIfIdle: true });
@@ -145,13 +142,10 @@ test('idle release: queued input, a settling turn, a pending interaction, a back
     createOpts: { agentKind: 'claude-code', workingDir: '/repo', model: 'model', effort: 'medium', permissionMode: 'default' } }]);
   await f.task('settling', 'codex');
   f.running.add('settling');
-  // The desktop's Claude and Codex watchers read pending interactions; its Pi watcher does not
-  // (a Pi turn waiting on one is still running), and neither does the Host's.
   await f.task('asking', 'codex');
   f.interactions.add('asking');
   const background = await f.task('background', 'codex');
   background.tasks = [{ taskId: 'build' }];
-  // Claude's sub-agent still calls the model after the turn ended (the proxy records it).
   await f.task('subagent', 'claude-code');
   noteClaudeSessionTurnState('subagent', true);
   noteClaudeSessionTurnState('subagent', false);
@@ -181,9 +175,6 @@ test('idle release: a release waits for the task\'s send lock and leaves a runti
   assert.deepEqual(f.released(), [], 'the send started a new turn: the runtime stays');
 });
 
-// Tasks outside the ordinary scope keep their own lifecycle on the Host as on the desktop, also when
-// the profile carries them from the desktop: hidden, remote-host, other-computer, Orca and goal tasks
-// keep their Claude and Codex runtimes; hidden, remote-host, other-computer and Orca Pi tasks keep theirs.
 test('idle release: hidden, remote, other-computer, Orca and goal tasks keep their runtimes', async t => {
   const f = await fixture(t);
   const scoped = {
@@ -209,4 +200,26 @@ test('idle release: hidden, remote, other-computer, Orca and goal tasks keep the
   await f.release.scanNow();
   assert.deepEqual(f.released(), ['ordinary'], 'only the ordinary task releases its runtime');
   for (const id of kept) assert.ok(f.live.has(id), `${id} keeps its runtime`);
+});
+
+test('idle release: ACP tasks wait 90 idle minutes and stay warm while bound to an active PR-follow schedule', async t => {
+  const f = await fixture(t);
+  await f.task('acp-idle', 'acp');
+  await f.task('acp-pr-follow', 'acp');
+  f.db.prepare(`
+    INSERT INTO schedules (id, name, prompt, kind, cron_expr, timezone, recurring, manual, interval_ms, agent_kind, target_session_id, pr_trigger, status, created_at, updated_at)
+    VALUES ('sched-pr', 'PR #1', 'check PR', 'cron', '*/5 * * * *', 'UTC', 1, 0, 300000, 'acp', 'acp-pr-follow', '{"repo":"o/r","pr":1}', 'active', 0, 0)
+  `).run();
+  await f.release.scanNow();
+  f.pass(89 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), [], 'ACP task is kept below 90 idle minutes');
+  f.pass(2 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['acp-idle'], 'only the unscheduled ACP task releases after 90 idle minutes');
+  assert.ok(f.live.has('acp-pr-follow'), 'ACP task with an active PR-follow schedule stays warm');
+  f.db.prepare(`UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr'`).run();
+  f.pass(91 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['acp-idle', 'acp-pr-follow'], 'ACP task releases once its schedule pauses');
 });

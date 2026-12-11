@@ -1,4 +1,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '@cindy/device-link';
+import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
 import {
   configureSidebarSettingsPlatform,
   claimLegacyRendererSidebarOwner,
@@ -15,6 +17,7 @@ import {
 import { resumeInputDeviceTaskSlots } from './input-devices/registry.js';
 import {
   assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererWindow,
 } from './security/trustedAppRenderer.js';
 import { isAppContentWindow } from './windowFocusClassifier.js';
@@ -24,6 +27,10 @@ import type {
   SidebarMainViewHiddenWriteRequest,
 } from '../shared/sidebarSettings.js';
 export {
+  broadcastSidebarSettingsFromFile,
+  commitHostSidebarHidden,
+  inspectHostSidebarSettings,
+  inspectSidebarSettings,
   loadSidebarSettingsSnapshot,
   restoreLocalProjectVisibility,
   setLocalProjectHidden,
@@ -38,6 +45,7 @@ configureSidebarSettingsPlatform({
   isLegacyOwnerNamespaceClaimedByOtherOwner: (owner) =>
     isLegacyOwnerNamespaceClaimedByOtherOwner(owner),
   refreshInputDeviceTaskSlots: () => resumeInputDeviceTaskSlots(),
+  projectVisibilityChanged: (owner) => tapWindowBroadcast(RECENT_WORKDIRS_CHANGED_CHANNEL, {}, owner),
   broadcast: (channel, value, owner, target) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!(target === 'trusted' ? isTrustedAppRendererWindow(window) : isAppContentWindow(window)))
@@ -49,11 +57,22 @@ configureSidebarSettingsPlatform({
 
 export function registerSidebarSettingsIpc(): void {
   ipcMain.on('sidebar-settings:claim-renderer-legacy-owner-sync', (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (
+      !guardTrustedAppRendererIpcOnEvent(
+        event,
+        'sidebar-settings:claim-renderer-legacy-owner-sync',
+      )
+    ) {
+      event.returnValue = null;
+      return;
+    }
     event.returnValue = claimLegacyRendererSidebarOwner();
   });
   ipcMain.on('sidebar-settings:load-snapshot-sync', (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'sidebar-settings:load-snapshot-sync')) {
+      event.returnValue = null;
+      return;
+    }
     event.returnValue = loadSidebarSettingsSnapshot();
   });
   ipcMain.handle('sidebar-settings:save-pinned-order', (event, request) => {

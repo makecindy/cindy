@@ -21,7 +21,6 @@ import { setLocalProjectHidden } from './sidebarSettingsStore.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 import { isIpcErrorCode } from '../shared/ipc-errors.js';
 
-/** Production wiring for the local UI entry; the native picker never crosses device-link. */
 export function createLocalProjectFromTaskHandlers(deps: {
   isSessionBusy(sessionId: string): boolean;
   chooseDirectory(): Promise<string | null>;
@@ -39,7 +38,7 @@ export function createLocalProjectFromTaskHandlers(deps: {
     readTask: (sessionId) =>
       inTaskContext(sessionId, async ({ client, assertCurrent }) => {
         const [row] = await client.drizzle
-          .select({ title: sessions.title, workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind })
+          .select({ title: sessions.title, projectDir: sessions.projectDir, workingDir: sessions.workingDir, workspaceKind: sessions.workspaceKind })
           .from(sessions)
           .where(eq(sessions.id, sessionId))
           .limit(1);
@@ -78,7 +77,6 @@ function resolveCurrentProjectsRoot() {
   return resolveProjectsRoot(client);
 }
 
-/** Settings page: the stored value is only ever a picker result or null (follow the suggestion). */
 export function createProjectsRootSettingsHandlers(deps: { chooseDirectory(): Promise<string | null> }) {
   const mutate = async (choose: boolean) => {
     const scope = activeOwnerScopeKey();

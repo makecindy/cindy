@@ -1,7 +1,10 @@
+import type { VideoReceiveQuality } from "@cindy/maker-shared/remote-desktop-quality";
+
 export type DesktopNetworkStats = {
   transport: "video" | "direct" | "relay" | "screenshots";
   bytesPerSecond: number | null;
   latencyMs: number | null;
+  videoQuality: VideoReceiveQuality | null;
   at: number;
 };
 

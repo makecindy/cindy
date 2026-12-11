@@ -1,4 +1,3 @@
-/** Manual UI demo only: all package, account and device data stays in this window. */
 import { useState, useSyncExternalStore } from 'react';
 import { Button } from '../../../src/renderer/components/ui/button';
 import { GhostPluginDetailView } from '../../../src/renderer/features/plugin/GhostPluginDetailView';

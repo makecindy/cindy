@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Chats de grupo ocultos",
+    "empty": "No hay chats de grupo ocultos",
+    "restore": "Mostrar",
+    "loading": "Cargando…",
+    "conflict": "La visibilidad del grupo cambió. Inténtalo de nuevo."
+  },
   "assistant": {
     "actingFor": "{{name}} · por {{person}}"
   },
@@ -9,27 +16,44 @@
     "stopAllHint": "Incluye solicitudes de otras personas",
     "step": "Paso {{step}}/{{total}}"
   },
+  "newMessagesBoundary": "NUEVO",
   "title": "Chats grupales",
   "memberSeparator": ", ",
   "memberCount_one": "{{count}} miembro",
   "memberCount_other": "{{count}} miembros",
   "organizer": "Organizador",
   "waitingConfirm": "{{name}} está esperando tu visto bueno",
+  "assistantDevice": {
+    "title": "La Cindy del grupo espera a que elijas un equipo",
+    "onlyYou": "Solo tú puedes verlo",
+    "request": "«{{request}}» empieza en cuanto elijas un equipo.",
+    "requestUnknown": "Tu solicitud empieza en cuanto elijas un equipo.",
+    "requests_one": "{{count}} solicitud espera y empieza en cuanto elijas un equipo.",
+    "requests_many": "{{count}} solicitudes esperan y empiezan en cuanto elijas un equipo.",
+    "requests_other": "{{count}} solicitudes esperan y empiezan en cuanto elijas un equipo.",
+    "remember": "Tus próximas solicitudes en este grupo usarán el mismo equipo. Puedes cambiarlo en la configuración del grupo.",
+    "cancel": "Cancelar solicitud",
+    "continue": "Continuar"
+  },
   "loadFailedTitle": "No se pudo cargar este chat grupal",
-  "loadFailedDescription": "No puedo leer este chat grupal desde tu computadora en este momento. Inténtalo de nuevo o vuelve a Amigos de equipo.",
+  "loadFailedDescription": "No puedo leer este chat grupal desde tu computadora en este momento. Inténtalo de nuevo o vuelve a Amigos.",
   "unavailableTitle": "Este chat grupal ya no está disponible",
-  "unavailableDescription": "Es posible que haya sido eliminado. Vuelve a Amigos de equipo para abrir otro chat grupal o amigo de equipo.",
+  "unavailableDescription": "Es posible que haya sido eliminado. Vuelve a Amigos para abrir otro chat grupal o amigo.",
   "list": {
     "noMessages": "Aún no hay mensajes",
-    "empty": "Aún no hay chats grupales. Toca + para reunir a algunos amigos de equipo.",
-    "running": "Un amigo de equipo está trabajando."
+    "empty": "Aún no hay chats grupales. Toca + para reunir a algunos amigos.",
+    "running": "Un amigo está trabajando.",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Tú: {{text}}",
+    "task": "[Tarea] {{text}}"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Los amigos que se ejecutan en un ordenador en la nube pueden unirse al grupo, pero aún no pueden responder en el chat.",
     "title": "Nuevo chat grupal",
     "nameLabel": "Nombre del grupo",
     "namePlaceholder": "p. ej., Viaje de fin de semana",
     "nameRequired": "Introduce un nombre de grupo",
-    "membersLabel": "Elige amigos de equipo",
+    "membersLabel": "Elige amigos",
     "selectedCount_one": "{{count}} seleccionado, hasta {{max}}",
     "selectedCount_other": "{{count}} seleccionados, hasta {{max}}",
     "close": "Cerrar",
@@ -46,13 +70,17 @@
     "all": "Todos",
     "allHint": "Solo personas",
     "label": "Menciona a un amigo",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copiar nombre",
+    "avatarHint": "Abre el menú del miembro. Mantén pulsado para mencionarlo.",
     "allBots": "Todos los amigos",
+    "groupBuddyTag": "Amigo del grupo",
     "allBotsHint": "Solo amigos"
   },
   "composer": {
     "label": "Mensaje de chat grupal",
-    "placeholder": "Dile algo al grupo. @ un amigo de equipo para que solo él responda…",
-    "noMembers": "Ningún amigo de equipo aquí puede responder en este momento. Agregue uno en la configuración del grupo.",
+    "placeholder": "Dile algo al grupo. @ un amigo para que solo él responda…",
+    "noMembers": "Ningún amigo aquí puede responder en este momento. Agregue uno en la configuración del grupo.",
     "tooLong": "Este mensaje es demasiado largo. El límite es de {{max}} caracteres.",
     "sendFailed": "Mensaje no enviado. Inténtalo de nuevo en un momento.",
     "stopFailed": "No se pudo detener esta ronda. Inténtalo de nuevo.",
@@ -67,14 +95,23 @@
     "placeholderPlanProposed": "Para cambiar quién hace qué, solo dilo…",
     "placeholderPlanWaiting": "¿Quieres que {{name}} cambie algo? Solo dilo…",
     "placeholderPlanRunning": "Lo que dices va para {{name}}, que está trabajando en ello…",
-    "send": "Enviar"
+    "send": "Enviar",
+    "topicPlaceholder": "Iniciar un tema nuevo…",
+    "titlePlaceholder": "Añadir título (opcional)",
+    "addTitle": "Añadir título",
+    "removeTitle": "Quitar título",
+    "managersOnlyTopicNotice": "Solo el dueño del grupo y los administradores pueden iniciar temas nuevos. Abre un tema existente para responder.",
+    "newTopic": "Nuevo tema",
+    "closeNewTopic": "Cerrar cuadro de tema"
   },
   "timeline": {
     "newMessages_one": "{{count}} nuevo mensaje",
     "newMessages_other": "{{count}} nuevos mensajes",
+    "today": "Hoy",
+    "yesterday": "Ayer",
     "emptyTitle": "Aún no hay mensajes en este grupo",
-    "emptyDescription": "Di algo para comenzar y tus amigos de equipo se unirán. @ un amigo de equipo para que solo ellos respondan.",
-    "roundEnded": "Los amigos de equipo terminaron",
+    "emptyDescription": "Di algo para comenzar y tus amigos se unirán. @ un amigo para que solo ellos respondan.",
+    "roundEnded": "Los amigos terminaron",
     "continue": "Continuar la discusión",
     "continueFailed": "No se pudo continuar la discusión. Inténtalo de nuevo.",
     "nextStep": "Siguiente:",
@@ -100,6 +137,8 @@
   },
   "notice": {
     "memberJoined": "{{name}} se unió al grupo",
+    "memberJoinedList": "{{names}} se unieron al grupo",
+    "memberJoinedSummary": "{{names}} y {{others}} más se unieron al grupo",
     "memberFailed": "{{name}} no pudo responder esta vez",
     "memberTimeout": "{{name}} tardó demasiado en responder y esta vez se omitió",
     "memberUnavailable": "{{name}} no está disponible y no habló esta vez",
@@ -116,16 +155,26 @@
         "details": "Cuando Cindy y la conexión vuelvan a funcionar, envía el mensaje de nuevo."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Comprueba en los ajustes del grupo en qué equipo se ejecuta el asistente.",
+        "details": "Si enviaste la solicitud, comprueba en los ajustes del grupo qué equipo elegiste para el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo."
+      },
+      "unknown": {
+        "advice": "Comprueba qué miembro iba a responder.",
+        "details": "Comprueba qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} no puede responder: el dispositivo del amigo de equipo ha alcanzado su límite de sesión remota.",
-        "advice": "Pídale al propietario del amigo de equipo que archive las sesiones no utilizadas.",
-        "details": "Pídale al propietario del amigo de equipo que archive las sesiones no utilizadas o pídale al propietario de la computadora remota que aumente el límite en Remoto y compartido."
+        "summary": "{{name}} no puede responder: el dispositivo del amigo ha alcanzado su límite de tareas remotas.",
+        "advice": "Pídale al propietario del amigo que archive las tareas no utilizadas.",
+        "details": "Pídale al propietario del amigo que archive las tareas no utilizadas o pídale al propietario de la computadora remota que aumente el límite en Remoto y compartido."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} no puede responder: la computadora remota ha alcanzado su límite total de sesiones remotas.",
-        "advice": "Pide al propietario de la computadora remota que libere las sesiones no utilizadas o aumente el límite.",
-        "details": "Pide al propietario de esa computadora que libere las sesiones no utilizadas o aumente el límite en Remoto y compartido."
+        "summary": "{{name}} no puede responder: la computadora remota ha alcanzado su límite total de tareas remotas.",
+        "advice": "Pide al propietario de la computadora remota que libere las tareas no utilizadas o aumente el límite.",
+        "details": "Pide al propietario de esa computadora que libere las tareas no utilizadas o aumente el límite en Remoto y compartido."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} no pudo responder: el modelo actual no admite imágenes.",
@@ -134,8 +183,8 @@
       },
       "MODEL_UNAVAILABLE": {
         "summary": "{{name}} no pudo responder: no hay ningún modelo disponible.",
-        "advice": "Elija un modelo disponible en la configuración de amigos de equipo.",
-        "details": "Elija un modelo conectado y disponible en la configuración del amigo de equipo, luego envíe su mensaje nuevamente."
+        "advice": "Elija un modelo disponible en la configuración de amigos.",
+        "details": "Elija un modelo conectado y disponible en la configuración del amigo, luego envíe su mensaje nuevamente."
       },
       "AUTH_REQUIRED": {
         "summary": "{{name}} no pudo responder: la conexión del modelo necesita autenticación.",
@@ -173,12 +222,18 @@
         "details": "Envía tu mensaje nuevamente. Si aún falla, revisa los registros e informa del problema."
       }
     },
-    "runtimeFailureSetupHint": "Para cambiar el modelo o la configuración, use la computadora donde se ejecuta este amigo de equipo.",
+    "runtimeFailureSetupHint": "Para cambiar el modelo o la configuración, use la computadora donde se ejecuta este amigo.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} no pudo ejecutar la herramienta: la autorización del grupo ha caducado o no permite esta acción. La persona propietaria del amigo puede volver a solicitarla en este grupo.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "No se pudo verificar la autorización de grupo de {{name}}, por lo que la herramienta no se ejecutó. Vuelve a intentarlo cuando se restablezca la conexión.",
-      "ATTACHMENTS_UNAVAILABLE": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga o por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecta tu Cindy para que Cindy pueda trabajar por ti (ahora no tienes ningún Cindy conectado)."
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} no pudo ejecutar esta acción porque el permiso del grupo venció o no está permitido.\nPide a la persona propietaria del amigo que vuelva a enviarla en este grupo.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "No se pudo verificar el permiso del grupo para {{name}}, así que la acción no se ejecutó.\nVuelve a intentarlo cuando se recupere la conexión.",
+      "ATTACHMENTS_UNAVAILABLE": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga o el límite de adjuntos.\nVuelve a enviar los archivos necesarios.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Algunos adjuntos no se pudieron descargar y no llegaron a {{name}}.\nVuelve a enviar los archivos necesarios.",
+      "ATTACHMENTS_LIMIT_REACHED": "Se superó el límite de adjuntos en este turno y algunos no llegaron a {{name}}.\nEnvía el resto en tandas más pequeñas.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Algunos adjuntos fallaron al descargarse y otros superaron el límite para {{name}}.\nVuelve a enviarlos en tandas más pequeñas.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} no tiene ningún Cindy en línea en una computadora ahora mismo.\nAbre y conecta Cindy en tu computadora y vuelve a intentarlo.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} aún no ha elegido una computadora para este grupo.\nElige una computadora y esta solicitud continuará automáticamente.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "La computadora que {{name}} eligió para este grupo está desconectada.\nConecta Cindy en esa computadora o elige otra.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo."
     }
   },
   "plan": {
@@ -245,7 +300,16 @@
       "failed": "Fallido",
       "cancelled": "Cancelado",
       "timed-out": "Tiempo agotado"
-    }
+    },
+    "live": {
+      "running": "En curso",
+      "waiting": "Esperando respuesta",
+      "idle": "Inactivo",
+      "failed": "Con error"
+    },
+    "askedBy": "Pedida por {{requester}}",
+    "untitled": "Tarea sin título",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Estos archivos están en tu computadora. Ábrelos allí.",
@@ -259,35 +323,35 @@
     "members": "Miembros",
     "remove": "Quitar",
     "removeNamed": "Quitar a {{name}} del grupo",
-    "minMembers": "Un chat grupal necesita al menos amigos de equipo {{min}}",
+    "minMembers": "Un chat grupal necesita al menos amigos {{min}}",
     "maxMembers": "Hasta {{max}}",
-    "noMoreBots": "No hay otros amigos de equipo disponibles para agregar",
+    "noMoreBots": "No hay otros amigos disponibles para agregar",
     "nameSaveFailed": "No se pudo guardar el nombre del grupo. Se conservó lo que escribiste. Vuelve a intentarlo.",
     "membersSaveFailed": "No se pudieron actualizar los miembros. Inténtalo de nuevo.",
     "replyMode": "Cuando no se @menciona a nadie",
     "replyModeAll": "Cualquiera puede responder",
     "replyModeMentioned": "Solo responden los @mencionados",
-    "replyModeNote": "Los amigos que no tienen nada que añadir se quedan callados. Cada ronda ejecuta hasta 3 pases y 10 mensajes, luego espera a que hagas clic en \"Continuar discusión\".",
-    "replyModeNoteQueue": "Los amigos de equipo responden uno a la vez; los primeros cinco continúan solos. Citar a un amigo de equipo o responder en su hilo también lo llama.",
+    "replyModeNote": "Los amigos que no tienen nada que añadir se quedan callados. Cada ronda ejecuta hasta 3 pases y 10 mensajes, luego espera a que hagas clic en “Continuar discusión”.",
+    "replyModeNoteQueue": "Los amigos responden uno a la vez; los primeros cinco continúan solos. Citar a un amigo o responder en su hilo también lo llama.",
     "replyModeSaveFailed": "No se pudo guardar la configuración de respuesta. Inténtalo de nuevo.",
     "delete": "Eliminar chat grupal",
-    "deleteNote": "Sólo se eliminan este chat grupal y sus mensajes. Los amigos de equipo, su memoria y sus chats privados no se ven afectados.",
+    "deleteNote": "Sólo se eliminan este chat grupal y sus mensajes. Los amigos, su memoria y sus chats privados no se ven afectados.",
     "deleteConfirmTitle": "¿Eliminar “{{name}}”?",
     "deleteFailed": "No se pudo eliminar el chat grupal. Inténtalo de nuevo en un momento.",
     "speakingMode": "Orden de intervención",
     "speakingModeAuto": "Automático",
     "speakingModeSequential": "De uno en uno",
     "speakingModeAutoNote": "Sin menciones o con @Todos los amigos: primero piensan a la vez y luego responden uno a uno. Si mencionas amigos, siguen el orden de mención.",
-    "speakingModeSequentialNote": "Un amigo de equipo habla a la vez y cada uno ve las respuestas que tiene delante.",
+    "speakingModeSequentialNote": "Un amigo habla a la vez y cada uno ve las respuestas que tiene delante.",
     "speakingModeSaveFailed": "No se pudo guardar el orden de intervención. Inténtalo de nuevo.",
     "setOrganizer": "Hacer organizador",
     "setOrganizerNamed": "Haz de {{name}} el organizador",
-    "organizerNote": "El organizador decide quién realiza cada paso. Por defecto, es el primer amigo de equipo.",
+    "organizerNote": "El organizador decide quién realiza cada paso. Por defecto, es el primer amigo.",
     "organizerSaveFailed": "No se pudo cambiar el organizador. Inténtalo de nuevo.",
     "projectDir": "Carpeta de proyecto",
     "projectDirNone": "Ninguna seleccionada",
-    "projectDirNote": "Elige un proyecto existente en este equipo. Si lo dejas vacío, se usará el proyecto del repositorio o el del compañero que ejecute la tarea. La división del trabajo en Git usa un árbol de trabajo independiente.",
-    "add": "Agregar amigo de equipo",
+    "projectDirNote": "Elige un proyecto existente en este equipo. Si lo dejas vacío, se usará el proyecto del repositorio o el del amigo que ejecute la tarea. La división del trabajo en Git usa un árbol de trabajo independiente.",
+    "add": "Agregar amigo",
     "projectDirOnComputer": "Elígelo o cámbialo en tu computadora",
     "memberActions": "Acciones para {{name}}",
     "retry": "Reintentar",
@@ -306,6 +370,8 @@
     },
     "allowMemberInvites": "Permitir que todos inviten amigos",
     "allowMemberInvitesHint": "Al activarlo, todos los miembros del grupo pueden invitar amigos. Solo el dueño del grupo y los administradores pueden cambiarlo.",
+    "allowMemberMentionAll": "Permitir que todos los miembros usen @todos",
+    "allowMemberMentionAllHint": "Al activarlo, todos los miembros pueden usar @todos; si está desactivado, solo el dueño del grupo y los administradores. Solo el dueño del grupo y los administradores pueden cambiarlo.",
     "allowMentionAllBots": "Permitir @todos los amigos",
     "allowMentionAllBotsHint": "Solo el dueño del grupo puede cambiarlo. Todos los amigos podrían responder; cuidado en grupos grandes. No afecta a la IA que responde por ti.",
     "notifications": {
@@ -318,11 +384,21 @@
       "noneHint": "Desactiva todos los avisos del sistema de este grupo. Los mensajes no leídos se conservan.",
       "saving": "Guardando…",
       "saveFailed": "No se pudieron guardar las notificaciones. Inténtalo de nuevo."
-    }
+    },
+    "topicModeSection": "Modo temas",
+    "topicMode": "Modo temas",
+    "topicModeHint": "Organiza el canal principal en temas. Las respuestas permanecen dentro de cada tema y no pueden compartirse en el canal principal.",
+    "topicModeSwitchTitle": "¿Activar el modo temas?",
+    "topicModeSwitchMessage": "La respuesta automática está en «Todos los amigos responden». Al activar el modo temas también cambiará a «Solo responden los @mencionados».",
+    "topicModeSwitchConfirm": "Activar modo temas",
+    "topicPostPermission": "Quién puede iniciar nuevos temas",
+    "topicPostPermissionAll": "Todos los miembros",
+    "topicPostPermissionManagers": "Solo dueño del grupo y administradores",
+    "replyModeTopicAllNote": "En modo temas, la respuesta automática solo aplica a temas nuevos del canal principal. Las respuestas dentro de un tema requieren una @mención o cita."
   },
   "errors": {
-    "memberLimit": "Un chat grupal necesita de 2 a 6 amigos de equipo",
-    "memberUnavailable": "Uno de estos amigos de equipo no está disponible. Elige otro y vuelve a intentarlo.",
+    "memberLimit": "Un chat grupal necesita de 2 a 6 amigos",
+    "memberUnavailable": "Uno de estos amigos no está disponible. Elige otro y vuelve a intentarlo.",
     "mentionUnavailable": "Un miembro mencionado ya no está disponible. Elige a quién mencionar antes de volver a enviar.",
     "mentionAmbiguous": "Hay más de un miembro llamado «{{name}}». Elige a quién te refieres en la lista de @.",
     "notFound": "Este chat grupal ya no existe",
@@ -345,15 +421,21 @@
     "groupDissolved": "Este grupo ha sido disuelto. Aún puedes leer el historial disponible.",
     "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir.",
     "allBotsMentionDisabled": "El propietario del grupo aún no ha habilitado @Todos los amigos.",
+    "allHumansMentionForbidden": "Solo el dueño del grupo y los administradores pueden usar @todos.",
     "turnAlreadyStarted": "Este amigo ya ha empezado y no se puede omitir",
     "stopOwnershipUnknown": "No se pudo detener parte del trabajo porque no se pudo verificar quién lo solicitó.",
-    "nothingToStop": "No hay trabajo activo que detener."
+    "nothingToStop": "No hay trabajo activo que detener.",
+    "topicPostForbidden": "Solo el dueño del grupo y los administradores pueden iniciar temas nuevos.",
+    "threadShareForbidden": "No se pueden compartir respuestas al canal principal en modo temas.",
+    "topicRootDeleted": "Este tema fue eliminado y ya no acepta respuestas.",
+    "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
   },
   "followUp": {
     "next": "Plan · Siguiente paso",
     "failedStep": "El paso {{step}} no finalizó"
   },
   "server": {
+    "cloudReadOnly": "Este ordenador aún no puede responder en chats de grupo. Puedes ver y gestionar este grupo.",
     "attachmentTooLarge": "Los archivos adjuntos del grupo no pueden superar los {{size}} MB. Elige un archivo más pequeño.",
     "offline": "No se puede conectar al chat grupal. Inténtalo de nuevo.",
     "loadFailed": "No se puede cargar este chat grupal en este momento. Inténtalo de nuevo.",
@@ -377,7 +459,7 @@
     "hide": "Eliminar de mi lista",
     "hideNote": "Elimina este chat de tu lista en todos tus dispositivos. Esto no cambia la membresía, no elimina el historial, no detiene el trabajo en curso ni afecta a otros miembros.",
     "leave": "Dejar grupo",
-    "leaveNote": "Tú y tus compañeros abandonarán este grupo. Ya no recibirás mensajes nuevos ni tendrás acceso a su historial.",
+    "leaveNote": "Tú y tus amigos abandonarán este grupo. Ya no recibirás mensajes nuevos ni tendrás acceso a su historial.",
     "unavailable": "El servidor o computadora actual aún no admite esta acción.",
     "dissolved": "Este grupo ha sido disuelto. Aún puedes leer el historial disponible.",
     "failed": "No se pudo completar esta acción. Inténtalo de nuevo.",
@@ -436,7 +518,49 @@
     "sidebarOther": "{{name}} compartió una respuesta al hilo.",
     "shareFailed_many": "{{count}} respuestas están en el hilo, pero no se pudieron enviar al chat principal.",
     "replyCount_many": "{{count}} responde",
-    "newReplies_many": "{{count}} nuevas respuestas"
+    "newReplies_many": "{{count}} nuevas respuestas",
+    "openIndex": "Hilos",
+    "indexTitle": "Hilos",
+    "filterAria": "Filtrar hilos",
+    "filterMine": "Para mí",
+    "filterAll": "Todos",
+    "searchPlaceholder": "Buscar hilos, respuestas o miembros",
+    "clearSearch": "Borrar búsqueda",
+    "listRecent": "Recientes",
+    "indexParticipatedTag": "Participaste",
+    "indexMentionedTag": "Mencionado",
+    "indexEmptyMine": "Aún no hay hilos en los que hayas participado o te hayan mencionado",
+    "indexEmptyAll": "Aún no hay hilos en este grupo",
+    "indexEmptySearch": "No hay hilos que coincidan",
+    "viewAllThreads": "Ver todos los hilos",
+    "emptyReply": "Sin texto",
+    "listNews": "Nuevas respuestas",
+    "hintOne": "Nuevas respuestas en un hilo",
+    "hintMany_one": "Nuevas respuestas en {{count}} hilo",
+    "hintMany_many": "Nuevas respuestas en {{count}} hilos",
+    "hintMany_other": "Nuevas respuestas en {{count}} hilos",
+    "syncingHistory": "Cargando hilos anteriores…",
+    "loadMore": "Cargar más hilos",
+    "loadingMore": "Cargando más hilos…",
+    "loadFailed": "Error al cargar, reintentar",
+    "rootKind": {
+      "task": "Tarea",
+      "image": "Imagen",
+      "video": "Video",
+      "audio": "Audio",
+      "file": "Archivo",
+      "share": "Respuesta compartida",
+      "card": "Tarjeta"
+    },
+    "selectText": "Seleccionar texto",
+    "repliedToTopic": "Respondió al tema",
+    "rootDeletedReadOnly": "Se eliminó el tema original. Las respuestas anteriores quedan en modo de solo lectura.",
+    "deleteMessage": "Eliminar mensaje",
+    "deleteMessageTitle": "¿Eliminar este mensaje?",
+    "deleteMessageBody": "Este mensaje se eliminará de forma permanente para todos los miembros del grupo.",
+    "deleteTopicTitle": "¿Eliminar este tema?",
+    "deleteTopicMessage": "El tema original se eliminará de forma permanente. Las respuestas existentes quedarán en solo lectura.",
+    "deleteMessageConfirm": "Eliminar"
   },
   "mask": {
     "toolAccess": "Acceso a herramientas",
@@ -451,8 +575,8 @@
     },
     "title": "Modo de respuesta IA",
     "settings": "Configuración de respuesta de IA",
-    "companion": "mi amigo de equipo",
-    "choose": "Elige un amigo de equipo",
+    "companion": "mi amigo",
+    "choose": "Elige un amigo",
     "enabled": "Respuestas automáticas",
     "triggerLabel": "Activación",
     "resumeAfter": "Reanudar después de estar ausente",
@@ -481,8 +605,8 @@
       "off": "Las respuestas automáticas están desactivadas",
       "offline": "Respuestas pausadas · Computadora desconectada",
       "waiting": "Esperando a que empieces",
-      "unbound": "Ningún amigo de equipo seleccionado",
-      "enabled": "Tu amigo de equipo está listo para responder por ti."
+      "unbound": "Ningún amigo seleccionado",
+      "enabled": "Tu amigo está listo para responder por ti."
     },
     "trigger": {
       "always": "Siempre habilitado",
@@ -499,7 +623,7 @@
     "attribution": "{{name}} respondió por {{owner}}",
     "digestNow": "Resumir ahora",
     "digestWorking": "Resumiendo…",
-    "digestSent": "Enviado al chat de tu amigo de equipo",
+    "digestSent": "Enviado al chat de tu amigo",
     "digestFailed": "No se pudo resumir. Inténtalo de nuevo.",
     "digestEmpty": "Nada nuevo que resumir.",
     "access": {
@@ -507,10 +631,13 @@
       "tools": "Herramientas e información autorizadas por el propietario.",
       "authorizeTitle": "¿Permitir que este grupo utilice las herramientas y la información de {{name}}?",
       "toolsHint": "Los miembros pueden utilizar las herramientas existentes y la información privada de este amigo. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes. La revocación detiene las solicitudes activas, pero no puede deshacer las acciones completadas.",
-      "confirm": "Confirmar"
+      "confirm": "Permitir herramientas"
     }
   },
   "groupSettings": {
+    "assistantComputer": "Equipo de ejecución",
+    "chooseComputer": "Elegir equipo",
+    "thisComputer": "Esta computadora",
     "tabSettings": "Configuración",
     "youAreOwner": "Eres el propietario",
     "youAreAdmin": "Eres administrador",
@@ -551,7 +678,10 @@
     "accessNone": "Solo su propietario",
     "accessChat": "Solo chat del grupo",
     "accessTools": "Puede usar herramientas e información",
+    "memberPermissions": "Permisos de los miembros",
     "replies": "Cómo responden los amigos",
+    "assistant": "Cindy del grupo",
+    "assistantHint": "Trabaja en el ordenador de quien la menciona con @.",
     "replyModeMentionedNote": "Los amigos no responden a menos que alguien los mencione con @.",
     "work": "Repartos de trabajo",
     "organizerHint": "Decide quién realiza cada paso. De forma predeterminada, es el primer amigo.",
@@ -575,6 +705,8 @@
     "nickname": "Mi nombre en este grupo",
     "nicknameHint": "Solo se muestra aquí. Déjalo vacío para usar el nombre de tu perfil.",
     "groupAvatarHint": "Solo se muestra en este grupo. Tu cuenta y los demás grupos no cambian. Restablécelo para usar el avatar de tu cuenta.",
+    "changeGroupPicture": "Cambiar foto del grupo",
+    "resetGroupPicture": "Mostrar fotos de los miembros",
     "companionTitle": "{{name}} en este grupo",
     "accessQuestion": "¿Cómo pueden usar los demás miembros a {{name}}?",
     "accessNoneTitle": "Solo tú",
@@ -592,11 +724,11 @@
     "removeTitle": "¿Quitar a {{name}} de este grupo?",
     "removeHint": "Perderá el acceso a los mensajes. Sus amigos también saldrán del grupo.",
     "removeOwn": "Quitar del grupo",
-    "removeOwnScope": "Esto solo afecta a este grupo. Tu compañero permanece en tu cuenta.",
+    "removeOwnScope": "Esto solo afecta a este grupo. Tu amigo permanece en tu cuenta.",
     "removeOwnHint": "{{name}} dejará de recibir mensajes de «{{group}}». Se conserva el historial; los otros grupos y chats privados no se ven afectados.",
     "removeOwnActiveHint": "Se detendrán sus solicitudes activas en este grupo. Las tareas iniciadas de forma independiente seguirán ejecutándose.",
     "stopAndRemove": "Detener y quitar",
-    "confirm": "Confirmar",
+    "confirm": "Permitir herramientas",
     "inviteTitle": "Invitar al grupo",
     "reusableLink": "Sin vencimiento · Reutilizable por varias personas",
     "singleUseUntil": "Un solo uso · Vence el {{date}}",
@@ -604,7 +736,9 @@
     "changeAvatar": "Cambiar mi foto en este grupo",
     "resetAvatar": "Usar foto predeterminada",
     "avatarFailed": "No se pudo cambiar tu foto en este grupo. Inténtalo de nuevo.",
+    "groupPictureFailed": "No se pudo cambiar la foto del grupo. Inténtalo de nuevo.",
     "inviteLinkNote": "Envía el enlace a un amigo. Se unirá después de confirmar.",
+    "publicAddressHint": "Este es el enlace público del grupo. Todos los miembros comparten el mismo.",
     "copy": "Copiar",
     "close": "Cerrar",
     "copied": "Enlace de invitación copiado",
@@ -620,6 +754,7 @@
     "inviteLink": "Enlace de invitación",
     "pasteLink": "Pegar enlace de invitación",
     "invitedBy": "Invitado por {{name}}",
+    "publicGroup": "Grupo público: cualquiera con este enlace puede unirse",
     "accept": "Aceptar y unirse",
     "previewInvite": "Continuar",
     "loadingInvite": "Cargando invitación…",
@@ -655,5 +790,35 @@
     "externalFormatError": "Vuelve a abrir el enlace completo del mensaje original."
   },
   "memberCount_many": "Miembros de {{count}}",
-  "waitingForOwner": "Esperando confirmación"
+  "waitingForOwner": "Esperando confirmación",
+  "externalBadge": "Externo",
+  "reaction": {
+    "add": "Agregar reacción",
+    "count": "{{emoji}} · {{count}} reacciones",
+    "failed": "No se pudo actualizar la reacción. Vuelve a intentarlo."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} reacciones más",
+    "morePicker": "Más reacciones",
+    "pickerTitle": "Añadir reacción",
+    "detailsTitle": "Reacciones",
+    "addMine": "Reaccionar con {{emoji}}",
+    "removeMine": "Quitar {{emoji}}",
+    "loadReactorsFailed": "No se pudo cargar quién reaccionó",
+    "unknownMember": "Miembro",
+    "you": "Tú",
+    "formerMember": "Exmiembro"
+  },
+  "failureHint": {
+    "title": "Respuestas fallidas",
+    "one": "{{name}} no pudo responder",
+    "oneAnonymous": "1 respuesta fallida",
+    "inlineMany": "{{names}} y {{count}} amigos no pudieron responder"
+  },
+  "topicCard": {
+    "replyTopic": "Responder al tema",
+    "expand": "Expandir",
+    "collapse": "Contraer"
+  }
 }

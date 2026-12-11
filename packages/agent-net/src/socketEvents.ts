@@ -1,4 +1,3 @@
-// Host-neutral event interface. No Node EventEmitter reaches a mobile bundle.
 type Listener = (...args: any[]) => void;
 export class SocketEvents {
   private listeners = new Map<string, Set<Listener>>();

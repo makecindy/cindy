@@ -1,15 +1,10 @@
-/**
- * Raw-stdio plugin process → ACP line transport (docs/plans/acp-plugin-bridge.md).
- * No Electron dependencies, so it is testable in plain Node.
- */
-
 import { AcpLineDecoder, type AcpLineTransport, type AcpTransportClosed, type Logger } from '@cindy/maker-core';
+import { GHOST_NODE_STDIO_B64_MAX_CHARS } from '../../shared/ghost.js';
 import type { NodeWorkerProcess } from '../cindy-brain/nodeRuntimeBroker.js';
 
 const STDERR_TAIL_CHARS = 4_096;
 const CLOSE_STEP_MS = 3_000;
 
-/** Signals the endpoint to stop: stdin EOF, then terminate, then force-kill. */
 function waitForExit(exited: Promise<void>, ms: number): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(false), ms);
@@ -21,21 +16,18 @@ function waitForExit(exited: Promise<void>, ms: number): Promise<boolean> {
   });
 }
 
-/**
- * Adapts a raw-stdio plugin process (stdin takes base64 chunks, stdout is a byte
- * stream) to the ACP line transport. `close()` resolves only after the process
- * exited, which Maker treats as the exit proof for startup cleanup.
- */
-export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logger): AcpLineTransport {
+export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logger, harnessKey?: string): AcpLineTransport {
   const lineListeners = new Set<(line: string) => void>();
   const closeListeners = new Set<(info: AcpTransportClosed) => void>();
   let closingByClient = false;
   let closedInfo: AcpTransportClosed | null = null;
   let stderrTail = '';
+  const stderrDecoder = new TextDecoder();
   let markExited!: () => void;
   const exited = new Promise<void>((resolve) => { markExited = resolve; });
 
   const decoder = new AcpLineDecoder((line) => {
+    if (proc.hostStopReason === 'byok-model-relay-revoked') return;
     for (const listener of [...lineListeners]) listener(line);
   });
   const fireClose = (info: AcpTransportClosed): void => {
@@ -51,20 +43,32 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
       decoder.push(typeof chunk === 'string' ? chunk : new Uint8Array(chunk));
     } catch (error) {
       logger.warn('acp endpoint wrote an oversized line; stopping it', { message: String(error) });
-      try { proc.kill(); } catch { /* already gone */ }
+      try { proc.kill(); } catch { }
     }
   });
   proc.stderr.on('data', (chunk) => {
-    stderrTail = (stderrTail + (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))).slice(-STDERR_TAIL_CHARS);
+    if (proc.redactStderr) {
+      stderrTail = '[REDACTED]';
+      return;
+    }
+    stderrTail = (stderrTail + (typeof chunk === 'string' ? chunk : stderrDecoder.decode(chunk, { stream: true }))).slice(-STDERR_TAIL_CHARS);
   });
   proc.on('exit', (code, signal) => {
-    try { decoder.flush(); } catch { /* partial trailing line */ }
+    try { decoder.flush(); } catch { }
     const detail = `exit ${code ?? 'null'}${signal ? ` ${signal}` : ''}`;
+    stderrTail += stderrDecoder.decode();
+    const sharedServiceTimeout = harnessKey === '_root__doubao-cindy-acp:doubao'
+      && !closingByClient && !proc.hostStopReason && !proc.redactStderr && code === 3 && !signal
+      && /(?:^|\n)service_unavailable: 连接共享服务超时，请稍后重试$/.test(stderrTail.trimEnd());
     if (!closingByClient && stderrTail.trim()) {
-      // Endpoint diagnostics only (the plugin writes logs to stderr); never stdout payloads.
       logger.warn('acp endpoint exited', { detail, stderrTail: stderrTail.slice(-1_024) });
     }
-    fireClose({ reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail });
+    fireClose({
+      reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail,
+      ...(sharedServiceTimeout ? { startupFailure: 'shared-service-timeout' as const } : {}),
+      ...(proc.hostStopReason && (!closingByClient || proc.hostStopReason === 'byok-model-relay-revoked')
+        ? { hostStopReason: proc.hostStopReason } : {}),
+    });
     markExited();
   });
   proc.on('error', (error) => {
@@ -74,7 +78,14 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
   return {
     write(line) {
       if (closedInfo || closingByClient || proc.stdin.destroyed) throw new Error('ACP endpoint is not running');
-      proc.stdin.write(Buffer.from(`${line}\n`, 'utf8').toString('base64'));
+      const encoded = Buffer.from(`${line}\n`, 'utf8').toString('base64');
+      if (encoded.length <= GHOST_NODE_STDIO_B64_MAX_CHARS) {
+        proc.stdin.write(encoded);
+        return;
+      }
+      for (let offset = 0; offset < encoded.length; offset += GHOST_NODE_STDIO_B64_MAX_CHARS) {
+        proc.stdin.write(encoded.slice(offset, offset + GHOST_NODE_STDIO_B64_MAX_CHARS));
+      }
     },
     onLine(listener) {
       lineListeners.add(listener);
@@ -94,9 +105,9 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
       closingByClient = true;
       proc.sendControl?.({ type: 'stdin-end' });
       if (await waitForExit(exited, CLOSE_STEP_MS)) return;
-      try { proc.kill(); } catch { /* already gone */ }
+      try { proc.kill(); } catch { }
       if (await waitForExit(exited, CLOSE_STEP_MS)) return;
-      try { proc.kill('SIGKILL'); } catch { /* already gone */ }
+      try { proc.kill('SIGKILL'); } catch { }
       if (await waitForExit(exited, CLOSE_STEP_MS)) return;
       throw new Error('ACP endpoint did not exit');
     },

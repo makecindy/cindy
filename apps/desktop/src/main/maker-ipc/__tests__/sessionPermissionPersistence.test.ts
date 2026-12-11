@@ -23,8 +23,10 @@ vi.mock('../../localDb/client/current.js', () => ({
 
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from '../botPermissionSync.js';
 import { persistPermissionModeWithoutRuntime, profilePermissionForSessionMode } from '../sessionPermissionPersistence.js';
-import { prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
+import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
+import { createDingTalkTurnPermissionPolicy } from '../../im/dingtalk/permissionPolicy.js';
+import { beginTemporaryImPermission, withDingTalkPermissionAttempt } from '../../im/shared/temporaryTurnPermission.js';
 import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 
 function deferred() {
@@ -33,16 +35,16 @@ function deferred() {
   return { promise, resolve };
 }
 
-function welcomeRuntime() {
+function welcomeRuntime(id = 'chat', agentKind: 'claude-code' | 'codex' = 'claude-code') {
   const closed = deferred();
   const send = vi.fn(async (..._args: unknown[]) => {});
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({
-    id: 'chat', agentKind: 'claude-code', workDir: process.cwd(), permissionMode: 'ask',
-    capabilities: { permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }], setPermissionModeMidSession: { supported: true } } as never,
+    id, agentKind, workDir: process.cwd(), permissionMode: 'ask',
+    capabilities: { permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }], setPermissionModeMidSession: { supported: true }, ...(agentKind === 'codex' ? { turnPermissionPolicy: { supported: { supported: true }, unsupportedPermissionModes: ['bypassPermissions'] } } : {}) } as never,
     logger, turnStallMs: 0,
     handle: {
-      id: 'welcome', agentKind: 'claude-code', send,
+      id: 'welcome', agentKind, send,
       async *events() { await closed.promise; },
       async abort() {}, async close() { closed.resolve(); },
       async setPermissionMode() {}, isTurnRunning: () => false,
@@ -69,6 +71,7 @@ function createDatabase(): Database.Database {
       bot_id TEXT NOT NULL,
       session_id TEXT NOT NULL,
       role TEXT NOT NULL,
+      route_key TEXT,
       archived_at INTEGER
     );
     CREATE TABLE bot_profile_versions (
@@ -78,7 +81,7 @@ function createDatabase(): Database.Database {
     );
     INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('chat', 'ask', 1);
     INSERT INTO bot_profiles (id, current_version) VALUES ('bot-1', 2);
-    INSERT INTO bot_session_links VALUES ('bot-1', 'chat', 'canonical', NULL);
+    INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1', 'chat', 'canonical', NULL);
     INSERT INTO bot_profile_versions VALUES ('bot-1', 2, '{"permissions":"ask","memory":true}');
   `);
   return sqlite;
@@ -101,6 +104,150 @@ describe('permission persistence without a live runtime', () => {
 
   afterEach(() => { sqlite.close(); h.owner = null; });
 
+  it.each(['temporary Auto', 'untracked Auto', 'permission revision changed'] as const)(
+    'dispatches a DingTalk guest only with current permission authority (%s)', async mode => {
+      sqlite.exec(`UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'chat';
+        INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1);
+        INSERT INTO bot_session_links (bot_id,session_id,role,route_key) VALUES ('bot-1','lane','channel','im:dingtalk:connection:group:test');`);
+      const { session, send } = welcomeRuntime('lane', 'codex');
+      await session.setPermissionMode(mode === 'untracked Auto' ? 'auto' : 'bypassPermissions');
+      const policy = createDingTalkTurnPermissionPolicy('guest-input', false);
+      let guard!: () => void;
+      let cleanup: (() => void) | undefined;
+      session.setTurnLifecycleObserver({
+        beforeProviderStart: async () => { guard = await prepareBotPermissionDispatch(session); },
+        onDispatching: () => guard(), onUndispatched() {}, onTerminal() {},
+      });
+      send.mockImplementation(async () => { expect(session.stablePermissionModeState?.mode).toBe('auto'); });
+      try {
+        const result = withDingTalkPermissionAttempt(session, () => session.send('guest input', {
+          messageUuid: 'guest-input',
+          turnPermissionPolicy: policy,
+          afterTurnReserved: () => beginTemporaryImPermission(session, release => { cleanup = release; }, error => { throw error; }),
+          ...(mode === 'permission revision changed' ? { onAccepted: () => withBotPermissionChangeForBot('bot-1', async () => {}) } : {}),
+        }));
+        if (mode === 'temporary Auto') {
+          await expect(result).resolves.toMatchObject({ accepted: true });
+          expect(send).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ turnPermissionPolicy: policy }));
+        } else {
+          await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+          expect(send).not.toHaveBeenCalled();
+        }
+        expect(sqlite.prepare("SELECT permission_mode FROM sessions WHERE id = 'lane'").pluck().get()).toBe('bypassPermissions');
+      } finally {
+        if (cleanup) {
+          cleanup();
+          await vi.waitFor(() => expect(session.stablePermissionModeState?.mode).toBe('bypassPermissions'));
+        }
+        await session.close();
+      }
+  });
+
+  it('admits an ordinary input once after the writer releases its send fence', async () => {
+    vi.useFakeTimers();
+    const { session, send } = welcomeRuntime();
+    await persistPermissionModeWithoutRuntime('chat', 'bypassPermissions');
+    await session.setPermissionMode('bypassPermissions');
+    const gate = deferred();
+    const entered = deferred();
+    const write = withBotPermissionChangeForBot('bot-1', async () => {
+      entered.resolve();
+      await gate.promise;
+      await withSendToSessionLock('chat', async () => {
+        runWorkerTx(sqlite, { name: 'bots.persistSessionPermission', args: { sessionId: 'chat', mode: 'ask' } });
+      });
+    });
+    await entered.promise;
+    let guard!: () => void;
+    session.setTurnLifecycleObserver({
+      beforeProviderStart: async () => { guard = await prepareBotPermissionDispatch(session); },
+      onDispatching: () => guard(), onUndispatched() {}, onTerminal() {},
+    });
+    const preparation = vi.fn();
+    const persist = vi.fn();
+    const result = (async () => {
+      await awaitBotPermissionDispatch('chat', new AbortController().signal);
+      preparation();
+      const mode = sqlite.prepare("SELECT permission_mode FROM sessions WHERE id = 'chat'").pluck().get();
+      await session.setPermissionMode(mode as 'ask');
+      return withSendToSessionLock('chat', () => session.send('ordinary input', {
+        messageUuid: 'ordinary-input', onAccepted: persist,
+      }));
+    })().then(value => ({ value }), error => ({ error }));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(preparation).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      gate.resolve();
+      await write;
+      expect(await result).toMatchObject({ value: { accepted: true } });
+      expect(preparation).toHaveBeenCalledOnce();
+      expect(persist).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[1]).toMatchObject({ messageUuid: 'ordinary-input' });
+      expect(session.stablePermissionModeState?.mode).toBe('ask');
+    } finally { gate.resolve(); await write; await result; await session.close(); vi.useRealTimers(); }
+  });
+
+  it.each(['failed-write', 'timeout', 'stop', 'account', 'archive', 'relink', 'missing-profile'] as const)(
+    'rejects ordinary permission admission after %s without preparing or sending', async boundary => {
+      vi.useFakeTimers();
+      const gate = deferred();
+      const write = withBotPermissionChangeForBot('bot-1', async () => {
+        await gate.promise;
+        if (boundary === 'failed-write') throw new Error('write failed');
+      }).catch(() => undefined);
+      const abort = new AbortController();
+      const prepare = vi.fn();
+      const result = awaitBotPermissionDispatch('chat', abort.signal).then(prepare);
+      const rejected = expect(result).rejects.toThrow();
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(prepare).not.toHaveBeenCalled();
+        if (boundary === 'stop') abort.abort();
+        if (boundary === 'timeout') await vi.advanceTimersByTimeAsync(5_000);
+        if (boundary === 'account') h.owner = {};
+        if (boundary === 'archive') sqlite.exec("UPDATE bot_session_links SET archived_at = 1");
+        if (boundary === 'relink') sqlite.exec("UPDATE bot_session_links SET bot_id = 'other'");
+        if (boundary === 'missing-profile') sqlite.exec('DELETE FROM bot_profiles');
+        if (boundary === 'stop' || boundary === 'timeout') await rejected;
+        gate.resolve();
+        await write;
+        await rejected;
+        expect(prepare).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { gate.resolve(); await write; vi.useRealTimers(); }
+    },
+  );
+
+  it('waits for a sibling writer added during admission within the same bounded window', async () => {
+    vi.useFakeTimers();
+    const first = deferred();
+    const second = deferred();
+    const write1 = withBotPermissionChangeForBot('bot-1', () => first.promise);
+    const admitted = vi.fn();
+    const result = awaitBotPermissionDispatch('chat').then(admitted);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const write2 = withBotPermissionChangeForBot('bot-1', () => second.promise);
+      first.resolve(); await write1;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted).not.toHaveBeenCalled();
+      second.resolve(); await write2; await result;
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { first.resolve(); second.resolve(); await result; vi.useRealTimers(); }
+  });
+
+  it('refuses permission admission under an existing send fence', async () => {
+    const gate = deferred();
+    const write = withBotPermissionChangeForBot('bot-1', () => gate.promise);
+    try {
+      await expect(withSendToSessionLock('chat', () => awaitBotPermissionDispatch('chat')))
+        .rejects.toThrow('Bot permissions are changing before dispatch');
+    } finally { gate.resolve(); await write; }
+  });
+
   it('maps only the teammate permission values', () => {
     expect(profilePermissionForSessionMode('bypassPermissions')).toBe('trusted');
     expect(profilePermissionForSessionMode('acceptEdits')).toBeNull();
@@ -118,21 +265,16 @@ describe('permission persistence without a live runtime', () => {
     expect(sqlite.prepare('SELECT permission_mode FROM sessions').pluck().get()).toBe('ask');
   });
 
-  // P1 review: a topic's explicit Ask choice previously changed only that row,
-  // then pre-send reconciliation restored the canonical's wider authority.
   it.each(['thread', 'channel', 'group'])('persists explicit %s permission for the whole Bot', async role => {
     await persistPermissionModeWithoutRuntime('chat', 'bypassPermissions');
     sqlite.prepare("INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1)").run();
-    sqlite.prepare("INSERT INTO bot_session_links VALUES ('bot-1','lane',?,NULL)").run(role);
+    sqlite.prepare("INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane',?,NULL)").run(role);
     await persistPermissionModeWithoutRuntime('lane', 'ask');
     await syncBotLanePermission('lane');
     expect(sqlite.prepare('SELECT DISTINCT permission_mode FROM sessions').pluck().all()).toEqual(['ask']);
     expect(JSON.parse(sqlite.prepare('SELECT capabilities_json FROM bot_profile_versions').pluck().get() as string).permissions).toBe('ask');
   });
 
-  // P1 review, unit: pause at the real async-preparation/synchronous-dispatch
-  // boundary. A persisted tightening must invalidate a previously prepared turn,
-  // including the interval before the lane's hot switch starts.
   it.each(['pending', 'completed'])('rejects stale dispatch after a %s Bot permission change', async phase => {
     await persistPermissionModeWithoutRuntime('chat', 'bypassPermissions');
     const state = { id: 'chat', stablePermissionModeState: { mode: 'bypassPermissions' } };
@@ -160,7 +302,7 @@ describe('permission persistence without a live runtime', () => {
 
   it('orders permission edits from main and topic without a cross-lane deadlock', async () => {
     sqlite.exec(`INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('topic','ask',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','topic','thread',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','topic','thread',NULL);`);
     let release!: () => void;
     let entered!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -175,16 +317,39 @@ describe('permission persistence without a live runtime', () => {
     const topic = persistPermissionModeWithoutRuntime('topic', 'ask');
     release();
     await Promise.all([main, topic]);
-    // This is the cold persistence entry; its initiating topic has no runtime.
-    // The next normal reuse consumes the newly saved shared Ask choice.
     await syncBotLanePermission('topic');
     expect(sqlite.prepare('SELECT DISTINCT permission_mode FROM sessions').pluck().all()).toEqual(['ask']);
     expect(live.stablePermissionModeState.mode).toBe('ask');
   });
 
+  it.each([
+    ['ro', 'ask', true],
+    ['auto', 'auto', true],
+    ['auto', 'auto', false],
+  ] as const)('enforces %s as %s at dispatch with canonical session %s', async (policy, expectedMode, hasCanonical) => {
+    await persistPermissionModeWithoutRuntime('chat', 'bypassPermissions');
+    sqlite.prepare("INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1)").run();
+    sqlite.prepare("INSERT INTO bot_session_links (bot_id,session_id,role,route_key) VALUES ('bot-1','lane','group',?)")
+      .run(`group:test:access:tools:1:policy:${policy}`);
+    if (!hasCanonical) sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'chat'").run();
+    await syncBotLanePermission('lane');
+    const state: { id: string; stablePermissionModeState: { mode: string } } = {
+      id: 'lane', stablePermissionModeState: { mode: expectedMode },
+    };
+    const guard = await prepareBotPermissionDispatch(state as unknown as Session);
+    expect(() => guard()).not.toThrow();
+    state.stablePermissionModeState.mode = 'bypassPermissions';
+    expect(() => guard()).toThrow('Bot permissions changed before dispatch');
+    state.stablePermissionModeState.mode = expectedMode;
+    await withBotPermissionChangeForBot('bot-1', async () => {
+      sqlite.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({ permissions: 'ask' }));
+    });
+    expect(() => guard()).toThrow('Bot permissions changed before dispatch');
+  });
+
   it('checks shared authority rather than a stale lane row and allows ordinary sibling repairs', async () => {
     sqlite.exec(`INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','lane','channel',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane','channel',NULL);`);
     const lane = { id: 'lane', stablePermissionModeState: { mode: 'bypassPermissions' } } as unknown as Session;
     const stale = await prepareBotPermissionDispatch(lane);
     expect(() => stale()).toThrow('Bot permissions changed before dispatch');
@@ -195,8 +360,6 @@ describe('permission persistence without a live runtime', () => {
     expect(() => valid()).not.toThrow();
   });
 
-  // A permission writer may need the same send/restart fence already owned by
-  // preparation. The guard must reject, not wait for that writer to finish.
   it('rejects dispatch preparation while a permission writer is waiting on its send fence', async () => {
     let release!: () => void;
     const waitingOnSend = new Promise<void>(resolve => { release = resolve; });
@@ -207,9 +370,6 @@ describe('permission persistence without a live runtime', () => {
     } finally { release(); await change; }
   });
 
-  // #10021, unit: the existing guard tests proved rejection only. Exercise real
-  // Session.send with a paused permission writer and the same welcome input:
-  // the provider must see zero stale sends, then exactly one tools-disabled send.
   it.each(['before-preparation', 'after-preparation', 'completed-change', 'runtime-mode-changed'] as const)(
     'recovers a welcome after %s without waiting inside the send fence', async phase => {
       const { session, send } = welcomeRuntime();
@@ -233,8 +393,6 @@ describe('permission persistence without a live runtime', () => {
         else await withSendToSessionLock('chat', persist);
         if (phase === 'runtime-mode-changed') await session.setPermissionMode('auto');
       };
-      // Automatic reconciliation changes the stable mode without an explicit
-      // edit revision; this is the creation-time race reported in #10021.
       const beginChange = () => phase === 'runtime-mode-changed'
         ? writePermission() : withBotPermissionChangeForBot('bot-1', writePermission);
       session.setTurnLifecycleObserver({
@@ -252,7 +410,6 @@ describe('permission persistence without a live runtime', () => {
       if (phase === 'before-preparation') { change = beginChange(); await writerEntered.promise; }
       const result = retryBotWelcomePermissionDispatch('chat', new AbortController().signal, async () => {
         attempts++;
-        // The production send entry reconciles the saved authority on every attempt.
         const mode = sqlite.prepare("SELECT permission_mode FROM sessions WHERE id = 'chat'").pluck().get();
         await session.setPermissionMode(mode as 'ask' | 'auto');
         return withSendToSessionLock('chat', () => session.send('Say hello.', {
@@ -261,7 +418,6 @@ describe('permission persistence without a live runtime', () => {
           onAccepted: async () => { rows.add('welcome-client'); persisted++; },
         })).catch(error => { rejected.resolve(); throw error; });
       }, () => true);
-      // Attach immediately so the red baseline cannot produce an unhandled rejection.
       const outcome = result.then(value => ({ value }), error => ({ error }));
       try {
         if (phase !== 'before-preparation') {
@@ -269,8 +425,6 @@ describe('permission persistence without a live runtime', () => {
           change = beginChange();
           await writerEntered.promise;
           if (phase === 'completed-change' || phase === 'runtime-mode-changed') {
-            // A completed edit can also invalidate the already prepared revision.
-            // It needs no restart in this variant, so finish outside the held fence.
             releaseWriter.resolve();
             await change;
           }
@@ -293,8 +447,6 @@ describe('permission persistence without a live runtime', () => {
     },
   );
 
-  // A retry is still a new dispatch decision, never permission to use the old
-  // wider snapshot. These are distinct cancellation/authority boundaries.
   it.each(['stop', 'account', 'archive', 'missing-profile', 'welcome-ended', 'failed-write'] as const)(
     'does not recover a pending welcome after %s', async boundary => {
       const gate = deferred();
@@ -326,8 +478,6 @@ describe('permission persistence without a live runtime', () => {
     },
   );
 
-  // #10021, unit: cleanup may synchronously cancel the same queued input.
-  // The abort must settle now, even when its permission writer never settles.
   it('cancels immediately when resetting welcome preparation triggers Stop', async () => {
     vi.useFakeTimers();
     const gate = deferred();
@@ -436,12 +586,9 @@ describe('permission persistence without a live runtime', () => {
     expect(JSON.parse(sqlite.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE version = 2').pluck().get() as string))
       .toEqual({ permissions: 'ask', memory: true });
   });
-  // #6782, unit: real persistence transactions + runtime adapter. Earlier coverage
-  // checked only the main row, so live channels could retain a wider permission.
-  // Minimal failure: stored Profile ask, already running channel bypass.
   it('repairs and hot-switches every linked lane while preserving other Bots', async () => {
     sqlite.exec(`INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('lane','bypassPermissions',1), ('other','bypassPermissions',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','lane','channel',NULL), ('bot-2','other','channel',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane','channel',NULL), ('bot-2','other','channel',NULL);`);
     const live = { stablePermissionModeState: { mode: 'bypassPermissions' }, setPermissionMode: vi.fn(async (mode: string) => { live.stablePermissionModeState = {mode}; }) };
     h.live.set('lane', live);
     await syncBotLinkedLanePermissions('chat');
@@ -460,7 +607,7 @@ describe('permission persistence without a live runtime', () => {
 
   it('closes a stale runtime when tightening fails and still synchronizes other lanes', async () => {
     sqlite.exec(`INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('bad','bypassPermissions',1), ('good','bypassPermissions',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','bad','channel',NULL), ('bot-1','good','channel',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','bad','channel',NULL), ('bot-1','good','channel',NULL);`);
     const good = { stablePermissionModeState: { mode: 'bypassPermissions' }, setPermissionMode: vi.fn(async (mode: string) => { good.stablePermissionModeState = {mode}; }) };
     h.live.set('bad', { stablePermissionModeState: { mode: 'bypassPermissions' }, setPermissionMode: vi.fn(async () => { throw new Error('switch failed'); }) });
     h.live.set('good', good);
@@ -469,9 +616,6 @@ describe('permission persistence without a live runtime', () => {
     expect(good.stablePermissionModeState.mode).toBe('ask');
   });
 
-  // #6782, unit: a legacy main/Profile disagreement survived the original fix.
-  // Minimal input: main bypass + Profile ask + existing ask lane. Calling the real
-  // send/reuse reconciliation must repair both stored siblings and live runtimes.
   it.each([
     ['bypassPermissions', 'ask', 'trusted'],
     ['ask', 'bypassPermissions', 'ask'],
@@ -480,7 +624,7 @@ describe('permission persistence without a live runtime', () => {
     sqlite.prepare('UPDATE bot_profile_versions SET capabilities_json = ?')
       .run(JSON.stringify({ permissions: staleMode === 'ask' ? 'ask' : 'trusted', memory: true }));
     sqlite.exec(`INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('lane','ask',1), ('sibling','ask',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','lane','channel',NULL), ('bot-1','sibling','group',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane','channel',NULL), ('bot-1','sibling','group',NULL);`);
     sqlite.prepare("UPDATE sessions SET permission_mode = ? WHERE id != 'chat'").run(staleMode);
     for (const id of ['lane', 'sibling']) {
       const live = { stablePermissionModeState: { mode: staleMode }, setPermissionMode: vi.fn(async (mode: string) => { live.stablePermissionModeState = { mode }; }) };
@@ -495,14 +639,15 @@ describe('permission persistence without a live runtime', () => {
       expect(h.patched).toHaveBeenCalledWith(id, { permissionMode: mainMode });
       expect(h.live.get(id)?.setPermissionMode).toHaveBeenCalledTimes(1);
     }
-    // Reload/next send keeps the repaired authority without another hot switch.
+    h.patched.mockClear();
     await syncBotLanePermission('lane');
     expect(h.live.get('lane')?.setPermissionMode).toHaveBeenCalledTimes(1);
+    expect(h.patched).not.toHaveBeenCalled();
   });
 
   it('serializes successive lane updates and discards an outgoing account continuation', async () => {
     sqlite.exec(`INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('lane','bypassPermissions',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','lane','channel',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane','channel',NULL);`);
     let release!: () => void;
     let entered!: () => void;
     const started = new Promise<void>(resolve => { entered = resolve; });
@@ -521,12 +666,10 @@ describe('permission persistence without a live runtime', () => {
     expect(h.patched).not.toHaveBeenCalled();
   });
 
-  // Distinct failure branch: repair has already cascaded saved permissions, but
-  // the initiating runtime rejects. Siblings must still consume the repair.
   it('finishes a legacy repair on sibling runtimes after the initiating hot switch fails', async () => {
     sqlite.exec(`UPDATE bot_profile_versions SET capabilities_json = '{"permissions":"trusted"}';
       INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('bad','bypassPermissions',1), ('good','bypassPermissions',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','bad','channel',NULL), ('bot-1','good','channel',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','bad','channel',NULL), ('bot-1','good','channel',NULL);`);
     const good = { stablePermissionModeState: { mode: 'bypassPermissions' }, setPermissionMode: vi.fn(async (mode: string) => { good.stablePermissionModeState = { mode }; }) };
     h.live.set('bad', { stablePermissionModeState: { mode: 'bypassPermissions' }, setPermissionMode: vi.fn(async () => { throw new Error('switch failed'); }) });
     h.live.set('good', good);
@@ -536,12 +679,25 @@ describe('permission persistence without a live runtime', () => {
     expect(sqlite.prepare('SELECT DISTINCT permission_mode FROM sessions').pluck().all()).toEqual(['ask']);
   });
 
+  it('tells the clients the saved mode when switching the runtime fails', async () => {
+    sqlite.exec(`DELETE FROM sessions WHERE id = 'chat';
+      INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('lane','bypassPermissions',1);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane','channel',NULL);`);
+    h.live.set('lane', { stablePermissionModeState: { mode: 'bypassPermissions' }, setPermissionMode: vi.fn(async () => { throw new Error('switch failed'); }) });
+    await expect(syncBotLanePermission('lane')).rejects.toThrow('switch failed');
+    expect(h.live.has('lane')).toBe(false);
+    expect(h.patched).toHaveBeenCalledWith('lane', { permissionMode: 'ask' });
+    h.patched.mockClear();
+    await syncBotLanePermission('lane');
+    expect(h.patched).not.toHaveBeenCalled();
+  });
+
   it.each(['missing', 'plan'])('keeps Profile authority for lanes when main is %s', async kind => {
     if (kind === 'missing') sqlite.exec("DELETE FROM sessions WHERE id = 'chat'");
     else sqlite.exec("UPDATE sessions SET permission_mode = 'plan' WHERE id = 'chat'");
     sqlite.exec(`UPDATE bot_profile_versions SET capabilities_json = '{"permissions":"trusted"}';
       INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('lane','ask',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','lane','channel',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane','channel',NULL);`);
     await syncBotLanePermission('lane');
     expect(sqlite.prepare("SELECT permission_mode FROM sessions WHERE id = 'lane'").pluck().get()).toBe('bypassPermissions');
     if (kind === 'plan') {
@@ -552,7 +708,7 @@ describe('permission persistence without a live runtime', () => {
 
   it.each(['missing', 'malformed'])('does not keep old authority when the active Profile is %s', async failure => {
     sqlite.exec(`INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('lane','bypassPermissions',1);
-      INSERT INTO bot_session_links VALUES ('bot-1','lane','channel',NULL);`);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane','channel',NULL);`);
     if (failure === 'missing') sqlite.exec('DELETE FROM bot_profile_versions');
     else sqlite.exec("UPDATE bot_profile_versions SET capabilities_json = 'null'");
     h.live.set('lane', {stablePermissionModeState:{mode:'bypassPermissions'},setPermissionMode:vi.fn()});

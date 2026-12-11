@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
 
-// Integration: Android authorizes the PDF and mounts the shared reader;
-// saving still shares the original filename and MIME type.
 const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),

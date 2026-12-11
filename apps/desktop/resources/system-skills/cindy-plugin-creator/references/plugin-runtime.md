@@ -273,8 +273,7 @@ const r = await cindy.send({
   kind: 'oneshot_text',
   prompt: '把下面的反馈按情绪分成 正面/负面/中性,只回类别词:\n' + feedback,
   // expectJson: true,     // 可选:要求只输出 JSON,主机校验可解析
-  // maxTokens: 256,       // 可选:插件自限输出(正整数)。快问快答不设输出上限——
-                          // 与宿主会话一致,按所选供应商/模型的自然输出,60s 超时兜底
+  // maxTokens: 256,       // 可选正整数;缺省按模型自然输出,60s 超时兜底
   callId: msg.callId,      // tool-call 触发时务必带上(归因)
 });
 // 成功:{ ok:true, text:'…', model:'…' }(model = 实际应答的通道/型号,仅诊断)
@@ -305,6 +304,7 @@ const r = await cindy.send({
   在 prompt 里自己描述,主机不做逐字段 schema 校验;
 - prompt ≤32768 字符;同步返回,没有异步单;每插件在途上限与媒体代办共用
   (用户可配);详情页会单列一行「可向 Cindy 的快速通道提问」。
+- 工具透传在途 `callId` 以联动取消（`CANCELLED`）；自主请求可省略，详见[取消](plugin-host-ui.md#动作调度与取消)。
 
 ### 4.0.3 文本转向量:把文字算成向量做语义检索(embed_text)
 
@@ -420,41 +420,6 @@ const r = await cindy.send({
 
 ### 决策与重排模型
 
-在 `cindy.models` 声明 `decisions` 或 `rerank`，并在安装或更新时确认相应权限后，可通过 `cindy.send` 同步调用。
-旧版本中作为未知字段保存的声明不会随宿主升级自动获得权限，插件原有能力照常可用。
-这些接口使用主人的 Cindy AI 模型额度，不经过媒体生成 Guide，也不创建媒体任务。
-请用 `minCindyVersion` 声明完成验收的最低客户端版本，并处理旧客户端不支持的响应。
-
-```js
-const models = await cindy.send({ type: 'cindy-request', kind: 'list_models', api: 'rerank' });
-const ranked = await cindy.send({
-  type: 'cindy-request', kind: 'rerank', model: models.models[0].model,
-  providerId: models.models[0].providerId, query: '用户的问题',
-  documents: ['候选内容一', '候选内容二'], top_n: 1,
-});
-```
-
-`list_models` 只列当前账号可用且未停用、插件已声明的接口模型。
-省略 `model` 时仅在恰好一个模型可用时自动选择，否则返回 `MODEL_REQUIRED`。
-决策请求使用 `kind: 'decisions'`、`questions`、`state`；问题按 ID 映射到
-`{ type: 'noul' | 'choice' | 'score' | 'box', instructions, criteria? }`。
-`criteria` 按题型提供：`noul` 可省略，或写 `{ true: '成立的标准', false: '不成立的标准' }`；
-`choice` 必须写 `{ 选项ID: '选项说明' }`；`score` 必须写按从低到高排列的等级说明数组；`box` 省略。
-图片放在 state 顶层数组的 `{ type: 'image_url', image_url: { url } }`，url 只能使用
-图片 data URL 或本插件名下的受管媒体。每次最多 16 张、图片总大小和请求体分别不超过
-32 MiB；`typesafe/` 模型要求图片每边至少 256 像素。主机会校正方向、缩放并转成 PNG/JPEG。
-题型支持由所选模型决定，`box` 需要图片且仅支持该题型的模型可用。
-
-成功结果包含 `model`、原始 `usage`、`estimatedCost: { amount, currency } | null`，
-决策另含 `answers`，重排另含 `results: [{ index, relevance_score }]`，不重复返回文档原文。
-`answers` 以问题 ID 为键：`noul` 是成立的概率（0–1）；`choice` 是概率最高的选项 ID，
-`probabilities` 是各选项概率；`score` 是等级序号（从 0 开始）按概率加权的平均值，不是百分制，
-最可能的等级看 `probabilities`，序号含义看 `legend`；`box` 是相对图片宽高的 0–1 比例
-`{ left, top, right, bottom }`。答案是概率而不是确定结论，需要是/否或分档时由插件按业务设阈值。
-重排的 `index` 是 `documents` 的下标，`relevance_score` 越高越相关，只适合在同一次请求内比较。
-估算费用计入任务和当天费用；缺价时不猜测金额。失败返回
-`{ ok: false, errorCode, message }`；模型提交的失败还带 `retryable` 和 `outcomeKnown`。
-超时或断网后的 `SUBMISSION_OUTCOME_UNKNOWN`，以及 HTTP 5xx 返回的 `outcomeKnown: false`，
-表示请求可能已执行，不得自动重提付费请求。HTTP 429 表示明确限流，可稍后重试。
+决策（`decisions`）与重排（`rerank`）模型的声明、调用与失败处理：见 [§4.0.3c](plugin-decisions-rerank.md)。
 
 `media_request`：见 [§4.0.4](plugin-media.md)。

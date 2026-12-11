@@ -1,18 +1,5 @@
-/**
- * Context 面板的媒体视图:最近照片横向条(主视图顶部)+ 截图网格(二级视图)。
- *
- * 两者共用 useContextSheetMediaAssets 加载资产,点选走页面注入的 onToggleAsset
- * (页面负责 getAssetInfoAsync 换 localUri → 原生直传既有 presign→OSS 链路)。
- * 选中态由页面传入 selectedAssetIds(assetId ↔ 附件映射的真相在页面)。
- *
- * 页面传入 selection 时,缩略图右上角多一个选择圈:点圈是多选(先留在面板里,由底部按钮
- * 一次加入);点照片本身仍是单张即加入。已经选了照片后,点照片也按选中 / 取消处理,
- * 免得一次误触把已选的丢掉(2026-11-16 用户要求)。
- */
 import { Check } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-// RN 的 Image 在新架构下不支持 ph:// 相册 URI(facebook/react-native#36136),
-// 缩略图走 expo-image:原生支持 ph://,且按视图尺寸解码,不会整张原图进内存。
 import { Image } from 'expo-image';
 import {
   ActivityIndicator,
@@ -31,23 +18,17 @@ import {
 } from '@/session/useContextSheetMediaAssets';
 
 const STRIP_THUMB_SIZE = 80;
-/** 选择圈的点按区域:可见的圈只有 22,热区按独立触控目标补到 44×44。 */
 const SELECT_HIT_SIZE = 44;
 const GRID_COLUMNS = 3;
 
 export interface ContextSheetMediaCallbacks {
-  /** 单张点按即加入附件，由页面同步入队并关闭面板。 */
   onToggleAsset: (asset: ContextSheetMediaAsset, dismiss?: (afterClose: () => void) => void) => void;
-  /** 已附加为附件的 assetId 集(展示勾选角标)。 */
   selectedAssetIds: ReadonlySet<string>;
-  /** 正在上传中的 assetId 集(对应格子显示 spinner 并禁点;其余照常可选——上传已后台并发,不再整面板锁定)。 */
   busyAssetIds?: ReadonlySet<string>;
   disabled?: boolean;
-  /** 多选待选集;提供后每张缩略图显示选择圈。 */
   selection?: ContextSheetMediaSelection;
 }
 
-/** 主视图顶部的最近照片横向条(对照设计稿 PhotoStrip)。 */
 export function RecentPhotosStrip({
   enabled,
   onToggleAsset,
@@ -72,7 +53,6 @@ export function RecentPhotosStrip({
     );
   }
   if (media.status !== 'ready' || media.assets.length === 0) {
-    // loading / 空相册都不占位:面板结构稳定,资产就绪后再出现(规则 7,不闪骨架)。
     return null;
   }
   return (
@@ -89,7 +69,6 @@ export function RecentPhotosStrip({
           busy={busyAssetIds?.has(asset.id) ?? false}
           disabled={disabled || selectedAssetIds.has(asset.id) || busyAssetIds?.has(asset.id)}
           key={asset.id}
-          // Validate/enqueue immediately; the caller can defer focus until dismissal.
           onPress={() => (selecting ? selection.toggle(asset) : onToggleAsset(asset, dismiss))}
           onToggleSelect={selection ? () => selection.toggle(asset) : undefined}
           pendingIndex={selection?.order.get(asset.id)}
@@ -101,7 +80,6 @@ export function RecentPhotosStrip({
   );
 }
 
-/** 截图二级视图的三列网格。 */
 export function ScreenshotsGrid({
   enabled,
   onToggleAsset,
@@ -166,9 +144,7 @@ function MediaThumb({
   busy: boolean;
   disabled?: boolean;
   onPress: () => void;
-  /** 提供则显示选择圈(多选入口)。 */
   onToggleSelect?: () => void;
-  /** 待选序号(从 1 起);与 selected(已附加勾选)互斥展示。 */
   pendingIndex?: number;
   selected: boolean;
   size: number;
@@ -180,7 +156,6 @@ function MediaThumb({
   const inactive = !!disabled || busy;
   const picked = pendingIndex !== undefined;
   return (
-    // 照片与选择圈是并列的两个点按目标,不嵌套:圈在上层只占右上角,其余都是照片本身。
     <View style={[styles.thumb, { height: size, width: size }]}>
       <Pressable
         accessibilityLabel={accessibilityLabel}
@@ -200,7 +175,6 @@ function MediaThumb({
       ) : null}
       {busy ? (
         <View pointerEvents="none" style={styles.thumbBusyOverlay}>
-          {/* 遮罩两种模式都是深色,转圈用恒白;ctaText 在深色模式反相为近黑,压在上面看不见。 */}
           <ActivityIndicator color={colors.swipeActionText} size="small" />
         </View>
       ) : null}
@@ -291,8 +265,6 @@ function makeMediaStyles(colors: ThemeColors) {
       top: 0,
       width: SELECT_HIT_SIZE,
     },
-    // 空选择圈压在任意照片上:恒深底 + 恒白描边(ctaText 在深色模式反相为近黑,不适合)。
-    // 圈比 1px 描边略粗,在浅色照片上才认得出来。
     thumbSelectRing: {
       backgroundColor: colors.overlay,
       borderColor: colors.swipeActionText,

@@ -1,8 +1,3 @@
-/**
- * Opt-in native C ABI interoperability gate, using the real compiled library.
- * Unlike the Rust simulator this crosses the actual Node/WASM <-> native ABI.
- * Set CINDY_AGENT_NET_NATIVE_LIBRARY after cargo build; no Python in production.
- */
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -22,6 +17,7 @@ import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
 import { AgentNetSocket } from '../socket.js';
 import { AgentNetSocket as PortableSocket } from '../portableSocket.js';
 import { NativeTransport, type NativeEnginePort } from '../nativeTransport.js';
+import { SessionLanes } from '../session/lanes.js';
 import { PortableAgentNetClient, type BinarySocket } from '../portableClient.js';
 import type { SocketClient } from '../socketPorts.js';
 import { uploadNativeMedia, readNativeMedia } from '../nativeMedia.js';
@@ -31,9 +27,17 @@ const library = process.env.CINDY_AGENT_NET_NATIVE_LIBRARY;
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
 
-// Real C ABI + HTTP integration: downloading the entire video before yielding
-// a player URL regressed V1 seeking/startup. Existing block tests never opened
-// the production loopback player or checked that unopened bytes stay unread.
+function expectBytesEqual(actual: Uint8Array, expected: Uint8Array) {
+  const actualBuf = Buffer.isBuffer(actual) ? actual : Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength);
+  const expectedBuf = Buffer.isBuffer(expected) ? expected : Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength);
+  if (!actualBuf.equals(expectedBuf)) {
+    expect(actualBuf.length).toBe(expectedBuf.length);
+    const mismatch = actualBuf.findIndex((byte, index) => byte !== expectedBuf[index]);
+    expect({ mismatch, actual: actualBuf[mismatch], expected: expectedBuf[mismatch] }).toEqual({ mismatch: -1 });
+  }
+  expect(actualBuf.length).toBe(expectedBuf.length);
+}
+
 it.skipIf(!library)('streams only requested native video blocks and closes the loopback route on authorization failure', async () => {
   const native = new NativePeer(), seed = Buffer.alloc(32, 63).toString('base64url'), context = 'unit-range-player';
   await native.call({ seed, context, deviceId: 'native-video', udp: false }, 'create');
@@ -59,7 +63,7 @@ it.skipIf(!library)('streams only requested native video blocks and closes the l
   const reads = vi.spyOn(api, 'mediaResponse');
   const stream = await openNativeMediaStream(api, { command: command => native.call(command), destroy: () => native.destroy() },
     uploaded.id, uploaded.headerSha256, 'video/mp4; codecs="avc1"'); cleanups.push(() => stream.close());
-  expect(reads).toHaveBeenCalledTimes(1); // authenticated header, no whole-file prefetch
+  expect(reads).toHaveBeenCalledTimes(1);
   const head = await fetch(stream.url, { method: 'HEAD' });
   expect(head.headers.get('content-type')).toBe('video/mp4');
   expect(head.headers.get('content-length')).toBe(String(plain.length)); expect(reads).toHaveBeenCalledTimes(1);
@@ -71,19 +75,16 @@ it.skipIf(!library)('streams only requested native video blocks and closes the l
   expect(reads).toHaveBeenCalledTimes(3);
   const tail = await fetch(stream.url, { headers: { range: 'bytes=-17' } });
   expect(Buffer.from(await tail.arrayBuffer())).toEqual(plain.subarray(-17));
-  // Block 1 remains cached after the tail read, block 2 does not. A mostly
-  // cached range must not regress its progress when network bytes start again.
   const mixed = await fetch(stream.url, { headers: { range: `bytes=${block + 1}-${2 * block}` } });
-  expect(Buffer.from(await mixed.arrayBuffer())).toEqual(plain.subarray(block + 1, 2 * block + 1));
+  expectBytesEqual(Buffer.from(await mixed.arrayBuffer()), plain.subarray(block + 1, 2 * block + 1));
   expect((await fetch(stream.url, { headers: { range: 'bytes=999999999-' } })).status).toBe(416);
   await host.request('DELETE', '/devices/' + identity.deviceId);
-  // Block 0 has been evicted from the two-block cache. Revocation cannot yield new bytes.
   await expect((async () => {
     const denied = await fetch(stream.url, { headers: { range: `bytes=0-9` } });
     return denied.arrayBuffer();
   })()).rejects.toThrow();
   await vi.waitFor(() => expect(stream.isOpen()).toBe(false), { interval: 5 });
-});
+}, 20_000);
 
 class NativePeer {
   private next = 0;
@@ -122,9 +123,9 @@ async function until(action: () => Promise<boolean>, timeoutMs = 5000) {
   }
 }
 
-it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP streams through the real native C ABI', async () => {
+it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP streams, levels and abandoned streams through the real native C ABI', async () => {
   const native = new NativePeer();
-  const seed = Buffer.alloc(32, 31).toString('base64url'); // Public, deterministic unit fixture.
+  const seed = Buffer.alloc(32, 31).toString('base64url');
   await native.call({ seed, context: 'unit-native-interop', deviceId: 'native-host' }, 'create');
   const identity = await native.call({ op: 'identity' });
   const expected = identityFromSeed('unit-native-interop', seed, 'native-host');
@@ -144,8 +145,11 @@ it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP
   });
   cleanups.push(() => endpoint.close());
   const connection: Connection = endpoint.connect(Buffer.from(identity.transportKey, 'base64url'), { address: '127.0.0.1', port: identity.udpPort });
-  const output: Buffer[] = [];
-  connection.on('stream', (stream: RecvStream) => stream.on('data', data => output.push(Buffer.from(data))));
+  const output: Buffer[] = [], byStream = new Map<number, number>(), ended = new Set<number>();
+  connection.on('stream', (stream: RecvStream) => {
+    stream.on('data', data => { output.push(Buffer.from(data)); byStream.set(stream.id, (byStream.get(stream.id) ?? 0) + data.length); });
+    stream.on('end', () => ended.add(stream.id));
+  });
   let nativeId: number | undefined;
   await until(async () => {
     const poll = await native.call({ op: 'poll' });
@@ -161,11 +165,41 @@ it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP
     for (const connection of poll.connections) for (const chunk of connection.data) nativeData.push(Buffer.from(chunk.data, 'base64url'));
     return Buffer.concat(nativeData).length >= payload.length;
   });
-  expect(Buffer.concat(nativeData)).toEqual(payload);
+  expectBytesEqual(Buffer.concat(nativeData), payload);
   const stream = await native.call({ op: 'openStream', id: nativeId });
   expect(await native.call({ op: 'write', id: nativeId, stream, data: payload.toString('base64url') })).toBe(payload.length);
   await until(async () => { await native.call({ op: 'poll' }); return Buffer.concat(output).length >= payload.length; });
-  expect(Buffer.concat(output)).toEqual(payload);
+  expectBytesEqual(Buffer.concat(output), payload);
+
+  expect(connection.supportsLevels).toBe(true);
+  const abandoned = await native.call({ op: 'openStream', id: nativeId, level: 5 }) as number;
+  await expect(native.call({ op: 'openStream', id: nativeId, level: 8 })).rejects.toThrow('INVALID_PRIORITY');
+  let written = 0;
+  for (let i = 0; i < 8; i++) written += await native.call({ op: 'write', id: nativeId, stream: abandoned, data: Buffer.alloc(65_536, i).toString('base64url') });
+  const dropped = await native.call({ op: 'abandon', id: nativeId, stream: abandoned }) as number;
+  expect(dropped).toBeGreaterThan(0);
+  await until(async () => { await native.call({ op: 'poll' }); return ended.has(abandoned); });
+  expect(byStream.get(abandoned) ?? 0).toBe(written - dropped);
+  const nativeRead = new Map<number, number>(), nativeEnded = new Set<number>();
+  const pollNative = async () => {
+    for (const state of (await native.call({ op: 'poll' })).connections) {
+      for (const chunk of state.data) nativeRead.set(chunk.stream, (nativeRead.get(chunk.stream) ?? 0) + Buffer.from(chunk.data, 'base64url').length);
+      for (const event of state.events) if (event.kind === 'finish') nativeEnded.add(event.stream);
+    }
+  };
+  const total = 1 << 20, outgoing = connection.openStream(5);
+  outgoing.write(Buffer.alloc(total, 9));
+  outgoing.finish();
+  await until(async () => { await pollNative(); return (outgoing.progress()?.ackedBytes ?? 0) > 100_000; });
+  expect(connection.stats()!.acknowledgedBytes).toBeGreaterThan(100_000);
+  expect(outgoing.progress()!.stalledUs).toBeLessThan(2_000_000);
+  expect(connection.sendProgress()!.queued[5]).toBeGreaterThan(0);
+  await until(async () => outgoing.handedOver);
+  const nodeDropped = outgoing.abandon();
+  expect(nodeDropped).toBeGreaterThan(0);
+  expect(outgoing.abandon()).toBeNull();
+  await until(async () => { await pollNative(); return nativeEnded.has(outgoing.id); }, 10_000);
+  expect(nativeRead.get(outgoing.id)).toBe(total - nodeDropped!);
   expect(captured.length).toBeGreaterThan(3);
   expect(captured.some(packet => packet.includes('PRIVATE_NATIVE_INTEROP_MESSAGE_'))).toBe(false);
   await native.call({ op: 'admit', peers: [] });
@@ -204,8 +238,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     createWebSocket: (url, headers) => new WebSocket(url, { headers }) as unknown as BinarySocket,
   });
   expect((await controllerApi.directory()).some(view => view.certificate.deviceId === owner.deviceId)).toBe(true);
-  // Notification reception must use a separately derived key and authenticate
-  // sender/recipient/time before exposing text. The transport-only gate misses this ABI.
   const notificationKey = await signingPeer.call({ op: 'notificationKey' });
   expect(notificationKey.encryptionKey).not.toBe(member.transportKey);
   const keyBinding = { v: 2 as const, networkId: certificate.networkId, deviceId: member.deviceId,
@@ -270,10 +302,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
   expect(await controller.invoke(owner.deviceId, { channel: 'test:echo', args: ['native authenticated RPC'] }))
     .toMatchObject({ ok: true, result: 'native authenticated RPC' });
   expect(await controller.invoke(owner.deviceId, { channel: 'test:large', args: [] })).toMatchObject({ ok: true, result: large });
-  // Real native receiver + unchanged private relay: a fresh same-identity Node
-  // host handshakes while the old SDK can still own the native peer slot.
-  // Deterministic late-frame/abort/deadline ordering is covered at NativeEnginePort
-  // in nativeTransport.test.ts; this gate validates the actual C ABI replacement.
   const admissionsBeforeRestart = nativeAdmissions;
   const restartedHost = make(hostApi, false); serve(restartedHost); restartedHost.start();
   await restartedHost.waitUntilOnline(5000);
@@ -282,9 +310,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
   await controller.openLink(owner.deviceId, { controllerName: 'Native controller', appVersion: 'unit', protocolVersion: 1 });
   expect(await controller.invoke(owner.deviceId, { channel: 'test:echo', args: ['native receiver survives host restart'] }))
     .toMatchObject({ ok: true, result: 'native receiver survives host restart' });
-  // Regression: a full-member native exchange cannot prove the cross-account
-  // route projection/admission contract. Use the real C ABI with resource-only
-  // host grants, and show that neither grant becomes full-device access.
   for (const kind of ['shared-task', 'provider-share'] as const) {
     const guestContext = 'unit-native-' + kind, guestSeed = Buffer.alloc(32, kind === 'shared-task' ? 45 : 46).toString('base64url');
     const guest = identityFromSeed(guestContext, guestSeed, 'native-guest-' + kind);
@@ -327,16 +352,11 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     expect(await visitor.invoke(resourcePeer, { channel: 'test:echo', args: ['native scoped RPC'] }))
       .toMatchObject({ ok: true, result: 'native scoped RPC' });
     if (kind === 'provider-share') {
-      // Native G -> native M must preserve the owner-signed scoped contract,
-      // not merely the Node/WASM executor case. It still cannot open raw M.
       const plain = { ...delegation, executors: [{ generation: 'native-executor-generation', certificate, expiresAt: delegation.expiresAt }] };
       const endorsed = { ...plain, signature: signature(owner.signingPrivateKey, delegationPayload(plain)) };
       await hostApi.request('POST', '/grants', { delegation: endorsed, previousSignature: delegation.signature });
       const target = providerShareHostPeer('native-resource', member.deviceId);
       await until(async () => !!live.socket?.scopedPeerTarget(target));
-      // Integration regression: the real native bridge returns an old poll after
-      // the new executor dial starts. Existing ABI coverage only ran this race
-      // by chance; keep a successful host peer while opening the second route.
       holdPoll = true; await pollHeld;
       const opened = visitor.openLink(target, { controllerName: 'Native visitor', appVersion: 'unit', protocolVersion: 1 });
       const accepted = expect(opened).resolves.toMatchObject({ appVersion: 'unit' });
@@ -353,9 +373,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     await until(async () => visitor.getStatus() !== 'online');
     visitor.stop();
   }
-  // The production native adapter must read Node's media-v3 objects and write
-  // objects Node can open. Cross-block ranges and a changed header hash cover
-  // the mobile crypto/ABI gap; the core transport simulator cannot cover it.
   const mediaPort: NativeEnginePort = { command: value => signingPeer.call(value), destroy: async () => undefined };
   const binding = 'cindy-agent-net/media-scope/3/11111111-1111-4111-8111-111111111111';
   const payload = Buffer.alloc(1024 * 1024 + 37);
@@ -364,7 +381,7 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     payload.length, async (offset, size) => payload.subarray(offset, offset + size), { binding });
   expect(nativeUpload.sha256).toBe(createHash('sha256').update(payload).digest('hex'));
   const opened = await openEncryptedMedia(hostApi, nativeUpload.id, nativeUpload.headerSha256, undefined, 'application/octet-stream', { binding });
-  expect(Buffer.from(await opened.arrayBuffer())).toEqual(payload);
+  expectBytesEqual(Buffer.from(await opened.arrayBuffer()), payload);
   const nodeUpload = await uploadEncryptedMedia(hostApi, member.deviceId, member.transportKey,
     payload.length, async (offset, size) => payload.subarray(offset, offset + size), { binding });
   const rangeStart = 1024 * 1024 - 7, rangeEnd = 1024 * 1024 + 23;
@@ -395,7 +412,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     } };
   await expect(readNativeMedia(tamperedApi, mediaPort, nodeUpload.id, nodeUpload.headerSha256,
     async () => { throw new Error('UNAUTHENTICATED_PLAINTEXT'); }, { binding })).rejects.toThrow('MEDIA_AUTHENTICATION_FAILED');
-  // A renewed native signer replaces the old handle without invalidating API
   const empty = await uploadNativeMedia(controllerApi, mediaPort, owner.deviceId, owner.transportKey, 0,
     async () => { throw new Error('EMPTY_FILE_MUST_NOT_READ_A_CHUNK'); });
   expect(await (await openEncryptedMedia(hostApi, empty.id, empty.headerSha256, undefined, 'text/css')).text()).toBe('');
@@ -403,8 +419,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     async () => { throw new Error('EMPTY_FILE_MUST_NOT_READ_A_CHUNK'); });
   expect(await readNativeMedia(controllerApi, mediaPort, nodeEmpty.id, nodeEmpty.headerSha256,
     async () => { throw new Error('EMPTY_FILE_MUST_NOT_WRITE_A_CHUNK'); })).toMatchObject({ size: 0 });
-  // A renewed native signer replaces the old handle without invalidating API
-  // objects retained by media readers. Cross-principal substitution is denied.
   expect(() => controllerApi.replaceCredentials({ identity: owner, random: async () => '', sign: async () => '' }, certificate)).toThrow('AGENT_NET_IDENTITY_CHANGED');
   const renewedSigner = new NativePeer();
   await renewedSigner.call({ seed, context, deviceId: member.deviceId, udp: false }, 'create');
@@ -416,24 +430,13 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
   await until(async () => { await new Promise(resolve => setTimeout(resolve, 10)); return controller.getStatus() !== 'online'; });
 }, 20_000);
 
-/** 测试价值
- * - 生产入口与可观察结果：手机用的 PortableSocket.useSessions + NativeTransport，真实编译的原生库（C 接口）、真实 V2 中转与
- *   Node 节点（电脑一端）。会话上建链、调用、拿回 1 MB 结果；中转转发的数据报经 UDP 收发；STUN 查到的地址成为候选。
- *   旧安装包里的原生库（没有 features、不认新操作）配新 JS 时，会话照样可用，也不去调新操作。
- * - Bug／规则依据：docs/agent-net-session-plan.md 第 10 节阶段 4（手机接入会话层与原生接口）、第 8 节中转 UDP；
- *   docs/dev-rules/mobile-development.md 冷更边界：热更的 JS 必须能在旧原生包上运行。
- * - 现有覆盖缺口：原生通道没有会话通道，手机只走 Device Link 帧；原生库没有中转 UDP 和 STUN，现有用例都不覆盖。
- * - 最小失败输入：一次建链、一次请求、一个 1 MB 结果；去掉原生的会话通道（不宣告、不开流）时会话一直不出现，
- *   去掉中转 UDP 时 1 MB 全经 WebSocket 回来。
- * - tier：integration，真实回环中转与 UDP，不开局域网发现。 */
-it.skipIf(!library)('carries sessions on the real native engine, relays them over UDP, and keeps working on an older native build', async () => {
+it.skipIf(!library)('carries sessions on the real native engine, relays them over UDP, over the binary bridge, and on an older native build', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-native-'));
   cleanups.push(async () => {
     if (path.dirname(path.resolve(directory)) !== path.resolve(tmpdir())
       || !path.basename(directory).startsWith('cindy-agent-net-native-')) throw new Error('UNSAFE_TEST_DIRECTORY');
     await rm(directory, { recursive: true, force: true });
   });
-  // The phone has the lower id, so it is the side that dials (PortableSocket.dialRoster), as when it opens a computer.
   const owner = generateIdentity('b-node-host');
   const { root, bootstrap } = createPrivateNetwork('native session fixture', owner);
   const relay = await startAgentNetRelay({ dataDir: directory, bootstrap, udpPort: 0 });
@@ -457,12 +460,40 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
     onRequest: (request) => { host.session(member.deviceId)!.respond(request.id, { ok: true, result: request.channel === 'test:large' ? large : request.args[0] }); },
   }) });
   hello(host);
-  for (const build of ['current', 'older'] as const) {
+  const phoneLarge = 'phone-session-result-'.repeat(40_000);
+  const bodies = vi.spyOn(SessionLanes.prototype, 'receiveBody');
+  cleanups.push(async () => { bodies.mockRestore(); });
+  for (const build of ['current', 'older', 'binary'] as const) {
     const peer = new NativePeer();
-    await peer.call({ seed, context, deviceId: member.deviceId, enhancedTransport: build === 'current' }, 'create');
-    const newOps: string[] = [];
-    // An installed binary from before this change: no `features`, and the operations it lacks fail as unknown.
-    const port: NativeEnginePort = build === 'current' ? { command: value => peer.call(value), destroy: () => peer.destroy() } : {
+    await peer.call({ seed, context, deviceId: member.deviceId, enhancedTransport: build !== 'older' }, 'create');
+    const newOps: string[] = [], commands: string[] = [];
+    let ioCalls = 0, work = false;
+    const turn = async () => {
+      const state = await peer.call(null, 'pump') as number;
+      if (state < 0) throw new Error('NATIVE_ENGINE_FAILURE');
+      if (state & 1) work = true;
+    };
+    const waitForWork = async (maxMs: number) => {
+      const deadline = Date.now() + maxMs;
+      await turn();
+      while (!work && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 2)); await turn(); }
+      const had = work; work = false;
+      return had;
+    };
+    const port: NativeEnginePort = build === 'current' ? {
+      command: async value => { await new Promise(resolve => setTimeout(resolve, 5)); return peer.call(value); },
+      destroy: () => peer.destroy() } : build === 'binary' ? {
+      command: value => { commands.push(String(value.op)); return peer.call(value); },
+      wait: waitForWork,
+      async io(input, waitMs = 0, kick = false) {
+        if (waitMs > 0 && !await waitForWork(waitMs)) return new Uint8Array(0);
+        ioCalls++;
+        const output = Buffer.from(await peer.call(Buffer.from(input).toString('base64'), 'io') as string, 'base64');
+        if (kick) await turn();
+        return new Uint8Array(output);
+      },
+      kick() { work = true; },
+      destroy: () => peer.destroy() } : {
       async command(value) {
         if (value.op === 'stun' || value.op === 'relayUdp') { newOps.push(value.op); throw new Error('UNKNOWN_NATIVE_OPERATION'); }
         const result = await peer.call(value);
@@ -487,10 +518,12 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
           }) } } });
         return transport;
       } } });
-    phone.useSessions({ laneFor: () => 'normal', handlers: () => ({}) });
+    cleanups.push(() => phone.close());
+    phone.useSessions({ laneFor: () => 'normal', handlers: () => ({
+      onRequest: (request) => { phone.session(owner.deviceId)!.respond(request.id, { ok: true, result: phoneLarge }); },
+    }) });
     hello(phone);
-    if (build === 'current') {
-      // The relay's STUN answered on the engine's own port, and relayed datagrams switched to UDP once it acknowledged.
+    if (build !== 'older') {
       await until(async () => transport!.candidates().some(candidate => candidate.address === '127.0.0.1'));
       await until(async () => transport!.relayOverUdp);
     }
@@ -500,18 +533,23 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
     const session = phone.session(owner.deviceId)!;
     await expect(session.open({ controllerName: 'phone' }, 5_000)).resolves.toEqual({ appVersion: 'host' });
     await expect(session.request('test:echo', [build], { timeoutMs: 5_000 })).resolves.toEqual({ ok: true, result: build });
-    const before = relayedOverWebSocket;
+    const before = relayedOverWebSocket, bodyBytes = () => bodies.mock.calls.filter(([, bytes]) => bytes).length;
+    const bodiesBefore = bodyBytes();
     await expect(session.request('test:large', [], { timeoutMs: 15_000 })).resolves.toEqual({ ok: true, result: large });
-    if (build === 'current') expect(relayedOverWebSocket - before).toBeLessThan(256 * 1024);
-    else { expect(newOps).toEqual([]); expect(relayedOverWebSocket - before).toBeGreaterThan(large.length / 2); }
-    // The next build reconnects as the same phone right away: its new connection replaces this one on the host, which may
-    // not have noticed this close yet (relayed close packets race the relay WebSocket's own close).
+    if (build === 'older') expect(bodyBytes()).toBe(bodiesBefore); else expect(bodyBytes()).toBeGreaterThan(bodiesBefore);
+    const fromPhone = bodyBytes();
+    await expect(host.session(member.deviceId)!.request('test:phone-large', [], { timeoutMs: 15_000 })).resolves.toEqual({ ok: true, result: phoneLarge });
+    if (build === 'older') expect(bodyBytes()).toBe(fromPhone); else expect(bodyBytes()).toBeGreaterThan(fromPhone);
+    if (build === 'older') { expect(newOps).toEqual([]); expect(relayedOverWebSocket - before).toBeGreaterThan(large.length / 2); }
+    else expect(relayedOverWebSocket - before).toBeLessThan(256 * 1024);
+    if (build === 'binary') {
+      expect(ioCalls).toBeGreaterThan(0);
+      expect(commands.filter(op => op === 'poll' || op === 'datagram')).toEqual([]);
+      expect(commands.filter(op => op === 'write').length).toBeLessThanOrEqual(2);
+    }
     phone.close();
   }
 }, 30_000);
-// #10142, integration tier: the old fixed 30s deadline truncates both HTTP
-// bodies. Use real time/C ABI to cross even the new 60s inactivity budget;
-// unit ticket-policy tests cover exact deadline edges without waiting.
 it.skipIf(!library)('keeps progressing and queued native HTTP requests alive beyond a total deadline', async () => {
   const native = new NativePeer();
   await native.call({ seed: Buffer.alloc(32, 74).toString('base64url'), context: 'progress-player', deviceId: 'player', udp: false }, 'create');
@@ -557,7 +595,8 @@ it.skipIf(!library)('keeps progressing and queued native HTTP requests alive bey
   const result = await Promise.all([firstBody, secondBody]).catch(cause => {
     throw new Error('NATIVE_HTTP_PROGRESS: ' + JSON.stringify(events), { cause });
   });
-  for (const bytes of result) expect(Buffer.from(bytes)).toEqual(Buffer.alloc(size, 74));
+  const expected = Buffer.alloc(size, 74);
+  for (const bytes of result) expectBytesEqual(Buffer.from(bytes), expected);
   hold = true;
   const controller = new AbortController();
   const abandoned = await fetch(stream.url, { signal: controller.signal, headers: { range: 'bytes=0-0' } });

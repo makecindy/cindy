@@ -1,12 +1,9 @@
 import type { InteractionDecision } from '@cindy/maker-core';
 
-/** One execution decision, with any number of channel/Desktop presentations. */
 export interface SharedPermission {
   readonly result: Promise<InteractionDecision>;
   readonly decision: InteractionDecision | undefined;
-  /** Submit an answer; the Host may hold it while execution is paused. */
   decide(decision: InteractionDecision): boolean;
-  /** Host execution boundary: publish the final decision, including cancellation. */
   settle(decision: InteractionDecision): boolean;
 }
 
@@ -29,6 +26,22 @@ export function createSharedPermission(): SharedPermission {
     },
     decide: settle,
     settle,
+  };
+}
+
+export function guardSharedPermissionAnswer(
+  shared: SharedPermission,
+  pending: { deferredDecision?: InteractionDecision },
+  isCurrent: () => boolean,
+  isPaused: () => boolean,
+): void {
+  shared.decide = (decision) => {
+    if (decision.kind !== 'permission' || shared.decision || pending.deferredDecision || !isCurrent()) return false;
+    if (isPaused()) {
+      pending.deferredDecision = decision;
+      return true;
+    }
+    return shared.settle(decision);
   };
 }
 

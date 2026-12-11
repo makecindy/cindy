@@ -6,19 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CindyAuthClient, discoverEmailLogin, reduceAuthFlow, type AuthFlowState } from '@cindy/auth-client';
 import { createScenarioFetch } from '@cindy/auth-client/fixtures';
 
-/**
- * Global(国际区)构建变体的登录皮回归。
- *
- * 为什么单开一份:仓内其余登录单测一律把构建区域 mock 成 `cn`
- * (`LoginPage.harness.test.tsx` / `LoginPage.consent.test.tsx` /
- * `LoginPage.pr2a.harness.test.tsx` 的 `CURRENT_CINDY_REGION: 'cn'`),
- * `providers:global-social` 场景只换服务端 provider 组合、不冒充构建区域。
- * 本文件把 `CURRENT_CINDY_REGION` 与 `VITE_CINDY_AUTH_REGION` 双双置为 global,
- * 锁住「登录面板改版四件事(面板 500 / 删游客圆钮 / 面板内跳过登录 / 跳过免协议门)
- * 在国际区同样生效」——即区域分支只影响 identifier 形态、区域徽标、协议 URL
- * 与服务端 social 组合,不影响面板几何与本地模式入口。
- */
-
 const loginHook = vi.hoisted(() => ({
   value: {
     isLoading: false,
@@ -31,7 +18,6 @@ const loginHook = vi.hoisted(() => ({
   },
 }));
 
-// 协议文案 key 还原为真实 tagged 文案(链接段解析依赖标记),其余 key 原样返回
 const CONSENT_TEXT: Record<string, string> = {
   'login.consentStatement':
     'I have read and agree to the <terms>Terms</terms> and <privacy>Privacy</privacy>',
@@ -43,7 +29,6 @@ vi.mock('react-i18next', () => ({
       params ? [key, ...Object.values(params)].join('#') : (CONSENT_TEXT[key] ?? key),
   }),
 }));
-// 构建区域 = global(LEGAL_LINKS 亦随之解析为 cindy.app 系)
 vi.mock('../../../../shared/brandRegion', () => ({
   CURRENT_CINDY_REGION: 'global',
   CURRENT_APP_ID: 'com.xd.cindy',
@@ -91,7 +76,6 @@ function mount(state: AuthFlowState | null, extra?: Partial<typeof loginHook.val
 }
 
 beforeEach(() => {
-  // isGlobalBuild 在渲染时读 import.meta.env,必须在 render 前置好
   vi.stubEnv('VITE_CINDY_AUTH_REGION', 'global');
   openExternal.mockClear();
   enterLocalMode.mockClear();
@@ -111,9 +95,6 @@ afterEach(() => {
 describe('Global 构建变体:登录改版四件事同样生效', () => {
   it('确实处于 Global 变体(不挂区域徽标 + 邮箱 identifier + 协议链接走 cindy.app)', async () => {
     mount(await globalIdentifierState());
-    // global 构建不挂徽标(#554 起的产品叙事硬规则,DESIGN.md §16.3:不得回退);
-    // cn / dev 才标注。徽标的三档区域映射本身由 LoginPage.regionPill.test 覆盖,
-    // 这里只用「无徽标」为 global 变体做一处正向确认。
     expect(screen.queryByTestId('login-region-pill')).toBeNull();
     expect((screen.getByTestId('login-input') as HTMLInputElement).placeholder).toBe(
       'login.emailPlaceholder',
@@ -138,7 +119,6 @@ describe('Global 构建变体:登录改版四件事同样生效', () => {
     expect(slot.style.height).toBe('60px');
     expect(skip.style.fontSize).toBe('24px');
     expect(skip.className).toContain('underline');
-    // 颜色与热区口径在 Global 变体同样生效(用户拍板 2026-07-27)
     expect(skip.getAttribute('style') ?? '').toContain('--login-secondary-text');
     expect(slot.style.pointerEvents).toBe('none');
     expect(skip.style.paddingLeft).toBe('30px');
@@ -153,11 +133,9 @@ describe('Global 构建变体:登录改版四件事同样生效', () => {
     expect(row.firstElementChild).toBe(screen.getByTestId('login-social-apple'));
     expect(row.children[1]).toBe(screen.getByTestId('login-social-google'));
     expect(row.lastElementChild).toBe(screen.getByTestId('login-social-sso'));
-    // 协议行随面板增高整体下移到组坐标 y=642
     expect(screen.getByTestId('login-consent-row').style.top).toBe('642px');
   });
 
-  // 2026-07-29 拍板:跳过登录恢复过协议门(Global 构建同口径,不按区域分流)
   it('未勾选点「跳过登录」→ 先弹协议弹窗;同意后进本地模式并写同意记录', async () => {
     mount(await globalIdentifierState());
     expect(screen.getByTestId('login-consent-radio').getAttribute('aria-checked')).toBe('false');

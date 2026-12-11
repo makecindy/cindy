@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildBotSkillQueryIndex, queryBotSkillIndex, searchBotSkillQueryIndex } from '../botSkillQueryIndex';
-import { botSkillRootDir, botSkillsDir, listBotSkills, saveBotSkill, deleteBotSkill } from '../botSkillStore';
+import { botSkillRootDir, botSkillsDir, setBotProjectSkillsDir, listBotSkills, saveBotSkill, deleteBotSkill } from '../botSkillStore';
+import { removeProjectPersonalSkill } from '../botProjectTemplate';
 import { listBotSkillsForSession } from '../botSkillService';
 
 const observation = vi.hoisted(() => ({ native: true, changes: new Map<string, (filename: string) => void>() }));
@@ -16,8 +17,6 @@ vi.mock('node:fs', async importOriginal => {
   } };
 });
 
-// Windows inherits the existing 60s I/O budget from vitest.config.ts.
-// Other platforms retain the large-fixture 30s allowance.
 const largeFixtureTimeout = process.platform === 'win32' ? undefined : 30_000;
 
 let home: string;
@@ -47,8 +46,6 @@ it('finds block-scalar description keywords in enabled and disabled Skills, incl
 });
 
 it('reuses its index for different terms/pages without enumerating or opening source Skills', async () => {
-  // No mutation is signalled in this case. Native notification delivery (which
-  // may include delayed setup writes) is exercised separately below.
   observation.native = false;
   await write('alpha', 'Alpha', 'red blue', false, 'Large body\n'.repeat(100_000));
   await write('beta', 'Beta', 'blue', true);
@@ -92,9 +89,6 @@ it('preserves full metadata matching, locale ordering, ties, disabled duplicates
 });
 
 it('refreshes saved/deleted/disabled/external metadata and missing catalogs without mixing owners', async () => {
-  // Exercise the actual watcher callback deterministically. Native notification
-  // timing is covered by the runtime projection's hand-edit test; it can miss
-  // changes made immediately after watch() during this multi-step query test.
   observation.native = false;
   await write('alpha', 'Alpha', 'Original');
   await write('off', 'Off', 'Disabled', true);
@@ -118,6 +112,28 @@ it('refreshes saved/deleted/disabled/external metadata and missing catalogs with
   const other = path.join(home, 'other-owner');
   expect(await queryBotSkillIndex(botSkillRootDir(other, bot), other, bot, {})).toEqual({ total: 0, skills: [] });
   expect((await query()).total).toBe(1);
+});
+
+it('reads back removals from the project shelf and preserves standard and disabled project skills', async () => {
+  const workspace = path.join(root(), 'workspace');
+  setBotProjectSkillsDir(home, bot, true);
+  const active = botSkillsDir(home, bot);
+  await fs.mkdir(path.dirname(active), { recursive: true });
+  await write('old-office', 'Office');
+  await write('hand-off', 'Hand off');
+  await write('personal', 'Personal');
+  await write('parked', 'Parked', 'Disabled', true);
+  await fs.rename(path.join(root(), 'skills'), active);
+  const list = () => listBotSkillsForSession({ callerSessionId: 's' }, deps());
+  expect(await list()).toMatchObject({ total: 4 });
+  await fs.rm(path.join(active, 'old-office'), { recursive: true });
+  expect(await list()).toMatchObject({ total: 3 });
+  for (const slug of ['hand-off', 'parked']) await expect(removeProjectPersonalSkill(workspace, slug, () => {})).rejects.toThrow();
+  expect(await removeProjectPersonalSkill(workspace, 'personal', () => {})).toBe(true);
+  expect(await removeProjectPersonalSkill(workspace, 'personal', () => {})).toBe(false);
+  expect(await list()).toMatchObject({ total: 2, skills: [
+    { slug: 'hand-off', ownership: 'project-standard' }, { slug: 'parked', ownership: 'personal', enabled: false },
+  ] });
 });
 
 it('checks the owner boundary again after streaming a query', async () => {
@@ -176,7 +192,6 @@ it('keeps disabled Skill metadata discoverable without publishing read paths, th
   expect(first.skills[0]).not.toHaveProperty('filePath');
   expect(first.skills[0]).not.toHaveProperty('bodyStartLine');
   expect(first.skills[0]).not.toHaveProperty('dirPath');
-  // A cached query and the full settings read keep the same disabled state.
   expect((await query({ query: 'disabled' })).skills[0]).not.toHaveProperty('filePath');
   expect((await listBotSkills(home, bot))[0]).toMatchObject({ enabled: false, filePath: file });
   expect(await fs.readFile(file, 'utf8')).toBe(before);

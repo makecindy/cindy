@@ -16,7 +16,14 @@ import {
 } from '@cindy/model-providers';
 import type { ByokConnection } from './byokSync.js';
 
-/** Project trusted directory metadata into the existing routing/catalog shape. No secrets. */
+export function byokProviderPresentation(provider: ByokConnection['provider']) {
+  return {
+    id: provider.id,
+    name: provider.name,
+    ...(provider.icon ? { customIcon: provider.icon } : {}),
+  };
+}
+
 export function buildByokProvider({ provider, credential }: ByokConnection): Provider {
   const inferenceBase = credential.endpoint.replace(/\/+$/, '').replace(/\/v1$/, '');
   const models: Provider['models'] = {};
@@ -29,11 +36,9 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
     if (!entries.length) continue;
     agents.push(agent);
     routing[agent] = {
-      // Anthropic SDK appends /v1/messages, while Codex expects a /v1 base.
       upstream: agent === 'codex' ? `${inferenceBase}/v1` : inferenceBase,
       authStrategy: 'api-key-header',
       ...(agent === 'codex' ? { forceCindyCodexOriginator: true } : {}),
-      // Pi consumes per-model piApi; the gateway accepts all declared protocols.
       wireProtocol: agent === 'claude-code' ? 'anthropic-messages' : 'openai-responses',
       ...(agent === 'codex' && provider.imageBinding
         ? {
@@ -110,6 +115,10 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       }
       resolved.defaultEnabled = (defaults.defaultEnabled ?? model.defaultEnabled ?? true) &&
         nativeModelAgents({ id: provider.id, routing }, { [agent]: resolved }).includes(agent);
+      if (provider.upstreamAccess) {
+        resolved.availability = 'requires_payment';
+        resolved.upstreamAccess = { ...provider.upstreamAccess };
+      }
       return resolved;
     });
   }
@@ -125,8 +134,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       defaultEnabled: model.defaultEnabled ?? true,
     }));
   return {
-    id: provider.id,
-    name: provider.name,
+    ...byokProviderPresentation(provider),
     source: 'organization',
     auth: { method: 'managed' },
     access: { kind: 'managed' },
@@ -137,7 +145,6 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
   };
 }
 
-/** Ephemeral native-runtime input, never saved into the user's custom Provider table. */
 export function byokNativeConfigs(providers: readonly Provider[]): CustomProviderConfig[] {
   return providers
     .filter((provider) => isOrganizationManagedProvider(provider) && provider.agents.includes('pi'))
@@ -168,15 +175,11 @@ export function byokNativeConfigs(providers: readonly Provider[]): CustomProvide
     }));
 }
 
-/** Managed connections win an id collision without mixing a personal endpoint with a member key. */
 export function mergeByokNativeConfigs(
   personal: readonly CustomProviderConfig[],
   providers: readonly Provider[],
 ): CustomProviderConfig[] {
   const managed = byokNativeConfigs(providers);
-  // The organization directory owns its ids even while a credential is pending.
-  // Falling back to a same-id personal native config would combine the enterprise
-  // catalog selection with a personal endpoint or a keyless local runtime.
   const managedIds = new Set(
     providers.filter(isOrganizationManagedProvider).map((provider) => provider.id),
   );

@@ -12,7 +12,6 @@ import { useLiquidGlassAvailable } from '@/session/useLiquidGlassAvailable';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { iconSize, iconStroke, lineHeight, motionDuration, motionEasing, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** Floating sibling of the composer, with a single tap target and swipe dismissal. */
 export function PromptRecommendation({ prompt, onAccept, onDismiss }: {
   prompt: string;
   onAccept(): void;
@@ -46,7 +45,6 @@ export function PromptRecommendation({ prompt, onAccept, onDismiss }: {
         || (Math.abs(distance) > 24 && Math.abs(event.velocityX) > 550 && distance * event.velocityX > 0);
       if (dismiss) {
         dismissing.value = true;
-        // The swipe is committed even if hiding/unmounting cancels its exit.
         translation.value = withTiming(Math.sign(distance) * width, {
           duration: reduceMotion === false ? motionDuration.fast : 0,
           easing: Easing.bezier(...motionEasing.in),
@@ -59,7 +57,6 @@ export function PromptRecommendation({ prompt, onAccept, onDismiss }: {
         easing: Easing.bezier(...motionEasing.out),
       });
     }), [dismissing, onDismiss, origin, reduceMotion, translation, width]);
-  // UIKit glass cannot be faded through an ancestor without losing its material.
   const animatedStyle = useAnimatedStyle(() => ({ transform: [{ translateX: translation.value }] }));
   const content = (
     <Pressable

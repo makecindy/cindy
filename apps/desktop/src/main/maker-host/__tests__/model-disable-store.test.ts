@@ -1,10 +1,3 @@
-/**
- * model-disable-store.test.ts — 「模型 / 供应商停用」override 存储的单测。
- * 覆盖 normalize(坏形态清洗)与单 section 总量硬上限(深防线);userData 落盘经
- * mock 的 ownerScopedUserDataPath 指向本测试专属临时目录,读写链路走真文件。
- * IPC 边界的入参 / 目录成员校验由 providerHandlers 测试覆盖(规则 14)。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +18,8 @@ vi.mock('../../ownerContext.js', () => ({
 }));
 
 const { __testing, migrateLegacyNamespacedModelDisableOverrides, setModelsDisabled,
-  copyProviderDisableOverrides, clearProviderDisableOverrides, setProviderDisabled } =
+  copyProviderDisableOverrides, clearProviderDisableOverrides, setProviderDisabled,
+  setProviderHidden, stageProviderDisableOverridesClear, readModelDisableOverrides } =
   await import('../model-disable-store.js');
 
 function readPrefsFile(): { disabledModels: Record<string, unknown> } {
@@ -45,20 +39,20 @@ describe('normalize(坏形态清洗)', () => {
           '': true,
         },
         disabledProviders: { anthropic: true, openai: 0 },
+        hiddenProviders: { xd: true, anthropic: 'yes' },
       }),
     ).toEqual({
       disabledModels: { 'xd:claude-opus-5': true },
       disabledProviders: { anthropic: true },
+      hiddenProviders: { xd: true },
     });
   });
 
   it('整体不是对象 / 段缺失 / 段不是对象 → 空表(全启用)', () => {
-    expect(__testing.normalize(null)).toEqual({ disabledModels: {}, disabledProviders: {} });
-    expect(__testing.normalize({})).toEqual({ disabledModels: {}, disabledProviders: {} });
-    expect(__testing.normalize({ disabledModels: 42, disabledProviders: 'x' })).toEqual({
-      disabledModels: {},
-      disabledProviders: {},
-    });
+    const empty = { disabledModels: {}, disabledProviders: {}, hiddenProviders: {} };
+    expect(__testing.normalize(null)).toEqual(empty);
+    expect(__testing.normalize({})).toEqual(empty);
+    expect(__testing.normalize({ disabledModels: 42, disabledProviders: 'x', hiddenProviders: [] })).toEqual(empty);
   });
 
   it('读入同样截断到单 section 上限:手改/灌大的文件不被完整持有与重写放大', () => {
@@ -91,17 +85,42 @@ describe('旧媒体 modelId 停用项迁移', () => {
   });
 });
 
-// PR #10405, unit: taking an account out must keep the source model switches. This checks the
-// production store's actual persisted values, which account-selection mocks cannot cover.
 it('copies model access overrides before publishing a separate subscription provider', () => {
-  setModelsDisabled('source', ['gpt-6', 'chatgpt/gpt-6'], true);
-  setProviderDisabled('source', true);
-  copyProviderDisableOverrides('source', 'openai-sub-12345678');
+  const target = 'openai-sub-12345678';
+  setModelsDisabled('openai', ['gpt-6', 'openai/gpt-image-2'], true);
+  setProviderDisabled('openai', true);
+  copyProviderDisableOverrides('openai', target, {
+    source: 'openai/gpt-image-2', target: `${target}/gpt-image-2`,
+  });
   expect(readPrefsFile()).toMatchObject({ disabledModels: {
-    'source:gpt-6': true, 'openai-sub-12345678:gpt-6': true, 'openai-sub-12345678:chatgpt/gpt-6': true,
-  }, disabledProviders: { 'openai-sub-12345678': true } });
-  clearProviderDisableOverrides('source');
-  clearProviderDisableOverrides('openai-sub-12345678');
+    'openai:gpt-6': true, 'openai:openai/gpt-image-2': true,
+    [`${target}:gpt-6`]: true, [`${target}:${target}/gpt-image-2`]: true,
+  }, disabledProviders: { [target]: true } });
+  expect(readPrefsFile().disabledModels[`${target}:openai/gpt-image-2`]).toBeUndefined();
+  clearProviderDisableOverrides('openai');
+  clearProviderDisableOverrides(target);
+});
+
+describe('供应商级隐藏与停用互不牵连', () => {
+  it('隐藏不写停用;「全部启用」清停用但保留隐藏;删除供应商才一并清掉且可恢复', () => {
+    setProviderHidden('xd', true);
+    expect(readModelDisableOverrides()).toMatchObject({ hiddenProviders: { xd: true }, disabledProviders: {} });
+
+    setProviderDisabled('xd', true);
+    setModelsDisabled('xd', ['gpt-6'], true);
+    clearProviderDisableOverrides('xd');
+    expect(readModelDisableOverrides()).toMatchObject({
+      hiddenProviders: { xd: true }, disabledProviders: {}, disabledModels: {},
+    });
+
+    const restore = stageProviderDisableOverridesClear('xd');
+    expect(readModelDisableOverrides().hiddenProviders).toEqual({});
+    expect(restore()).toBe(true);
+    expect(readModelDisableOverrides().hiddenProviders).toEqual({ xd: true });
+
+    setProviderHidden('xd', false);
+    expect(readPrefsFile()).not.toHaveProperty('hiddenProviders.xd');
+  });
 });
 
 describe('单 section 总量硬上限(深防线)', () => {
@@ -112,17 +131,13 @@ describe('单 section 总量硬上限(深防线)', () => {
       ['gpt-image-2', 'openai/gpt-image-2', 'other/gpt-image-2'],
       false,
     );
-    // IPC 边界单次 ≤512,但 store 是最后一道防线:未来新增写入口 / 手改文件绕过
-    // 边界时,section 不得无界膨胀。一次灌 5000 个 → 只落 4096。
     const ids = Array.from({ length: 5000 }, (_v, i) => `m-${i}`);
     setModelsDisabled('cap-p', ids, true);
     expect(Object.keys(readPrefsFile().disabledModels)).toHaveLength(4096);
 
-    // 满员时删除照常生效(恢复启用 = 删条目,永不被上限挡住)……
     setModelsDisabled('cap-p', ['m-0', 'm-1'], false);
     const afterDelete = readPrefsFile().disabledModels;
     expect(Object.keys(afterDelete)).toHaveLength(4094);
-    // ……且同一批写入里删出来的空位可立刻被新增复用(计数是滚动的,不是快照)。
     setModelsDisabled('cap-p', ['m-4998', 'm-4999'], true);
     expect(Object.keys(readPrefsFile().disabledModels)).toHaveLength(4096);
     expect(readPrefsFile().disabledModels['cap-p:m-0']).toBeUndefined();

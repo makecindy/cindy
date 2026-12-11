@@ -30,35 +30,34 @@ describe('capture background activity is isolated from the chat window', () => {
 });
 
 describe('remote desktop state polling', () => {
-  // Regression: plugin live screens reused the desktop lease and showed a false
-  // desktop-control warning. Existing polling coverage only exercised idle state.
-  // Unit: invoke the production STATE handler with the same active lease, with
-  // and without a plugin session; real desktop viewing/control must remain visible.
   it.each([false, true])(
     'excludes plugin screens from the desktop notice (controlling=%s)',
-    async (controlling) => {
+    (controlling) => {
       const active = { peer: 'other-computer', controlling };
       for (const liveSession of [null, {}]) {
-        let handler!: () => Promise<Record<string, unknown>>;
-        compile(between(source, '  ipcMain.handle(DESKTOP_LOCAL.STATE', '  let windowsSetupBusy'), {
-          ipcMain: {
-            handle: (_name: string, callback: typeof handler) => {
-              handler = callback;
-            },
+        const update = vi.fn();
+        compile(
+          between(source, 'function syncControlledOverlay', 'let displayAwake') +
+            'syncControlledOverlay();',
+          {
+            remoteDesktop: { state: active, displayId: '1' },
+            getActiveRemoteDaemonBridge: () => null,
+            x11LocalCapture: false,
+            supportsNativePrivacyScreen: () => true,
+            liveSession,
+            privacyRequested: false,
+            controllerDirectory: { name: () => 'Mac' },
+            controlledOverlay: { update },
           },
-          DESKTOP_LOCAL: { STATE: 'state' },
-          assertTrustedAppRendererEvent: () => {},
-          readDeviceLinkSettings: () => ({ remoteDesktopEnabled: true }),
-          remoteDesktop: { state: active },
-          liveSession,
-          controlledOverlay: { visible: false },
-          permissions: { guideOpen: false },
-        });
-        expect((await handler()).active).toEqual(liveSession ? null : active);
+        );
+        expect(update).toHaveBeenCalledWith(
+          liveSession ? null : { displayId: '1', ...active, name: 'Mac' },
+        );
       }
     },
   );
-  it('does not probe Windows for routine polls, but checks fresh status on explicit requests', async () => {
+  it('checks fresh Windows status only when explicitly requested for an enabled desktop', async () => {
+    let enabled = true;
     const readWindowsDesktopSupport = vi.fn(async () => 'ready');
     const assertTrustedAppRendererEvent = vi.fn();
     let handler: (event: unknown, check?: unknown) => Promise<Record<string, unknown>>;
@@ -70,7 +69,8 @@ describe('remote desktop state polling', () => {
       },
       DESKTOP_LOCAL: { STATE: 'state' },
       assertTrustedAppRendererEvent,
-      readDeviceLinkSettings: () => ({ remoteDesktopEnabled: false }),
+      readDeviceLinkSettings: () => ({ remoteDesktopEnabled: enabled }),
+      getActiveRemoteDaemonBridge: () => null,
       remoteDesktop: { state: null },
       liveSession: null,
       controlledOverlay: { visible: false },
@@ -83,13 +83,16 @@ describe('remote desktop state polling', () => {
     for (let poll = 0; poll < 60; poll++) {
       expect(await handler!({}, poll % 2 ? false : undefined)).not.toHaveProperty('windowsSupport');
     }
+    enabled = false;
+    expect(await handler!({}, true)).not.toHaveProperty('windowsSupport');
     expect(readWindowsDesktopSupport).not.toHaveBeenCalled();
+    enabled = true;
     expect(await handler!({}, true)).toHaveProperty('windowsSupport', 'ready');
     readWindowsDesktopSupport.mockResolvedValue('missing');
     expect(await handler!({}, true)).toHaveProperty('windowsSupport', 'missing');
     expect(readWindowsDesktopSupport).toHaveBeenCalledTimes(2);
     await expect(handler!({}, 'true')).rejects.toThrow('INVALID_PARAMS');
     expect(readWindowsDesktopSupport).toHaveBeenCalledTimes(2);
-    expect(assertTrustedAppRendererEvent).toHaveBeenCalledTimes(63);
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledTimes(64);
   });
 });

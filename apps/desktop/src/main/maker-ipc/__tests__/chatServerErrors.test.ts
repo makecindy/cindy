@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { chatErrorDiagnostic, chatGroupFailure, missingGroupCode } from '../chatServerErrors.js';
+import { chatErrorDiagnostic, chatGroupFailure, chatRouteNonIds, missingGroupCode } from '../chatServerErrors.js';
+
+describe('chatRouteNonIds', () => {
+  const room = '2768ca52-c901-4718-84c8-c617a967c594';
+  it.each([
+    [`/conversations/${room}/messages/${room}`, []],
+    [`/conversations/${room}/messages/execution-failure:abc:0`, ['messages']],
+    [`/conversations/local-group/messages/${room}/readers?x=1`, ['conversations']],
+    [`/conversations/${room}/messages/members`, ['messages']],
+    [`/conversations/${room}/import/plan-source?sourceId=not-a-guid`, []],
+    ['/executions/claim', []],
+    ['/executions/availability', []],
+    ['/mask/executions/claim', []],
+    [`/conversations/${room}/mask/executions/local-execution`, ['executions']],
+  ])('%s', (route, expected) => {
+    expect(chatRouteNonIds(route)).toEqual(expected);
+  });
+});
 
 describe('chat group errors', () => {
   it.each([

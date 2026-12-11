@@ -3,11 +3,19 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { DeviceLinkClient, PROTOCOL_VERSION, DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+import { DeviceLinkClient, PROVIDER_METADATA_TRUST_MS, PROTOCOL_VERSION, DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
   type Envelope, type WsLike, type ProviderPickerModel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import { useDeviceProviders, type UseDeviceProvidersResult } from '@/device-link/useDeviceProviders';
-import { clearAllDeviceProviders, evictDeviceProviders, fetchDeviceProviders, fetchDeviceProvidersFresh } from '@/device-link/deviceProvidersCache';
+import {
+  clearAllDeviceProviders,
+  evictDeviceProviders,
+  fetchDeviceProviders,
+  fetchDeviceProvidersFresh,
+  getCachedDeviceProviders,
+  invalidateDeviceProvidersForRefresh,
+  markDeviceProvidersStale,
+} from '@/device-link/deviceProvidersCache';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 
@@ -78,7 +86,6 @@ describe('model catalog failure recovery', () => {
     root.render(createElement(Probe, { deviceId: 'a', open: true, retained }));
   });
 
-  // A task-specific response arriving after navigation must never enter the common picker cache.
   it('shows only the bound suspended model and discards it when switching tasks', async () => {
     const read = state.makers.get('a')!.listProviders;
     let finish!: (reply: object) => void;
@@ -98,8 +105,6 @@ describe('model catalog failure recovery', () => {
     expect(values.a.providers.map(p => p.id)).toEqual(['on']);
   });
 
-  // PR #11693: a successful ordinary catalog leaves only the existing task's model read to
-  // recover. Exercise the picker hook with transport failures and virtual time (unit).
   it('blocks sending a hidden retained model even when the host omits its model row', async () => {
     const read = state.makers.get('a')!.listProviders;
     read.mockResolvedValueOnce(active).mockResolvedValueOnce({
@@ -112,8 +117,6 @@ describe('model catalog failure recovery', () => {
     expect(read.mock.calls).toEqual([[], [route]]);
   });
 
-  // An implicit route can already have a definitive owner; a deferred provider is only worth
-  // reading when it could outrank that owner under the host's actual source order.
   it.each([
     { source: 'openai', deferred: 'custom', order: ['custom', 'openai'], reads: 1 },
     { source: 'xd', deferred: 'openai', order: ['xd', 'openai'], reads: 2 },
@@ -173,7 +176,6 @@ describe('model catalog failure recovery', () => {
     expect(read.mock.calls).toEqual([[], ...Array.from({ length: attempts }, () => [route])]);
     expect(values.a.ready).toBe(false);
     expect(values.a.error).toContain(code);
-    // Only the affected peer recovering may rearm a transient failure after the budget is spent.
     state.context.recoveringDeviceIds.add('b');
     await show(route);
     expect(read).toHaveBeenCalledTimes(1 + attempts);
@@ -257,14 +259,13 @@ describe('model catalog failure recovery', () => {
     expect(values.a.providers[0].id).toBe('current');
   });
 
-  it.each(['evict', 'clearAll'] as const)('continues recovery after %s and an identical immediate failure', async (operation) => {
+  it('continues recovery after evict and an identical immediate failure', async () => {
     const read = state.makers.get('a')!.listProviders;
     read.mockRejectedValue(new Error('[DEVICE_UNRESPONSIVE] probe pending'));
     await render();
     await advance(400);
     await act(async () => {
-      if (operation === 'evict') evictDeviceProviders('a');
-      else clearAllDeviceProviders();
+      evictDeviceProviders('a');
     });
     expect(read).toHaveBeenCalledTimes(2);
     expect(values.a.ready).toBe(false);
@@ -276,8 +277,29 @@ describe('model catalog failure recovery', () => {
     expect(read).toHaveBeenCalledTimes(3);
   });
 
+  it('clears providers on clearAll without triggering an extra RPC on the previous account maker', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValue(catalog('old-account'));
+    await render();
+    expect(values.a.ready).toBe(true);
+    expect(values.a.providers[0].id).toBe('old-account');
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      clearAllDeviceProviders();
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(values.a.ready).toBe(false);
+    expect(values.a.providers).toEqual([]);
+    expect(values.a.error).toBeNull();
+    read.mockResolvedValue(catalog('new-account'));
+    state.context.connectionEpoch += 1;
+    await render();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(values.a.ready).toBe(true);
+    expect(values.a.providers[0].id).toBe('new-account');
+  });
+
   it('keeps a second controller link and pending request intact when the first controller goes silent', async () => {
-    // Three real clients behind an in-memory relay: A and B both control host.
     const sockets = new Map<string, Socket>();
     let silentA = false;
     class Socket extends EventEmitter implements WsLike {
@@ -315,7 +337,6 @@ describe('model catalog failure recovery', () => {
       if (frame.kind === 'invoke') {
         if (frame.src === 'b') heldRequest = frame;
         else {
-          // First request reaches host, but A then stops receiving/ACKing.
           if (!values.host?.error) silentA = true;
           host.sendInvokeResult('a', frame.id!, { ok: true, result: catalog('recovered') });
         }
@@ -347,7 +368,6 @@ describe('model catalog failure recovery', () => {
       expect(values.host.error).toContain('TIMEOUT');
       silentA = false;
       await advance(900);
-      // Allow the reliable stream to replay the lost earlier response first.
       await advance(3_000);
       expect(values.host.ready).toBe(true);
       expect(read).toHaveBeenCalledTimes(2);
@@ -517,5 +537,57 @@ describe('model catalog failure recovery', () => {
     await advance(60_000);
     expect(values.b.providers[0].id).toBe('b');
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires the mounted legacy provider catalog while offline', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValueOnce(catalog('legacy'));
+    await render();
+    expect(values.a.providers.map(provider => provider.id)).toEqual(['legacy']);
+
+    state.context.status = 'offline';
+    await act(async () => markDeviceProvidersStale('a'));
+    await render();
+    await advance(PROVIDER_METADATA_TRUST_MS - 1);
+    expect(values.a.providers.map(provider => provider.id)).toEqual(['legacy']);
+    await advance(1);
+    expect(values.a.providers).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains bounded display providers across transient offline stale mark and refresh remounts', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValue(catalog('cached'));
+    await render('a', false);
+    expect(values.a.ready).toBe(true);
+    expect(values.a.providers[0].id).toBe('cached');
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await act(async () => { markDeviceProvidersStale('a'); });
+    expect(getCachedDeviceProviders('a')).toBeUndefined();
+    expect(values.a.providers[0].id).toBe('cached');
+    expect(values.a.ready).toBe(false);
+    expect(values.a.loading).toBe(false);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    let resolveResync!: (value: ReturnType<typeof catalog>) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveResync = resolve; }));
+    await render('a', true);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(values.a.providers[0].id).toBe('cached');
+    await act(async () => { resolveResync(catalog('fresh')); });
+    expect(values.a.ready).toBe(true);
+    expect(values.a.providers[0].id).toBe('fresh');
+
+    await act(async () => { invalidateDeviceProvidersForRefresh('a'); });
+    read.mockImplementationOnce(() => new Promise(() => undefined));
+    await act(async () => root.render(null));
+    await render('a', true);
+    expect(values.a.providers[0].id).toBe('fresh');
+
+    read.mockImplementation(() => new Promise(() => undefined));
+    await act(async () => { evictDeviceProviders('a'); });
+    expect(values.a.providers).toEqual([]);
+    expect(getCachedDeviceProviders('a', { allowRetainedDisplay: true })).toBeUndefined();
   });
 });

@@ -1,22 +1,15 @@
-/** Production PortableAgentNetClient + native media range reader with real Web
- * Streams and signed fixture identities. Rule: media cancellation/timeout lasts
- * through body consumption, not only headers. The native crypto integration
- * never stalls a Fetch response, so it cannot catch detached abort wiring.
- * Unit tier: no network, disk or native process; fake time only for the deadline.
- */
+import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPrivateNetwork, generateIdentity, signature, verifyCertificate } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER } from '@cindy/agent-net-protocol';
+import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { PortableAgentNetClient, type BinarySocket } from '../portableClient.js';
 import { readNativeMedia } from '../nativeMedia.js';
 import type { NativeEnginePort } from '../nativeTransport.js';
 
 afterEach(() => vi.useRealTimers());
 
-// App routing protocol, unit: real portable signing/WS handshake and presence
-// serializer. Media tests never sent presence, so dropping metadata was invisible.
 it('sends the App label in portable presence and accepts additive directory metadata', async () => {
   const identity = generateIdentity('app-controller'), { bootstrap } = createPrivateNetwork('App metadata', identity);
   let receive: BinarySocket['onmessage'] = null, ready!: () => void;
@@ -38,6 +31,64 @@ it('sends the App label in portable presence and accepts additive directory meta
     expect(JSON.parse(send.mock.calls.at(-1)![0] as string)).toMatchObject({ type: 'presence', app: 'cindy', platform: 'ios' });
     expect(uplink.devices[0].app).toBe('cindy');
   } finally { uplink.close(); }
+});
+
+it('accepts >128 up to 512 delegationRequests in both node and portable clients and rejects >512', async () => {
+  const identity = generateIdentity('host-owner'), { bootstrap } = createPrivateNetwork('Delegation batch', identity);
+  const now = Date.now();
+  const makeRequest = (i: number): DelegationRequest => {
+    const key = (tag: number) => {
+      const buf = Buffer.alloc(32, tag);
+      buf.writeUInt32BE(i + 1, 0);
+      return buf.toString('base64url');
+    };
+    return {
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      kind: 'provider-share',
+      resourceId: 'share-1',
+      networkId: bootstrap.ownerCertificate.networkId,
+      hostDeviceId: identity.deviceId,
+      guestDeviceId: 'guest-' + i,
+      guestSigningKey: key(11),
+      guestTransportKey: key(22),
+      scope: { memberId: 'member-' + i, guestSubject: 'guest-account', memberVersion: 1 },
+      requestedAt: now,
+      expiresAt: now + 60_000,
+    };
+  };
+  const batch200 = Array.from({ length: 200 }, (_, i) => makeRequest(i));
+  const batch513 = Array.from({ length: 513 }, (_, i) => makeRequest(i));
+  const devices = [{ certificate: bootstrap.ownerCertificate, name: 'Host', online: true, remoteControlEnabled: false, capabilities: [] }];
+
+  const portable = new PortableAgentNetClient('https://relay.example.test', { identity,
+    sign: async text => signature(identity.signingPrivateKey, text), random: async () => Buffer.alloc(32, 19).toString('base64url') },
+    bootstrap.ownerCertificate, bootstrap.rootPublicKey, { verifyCertificate, assertCurrent() {},
+      sha256: value => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket() { throw new Error('unused'); } });
+  expect(portable.trustedDirectory(devices, [], batch200)).toBe(true);
+  expect(portable.trustedDirectory(devices, [], batch513)).toBe(false);
+
+  const openWith = (delegationRequests: DelegationRequest[]) => {
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: 1, bufferedAmount: 0,
+      send() {}, close() {}, terminate() {},
+    });
+    const client = new AgentNetClient('https://relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, {
+      createWebSocket: () => ws as never,
+    });
+    const pending = client.connect();
+    queueMicrotask(() => {
+      ws.emit('message', Buffer.from(JSON.stringify({
+        type: 'hello', deviceId: identity.deviceId, protocolVersion: 2, devices, delegations: [], delegationRequests,
+      })), false);
+    });
+    return pending;
+  };
+  const uplink = await openWith(batch200);
+  try {
+    expect(uplink.delegationRequests).toHaveLength(200);
+  } finally { uplink.close(); }
+  await expect(openWith(batch513)).rejects.toThrow('UNTRUSTED_DELEGATION_REQUEST');
 });
 function fixture(complete = false, kind: 'portable' | 'node' = 'portable', requestFetch?: typeof fetch, assertCurrent = () => {}, direct = false) {
   const identity = generateIdentity('media-controller'), { bootstrap } = createPrivateNetwork('Media cancellation', identity);
@@ -95,9 +146,6 @@ it.each(['portable', 'node'] as const)('keeps the %s media deadline armed while 
   } finally { value.stop(); await outcome; }
 });
 
-// #10142 review: real native range consumer on both client transports. Unit tier,
-// fake clock + Web Streams: existing stalled-body tests missed steady slow bytes
-// and direct storage. Three header chunks over 80 seconds are the smallest input.
 const mediaRoutes = (['portable', 'node'] as const).flatMap(kind => [false, true].map(direct => ({ kind, direct })));
 it.each(mediaRoutes)('keeps $kind media alive on slow bytes (direct=$direct)', async ({ kind, direct }) => {
   vi.useFakeTimers();
@@ -155,9 +203,6 @@ it('also cancels an upload acknowledgement whose JSON body stalls after headers'
   } finally { value.stop(); await outcome; }
 });
 
-// Directory fallback receives SDK errors, not ApiError. Previous media coverage
-// never exercised raw Fetch failures or the control request's 10-second deadline.
-// Unit: real request/signing/JSON path with injected Fetch, no I/O or real waits.
 const requestCases = (['portable', 'node'] as const).flatMap(kind => (['headers', 'body'] as const).map(stage => ({ kind, stage })));
 it.each(requestCases)('classifies a $kind network failure during $stage as an unavailable request', async ({ kind, stage }) => {
   const requestFetch = vi.fn<typeof fetch>(async () => {
@@ -225,11 +270,70 @@ it('keeps an owner change terminal when Fetch fails at the same time', async () 
   await expect(value.api.request('GET', '/directory')).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
 });
 
-// Direct media transfer, unit: the relay grants presigned storage requests and the portable client (mobile) must
-// send each chunk to the storage with the Content-MD5 it was granted, confirm progress through the relay (a lost
-// storage reply is not a lost write), read ranges from the storage, and go back to the relay when a cached read
-// is refused. Minimal input: two 5-byte chunks and one 4-byte range. Stub Fetch, no network.
-function directFixture(withMd5 = true) {
+it.each([
+  [429, 'MEDIA_UPLOAD_BUSY', '1', 1000],
+  [503, 'SERVER_CLOSING', 'Wed, 07 Oct 2026 06:00:10 GMT', 1500],
+] as const)('retries one rejected chunk at its original offset after %i %s', async (status, code, retryAfter, delay) => {
+  vi.useFakeTimers();
+  const writes: { url: string; bytes: Uint8Array }[] = [];
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    writes.push({ url: String(url), bytes: new Uint8Array(init?.body as Uint8Array) });
+    if (writes.length === 1) return Response.json({ error: { code } }, {
+      status, headers: { 'retry-after': retryAfter, date: 'Wed, 07 Oct 2026 06:00:00 GMT' },
+    });
+    return Response.json({ received: 6, complete: true });
+  });
+  const { api } = fixture(false, 'portable', fetch);
+  const work = api.putMediaChunk('busy-peer-object', 4, Uint8Array.of(5, 6)).catch(error => error);
+  await vi.advanceTimersByTimeAsync(delay - 1);
+  expect(writes).toHaveLength(1);
+  await api.putMediaChunk('other-peer-object', 4, Uint8Array.of(1, 2));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await work).toEqual({ received: 6, complete: true });
+  expect(writes).toHaveLength(3);
+  expect(writes[2]).toEqual(writes[0]);
+});
+
+it.each([
+  ['PUT', 503, 'MEDIA_STORAGE_UNAVAILABLE', 'MEDIA_STORAGE_UNAVAILABLE'],
+  ['PUT', 503, 'CLUSTER_STATE_UNAVAILABLE', 'CLUSTER_STATE_UNAVAILABLE'],
+  ['PUT', 503, 'REPLICA_UNAVAILABLE', 'REPLICA_UNAVAILABLE'],
+  ['PUT', 429, 'MEDIA_QUOTA', 'MEDIA_QUOTA'],
+  ['PUT', 503, 'unsafe/body', 'AGENT_NET_MEDIA_REQUEST_FAILED'],
+  ['POST', 503, 'SERVER_CLOSING', 'SERVER_CLOSING'],
+] as const)('keeps the safe error and sends %s once for %i %s', async (method, status, code, expected) => {
+  const fetch = vi.fn(async () => Response.json({ error: { code } }, { status }));
+  const { api } = fixture(false, 'portable', fetch);
+  const result = method === 'PUT' ? api.putMediaChunk('object', 0, Uint8Array.of(1)) : api.createMedia('peer', 1);
+  await expect(result).rejects.toMatchObject({ code: expected, status });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['again', 'MEDIA_UPLOAD_BUSY'], ['cancel', 'MEDIA_CANCELLED'], ['owner', 'OWNER_CHANGED'], ['lost', 'Network request failed'],
+] as const)('stops a chunk retry on %s', async (mode, reason) => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  let current = true;
+  const fetch = vi.fn(async () => {
+    if (mode === 'lost') throw new TypeError('Network request failed');
+    return Response.json({ error: { code: 'MEDIA_UPLOAD_BUSY' } }, { status: 429 });
+  });
+  const { api } = fixture(false, 'portable', fetch);
+  const result = api.putMediaChunk('object', 0, Uint8Array.of(1), controller.signal, () => {
+    if (!current) throw new Error('OWNER_CHANGED');
+  }).catch(error => error);
+  await vi.advanceTimersByTimeAsync(0);
+  if (mode === 'cancel') controller.abort();
+  if (mode === 'owner') current = false;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(await result).toMatchObject({ message: reason });
+  expect(fetch).toHaveBeenCalledTimes(mode === 'again' ? 2 : 1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+function directFixture(withMd5 = true,
+  intercept?: (url: URL, init: RequestInit, stored: Map<string, Buffer>) => Response | void | Promise<Response | void>) {
   const identity = generateIdentity('direct-owner'), { bootstrap } = createPrivateNetwork('Direct media', identity);
   const stored = new Map<string, Buffer>(), calls: string[] = [];
   let grants = 0, dropNextStorageReply = false, revokedGrants = 0, blocked = false, blockedCalls = 0, relayedReads = 0;
@@ -238,11 +342,14 @@ function directFixture(withMd5 = true) {
   const fetchStub: typeof fetch = async (input, init) => {
     const url = new URL(String(input)), method = init?.method ?? 'GET';
     calls.push(method + ' ' + url.host + url.pathname);
+    const injected = await intercept?.(url, init ?? {}, stored);
+    if (injected) return injected;
     if (url.host === 'storage.example.test') {
       if (blocked) { blockedCalls++; throw new TypeError('fetch failed'); }
       const id = url.pathname.slice(1);
       if (method === 'POST') {
         const body = Buffer.from(init!.body as Uint8Array);
+        if (Number(url.searchParams.get('position')) !== (stored.get(id)?.length ?? 0)) return new Response(null, { status: 409 });
         if ((init!.headers as Record<string, string>)['content-md5'] !== createHash('md5').update(body).digest('base64')) return new Response(null, { status: 400 });
         stored.set(id, Buffer.concat([stored.get(id) ?? Buffer.alloc(0), body]));
         if (dropNextStorageReply) { dropNextStorageReply = false; throw new TypeError('fetch failed'); }
@@ -287,6 +394,63 @@ function directFixture(withMd5 = true) {
     block() { blocked = true; }, blockedCalls: () => blockedCalls, relayedReads: () => relayedReads };
 }
 
+it.each([
+  ['upload', 429, 0, 'upload upload storage commit', 'helloworld', undefined],
+  ['storage', 503, 0, 'upload storage commit upload storage commit', 'helloworld', undefined],
+  ['storage', 503, 5, 'upload storage commit', 'helloworld', undefined],
+  ['storage', 429, 2, 'upload storage commit', 'hellowo', 'MEDIA_STORAGE_REJECTED'],
+  ['commit', 503, 0, 'upload storage commit', 'helloworld', 'AGENT_NET_REQUEST_FAILED'],
+] as const)('reconciles direct %s returning %i with %i bytes appended in the rejected write', async (rejection, status, appended, sequence, bytes, error) => {
+  vi.useFakeTimers();
+  const operations: string[] = [];
+  const value = directFixture(true, (url, init, stored) => {
+    if (url.pathname.endsWith('/media')) return;
+    const phase = url.host === 'storage.example.test' ? 'storage' : url.pathname.endsWith('/upload') ? 'upload' : 'commit';
+    operations.push(phase);
+    if (phase === 'upload') expect(JSON.parse(String(init.body))).toMatchObject({ offset: 5, size: 5 });
+    if (phase !== rejection || operations.indexOf(phase) !== operations.length - 1) return;
+    if (appended) stored.set('object-1', Buffer.concat([stored.get('object-1')!, Buffer.from(init.body as Uint8Array).subarray(0, appended)]));
+    return new Response(null, { status, headers: { 'retry-after': '0' } });
+  });
+  const { id } = await value.api.createMedia('recipient', 10);
+  value.stored.set(id, Buffer.from('hello'));
+  const result = value.api.putMediaChunk(id, 5, Buffer.from('world')).catch(e => e);
+  await vi.advanceTimersByTimeAsync(200);
+  if (error) expect(await result).toMatchObject({ status, code: error });
+  else expect(await result).toEqual({ received: 10, complete: true });
+  expect(operations.join(' ')).toBe(sequence);
+  expect(value.stored.get(id)?.toString()).toBe(bytes);
+});
+
+it.each(['read', 'write'] as const)('bounds the direct %s header wait independently of body progress', async operation => {
+  vi.useFakeTimers();
+  let storageSignal: AbortSignal | undefined, release!: () => void;
+  const value = directFixture(true, async (url, init) => {
+    if (url.host !== 'storage.example.test') return;
+    storageSignal = init.signal!;
+    await new Promise<void>((resolve, reject) => {
+      release = resolve;
+      storageSignal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  });
+  const { id } = await value.api.createMedia('recipient', 10);
+  value.stored.set(id, Buffer.from(operation === 'read' ? 'helloworld' : 'hello'));
+  const result = operation === 'read' ? value.api.withMediaResponse(id, 'bytes=3-6', response => response.text())
+    : value.api.putMediaChunk(id, 5, Buffer.from('world'));
+  await vi.advanceTimersByTimeAsync(5999);
+  expect(storageSignal?.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  if (operation === 'read') {
+    expect(await result).toBe('lowo');
+    expect(value.relayedReads()).toBe(1);
+  } else {
+    expect(storageSignal?.aborted).toBe(false);
+    release();
+    expect(await result).toEqual({ received: 10, complete: true });
+    expect(value.stored.get(id)?.toString()).toBe('helloworld');
+  }
+});
+
 it('sends media chunks and range reads straight to the granted storage, confirming each write through the relay', async () => {
   const value = directFixture();
   const created = await value.api.createMedia('recipient', 10);
@@ -314,7 +478,6 @@ it('keeps media working through the relay when this network cannot reach the sto
   await expect(upload.api.putMediaChunk(created.id, 5, Buffer.from('world'))).resolves.toEqual({ received: 10, complete: true });
   expect(upload.stored.get('object-1')!.toString()).toBe('helloworld');
   expect(upload.blockedCalls()).toBe(1);
-  // Later uploads from this client do not offer direct transfer for a while.
   await upload.api.createMedia('recipient', 10);
   expect(upload.offers).toEqual([true, false]);
   const download = directFixture();
@@ -332,4 +495,259 @@ it('keeps media on the relay when the client cannot bind chunks with MD5', async
   const created = await value.api.createMedia('recipient', 1);
   await value.api.putMediaChunk(created.id, 0, Buffer.from('x'));
   expect(value.calls).toEqual(['POST relay.example.test/api/agent-net/media', 'PUT relay.example.test/api/agent-net/media/object-1']);
+});
+
+it.each([
+  ['verifies a stalled request against a silent relay', 'probe-silent'],
+  ['keeps the relay after a probe reply', 'probe-answered'],
+  ['closes the half-open socket after 45 s', 'dead'],
+  ['recovers once bufferedAmount drains', 'drains'],
+  ['keeps sending when bufferedAmount is undefined (React Native)', 'undefined'],
+  ['still emits close once when ws.onerror fires after handshake', 'onerror'],
+] as const)(
+  'handles WebSocket send-buffer tracking: %s', async (_label, mode) => {
+    vi.useFakeTimers();
+    const identity = generateIdentity('uplink-stall'), { bootstrap } = createPrivateNetwork('Uplink stall', identity);
+    let receive: BinarySocket['onmessage'] = null, ready!: () => void;
+    const listening = new Promise<void>(resolve => { ready = resolve; });
+    let stalled = mode !== 'undefined' && mode !== 'onerror';
+    const send = vi.fn((payload: string | Uint8Array) => {
+      if (stalled && payload instanceof Uint8Array) ws.bufferedAmount += payload.byteLength;
+    });
+    const close = vi.fn(() => {
+      if (mode === 'onerror') {
+        ws.readyState = 3;
+        ws.onclose?.({ code: 1006 });
+      }
+    });
+    const ws: BinarySocket = { readyState: 1, bufferedAmount: (mode === 'undefined' ? undefined : 0) as unknown as number,
+      binaryType: '', onerror: null, onclose: null,
+      get onmessage() { return receive; }, set onmessage(callback) { receive = callback; ready(); }, send, close };
+    const api = new PortableAgentNetClient('https://relay.example.test', { identity,
+      sign: async text => signature(identity.signingPrivateKey, text), random: async () => Buffer.alloc(32, 19).toString('base64url') },
+      bootstrap.ownerCertificate, bootstrap.rootPublicKey, { verifyCertificate, assertCurrent() {},
+        sha256: value => createHash('sha256').update(value).digest('base64url'), createWebSocket: () => ws });
+    const connected = api.connect();
+    await listening;
+    ws.onmessage!({ data: JSON.stringify({ type: 'hello', deviceId: identity.deviceId, protocolVersion: 2,
+      relayProbe: mode.startsWith('probe-'),
+      devices: [{ certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] }], delegations: [] }) });
+    const uplink = await connected;
+    const closed = vi.fn(() => uplink.once('close', closed));
+    uplink.once('close', closed);
+    try {
+      uplink.probeRelay?.();
+      uplink.probeRelay?.();
+      if (mode === 'probe-silent' || mode === 'probe-answered') {
+        expect(send).toHaveBeenCalledExactlyOnceWith('{"type":"relay-probe"}');
+        if (mode === 'probe-answered') ws.onmessage!({ data: '{"type":"relay-pong"}' });
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(closed).toHaveBeenCalledTimes(mode === 'probe-silent' ? 1 : 0);
+        return;
+      }
+      expect(send).not.toHaveBeenCalled();
+      uplink.send('peer-a', Uint8Array.of(1, 2, 3));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      if (mode === 'onerror') {
+        ws.onerror!({ message: 'socket reset' });
+        await Promise.resolve();
+        expect(close).toHaveBeenCalledOnce();
+        expect(closed).toHaveBeenCalledExactlyOnceWith(1006);
+        return;
+      }
+
+      if (mode === 'undefined') {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(close).not.toHaveBeenCalled();
+        expect(closed).not.toHaveBeenCalled();
+        uplink.send('peer-a', Uint8Array.of(4, 5, 6));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send).toHaveBeenCalledTimes(2);
+        return;
+      }
+
+      expect(ws.bufferedAmount).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(1_100);
+      uplink.send('peer-a', Uint8Array.of(4, 5, 6));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+
+      if (mode === 'drains') {
+        await vi.advanceTimersByTimeAsync(20_000);
+        stalled = false;
+        ws.bufferedAmount = 0;
+        ws.onmessage!({ data: JSON.stringify({ type: 'directory', deviceId: identity.deviceId,
+          devices: [{ certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] }], delegations: [] }) });
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(close).not.toHaveBeenCalled();
+        expect(closed).not.toHaveBeenCalled();
+        uplink.send('peer-a', Uint8Array.of(7, 8));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send).toHaveBeenCalledTimes(2);
+      } else {
+        await vi.advanceTimersByTimeAsync(44_000);
+        expect(close).toHaveBeenCalledOnce();
+        expect(closed).toHaveBeenCalledExactlyOnceWith(1006);
+      }
+    } finally {
+      uplink.close();
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+it('widens handshake timeout after consecutive timeouts, probes idle sockets periodically, and closes CLOSING zombies on error', async () => {
+  vi.useFakeTimers();
+  try {
+    const identity = generateIdentity('portable-weak-net');
+    const { bootstrap } = createPrivateNetwork('Weak net client', identity);
+    const sockets: Array<{ ws: BinarySocket; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
+    const makeSocket = () => {
+      let receive: BinarySocket['onmessage'] = null;
+      const send = vi.fn();
+      const close = vi.fn(() => { ws.readyState = 2; });
+      const ws: BinarySocket = {
+        readyState: 1,
+        bufferedAmount: 0,
+        binaryType: '',
+        onerror: null,
+        onclose: null,
+        get onmessage() { return receive; },
+        set onmessage(cb) { receive = cb; },
+        send,
+        close,
+      };
+      const entry = { ws, send, close };
+      sockets.push(entry);
+      return entry;
+    };
+    const api = new PortableAgentNetClient('https://relay.example.test', {
+      identity,
+      sign: async (text) => signature(identity.signingPrivateKey, text),
+      random: async () => Buffer.alloc(32, 23).toString('base64url'),
+    }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      sha256: (value) => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: () => makeSocket().ws,
+    });
+    const helloPayload = JSON.stringify({
+      type: 'hello',
+      deviceId: identity.deviceId,
+      protocolVersion: 2,
+      relayProbe: true,
+      devices: [{ certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] }],
+      delegations: [],
+    });
+
+    const attempt1 = api.connect().catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await attempt1).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
+
+    const attempt2 = api.connect().catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await attempt2).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
+
+    const attempt3 = api.connect();
+    await vi.advanceTimersByTimeAsync(15_000);
+    const s3 = sockets[2]!;
+    s3.ws.onmessage!({ data: helloPayload });
+    const uplink = await attempt3;
+    const closed = vi.fn();
+    uplink.once('close', closed);
+
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(s3.send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s3.send).toHaveBeenCalledExactlyOnceWith('{"type":"relay-probe"}');
+    s3.ws.onmessage!({ data: '{"type":"relay-pong"}' });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(closed).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(s3.send).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(closed).toHaveBeenCalledExactlyOnceWith(1006);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const attempt4 = api.connect().catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await attempt4).toBe('AGENT_NET_HANDSHAKE_TIMEOUT');
+
+    const attempt5 = api.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const s5 = sockets[4]!;
+    s5.ws.onmessage!({ data: helloPayload });
+    const uplink5 = await attempt5;
+    const closed5 = vi.fn();
+    uplink5.once('close', closed5);
+    s5.ws.onerror!({ message: 'ECONNRESET' });
+    expect(s5.ws.readyState).toBe(2);
+    await Promise.resolve();
+    expect(closed5).toHaveBeenCalledExactlyOnceWith(1006);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('measures relayRttMs from relay-probe to relay-pong and ignores unsolicited pongs', async () => {
+  vi.useFakeTimers();
+  try {
+    const identity = generateIdentity('portable-rtt');
+    const { bootstrap } = createPrivateNetwork('Relay RTT client', identity);
+    let receive: BinarySocket['onmessage'] = null;
+    const send = vi.fn();
+    const ws: BinarySocket = {
+      readyState: 1,
+      bufferedAmount: 0,
+      binaryType: '',
+      onerror: null,
+      onclose: null,
+      get onmessage() { return receive; },
+      set onmessage(cb) { receive = cb; },
+      send,
+      close() {},
+    };
+    const api = new PortableAgentNetClient('https://relay.example.test', {
+      identity,
+      sign: async (text) => signature(identity.signingPrivateKey, text),
+      random: async () => Buffer.alloc(32, 29).toString('base64url'),
+    }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      sha256: (value) => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: () => ws,
+    });
+    const pending = api.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    ws.onmessage!({ data: JSON.stringify({
+      type: 'hello',
+      deviceId: identity.deviceId,
+      protocolVersion: 2,
+      relayProbe: true,
+      devices: [{ certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] }],
+      delegations: [],
+    }) });
+    const uplink = await pending;
+    try {
+      expect(uplink.relayRttMs).toBeNull();
+      ws.onmessage!({ data: '{"type":"relay-pong"}' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(uplink.relayRttMs).toBeNull();
+
+      uplink.probeRelay?.();
+      expect(send).toHaveBeenCalledExactlyOnceWith('{"type":"relay-probe"}');
+      await vi.advanceTimersByTimeAsync(750);
+      ws.onmessage!({ data: '{"type":"relay-pong"}' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(uplink.relayRttMs).toBe(750);
+    } finally {
+      uplink.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

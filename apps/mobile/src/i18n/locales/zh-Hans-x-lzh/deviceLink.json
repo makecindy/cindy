@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "电脑通连之状",
+    "connecting": "方连",
+    "waiting": "候可用之电脑",
+    "connected": "已连电脑",
+    "offline": "连接已断"
+  },
   "cachedHistory": {
     "title": "电脑未连",
     "hint": "可览已缓存之内容，余者须待电脑上线后加载。"
@@ -35,7 +42,17 @@
   "retryAccess": "再试访问",
   "recheck": "重察",
   "deviceRemovedTitle": "机已移除",
-  "deviceRemovedHint": "请辞出后重新登门，以重入机录。",
+  "deviceRemovedHint": "此机已自名籍中移除，点「重新加入」即可复归。",
+  "rejoin": {
+    "action": "重新加入",
+    "busy": "正重新加入",
+    "doneTitle": "已重新加入",
+    "agentNetUnavailable": "Agent-Net 之服暂不支重新加入，此机姑不用 Agent-Net 连线。",
+    "failedTitle": "未能重新加入",
+    "failed": "请察网络，再试一次。",
+    "unsupported": "服务暂不支重新加入，请辞出后重新登门。",
+    "agentNetUnsupported": "Agent-Net 之服暂不支重新加入。闭「惟用加密连线」后，此机可先不用 Agent-Net 而归。"
+  },
   "authFailedTitle": "登门已失效",
   "authFailedHint": "登门之状已过期，请辞出后重新登门。",
   "replacedTitle": "连接已见夺",
@@ -64,12 +81,17 @@
     "noOauth": "{{agent}} 不可用：电脑端尚未完成名籍授权。请于电脑端 {{appName}} 之「设置 → 模型供应商」重连名籍后再试。",
     "noCredentials": "{{agent}} 不可用：电脑端尚未登门。请于电脑端 {{appName}} 之「设置 → 模型供应商」登门后再试。",
     "noEncryption": "{{agent}} 不可用：电脑端系统安全存储空间不可用，读不到已存之密钥。请察系统钥匙串（macOS）或系统账户加密（Windows），然后重启电脑端 {{appName}}。",
+    "engineMissing": "彼端电脑无可用之引擎。请于彼端安装引擎，重启 Cindy 后再试。",
+    "engineMissingOnDevice": "「{{deviceName}}」无可用之引擎。请于彼端安装引擎，重启 {{appName}} 后再试。",
+    "piSelectionInvalid": "彼端电脑所择 Pi 版本不可用。请于彼端复可用之 Pi 版本。用桌面版者，可自「规制 → 关于 → 理 Pi 版本」复之。重启 {{appName}} 后再试。若为云端电脑，请启其 Pi 版本管理卡片。",
+    "piSelectionInvalidOnDevice": "「{{deviceName}}」所择 Pi 版本不可用。请于彼端复可用之 Pi 版本。用桌面版者，可自「规制 → 关于 → 理 Pi 版本」复之。重启 {{appName}} 后再试。若为云端电脑，请启其 Pi 版本管理卡片。",
     "proxyNotReady": "{{agent}} 暂不可用：电脑端组件未就绪。请稍候再试；若屡见之，请重启电脑端 {{appName}}。",
     "sharedLinkUnavailable": "{{agent}} 暂不可用：电脑端之 Codex 已登门，而 {{appName}} 不能读其登入（建立不出指向其之链接，Windows 常权之下，通常建不了）。请确认电脑端之 {{appName}} 有权建立链接（Windows 上可以管理员之身执行一次，或开启开发人员模式）后再试。",
     "default": "{{agent}} 不可用：电脑端登门凭证不可用。请于电脑端 {{appName}} 之「设置 → 模型供应商」重新登门后再试。（{{reason}}）"
   },
   "remoteError": {
     "remoteDisabled": "远方之机已关闭远程控制之许可。",
+    "capabilityUnavailable": "当前服务器或电脑尚不支此操作。",
     "channelNotAllowed": "目前电脑端版本不支持此远程能力。",
     "accessRevoked": "此机已撤手机之访问权柄。",
     "deviceUnresponsive": "请求尚未得应，方自动再试。",
@@ -80,10 +102,30 @@
     "linkNotOpen": "与远方之机之连接已断，方重连。",
     "accountChanged": "Codex 名籍或工作区已变，请更察限额后再确认。",
     "offerExpired": "Codex 重设凭证已失效，请更察限额后再确认。",
+    "taskBusyArchiveBlocked": "此差事方行或尚有背景之役未毕，请先止之再封存。",
     "preconditionFailed": "操作条件已变，请更察后再确认。",
     "transient": "网络或远方之机暂不可用，可稍后重新同步。",
     "callFailed": "远程调用未毕。请稍后再试。",
     "unclassified": "此操作未毕。请稍后再试。",
     "notFound": "所欲操作之内容已不存。请归列表更察后再试。"
+  },
+  "piKernel": {
+    "title": "Pi 版本管理",
+    "statusTitle": "Pi 版本管理",
+    "selectionInvalid": "所选 Pi 版本不可用，请安装一版以恢复.",
+    "current": "今版本：{{version}}",
+    "notInstalled": "尚未装 Pi 版本",
+    "restartRequired": "装后请重启 Cindy 后台服务。",
+    "check": "检更新",
+    "source": "来源",
+    "official": "官方",
+    "upstream": "上游",
+    "version": "版本",
+    "versionPlaceholder": "如 0.1.2",
+    "install": "安装",
+    "readFailed": "不能读取 Pi 版本管理。",
+    "installFailed": "安装失败。",
+    "checkFailed": "检失败。",
+    "offline": "此电脑今离线。"
   }
 }

@@ -22,7 +22,6 @@ export async function checkSplit(page, ui) {
   const panel = page.locator('.thread-panel');
   const handle = panel.getByRole('separator');
   await panel.locator('textarea').waitFor();
-  // A clean reading state as well as the intentionally large drafts below.
   const initialHandle = await handle.boundingBox();
   await page.mouse.move(initialHandle.x + 4, initialHandle.y + 100);
   await page.mouse.down();
@@ -43,15 +42,18 @@ export async function checkSplit(page, ui) {
   };
   const check = async label => {
     await page.evaluate(() => { delete window.__widthSample; });
-    await page.waitForFunction(() => {
+    await page.waitForFunction(ratio => {
       const main = document.querySelector('[data-testid="bot-group-timeline"]').closest('main');
       const width = main.getBoundingClientRect().width;
       const column = main.querySelector('[data-testid="bot-group-timeline"]').firstElementChild.getBoundingClientRect().width;
       const sample = `${width}:${column}`;
       const stable = window.__widthSample === sample;
       window.__widthSample = sample;
-      return stable && Math.abs(column - Math.min(914, width - (width < 700 ? 40 : 100))) < 1;
-    });
+      const available = width - 40 - Math.min(60, Math.max(0, (width - 700) / 2));
+      const expected = ratio === undefined ? Math.min(914, available)
+        : Math.min(available, Math.max(660, available * ratio / 100));
+      return stable && Math.abs(column - expected) < 1;
+    }, ui.data.ratio);
     const result = await page.evaluate(() => {
       const timeline = document.querySelector('[data-testid="bot-group-timeline"]');
       const main = timeline.closest('main'), panel = document.querySelector('.thread-panel');
@@ -91,7 +93,6 @@ export async function checkSplit(page, ui) {
   const after = await panel.evaluate(el => el.getBoundingClientRect().width);
   assert.ok(after >= before && after <= before + 17, 'keyboard resize stays bounded');
   await check('keyboard');
-  // Collapse and restore the real sidebar allocation while the chosen split stays mounted.
   const sidebar = page.locator('[data-ui-frame="sidebar"]');
   if (await sidebar.count()) {
     await sidebar.evaluate(el => { el.style.display = 'none'; });
@@ -103,7 +104,6 @@ export async function checkSplit(page, ui) {
   assert.equal(await main.locator('textarea').inputValue(), mainDraft);
   await ui.capture('closed');
 
-  // Reopen after replacing the fixture content, exercising real Markdown and file chips.
   await page.evaluate(async () => {
     const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');
     group.messages = group.messages.map((message, i) => ({ ...message, reactions: [],
@@ -142,7 +142,6 @@ export async function checkSplit(page, ui) {
     }), 'composer menu stays within the window');
     await page.keyboard.press('Escape');
   }
-  // Resize the existing window, not a disconnected sample column.
   await page.setViewportSize({ width: 800, height: 600 });
   await check('minimum-window');
   await page.setViewportSize(ui.viewport);

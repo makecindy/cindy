@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
 
 import { resetProviderShareStoreForTests } from '../providerShareStore';
 import { useProviderShareAgentDevices } from '../useProviderShareAgentDevices';
@@ -16,7 +17,9 @@ vi.mock('react-i18next', () => ({
         ? `from ${options?.name}`
         : key === 'providerShare.picker.numbered'
           ? `${options?.name} (${options?.index})`
-          : key,
+          : key === 'providerShare.picker.offline'
+            ? `${options?.name} · offline`
+            : key,
   }),
 }));
 
@@ -136,15 +139,11 @@ describe('useProviderShareAgentDevices', () => {
       catalogPush?.({ deviceId: 'share:subscription', channel: 'maker:event', payload: {} });
     });
     expect(catalog.refresh.mock.calls).toEqual([['share:subscription', {}]]);
-    // A failed soft refresh leaves no authoritative cache, but another push
-    // must still retry the previously recognized subscription (never API peers).
     catalog.cached.delete('share:subscription');
     act(() => catalogPush?.({ deviceId: 'share:subscription', channel: 'maker:provider:changed', payload: {} }));
     expect(catalog.refresh.mock.calls).toEqual([['share:subscription', {}], ['share:subscription', {}]]);
   });
 
-  // Unit: the real received-share push listener must propagate a late denial for
-  // API catalogs as well as subscriptions; ordinary soft refresh stays selective.
   it('forwards an expired-directory notification for every active share, excluding paused and unknown shares', async () => {
     initial = [share({ shareId: 'subscription' }), share({ shareId: 'api' }), share({ shareId: 'paused', status: 'paused' })];
     const { result } = renderHook(() => useProviderShareAgentDevices());
@@ -155,8 +154,6 @@ describe('useProviderShareAgentDevices', () => {
       for (const id of ['subscription', 'api', 'paused', 'unknown'])
         catalogPush?.({ deviceId: `share:${id}`, channel: 'maker:provider:changed', payload });
     });
-    // A denial/expiry notification retires the display; it must not reopen the
-    // denied target. Ordinary provider-change pushes keep the soft refresh.
     expect(catalog.refresh.mock.calls).toEqual([
       ['share:subscription', payload, { retireOnly: true }],
       ['share:api', payload, { retireOnly: true }],
@@ -185,7 +182,6 @@ describe('useProviderShareAgentDevices', () => {
     expect(invoke).toHaveBeenCalledWith('host-b', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, [
       { includeCatalog: false },
     ]);
-    // host 的目录暂时读不到(catalog: null)不等于 host 没有加载分享；目录仍走既有分享读取。
     expect(result.current.isReceived('share:controller-only')).toBe(true);
   });
 
@@ -296,7 +292,6 @@ describe('useProviderShareAgentDevices', () => {
       expect(invoke).toHaveBeenCalledTimes(2);
       expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:' + available]);
 
-      // A partial response still carries authoritative pause/removal updates.
       invoke.mockResolvedValue({ ready: false, ...hostShares({ shareId: available, status: 'paused' }) });
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       expect(result.current.devices).toEqual([]);
@@ -331,6 +326,22 @@ describe('useProviderShareAgentDevices', () => {
     invoke.mockResolvedValue(hostShares());
     act(() => push?.([...initial]));
     await waitFor(() => expect(result.current.devices).toEqual([]));
+  });
+
+  it.each([
+    ['[DEVICE_LINK_TIMEOUT] slow host', 1],
+    ['[DEVICE_LINK_CHANNEL_NOT_ALLOWED] old host', 0],
+  ] as const)('keeps the confirmed host list only through a temporary failure (%s)', async (failure, kept) => {
+    initial = [share({ shareId: 'both' })];
+    invoke.mockResolvedValue(hostShares({ shareId: 'both' }));
+    const { result } = renderHook(() => useProviderShareAgentDevices([], 'host-b'));
+    await waitFor(() => expect(result.current.devices).toHaveLength(1));
+    invoke.mockRejectedValueOnce(new Error(failure));
+    const calls = invoke.mock.calls.length;
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(invoke.mock.calls.length).toBe(calls + 1));
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current.devices).toHaveLength(kept);
   });
 
   it('does not use another host’s result or a late disconnected response', async () => {
@@ -368,7 +379,6 @@ describe('useProviderShareAgentDevices', () => {
     await act(async () => { linkPresence?.({ deviceId: 'host-b', online: true, remoteControlEnabled: true }); });
     expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
     expect(invoke).toHaveBeenCalledTimes(2);
-    // Busy/name updates on an already-online peer must not start another query.
     await act(async () => { linkPresence?.({ deviceId: 'host-b', online: true, remoteControlEnabled: true }); });
     expect(invoke).toHaveBeenCalledTimes(2);
     unmount();
@@ -498,6 +508,11 @@ describe('useProviderShareAgentDevices', () => {
       expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
       act(() => linkControlTarget?.({ deviceId: 'host-b', enabled: false, disabledControlDeviceIds: ['host-b'] }));
       expect(result.current.devices).toEqual([]);
+      for (const list of [[...initial], [], [...initial]]) {
+        await act(async () => { push?.(list); });
+        expect(result.current.devices).toEqual([]);
+        expect(invoke).toHaveBeenCalledTimes(1);
+      }
       await act(async () => {
         linkPeerReset?.({ deviceId: 'host-b' });
         linkPresence?.({ deviceId: 'host-b', online: true, remoteControlEnabled: true });
@@ -520,6 +535,38 @@ describe('useProviderShareAgentDevices', () => {
       cleanup();
       vi.useRealTimers();
     }
+  });
+
+  it('observes local control re-enabled while the received list is empty', async () => {
+    initial = [share({ shareId: 'both' })];
+    invoke.mockResolvedValue(hostShares({ shareId: 'both' }));
+    const { result } = renderHook(() => useProviderShareAgentDevices([], 'host-b'));
+    await waitFor(() => expect(result.current.devices).toHaveLength(1));
+    act(() => linkControlTarget?.({ deviceId: 'host-b', enabled: false, disabledControlDeviceIds: ['host-b'] }));
+    await act(async () => { push?.([]); });
+    await act(async () => {
+      linkControlTarget?.({ deviceId: 'host-b', enabled: true, disabledControlDeviceIds: [] });
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => { push?.([...initial]); });
+    expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not carry a disabled control target to another device', async () => {
+    initial = [share({ shareId: 'both' })];
+    invoke.mockResolvedValue(hostShares({ shareId: 'both' }));
+    const { result, rerender } = renderHook(
+      ({ deviceId }) => useProviderShareAgentDevices([], deviceId),
+      { initialProps: { deviceId: 'host-b' } },
+    );
+    await waitFor(() => expect(result.current.devices).toHaveLength(1));
+    act(() => linkControlTarget?.({ deviceId: 'host-b', enabled: false, disabledControlDeviceIds: ['host-b'] }));
+    expect(result.current.devices).toEqual([]);
+    await act(async () => { rerender({ deviceId: 'host-c' }); });
+    expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith('host-c', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, [{ includeCatalog: false }]);
   });
 
   it.each(['relay offline', 'peer unavailable'])('does not query on peer reset or local enable while %s', async (reason) => {
@@ -556,7 +603,6 @@ describe('useProviderShareAgentDevices', () => {
       { deviceId: 'share:a', name: 'from Magi' },
       { deviceId: 'share:c', name: 'from Magi' },
     ]);
-    // 同一位分享者的同一个供应商第二份加序号；暂停的也算在内，序号不因暂停而变。
     expect(result.current.nameFor('share:b')).toBe('from Magi (2)');
     expect(JSON.stringify(result.current.devices)).not.toMatch(/Mac Mini|Studio|Laptop/);
     expect(result.current.nameFor('device-123')).toBeNull();
@@ -565,6 +611,19 @@ describe('useProviderShareAgentDevices', () => {
     expect(result.current.isReceived('share:b')).toBe(true);
     expect(result.current.isReceived('share:zzz')).toBe(false);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps a share listed and marked while its owner computer is temporarily offline', async () => {
+    initial = [share({ shareId: 'a' })];
+    const { result } = renderHook(() => useProviderShareAgentDevices());
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    await act(async () => { push?.([share({ shareId: 'a', hostOnline: false, hostCapable: false })]); await Promise.resolve(); await Promise.resolve(); });
+    expect(result.current.devices).toEqual([{ deviceId: 'share:a', name: 'from Magi · offline' }]);
+    expect(result.current.nameFor('share:a')).toBe('from Magi · offline');
+    await act(async () => { push?.([share({ shareId: 'a', hostOnline: false, standbyOnline: true })]); await Promise.resolve(); await Promise.resolve(); });
+    expect(result.current.devices).toEqual([{ deviceId: 'share:a', name: 'from Magi' }]);
+    await act(async () => { push?.([share({ shareId: 'a' })]); await Promise.resolve(); await Promise.resolve(); });
+    expect(result.current.devices).toEqual([{ deviceId: 'share:a', name: 'from Magi' }]);
   });
 
   it('keeps the current paused or removed share so the task can see and leave it', async () => {
@@ -621,5 +680,52 @@ describe('useProviderShareAgentDevices', () => {
     expect(catalog.refresh).toHaveBeenCalledWith('share:b', revoked);
     expect(catalog.refresh).toHaveBeenCalledWith('share:c', revoked, { retireOnly: true });
     expect(catalog.refresh).not.toHaveBeenCalledWith('share:a', expect.anything());
+  });
+
+  it('separates plugin engine shares into pluginEngineDevices and refreshes a loaded picker when catalog push arrives', async () => {
+    initial = [
+      share({ shareId: 'builtin', providerId: 'anthropic', providerLabel: 'Anthropic' }),
+      share({ shareId: 'plugin', providerId: 'acp-plugin:dsh-acp:dsh', providerLabel: 'DeepSeek Harness' }),
+    ];
+    let offeredModels = [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }];
+    invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (deviceId === 'share:plugin' && channel === 'maker:list-plugin-engines') {
+        return [{
+          key: 'dsh-acp:dsh',
+          providerId: 'acp-plugin:dsh-acp:dsh',
+          ghostId: 'dsh-acp',
+          harnessId: 'dsh',
+          name: 'DeepSeek Harness',
+          availability: { state: 'available' },
+          models: offeredModels,
+          permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+          defaultPermissionMode: 'ask',
+          remoteUse: { supported: true, shareSupported: true, enabled: true },
+        }];
+      }
+      return null;
+    });
+    const { result } = renderHook(() => useProviderShareAgentDevices());
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.devices).toEqual([{ deviceId: 'share:builtin', name: 'from Magi' }]);
+    expect(result.current.pluginEngineDevices).toEqual([{ deviceId: 'share:plugin', name: 'from Magi' }]);
+    expect(result.current.nameFor('share:plugin')).toBe('from Magi');
+    expect(result.current.isKnown('share:plugin')).toBe(true);
+    expect(result.current.isReceived('share:plugin')).toBe(true);
+
+    const picker = renderHook(() => useDevicesPluginEngines(['share:plugin']));
+    await act(async () => {
+      catalogPush?.({ deviceId: 'share:plugin', channel: 'maker:provider:changed', payload: {} });
+      await Promise.resolve();
+    });
+    expect(invoke).not.toHaveBeenCalled();
+
+    await act(async () => { picker.result.current.read(); });
+    await waitFor(() => expect(picker.result.current.catalogues.get('share:plugin')?.[0]?.models).toEqual(offeredModels));
+    offeredModels = [{ id: 'deepseek-v4-lite', displayName: 'DeepSeek V4 Lite' }];
+    await act(async () => {
+      catalogPush?.({ deviceId: 'share:plugin', channel: 'maker:provider:changed', payload: {} });
+    });
+    await waitFor(() => expect(picker.result.current.catalogues.get('share:plugin')?.[0]?.models).toEqual(offeredModels));
   });
 });

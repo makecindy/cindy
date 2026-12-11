@@ -33,7 +33,6 @@ export interface HomeTaskBatch {
   displayedCount: 2 | 4;
 }
 
-/** The host owns a closed set of broad scenarios; authors cannot invent quota keys. */
 export function pluginSuggestionCategory(item: GhostRecommendation): string {
   const text =
     `${item.label} ${item.locales?.en?.label ?? ''} ${item.prompt} ${item.locales?.en?.prompt ?? ''}`.toLowerCase();
@@ -86,7 +85,6 @@ export function buildHomeTaskCatalog(
   }
   for (const source of sources) {
     const installed = snapshot.sources.some((s) => s.ghostId === source.ghostId);
-    // Legacy Gmail gets curated examples; an explicit empty runtime/manifest list stays empty.
     const items = source.items ?? (source.ghostId === 'google-gmail' ? mailItems : []);
     for (const raw of items) {
       const item = localizeGhostRecommendation(raw, locale);
@@ -126,7 +124,6 @@ export function nextHomeTaskBatch(
     pluginGroups.set(item.pluginId, group);
     return false;
   });
-  // One candidate per source BEFORE ranking: adding tasks never multiplies a plugin's tickets.
   for (const group of pluginGroups.values()) {
     const fresh = group.filter((x) => !seen.has(x.id) && !previousIds.has(x.id));
     const alternatives = group.filter((x) => !previousIds.has(x.id));
@@ -148,7 +145,6 @@ export function nextHomeTaskBatch(
   const pinned = candidates.find(
     (x) => x.pluginId === snapshot.newlyInstalledId && !x.needsInstall,
   );
-  // Recent use is a modest hint, not a permanent slot or a raw tool-call counter.
   const recent = ranked.filter(
     (x) => x.pluginId && snapshot.recentIds.slice(0, 5).includes(x.pluginId),
   );
@@ -159,7 +155,6 @@ export function nextHomeTaskBatch(
       random,
     ),
   });
-  // Keep a general task visible even when many plugins are installed.
   if (items.length > 1 && items.every((x) => x.pluginId)) {
     const fallback = ranked.find(
       (x) => !x.pluginId && !items.some((y) => y.category === x.category),
@@ -173,12 +168,6 @@ export function nextHomeTaskBatch(
   return { items, seenIds: [...seen], displayedCount: visibleCount };
 }
 
-/**
- * Composer text for a plugin suggestion whose plugin is usable here: what the click fill
- * inserts. `$command` stays as typed text and ChatInput expands it on send. The hover preview
- * and description use `pluginSuggestionDisplayText`, which differs only by hiding a same-name
- * qualifier the way the composer pill does.
- */
 export function pluginSuggestionComposerText(
   prompt: string,
   ghost: { manifest: { id: string; name: string; command?: string }; dir?: string; namespace?: string | null },
@@ -195,13 +184,6 @@ export function pluginSuggestionComposerText(
       })}`;
 }
 
-/**
- * What the hover preview and the screen-reader description show for a suggestion. The
- * inserted text may carry a `/slug` or `/@root` qualifier for send-time disambiguation;
- * like the composer pill, these plain-text surfaces hide it whenever the pill would
- * (same `ghostQualifierDisplay` rule). `withTag` appends 团队共享 for an organization
- * sibling so screen readers can still tell same-name plugins apart.
- */
 export function pluginSuggestionDisplayText(
   prompt: string,
   ghost: { manifest: { id: string; name: string; command?: string }; dir?: string; namespace?: string | null },

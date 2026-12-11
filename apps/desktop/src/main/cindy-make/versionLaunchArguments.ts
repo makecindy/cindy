@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { matchDeepLinkPrefix } from '../../shared/deepLinkSchemes.js';
 
-/** Only existing product entry arguments may cross a version handoff; no Node/debug/profile flags. */
 export function versionEntryArguments(argv: readonly string[]): string[] {
   const result: string[] = [];
   for (let i = 0; i < argv.length && result.length < 16; i++) {

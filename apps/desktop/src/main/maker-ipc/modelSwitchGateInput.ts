@@ -1,9 +1,5 @@
 import { lookupVerifiedContextWindow } from './contextOverflowRollover.js';
 
-/**
- * The verified target and current windows a model change is judged by (register.ts,
- * applySessionRuntimeSelection), shared with the Node Host's model-change gate.
- */
 export function resolveModelSwitchWindows(input: {
   runtimeAgentKind: string;
   resolveRouteWindow: (agentKind: string, modelId: string, pid: string | null) => number | null;
@@ -12,7 +8,6 @@ export function resolveModelSwitchWindows(input: {
   currentRuntimeModel: string | null | undefined;
   currentProviderId: string | null | undefined;
   piPreview: { windowVerified?: boolean; targetContextWindow?: number | null } | null | undefined;
-  /** The running runtime's reported window, read where the caller reads it. */
   liveCurrentWindow: number | undefined;
 }): { verifiedTargetWindow: number | null; verifiedCurrentWindow: number | undefined } {
   const {
@@ -39,7 +34,6 @@ export function resolveModelSwitchWindows(input: {
       currentProviderId,
       runtimeAgentKind,
     ) ?? undefined;
-  // Pi 的有效窗口只能相信运行时上报值；其它引擎的缩窗闸门只接受目录核实值。
   const verifiedCurrentWindow =
     runtimeAgentKind === 'pi'
       ? typeof liveCurrentWindow === 'number' &&
@@ -51,13 +45,18 @@ export function resolveModelSwitchWindows(input: {
   return { verifiedTargetWindow, verifiedCurrentWindow };
 }
 
-/**
- * The context usage a model change is judged by: the running runtime's reading when it is
- * authoritative, otherwise the task row's persisted reading (register.ts, as above).
- */
+export function resolveFinalPiSwitchWindow(
+  reportedWindow: number | undefined,
+  catalogWindow: number | null,
+  requireCatalogWindow: boolean,
+): number | undefined {
+  if (typeof reportedWindow !== 'number' || !Number.isFinite(reportedWindow) || reportedWindow <= 0 ||
+      (requireCatalogWindow && catalogWindow === null)) return undefined;
+  return catalogWindow === null ? reportedWindow : Math.min(reportedWindow, catalogWindow);
+}
+
 export function resolveModelSwitchContextTokens(
   runtimeStatus: { contextTokens?: number | null },
-  /** The running runtime's reported usage, read where the caller reads it. */
   liveContextTokens: number | undefined,
 ): { contextTokensKnown: boolean; contextTokens: number } {
   const persistedContextTokens =
@@ -78,4 +77,44 @@ export function resolveModelSwitchContextTokens(
     ? verifiedLiveContextTokens
     : (persistedContextTokens ?? 0);
   return { contextTokensKnown, contextTokens };
+}
+
+export function describeModelWindowGateFailure(input: {
+  contextTokensKnown: boolean;
+  verifiedCurrentWindow: number | undefined;
+  targetContextWindow: number | undefined;
+  runtimeAgentKind: string | null | undefined;
+  model: string;
+  targetRouteProviderId: string | null | undefined;
+  rebuildLiveOrcaWorker: boolean;
+  allowRuntimeTargetWindow?: boolean;
+  piPreview: { action?: string; reason?: string } | null | undefined;
+}): { category: string; detail: string } | null {
+  if (input.runtimeAgentKind !== 'pi') return null;
+  const route = input.targetRouteProviderId ? `${input.targetRouteProviderId}/${input.model}` : input.model;
+  const missingChecks: { category: string; detail: string }[] = [];
+  if (!input.contextTokensKnown) {
+    missingChecks.push({ category: 'context-usage-unknown', detail: 'the task has no context usage reading' });
+  }
+  if (!input.verifiedCurrentWindow) {
+    missingChecks.push({ category: 'current-window-unverified', detail: 'the current context window could not be verified' });
+  }
+  const canReadFinalWindow = missingChecks.length === 0 && input.allowRuntimeTargetWindow && !input.rebuildLiveOrcaWorker &&
+    (input.piPreview?.action === 'hot' || input.piPreview?.action === 'refresh');
+  if (!input.targetContextWindow && !canReadFinalWindow) {
+    missingChecks.push({ category: 'target-window-unverified', detail: `target model ${route} has no verified context window` });
+  }
+  const firstMissingCheck = missingChecks[0];
+  if (firstMissingCheck) {
+    return { category: firstMissingCheck.category, detail: missingChecks.map(check => check.detail).join(', ') };
+  }
+  if (input.rebuildLiveOrcaWorker) {
+    return { category: 'orca-worker-rebuild', detail: 'a live Orca worker would have to be rebuilt' };
+  }
+  const { action, reason } = input.piPreview ?? {};
+  if (action === 'hot' || action === 'refresh') return null;
+  if (action !== 'rebuild' && action !== 'unavailable') {
+    return { category: 'pi-preview-missing', detail: `Pi reported neither a hot switch nor a refresh for ${route}` };
+  }
+  return { category: `pi-preview-${action}`, detail: reason ?? `Pi cannot switch to ${route}` };
 }

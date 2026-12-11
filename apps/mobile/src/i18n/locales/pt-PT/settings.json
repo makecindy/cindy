@@ -73,6 +73,8 @@
       "saveFailed": "Não foi possível guardar a definição da imagem de fundo.",
       "static": "Estático",
       "dynamic": "Dinâmico",
+      "visibilityLabel": "Visibilidade da imagem de fundo",
+      "blurLabel": "Desfoque da imagem de fundo",
       "motionLabel": "Apresentação",
       "options": {
         "none": "Nenhum",
@@ -82,7 +84,10 @@
         "cindy-scarlet-stroll": "Passeio escarlate",
         "cindy-neon": "Silhueta néon",
         "cindy-prism": "Fragmentos de prisma"
-      }
+      },
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Aplica-se a toda a aplicação com este amigo. A seguir a imagem de fundo da aplicação: {{name}}.",
+      "companionHint": "Aplica-se a toda a aplicação com este amigo. Escolha Seguir aplicação para repor a imagem de fundo da aplicação."
     },
     "userBubble": {
       "title": "Cor do meu balão de mensagem",
@@ -117,6 +122,22 @@
         "wordmark": "Logótipo da Cindy",
         "mark": "Símbolo da Cindy"
       }
+    },
+    "readingScale": {
+      "title": "Tamanho de leitura",
+      "options": {
+        "xs": "Muito pequeno",
+        "sm": "Pequeno",
+        "md": "Predefinido",
+        "lg": "Grande",
+        "xl": "Muito grande"
+      },
+      "preview": "Reuni os pontos principais para poderes voltar a lê-los mais tarde.",
+      "saveFailed": "Não foi possível guardar esta definição."
+    },
+    "colorBlindFriendly": {
+      "title": "Cores de estado acessíveis",
+      "saveFailed": "Não foi possível guardar esta definição."
     }
   },
   "language": {
@@ -134,6 +155,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {
@@ -169,7 +191,7 @@
     "checking": "A verificar",
     "checkingAccessibility": "A procurar atualizações",
     "testFlightCheckingAccessibility": "A procurar atualizações de conteúdo",
-    "testFlightUpdateManaged": "Instale novas versões de teste a partir do TestFlight.",
+    "testFlightUpdateManaged": "Instale novas versões de teste a partir do TestFlight. Ative as Atualizações Automáticas no TestFlight para atualizar em segundo plano.",
     "testFlightNoContentUpdate": "Não há atualizações de conteúdo disponíveis.",
     "testFlightContentUpdateUnavailable": "Esta versão não permite procurar atualizações de conteúdo.",
     "googlePlayUpdateManaged": "Atualize para novas versões a partir do Google Play.",
@@ -184,7 +206,10 @@
     "checkFailedDetail": "Falha ao procurar atualizações: {{detail}}",
     "checkFailed": "Falha ao procurar atualizações. Tente novamente mais tarde.",
     "currentLabel": "Versão atual",
-    "pairedDesktopLabel": "Versão do computador emparelhado"
+    "pairedDesktopLabel": "Versão do computador emparelhado",
+    "tryBetaHint": "Quer experimentar versões prévias? Ver no site oficial ›",
+    "tryBetaHintAccessibility": "Abrir a página oficial de transferência no navegador para versões prévias",
+    "releaseNotesAction": "Notas da versão"
   },
   "betaChannel": {
     "title": "Canal beta",
@@ -213,7 +238,15 @@
     "actionReplyPlaceholder": "Escreva uma resposta",
     "actionNotDelivered": "Isto não chegou ao seu computador. Abra a Cindy para responder.",
     "actionReplyNotDelivered": "A sua resposta não foi enviada. Abra a Cindy para a enviar novamente: {{text}}",
-    "actionRequestEnded": "Este pedido já foi respondido ou expirou."
+    "actionRequestEnded": "Este pedido já foi respondido ou expirou.",
+    "liveActivity": "Atividades em direto",
+    "liveActivityHint": "Mostra as tarefas em curso no ecrã bloqueado e na Dynamic Island. É independente das notificações; desativar um não afeta o outro.",
+    "liveActivitySystemOff": "As Atividades em direto do {{appName}} estão desativadas nas Definições do iOS. Ative-as lá para ver as tarefas.",
+    "liveActivityOpenSystem": "Abrir Definições",
+    "liveActivitySaveFailed": "A definição aplica-se por agora, mas não foi possível guardá-la.",
+    "liveUpdates": "Atualizações em direto",
+    "liveUpdatesHint": "Mostra as tarefas em curso no ecrã bloqueado e na barra de estado. É independente das notificações; desativar um não afeta o outro.",
+    "liveUpdatesSystemOff": "As Atualizações em direto do {{appName}} estão desativadas nas Definições do Android. Ative-as lá para ver as tarefas."
   },
   "about": {
     "sectionTitle": "Acerca deste telemóvel",
@@ -227,8 +260,8 @@
     "connecting": "A ligar ao Relay",
     "stopped": "Relay não ligado",
     "lastSynced": "Última sincronização: {{time}}",
-    "canSync": "As sessões remotas podem ser sincronizadas.",
-    "reconnectHint": "As sessões remotas voltarão a subscrever automaticamente quando a rede for restabelecida.",
+    "canSync": "As tarefas remotas podem ser sincronizadas.",
+    "reconnectHint": "As tarefas remotas voltarão a subscrever automaticamente quando a rede for restabelecida.",
     "resumeHint": "A ligação é retomada quando voltar à aplicação ou iniciar sessão novamente."
   },
   "header": {
@@ -292,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Terminar sessão?",
-    "logoutConfirmRunning": "Algumas sessões ainda estão em execução. Continuam a decorrer no seu computador, mas este telemóvel deixa de as receber e controlar, e todas as contas e cópias locais guardadas neste telemóvel são eliminadas.",
-    "logoutHint": "Elimina todas as contas e a cópia remota neste telemóvel. As sessões no seu computador não são afetadas.",
+    "logoutConfirmRunning": "Algumas tarefas ainda estão em execução. Continuam a decorrer no seu computador, mas este telemóvel deixa de as receber e controlar, e todas as contas e cópias locais guardadas neste telemóvel são eliminadas.",
+    "logoutHint": "Elimina todas as contas e a cópia remota neste telemóvel. As tarefas no seu computador não são afetadas.",
     "logout": "Terminar sessão",
     "loggingOut": "A terminar sessão",
     "loggingOutAccessibility": "A terminar sessão"
@@ -306,7 +339,7 @@
   "voiceDictionary": {
     "sectionTitle": "Dicionário de voz",
     "label": "Ver dicionário",
-    "hint": "Edite o dicionário num computador; a sincronização é automática. Apenas de leitura neste telemóvel.",
+    "hint": "Edite termos online com sincronização automática; offline pode consultar o dicionário em cache.",
     "openAccessibility": "Ver dicionário de voz",
     "screenTitle": "Dicionário de voz",
     "entryCount": "{{count}} termos",
@@ -317,14 +350,36 @@
     "refreshAccessibility": "Atualizar dicionário",
     "readOnlyHint": "Consulte no telemóvel; adicione ou remova entradas num computador.",
     "offlineHint": "Os seus computadores estão offline. A mostrar o último dicionário sincronizado.",
-    "noDesktops": "Inicie sessão na mesma conta num computador para sincronizar o dicionário."
+    "noDesktops": "Inicie sessão na mesma conta num computador para sincronizar o dicionário.",
+    "addEntry": "Adicionar termo",
+    "addModalTitle": "Novo termo do dicionário",
+    "editModalTitle": "Editar termo",
+    "edit": "Editar",
+    "tapToEditHint": "Toque para editar o termo e os aliases",
+    "termLabel": "Termo",
+    "termPlaceholder": "Introduza a grafia correta",
+    "termRequired": "Introduza um termo antes de guardar.",
+    "aliasesLabel": "Frequentemente ouvido como",
+    "aliasesPlaceholder": "Um erro de reconhecimento por linha",
+    "aliasesHint": "Introduza um alias por linha.",
+    "searchPlaceholder": "Pesquisar termos ou aliases",
+    "noSearchResults": "Nenhum termo encontrado.",
+    "save": "Guardar",
+    "saving": "A guardar…",
+    "saveFailed": "Não foi possível guardar a alteração no dicionário.",
+    "cancel": "Cancelar",
+    "delete": "Eliminar",
+    "deleteConfirmTitle": "Eliminar termo?",
+    "deleteConfirmMessage": "Remover “{{term}}” do dicionário sincronizado nos seus dispositivos.",
+    "editableHint": "As alterações sincronizam através do computador online para todos os dispositivos. Os termos em cache mantêm-se legíveis offline.",
+    "upgradeDesktopHint": "Atualize o Cindy no computador para editar termos neste telemóvel. Os termos em cache continuam visíveis."
   },
   "voiceSpeakerFilter": {
     "actionFailed": "Não foi possível guardar a alteração. Tente novamente.",
     "title": "Reconhecer a minha voz",
     "sectionTitle": "Filtro de impressão vocal",
     "label": "Reconhecer a minha voz",
-    "entryHint": "Silencia outras pessoas durante a entrada de voz. A sua impressão vocal permanece neste telemóvel.",
+    "entryHint": "Silencia outras vozes na conversa e entrada por voz. A sua impressão vocal fica apenas neste telemóvel.",
     "openAccessibility": "Abrir as definições de reconhecimento da minha voz",
     "on": "Ativado",
     "off": "Desativado",
@@ -466,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + direcional cima/baixo",
       "triggerScroll": "Deslocar conteúdo visível",
       "sendText": "Enviar texto escrito",
-      "taskHint": "Estes atalhos funcionam nas páginas de sessão. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
+      "taskHint": "Estes atalhos funcionam nas páginas de tarefa. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
     }
   },
   "projectInfo": {
@@ -509,7 +564,32 @@
     "keepEditing": "Continuar a editar",
     "discard": "Descartar",
     "colors": {
-      "default": "Predefinida (seguir tema)"
+      "default": "Predefinida (seguir tema)",
+      "soft": "Suaves",
+      "vivid": "Vivas",
+      "gradient": "Gradiente",
+      "peach": "Pêssego",
+      "apricot": "Alperce",
+      "butter": "Manteiga",
+      "lime": "Lima",
+      "mint": "Menta",
+      "aqua": "Água",
+      "sky": "Céu",
+      "periwinkle": "Pervinca",
+      "lilac": "Lilás",
+      "orchid": "Orquídea",
+      "sakura": "Sakura",
+      "rosy": "Rosado",
+      "gradient-sunset": "Pôr do sol",
+      "gradient-glow": "Crepúsculo",
+      "gradient-grape": "Uva",
+      "gradient-ocean": "Oceano",
+      "gradient-forest": "Floresta",
+      "gradient-lime": "Lima",
+      "gradient-rainbow": "Arco-íris",
+      "gradient-holo": "Holográfico",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Diretórios do projeto",
     "directoriesHint": "Aplica-se a todas as tarefas deste projeto a partir do próximo turno. Os diretórios específicos de cada tarefa são mantidos.",
@@ -540,14 +620,118 @@
     "sourceShort_blank": "Novo",
     "sourceShort_existing": "Pasta",
     "sourceShort_repository": "Repositório",
-    "automaticMain": "Principal · Automático",
+    "folderExists": "A pasta já existe",
+    "pathOccupied": "Nome em utilização",
+    "useExistingFolder": "Utilizar pasta existente",
+    "createNamedFolder": "Criar {{name}}",
+    "checkLocationFailed": "Não foi possível verificar a localização. Tente novamente.",
+    "automaticMain": "Localização prevista. Se a pasta já existir, a Cindy acrescenta -2, -3 e assim sucessivamente ao nome.",
     "source_local": "Pasta local",
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Introduza um nome para criar uma pasta ou escolha uma existente.",
     "chooseExistingFolder": "Escolher pasta existente",
-    "changeMainDirectory": "Alterar"
+    "changeMainDirectory": "Alterar",
+    "muteNotifications": "Silenciar notificações",
+    "unmuteNotifications": "Permitir notificações",
+    "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por predefinição: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam a alertar normalmente.",
+    "muteFailed": "Não foi possível atualizar a definição de notificações do projeto. Tente novamente.",
+    "mutedBadge": "Silenciado"
   },
   "navigation": {
     "unavailable": "Não foi possível abrir as definições do computador de destino. Verifique se está online e permite controlo remoto; atualize o Cindy se tiver uma versão antiga."
+  },
+  "qrLogin": {
+    "scanTitle": "Ler para iniciar sessão",
+    "hintLogin": "Leia o código que o Cindy mostra no computador",
+    "hintLoginDetail": "No computador: ícone de telemóvel ao lado do avatar → Controlar Cindy remotamente",
+    "cameraNeeded": "O Cindy precisa da câmara para ler",
+    "grantCamera": "Permitir câmara",
+    "openSettings": "Abrir Definições",
+    "wrongCode": "Este não é um código de início de sessão Cindy"
+  },
+  "voice": {
+    "sectionTitle": "Voz",
+    "label": "Conversa e reconhecimento de voz",
+    "screenTitle": "Voz",
+    "entryHint": "Gira modo global, modelos e vozes, além do dicionário pessoal e filtro vocal.",
+    "openAccessibility": "Abrir definições de voz",
+    "hostSection": "Computador sincronizado",
+    "hostHint": "As definições de conversa por voz são guardadas no computador selecionado.",
+    "hostOnline": "Online",
+    "hostOffline": "Offline",
+    "noOnlineHost": "Nenhum computador está online. Volte a ligar para configurar modelos e vozes.",
+    "conversationModeTitle": "Modo de conversa predefinido",
+    "conversationModeHint": "Voz em tempo real tem menor latência; síntese de voz usa o modelo do chat com TTS.",
+    "realtimeModelTitle": "Modelo de voz em tempo real",
+    "speechModelTitle": "Modelo de síntese de voz",
+    "speechModelHint": "Usado em chamadas de síntese e leitura no computador.",
+    "speedTitle": "Velocidade",
+    "sentencePlayback": "Reprodução frase a frase",
+    "sentencePlaybackHint": "Começa a falar cada frase concluída de imediato para reduzir a espera.",
+    "callPromptsTitle": "Indicações de chamada",
+    "callPromptsHint": "Reproduz um sinal breve ao iniciar a gravação e, em seguida, uma curta saudação falada para indicar que pode falar. Em telemóveis com VoiceOver ou TalkBack ativado, a saudação falada é pausada automaticamente.",
+    "interactionSound": "Sinais sonoros",
+    "openingGreeting": "Saudação inicial",
+    "secondaryModeHint": "Configure opcionalmente o modelo e a voz do modo alternativo.",
+    "configureSpeechFallback": "Configurar síntese de reserva",
+    "configureRealtimeFallback": "Configurar voz em tempo real de reserva",
+    "restoreDefaults": "Repor definições de voz predefinidas",
+    "sharedSectionTitle": "Reconhecimento partilhado",
+    "sharedSectionHint": "Dicionário pessoal e filtro vocal aplicam-se tanto a chamadas como ao ditado.",
+    "realtimeTierStandard": "Predefinido (Padrão)",
+    "realtimeTierPro": "Alta qualidade (Pro)",
+    "realtimeTierCustom": "Personalizado",
+    "realtimeTierCustomHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível",
+    "realtimeTierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+    "realtimeCustomModelTitle": "Modelo de voz em tempo real personalizado"
+  },
+  "connection": {
+    "title": "Ligação"
+  },
+  "aboutCindy": {
+    "title": "Acerca do {{appName}}"
+  },
+  "sharing": {
+    "title": "Partilha e cartões-oferta"
+  },
+  "community": {
+    "sectionTitle": "Comunidade",
+    "officialGroupLabel": "Comunidade Cindy",
+    "officialGroupHint": "Adira ao grupo oficial no Cindy para partilhar feedback e dicas com a equipa e outros utilizadores."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnóstico e feedback",
+    "toggle": "Enviar diagnósticos de falhas e erros",
+    "footer": "Desativado por predefinição nas versões da loja e ativado por predefinição nas compilações TestFlight, Beta e Canary. Pode desativá-lo a qualquer momento. Só são enviados tipos de erro, códigos de erro e contagens anonimizados — nunca as suas conversas, anexos ou os registos de depuração detalhados deste telemóvel.",
+    "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+    "status": {
+      "idle": "Nenhum diagnóstico pendente",
+      "uploading": "A enviar…",
+      "pending": "{{n}} pendentes",
+      "lastUpload": "Último envio {{time}}",
+      "lastUploadCode": "Último envio {{time}} · #{{code}}",
+      "waitingNetwork": "Será reenviado quando voltar a estar online"
+    },
+    "snapshot": "Enviar instantâneo do estado",
+    "upload": "Enviar diagnósticos",
+    "sending": "A enviar…",
+    "enabledFeedback": "Ativado. Falhas e erros enviarão diagnósticos automaticamente.",
+    "disabledFeedback": "Desativado. Os diagnósticos pendentes neste telemóvel foram apagados.",
+    "saveFailed": "Não foi possível guardar a definição. Pode voltar ao valor anterior após reiniciar.",
+    "result": {
+      "uploaded": "Enviado. Referência #{{code}}",
+      "uploadedCopied": "Enviado. Referência #{{code}} copiada",
+      "uploadedNoCode": "Enviado",
+      "queuedOffline": "Sem ligação. Será enviado quando estiver online.",
+      "queuedRetry": "Ainda não enviado. Nova tentativa automática.",
+      "offline": "Sem ligação. Tente novamente quando estiver online.",
+      "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+      "consentRequired": "Aceite a Política de Privacidade antes de enviar diagnósticos.",
+      "consentUnknown": "Não foi possível confirmar o seu consentimento de privacidade. Tente novamente dentro de momentos.",
+      "authPending": "Ainda a confirmar a sua sessão. Tente novamente dentro de momentos.",
+      "busy": "Já está a enviar. Aguarde.",
+      "disabled": "Ative primeiro os diagnósticos de falhas e erros.",
+      "failed": "Falha no envio. Tente novamente mais tarde."
+    }
   }
 }

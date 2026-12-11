@@ -32,8 +32,6 @@ describe('createOwnerEnsureCoordinator', () => {
     expect(ensure).toHaveBeenCalledOnce();
   });
 
-  // #9555 / unit: the same queued readiness entry must reject an old recovery
-  // generation before touching a DB, including an owner change during preflight.
   it('fences explicit recovery across same-owner generations and keeps ordinary readiness passive', async () => {
     let generation = 1;
     const preflight = deferred<void>();

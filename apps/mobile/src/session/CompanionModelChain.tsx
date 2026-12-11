@@ -1,12 +1,17 @@
-import { serializeModelRoutes, normalizeModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
-import { findCatalogModel } from '@cindy/model-providers';
+import { useCallback, useMemo, useRef } from 'react';
+import type { AgentKind } from '@cindy/model-providers/types';
+import type { ProviderView } from '@cindy/model-providers/registry';
+import { normalizeCompanionModelRoute, type CompanionModelRoute } from '@cindy/maker-shared/model-route';
+import { findCatalogModel } from '@cindy/model-providers/unified-selection';
 import { buildMobileModelSections } from './providerModelSections';
 import { mobileProviderAccountTitle } from './mobileModelRowPresentation';
+import { useHostModelGroupsState } from './hostModelGroups';
 import { iconSize, lineHeight } from '@/theme';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { ChevronRight, MinusCircle, Plus, ArrowUp } from 'lucide-react-native';
+import { ChevronRight, Plus } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useDeviceProviders } from '@/device-link/useDeviceProviders';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { useAuth } from '@/auth/AuthContext';
@@ -15,105 +20,304 @@ import { fontWeight, iconStroke, lineHeight as lineHeights, typeScale as typeSca
 import { NativeSwitch } from '@/platform/chrome/NativeSwitch';
 import { ModelPickerSheet } from './ModelPickerSheet';
 import { normalizeMobileAgentCapabilities } from './agentCapabilities';
+import {
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  findPluginEngine,
+  isPluginEngineEffort,
+  pluginEngineModelName,
+  useControlledRemotePluginEngines,
+  usePluginEngines,
+  type MobilePluginEngineSelection,
+} from './pluginEngines';
 import type { MobileModelConfiguration } from './unifiedMobileModels';
 import type { CompanionModelGroup, ProfileValues } from './companionProfileData';
 import type { TFunction } from 'i18next';
 import { useRemoteAgentCatalogs } from './useRemoteAgentCatalogs';
-export type CompanionModelRoute = ModelRoute;
-/** 来源数 · 选法 · 推理强度，与 Desktop 选择器里模型组那一行同一写法。 */
+export type { CompanionModelRoute } from '@cindy/maker-shared/model-route';
 function modelGroupHint(group: CompanionModelGroup, t: TFunction): string {
-  return [t('models.modelGroups.sourceCount', { count: group.sources }), t(`models.modelGroups.strategy.${group.strategy}`),
-    group.effort ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort }) : ''].filter(Boolean).join(' · ');
+  return [t('models.modelGroups.sourceCount', { count: group.sources }), group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
+    group.effort ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort }) : '',
+    group.note ? group.note.replace(/\s+/g, ' ').trim() : ''].filter(Boolean).join(' · ');
 }
 export function readCompanionModelChain(value: unknown): CompanionModelRoute[] {
   if (typeof value !== 'string') return [];
   try {
     const rows: unknown = JSON.parse(value);
-    if (!Array.isArray(rows) || rows.length > 5 || rows.some(r => !r || !['claude', 'codex', 'pi'].includes(r.harness) || typeof r.model !== 'string' || !r.model || !(typeof r.providerId === 'string' || r.providerId === null) || typeof r.effort !== 'string' || (typeof r.fastMode !== 'boolean' && r.fastMode !== 'ultrafast'))) return [];
-    const normalized = rows.map(normalizeModelRoute);
-    return normalized.every((row): row is ModelRoute => row !== null) ? normalized : [];
+    if (!Array.isArray(rows) || rows.length > 5 || rows.some(r => !r || !['claude', 'codex', 'pi', 'acp'].includes(r.harness) || typeof r.model !== 'string' || !r.model || !(typeof r.providerId === 'string' || r.providerId === null) || typeof r.effort !== 'string' || (typeof r.fastMode !== 'boolean' && r.fastMode !== 'ultrafast'))) return [];
+    const normalized = rows.map(normalizeCompanionModelRoute);
+    return normalized.every((row): row is CompanionModelRoute => row !== null) ? normalized : [];
   } catch { return []; }
 }
-export function CompanionModelChain({ deviceId, values, onChange, onPick, disabled, single = false, modelGroups }: { deviceId: string; values: ProfileValues; onChange(values: ProfileValues): void; onPick(index: number): void; disabled: boolean; single?: boolean; modelGroups?: CompanionModelGroup[] }) {
+export function CompanionModelChain({ deviceId, values, onChange, onPick, disabled, modelGroups, pushRefreshActive = true }: { deviceId: string; values: ProfileValues; onChange(values: ProfileValues): void; onPick(index: number): void; disabled: boolean; modelGroups?: CompanionModelGroup[]; pushRefreshActive?: boolean }) {
   const { t } = useTranslation(); const { colors } = useTheme();
   const catalog = useDeviceProviders(deviceId);
-  // Only a ready catalog for this device may name a route. Never borrow a cached other-device account.
+  const link = useDeviceLink();
+  const maker = useMobileMakerTransport(deviceId);
   const providers = catalog.ready ? catalog.providers : [];
   const chain = readCompanionModelChain(values.modelChain);
+  const remotePluginEngineDeviceIds = chain.flatMap(route => route.harness === 'acp' && route.agentDeviceId ? [route.agentDeviceId] : []);
   const routeCatalogs = useRemoteAgentCatalogs({ enabled: chain.some(route => !!route.agentDeviceId),
     controlledDeviceId: deviceId, keepDeviceIds: chain.flatMap(route => route.agentDeviceId ? [route.agentDeviceId] : []), keepOnly: true });
+  const pluginEngines = usePluginEngines(maker, deviceId, chain.some(route => route.harness === 'acp' && !route.agentDeviceId), pushRefreshActive);
+  const remotePluginEngines = useControlledRemotePluginEngines({
+    controlledDeviceId: deviceId,
+    enabled: remotePluginEngineDeviceIds.length > 0,
+    pushRefreshActive,
+    invoke: link.invoke,
+    remoteCatalogs: routeCatalogs,
+    keepDeviceIds: remotePluginEngineDeviceIds,
+    connectionEpoch: link.connectionEpoch,
+  });
+  const allPluginEngines = [...pluginEngines.engines, ...remotePluginEngines.engines];
+  const { payload: hostModelGroupsPayload } = useHostModelGroupsState(
+    deviceId,
+    maker,
+    chain.some(route => !!route.modelGroup && !modelGroups?.some(item => item.id === route.modelGroup)),
+  );
   const following = values.followsDefault === true;
-  const update = (chain: CompanionModelRoute[]) => onChange({ ...values, modelChain: serializeModelRoutes(chain) });
-  const routeRow = (route: CompanionModelRoute, index: number) => {
-    const agent = route.harness === 'claude' ? 'claude-code' : route.harness;
+  const routeRow = (route: CompanionModelRoute) => {
     const remote = route.agentDeviceId ? routeCatalogs.find(item => item.deviceId === route.agentDeviceId) : undefined;
-    const routeProviders = route.agentDeviceId ? remote?.providers ?? [] : providers;
-    const providerId = route.providerId ?? buildMobileModelSections({ providers: routeProviders, agentKind: agent, selectedModelId: route.model, selectedProviderId: null, existingSessionRoute: true, visibilityOverrides: catalog.modelVisibilityOverrides }).activeSourceId;
-    const provider = routeProviders.find(item => item.id === providerId);
-    const model = provider ? findCatalogModel(provider, route.model, agent) : undefined;
-    const source = [provider ? mobileProviderAccountTitle(provider) : route.providerId, remote?.name].filter(Boolean).join(' · ');
-    // 选了模型组的一项显示组名：用哪个来源由伙伴所在的电脑按组的规则决定(model-groups.md §6.2)。
     const group = route.modelGroup ? modelGroups?.find(item => item.id === route.modelGroup) : undefined;
-    if (group) return <View key={`group:${group.id}:${index}`} style={styles.row}>
-      <Pressable accessibilityRole="button" disabled={disabled || following} onPress={() => onPick(index)} style={[styles.row, { flex: 1 }]}>
-        <Text style={{ ...styles.value, color: colors.textSecondary }}>{index + 1}</Text><View style={{ flex: 1 }}><Text style={{ ...styles.title, color: colors.textPrimary }}>{group.name}</Text><Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{modelGroupHint(group, t)}</Text></View><ChevronRight size={iconSize.lg} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+    const expandedRoute = !group && route.modelGroup
+      ? hostModelGroupsPayload?.expandedRoutes.find(item => item.id === route.modelGroup)
+      : undefined;
+    const effort = route.effort ? t(`models.options.effortLevels.${route.effort}`, { defaultValue: route.effort }) : '';
+    let title: string;
+    let detail: string;
+    if (group) {
+      title = group.name;
+      detail = modelGroupHint(group, t);
+    } else if (expandedRoute) {
+      title = expandedRoute.name;
+      detail = [
+        expandedRoute.parent.name,
+        effort,
+        route.fastMode ? t(route.fastMode === 'ultrafast' ? 'models.options.speed.ultrafast' : 'models.options.fastMode') : '',
+      ].filter(Boolean).join(' · ');
+    } else if (route.harness === 'acp') {
+      const engine = findPluginEngine(allPluginEngines, route.providerId, route.agentDeviceId ?? null);
+      title = pluginEngineModelName(engine, route.model)
+        ?? (route.model === PLUGIN_ENGINE_DEFAULT_MODEL ? t('models.pluginEngines.defaultModel') : route.model);
+      detail = [engine?.name ?? t('models.pluginEngines.genericName'), remote?.name ?? engine?.deviceName, effort].filter(Boolean).join(' · ');
+    } else {
+      const agent = route.harness === 'claude' ? 'claude-code' : route.harness;
+      const routeProviders = route.agentDeviceId ? remote?.providers ?? [] : providers;
+      const providerId = route.providerId ?? buildMobileModelSections({ providers: routeProviders, agentKind: agent,
+        selectedModelId: route.model, selectedProviderId: null, existingSessionRoute: true,
+        visibilityOverrides: route.agentDeviceId ? remote?.modelVisibilityOverrides : catalog.modelVisibilityOverrides }).activeSourceId;
+      const provider = routeProviders.find(item => item.id === providerId);
+      title = (provider && findCatalogModel(provider, route.model, agent)?.name) ?? route.model;
+      detail = [provider ? mobileProviderAccountTitle(provider) : route.providerId, remote?.name,
+        route.harness === 'claude' ? 'Claude Code' : route.harness === 'codex' ? 'Codex' : 'Pi',
+        effort, route.fastMode ? t(route.fastMode === 'ultrafast' ? 'models.options.speed.ultrafast' : 'models.options.fastMode') : '']
+        .filter(Boolean).join(' · ');
+    }
+    return <View style={styles.row}>
+      <Pressable accessibilityRole="button" disabled={disabled || following} onPress={() => onPick(0)} style={[styles.row, { flex: 1 }]}>
+        <View style={{ flex: 1 }}>
+          <Text style={{ ...styles.title, color: colors.textPrimary }}>{title}</Text>
+          <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{detail}</Text>
+        </View>
+        <ChevronRight size={iconSize.lg} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
       </Pressable>
-      {!following && index > 1 ? <Pressable accessibilityRole="button" accessibilityLabel={t('devices.companionProfile.moveModelUp')} disabled={disabled} style={styles.hit} onPress={() => { const next = [...chain]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; update(next); }}><ArrowUp size={iconSize.lg} color={colors.textSecondary} /></Pressable> : null}
-      {!following && index > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={t('devices.companionProfile.removeModel')} disabled={disabled} style={styles.hit} onPress={() => update(chain.filter((_, i) => index !== i))}><MinusCircle size={iconSize.lg} color={colors.textSecondary} /></Pressable> : null}
-    </View>;
-    return <View key={JSON.stringify([route.agentDeviceId ?? null, route.harness, route.providerId, route.model])} style={styles.row}>
-      <Pressable accessibilityRole="button" disabled={disabled || following} onPress={() => onPick(index)} style={[styles.row, { flex: 1 }]}>
-        <Text style={{ ...styles.value, color: colors.textSecondary }}>{index + 1}</Text><View style={{ flex: 1 }}><Text style={{ ...styles.title, color: colors.textPrimary }}>{model?.name ?? route.model}</Text><Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{[source, route.harness === 'claude' ? 'Claude Code' : route.harness === 'codex' ? 'Codex' : 'Pi', route.effort ? t(`models.options.effortLevels.${route.effort}`, { defaultValue: route.effort }) : '', route.fastMode ? t(route.fastMode === 'ultrafast' ? 'models.options.speed.ultrafast' : 'models.options.fastMode') : ''].filter(Boolean).join(' · ')}</Text></View><ChevronRight size={iconSize.lg} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-      </Pressable>
-      {/* Desktop BotModelChainEditor: the first model stays primary (change it with the picker);
-          backups reorder among themselves and can be removed. */}
-      {!following && index > 1 ? <Pressable accessibilityRole="button" accessibilityLabel={t('devices.companionProfile.moveModelUp')} disabled={disabled} style={styles.hit} onPress={() => { const next = [...chain]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; update(next); }}><ArrowUp size={iconSize.lg} color={colors.textSecondary} /></Pressable> : null}
-      {!following && index > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={t('devices.companionProfile.removeModel')} disabled={disabled} style={styles.hit} onPress={() => update(chain.filter((_, i) => index !== i))}><MinusCircle size={iconSize.lg} color={colors.textSecondary} /></Pressable> : null}
     </View>;
   };
-  const addRow = !following && chain.length < (single ? 1 : 5) ? <Pressable accessibilityRole="button" disabled={disabled} style={styles.row} onPress={() => onPick(chain.length)}><Plus size={iconSize.action} color={colors.textPrimary} /><Text style={{ ...styles.title, color: colors.textPrimary }}>{t('devices.companionProfile.addModel')}</Text></Pressable> : null;
+  const addRow = !following ? <Pressable accessibilityRole="button" disabled={disabled} style={styles.row} onPress={() => onPick(0)}><Plus size={iconSize.action} color={colors.textPrimary} /><Text style={{ ...styles.title, color: colors.textPrimary }}>{t('devices.companionProfile.addModel')}</Text></Pressable> : null;
   return <View style={{ gap: spacing.sm }}>
     <View style={styles.row}><Text style={{ ...styles.title, color: colors.textPrimary, flex: 1 }}>{t('devices.companionProfile.modelFollowsDefault')}</Text><NativeSwitch accessibilityLabel={t('devices.companionProfile.modelFollowsDefault')} value={following} disabled={disabled} onValueChange={value => onChange({ ...values, followsDefault: value })} seedColor={colors.inputCaret} /></View>
-    {chain.length ? routeRow(chain[0], 0) : addRow}
-    {chain.length && !single ? <>
-      <View style={styles.row} testID="companionModels.backups">
-        <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, flex: 1 }}>{t('devices.companionProfile.backupModels', { count: chain.length - 1 })}</Text>
-      </View>
-      {chain.slice(1).map((route, offset) => routeRow(route, offset + 1))}{addRow}
-    </> : null}
+    {chain.length ? routeRow(chain[0]) : addRow}
   </View>;
 }
-export function CompanionModelPicker({ visible, deviceId, route, onClose, onClosed, onSelect, modelGroups }: {
-  visible: boolean; deviceId: string; route?: CompanionModelRoute; onClose(): void; onClosed(): void; onSelect(route: CompanionModelRoute): boolean;
-  /** The host computer's model groups; absent from older hosts. */
+const ALL_COMPANION_AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
+const EMPTY_PROVIDERS: readonly ProviderView[] = [];
+const EMPTY_STRING_LIST: readonly string[] = [];
+const EMPTY_FLAT_OPTIONS: readonly never[] = [];
+const EMPTY_PERMISSION_OPTIONS: readonly never[] = [];
+const NOOP = () => {};
+
+export function CompanionModelPicker({
+  visible,
+  deviceId,
+  deviceName,
+  route,
+  followsDefault,
+  defaultModelLabel,
+  onFollowDefault,
+  onClose,
+  onClosed,
+  onSelect,
+  modelGroups,
+  pushRefreshActive = true,
+}: {
+  visible: boolean;
+  deviceId: string;
+  deviceName?: string;
+  route?: CompanionModelRoute;
+  followsDefault?: boolean;
+  defaultModelLabel?: string | null;
+  onFollowDefault?: () => boolean | Promise<boolean>;
+  onClose(): void;
+  onClosed(): void;
+  onSelect(route: CompanionModelRoute): boolean;
   modelGroups?: CompanionModelGroup[];
+  pushRefreshActive?: boolean;
 }) {
   const { user } = useAuth(); const { t } = useTranslation();
   const catalog = useDeviceProviders(visible ? deviceId : undefined, visible);
+  const link = useDeviceLink();
   const maker = useMobileMakerTransport(deviceId);
+  const keepDeviceIds = useMemo(
+    () => (route?.agentDeviceId ? [route.agentDeviceId] : EMPTY_STRING_LIST),
+    [route?.agentDeviceId],
+  );
   const remoteCatalogs = useRemoteAgentCatalogs({ enabled: visible, controlledDeviceId: deviceId,
-    keepDeviceIds: route?.agentDeviceId ? [route.agentDeviceId] : [] });
-  const agent = route?.harness === 'claude' ? 'claude-code' : route?.harness ?? 'pi';
-  const select = async (config: MobileModelConfiguration, source?: { deviceId: string | null }) => onSelect({ agentDeviceId: source?.deviceId ?? null, harness: config.agent === 'claude-code' ? 'claude' : config.agent, model: config.modelId, providerId: config.providerId, effort: config.effort, fastMode: config.fast });
-  // 选组只记下组；这一项暂以原来的模型(新加的一项用组里第一个来源)作存下的具体模型，保存时伙伴所在的电脑换成组此刻会选的来源。
-  const selectGroup = (id: string) => {
+    keepDeviceIds });
+  const pluginEngines = usePluginEngines(maker, deviceId, visible, visible && pushRefreshActive);
+  const pluginKeepDeviceIds = useMemo(
+    () => (route?.harness === 'acp' && route.agentDeviceId ? [route.agentDeviceId] : EMPTY_STRING_LIST),
+    [route?.harness, route?.agentDeviceId],
+  );
+  const remotePluginEngines = useControlledRemotePluginEngines({
+    controlledDeviceId: deviceId,
+    enabled: visible,
+    pushRefreshActive: visible && pushRefreshActive,
+    discoverAll: visible,
+    invoke: link.invoke,
+    remoteCatalogs,
+    keepDeviceIds: pluginKeepDeviceIds,
+    connectionEpoch: link.connectionEpoch,
+  });
+  const allPluginEngines = useMemo(
+    () => (remotePluginEngines.engines.length === 0
+      ? pluginEngines.engines
+      : [...pluginEngines.engines, ...remotePluginEngines.engines]),
+    [pluginEngines.engines, remotePluginEngines.engines],
+  );
+  const { payload: hostModelGroupsPayload } = useHostModelGroupsState(deviceId, maker, visible);
+  const lastSelectedRouteRef = useRef<CompanionModelRoute | null>(null);
+  const agent = route?.harness === 'claude' ? 'claude-code' : route?.harness === 'codex' || route?.harness === 'pi' ? route.harness : 'pi';
+  const activePluginEngine = useMemo(
+    () => (route?.harness === 'acp' && route.providerId
+      ? {
+          providerId: route.providerId,
+          ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
+          modelId: route.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+          ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+        }
+      : null),
+    [route?.harness, route?.providerId, route?.agentDeviceId, route?.model, route?.effort],
+  );
+  const selectPluginEngine = useCallback((selection: MobilePluginEngineSelection) => {
+    const next: CompanionModelRoute = {
+      agentDeviceId: selection.deviceId ?? null,
+      harness: 'acp',
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      providerId: selection.providerId,
+      effort: selection.effort ?? '',
+      fastMode: false,
+    };
+    lastSelectedRouteRef.current = next;
+    return onSelect(next);
+  }, [onSelect]);
+  const select = useCallback(async (config: MobileModelConfiguration, source?: { deviceId: string | null }) => {
+    const next: CompanionModelRoute = {
+      agentDeviceId: source?.deviceId ?? null,
+      harness: config.agent === 'claude-code' ? 'claude' : config.agent,
+      model: config.modelId,
+      providerId: config.providerId,
+      effort: config.effort,
+      fastMode: config.fast,
+    };
+    lastSelectedRouteRef.current = next;
+    return onSelect(next);
+  }, [onSelect]);
+  const attachSourceRoute = useCallback((routeId: string | null) => {
+    if (!routeId || !lastSelectedRouteRef.current) return;
+    onSelect({ ...lastSelectedRouteRef.current, modelGroup: routeId });
+  }, [onSelect]);
+  const onPluginEnginesOpen = useCallback(() => {
+    pluginEngines.refresh();
+    remotePluginEngines.refresh();
+  }, [pluginEngines.refresh, remotePluginEngines.refresh]);
+  const loadCapabilities = useCallback(async (kind: AgentKind) => {
+    const value = normalizeMobileAgentCapabilities(await maker.getCapabilities(kind));
+    if (!value) throw new Error('Capabilities unavailable');
+    return value;
+  }, [maker]);
+  const selectGroup = useCallback((id: string) => {
     const group = modelGroups?.find(item => item.id === id);
-    const base = route?.model ? route : group?.fallback ? { ...group.fallback, effort: group.effort ?? '', fastMode: false as const } : undefined;
+    const base = route?.model && route.harness !== 'acp'
+      ? route
+      : group?.fallback
+        ? { ...group.fallback, effort: group.effort ?? '', fastMode: false as const }
+        : route?.model
+          ? route
+          : undefined;
     return !!group && !!base && onSelect({ ...base, modelGroup: group.id });
-  };
-  const groupRows = (modelGroups ?? []).filter(group => route?.model || group.fallback)
-    .map(group => ({ id: group.id, title: group.name, subtitle: modelGroupHint(group, t), selected: route?.modelGroup === group.id }));
-  return <ModelPickerSheet visible={visible} onClose={onClose} onClosed={onClosed} providers={catalog.ready ? catalog.providers : []}
+  }, [modelGroups, onSelect, route]);
+  const groupRows = useMemo(
+    () => (modelGroups ?? []).filter(group => !!route?.model || group.fallback)
+      .map(group => ({ id: group.id, title: group.name, subtitle: modelGroupHint(group, t), selected: route?.modelGroup === group.id })),
+    [modelGroups, route?.model, route?.modelGroup, t],
+  );
+  const hasSourceRoutes = (hostModelGroupsPayload?.sourceRoutes.length ?? 0) > 0;
+  const scope = useMemo(() => JSON.stringify([user?.id, deviceId]), [user?.id, deviceId]);
+  const unified = useMemo(() => ({
+    remote: {
+      catalogs: remoteCatalogs,
+      selectedDeviceId: route?.agentDeviceId ?? null,
+      hostDeviceId: deviceId,
+      ...(deviceName ? { hostDeviceName: deviceName } : {}),
+    },
+    catalogDeviceLabel: deviceName || null,
+    ...(onFollowDefault
+      ? {
+          fallbackOption: {
+            title: t('models.unified.followDefault'),
+            ...(defaultModelLabel ? { subtitle: t('models.unified.currentlyUsing', { model: defaultModelLabel }) } : {}),
+            selected: Boolean(followsDefault),
+            onSelect: () => onFollowDefault(),
+          },
+        }
+      : {}),
+    scope,
+    agents: ALL_COMPANION_AGENTS,
+    loadCapabilities,
+    onSelect: select,
+    ...(groupRows.length || hasSourceRoutes
+      ? {
+          modelGroups: {
+            rows: groupRows,
+            onSelect: selectGroup,
+            ...(hasSourceRoutes ? { sourceRoutesPayload: hostModelGroupsPayload } : {}),
+            activeRouteId: route?.modelGroup ?? null,
+            onAttach: attachSourceRoute,
+          },
+        }
+      : {}),
+    ...(allPluginEngines.length || activePluginEngine
+      ? {
+          pluginEngines: {
+            engines: allPluginEngines,
+            active: activePluginEngine,
+            onSelect: selectPluginEngine,
+            onOpen: onPluginEnginesOpen,
+          },
+        }
+      : {}),
+  }), [
+    remoteCatalogs, route?.agentDeviceId, deviceId, deviceName, onFollowDefault, t, defaultModelLabel, followsDefault,
+    scope, loadCapabilities, select, groupRows, hasSourceRoutes, selectGroup,
+    hostModelGroupsPayload, route?.modelGroup, attachSourceRoute, allPluginEngines,
+    activePluginEngine, selectPluginEngine, onPluginEnginesOpen,
+  ]);
+  return <ModelPickerSheet visible={visible} onClose={onClose} onClosed={onClosed} providers={catalog.ready ? catalog.providers : EMPTY_PROVIDERS}
     modelVisibilityOverrides={catalog.modelVisibilityOverrides} providersReady={catalog.ready}
-    flatOptions={[]} agentKind={agent} capabilities={null} activeModelId={route?.model ?? ''} selectedProviderId={route?.providerId ?? null}
-    selectedEffort={route?.effort ?? ''} selectedFastMode={route?.fastMode ?? false} existingSessionRoute
-    disabled={!catalog.ready} loading={catalog.loading} emptyHint={catalog.error ?? t('devices.companionProfile.modelsUnavailable')}
-    unified={{ remote: { catalogs: remoteCatalogs, selectedDeviceId: route?.agentDeviceId ?? null, hostDeviceId: deviceId }, scope: JSON.stringify([user?.id, deviceId]), agents: ['claude-code', 'codex', 'pi'],
-      loadCapabilities: async agent => { const value = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent)); if (!value) throw new Error('Capabilities unavailable'); return value; }, onSelect: select,
-      ...(groupRows.length ? { modelGroups: { rows: groupRows, onSelect: selectGroup } } : {}) }}
-    onSelectFlatModel={() => {}} onSelectProviderRow={() => {}} permissionOptions={[]} activePermissionMode="ask" onSelectPermissionMode={() => {}} hidePermissionTrigger keyboardAvoidingBehavior="padding" />;
+    flatOptions={EMPTY_FLAT_OPTIONS} agentKind={agent} capabilities={null} activeModelId={route?.harness === 'acp' ? '' : (route?.model ?? '')} selectedProviderId={route?.harness === 'acp' ? null : (route?.providerId ?? null)}
+    selectedEffort={route?.harness === 'acp' ? '' : (route?.effort ?? '')} selectedFastMode={route?.harness === 'acp' ? false : (route?.fastMode ?? false)} existingSessionRoute
+    disabled={!catalog.ready && allPluginEngines.length === 0} loading={catalog.loading && allPluginEngines.length === 0} emptyHint={catalog.error ?? t('devices.companionProfile.modelsUnavailable')}
+    unified={unified}
+    onSelectFlatModel={NOOP} onSelectProviderRow={NOOP} permissionOptions={EMPTY_PERMISSION_OPTIONS} activePermissionMode="ask" onSelectPermissionMode={NOOP} hidePermissionTrigger keyboardAvoidingBehavior="padding" />;
 }
-// §3 roles: row titles / options 16/22 medium, the ordinal beside them 16/22 regular secondary.
-const styles = StyleSheet.create({ row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 }, hit: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  title: { fontSize: typeScales.body, lineHeight: lineHeights.body, fontWeight: fontWeight.medium },
-  value: { fontSize: typeScales.body, lineHeight: lineHeights.body, fontWeight: fontWeight.regular } });
+const styles = StyleSheet.create({ row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 },
+  title: { fontSize: typeScales.body, lineHeight: lineHeights.body, fontWeight: fontWeight.medium } });

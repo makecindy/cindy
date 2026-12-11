@@ -20,7 +20,13 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => h.log }));
 
-import { classifyVoiceExit } from '../semanticExit.js';
+import {
+  classifyVoiceExit,
+  isVoiceCompanionBindingValid,
+  isVoiceSessionBindingValid,
+  readVoiceCompanionRoute,
+  readVoiceSessionRoute,
+} from '../semanticExit.js';
 
 const row = {
   hiddenAt: null,
@@ -57,12 +63,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-// Production entry: the call-local classifier, with only DB reads and the HTTP
-// utility seam mocked. Contract: companion-voice-mode.md. Existing local-rule
-// tests cannot detect route fallback or accidental Agent/history use here.
-// Unit tier; fake clock, no credentials, DB, microphone or paid model calls.
-// Minimal failure: a natural farewell calls an unrelated model or accepts a
-// stale EXIT. Standalone vitest run: 0.33s wall time (32 cases).
 describe('ephemeral semantic voice exit', () => {
   it('uses the exact companion route, only the current utterance, and no Agent/history context', async () => {
     const request = input();
@@ -77,14 +77,11 @@ describe('ephemeral semantic voice exit', () => {
       disableReasoning: true,
       timeoutMs: 2_000,
     });
-    // Attribution is host-only; it does not load Agent/history context or enter the prompt.
     expect(opts).toMatchObject({ source: 'voice-exit', sessionId: 'canonical' });
     expect(opts).not.toHaveProperty('systemPrompt');
     expect(opts.beforeDispatch).toBeTypeOf('function');
     expect(JSON.stringify(h.log.info.mock.calls)).not.toContain(request.text);
     expect(h.query).toHaveBeenCalledWith(expect.any(String), ['bot', 'canonical']);
-    // The only DB capability supplied by this fixture is read-only queryOne.
-    // Its projection must stay out of the content/history/memory tables.
     expect(h.query.mock.calls[0]![0]).not.toMatch(/messages|memory|identity|INSERT|UPDATE|DELETE/i);
   });
 
@@ -145,6 +142,39 @@ describe('ephemeral semantic voice exit', () => {
     h.query.mockResolvedValue({ ...row, agentKind });
     expect(await classifyVoiceExit(input())).toBe(true);
     expect(h.request.mock.calls[0]![1].agentKind).toBe(agentKind === 'cc' ? 'claude-code' : 'pi');
+  });
+
+  it('requires the companion binding for an active bot session', async () => {
+    const taskRow = {
+      providerId: row.providerId,
+      agentKind: row.agentKind,
+      model: row.model,
+      source: 'desktop',
+      status: 'active',
+      hiddenAt: null,
+      remoteHostId: null,
+      agentDeviceId: null,
+      orcaRole: null,
+    };
+    h.query.mockResolvedValue(taskRow);
+    expect(await isVoiceSessionBindingValid('ordinary-task')).toBe(true);
+    expect(await readVoiceSessionRoute('ordinary-task')).toMatchObject({ model: row.model });
+
+    h.query.mockResolvedValue({ ...taskRow, source: 'bot' });
+    expect(await isVoiceSessionBindingValid('canonical')).toBe(false);
+    expect(await readVoiceSessionRoute('canonical')).toBeNull();
+  });
+
+  it('accepts local ACP companion bindings while keeping utility-text route null', async () => {
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', providerId: 'plugin-engine:ag', model: '' });
+    expect(await readVoiceCompanionRoute('bot', 'canonical')).toBeNull();
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(true);
+
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', providerId: null, model: '' });
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(false);
+
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', botStatus: 'archived' });
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(false);
   });
 
   it.each([

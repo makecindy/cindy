@@ -63,11 +63,14 @@ export function ProjectAutomationNotifyBridge() {
                 else if (pendingImports.get(pending.workingDir)?.configHash === pending.configHash) {
                   pendingImports.delete(pending.workingDir);
                 }
+                if (active && result.skipped === 'no-file') {
+                  toast.warning(t('scheduler.projectAutomation.import.fileMissing', {
+                    projectName: lastPathSegment(pending.workingDir),
+                  }));
+                }
               } catch (error) {
                 if (active) toast.error(error instanceof Error ? error.message : String(error));
               } finally {
-                // Keep cancelled/failed imports available, rotating them behind
-                // other projects so one deferred project cannot block the rest.
                 const remaining = pendingImports.get(pending.workingDir);
                 if (remaining) {
                   pendingImports.delete(pending.workingDir);
@@ -107,11 +110,9 @@ export function ProjectAutomationNotifyBridge() {
         toast.success(t('scheduler.projectAutomation.toast.updated', { projectName, summary }));
       }
     });
-    // Startup discovery can complete before this bridge mounts. Re-read pending
-    // imports instead of relying on a transient event as the only review entry.
     void window.electronAPI.maker.projectAutomation.listPendingImports()
       .then((pending) => pending.forEach(offerImport))
-      .catch(() => { /* scheduler startup will emit discovery when ready */ });
+      .catch(() => { });
     return () => {
       active = false;
       controller.abort();

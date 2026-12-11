@@ -6,6 +6,13 @@ vi.mock('@/config/env', () => ({
 }));
 
 import { setMobileAuthOwner, invalidateMobileAuthOwnerForSwitch } from '@/auth/authOwnerGeneration';
+import {
+  clearQrAddAccountSession,
+  clearQrLoginIntent,
+  getPendingQrLoginIntent,
+  takePendingQrLoginIntent,
+} from '@/auth/qrLoginIntent';
+import { encodeQrLoginUrl } from '@cindy/auth-client';
 import { clearSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
 import {
   clearProviderShareLinkIntent,
@@ -14,10 +21,14 @@ import {
 } from '@/device-link/providerShareLinkIntent';
 import { clearRelayJoinIntent, getPendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { redirectSystemPath } from '../../app/+native-intent';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { buildMobileSessionDeepLink } from '@/session/sessionLinks';
 import { closeChatInvite, getChatInviteIntent, openManualChatInvite, setManualChatInviteLink } from '@/chat/chatInviteIntent';
 import { closeGiftCard, getGiftCardIntent } from '@/gift-card/giftCardIntent';
+import {
+  consumePendingShortcutAction,
+  resetShortcutIntentStateForTests,
+} from '@/shortcuts/shortcutIntent';
 
 const invitation = 'A'.repeat(43);
 const incoming = 'cindy://shared-session?invitation=' + invitation + '&server=https%3A%2F%2Frelay.example.test';
@@ -37,12 +48,31 @@ function clearGiftCard() {
   const pending = getGiftCardIntent();
   if (pending) closeGiftCard(pending.id);
 }
-beforeEach(() => { vi.useFakeTimers(); clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearChatInvite(); clearGiftCard(); setMobileAuthOwner(null); });
-afterEach(() => { clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearChatInvite(); clearGiftCard(); vi.useRealTimers(); });
+beforeEach(() => { vi.useFakeTimers(); clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); resetShortcutIntentStateForTests(); setMobileAuthOwner(null); });
+afterEach(() => { clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); resetShortcutIntentStateForTests(); vi.useRealTimers(); });
 
 describe('mobile native deep-link redirects', () => {
-  // 契约：礼品卡兑换码等同于余额，原生入口必须在交给路由前把它收进内存。此前没有任何用例
-  // 覆盖 gift 链接；单元层即可验证（一条原生 URL，无网络、存储或原生运行时）。
+  it.each([true, false])('intercepts shortcut control deep links without 404 (initial=%s)', (initial) => {
+    for (const scheme of ['cindy', 'cindycn', 'cindydev']) {
+      const path = `${scheme}://shortcut/voice-new-task?deviceId=mac-1&nonce=n-${scheme}-${initial}`;
+      expect(redirectSystemPath({ path, initial })).toBe(initial ? '/' : null);
+      expect(consumePendingShortcutAction()).toMatchObject({
+        kind: 'voice_new_task',
+        deviceId: 'mac-1',
+      });
+      expect(redirectSystemPath({ path, initial: false })).toBeNull();
+      expect(consumePendingShortcutAction()).toBeNull();
+    }
+    expect(redirectSystemPath({ path: 'cindy://shortcut/unknown', initial })).toBe(initial ? '/' : null);
+    expect(consumePendingShortcutAction()).toBeNull();
+  });
+
+  it.each(['cindy', 'cindycn', 'cindydev'])('opens a ready device in the %s app', scheme => {
+    for (const initial of [true, false]) {
+      expect(redirectSystemPath({ path: scheme + '://devices/guest-42', initial })).toBe('/devices/manage/guest-42');
+    }
+  });
+
   it.each([true, false])('receives gift card links without routing their redeem code (initial=%s)', initial => {
     for (const path of ['cindy://gift/G0123456789ABCDE', 'cindycn://gift/G012-3456-789A-BCDE', '/gift/G0123456789ABCDE']) {
       const route = redirectSystemPath({ path, initial });
@@ -51,15 +81,10 @@ describe('mobile native deep-link redirects', () => {
       expect(getChatInviteIntent()).toBeNull();
       clearGiftCard();
     }
-    // 残缺的链接也不落到 404 页：面板里提示兑换码无效。
     expect(redirectSystemPath({ path: 'cindy://gift/oops', initial })).toBe(initial ? '/' : null);
     expect(getGiftCardIntent()).toMatchObject({ invalidLink: true });
   });
 
-  // A2 contract: the actual native entry must redact the invite before routing,
-  // preserve it across login, and never replace an active confirmation. Existing
-  // shared-task/provider tests do not cover group invitations. Unit tier: one
-  // native URL plus account changes, no network, storage or native runtime.
   it.each([true, false])('receives group invitations without routing their token (initial=%s)', initial => {
     for (const path of [
       `cindy://chat-invite/${invitation}`,
@@ -75,8 +100,17 @@ describe('mobile native deep-link redirects', () => {
     }
   });
 
-  // Unit regression: two ingress hosts for one share ID must keep one intent;
-  // the prior same-URL case did not distinguish invitation identity from its host.
+  it('opens a group public address from either link form as one canonical invitation', () => {
+    for (const path of ['cindy://public-group/cindy', 'cindycn://public-group/cindy', '/public-group/cindy', 'https://share.example.test/g/cindy']) {
+      expect(redirectSystemPath({ path, initial: true })).toBe('/');
+      expect(getChatInviteIntent()).toMatchObject({ link: 'cindy://public-group/cindy', hasOtherInvitation: false });
+      clearChatInvite();
+    }
+    expect(redirectSystemPath({ path: 'cindy://public-group/Bad_Name', initial: false })).toBeNull();
+    expect(getChatInviteIntent()).toMatchObject({ link: 'cindy://chat-invite/' });
+    clearChatInvite();
+  });
+
   it('keeps opaque share references outside router state and deduplicates the same share', () => {
     const link = `https://share.example.test/chat-invite/${'s'.repeat(32)}`;
     expect(redirectSystemPath({ path: link, initial: true })).toBe('/');
@@ -143,7 +177,7 @@ describe('mobile native deep-link redirects', () => {
     redirectSystemPath({ path: `cindy://chat-invite/${shareInvitation}`, initial: false });
     expect(getChatInviteIntent()).toEqual({ ...target, hasOtherInvitation: true });
     closeChatInvite(target.id);
-    expect(getChatInviteIntent()).toBeNull(); // No pending FIFO is exposed after closing.
+    expect(getChatInviteIntent()).toBeNull();
   });
 
   it('shares manual entry with the external host and ignores a stale close callback', () => {
@@ -167,7 +201,60 @@ describe('mobile native deep-link redirects', () => {
     invalidateMobileAuthOwnerForSwitch();
     expect(getPendingSharedTaskInvitationIntent()).toBeNull();
   });
-  // Unit through Expo's cold/warm entry. A copied guest link must open the scoped task screen.
+
+  describe('session task links', () => {
+    it.each([true, false])('routes canonical and legacy links with their device and message target (initial=%s)', initial => {
+      for (const path of [
+        'cindy://session/s-123?device=host-7&message=msg-9&source=history#inbox',
+        'cindycn://session/s-123?device=host-7&message=msg-9&source=history#inbox',
+        'xdt-maker://session/s-123?device=host-7&message=msg-9&source=history#inbox',
+        '/session/s-123?device=host-7&message=msg-9&source=history#inbox',
+      ]) {
+        expect(redirectSystemPath({ path, initial })).toBe(
+          `/sessions/s-123?deviceId=host-7&focusClientId=msg-9${initial ? '' : `&focusRequestKey=${Date.now()}`}&source=history#inbox`,
+        );
+      }
+    });
+
+    it('preserves canonical query names over legacy aliases', () => {
+      expect(redirectSystemPath({
+        path: 'cindy://session/s-123?device=legacy&deviceId=canonical&message=old&focusClientId=current',
+        initial: false,
+      })).toBe('/sessions/s-123?deviceId=canonical&focusClientId=current');
+    });
+
+    it('keeps the validated path session when a query repeats the route key', () => {
+      expect(redirectSystemPath({
+        path: 'cindy://session/s-123?sessionId=other&source=history',
+        initial: false,
+      })).toBe('/sessions/s-123?source=history');
+    });
+
+    it.each([true, false])('keeps invalid singular session links out of an unmatched route (initial=%s)', initial => {
+      for (const path of ['/session/', '/session/%E0%A4%A', '/session/%2F', '/session/a/b', '/session/.hidden', '/session/a%20b', '/session/' + 'a'.repeat(129)]) {
+        expect(redirectSystemPath({ path, initial })).toBe(initial ? '/' : null);
+      }
+    });
+
+    it('does not treat an unrelated scheme as a Cindy session link', () => {
+      const path = 'evil://session/s-123?device=host-7&message=msg-9';
+      expect(redirectSystemPath({ path, initial: false })).toBe(path);
+    });
+
+    it('drops malformed query pairs without forwarding replacement characters', () => {
+      expect(redirectSystemPath({
+        path: 'cindy://session/s-123?device=%E0%A4%A&message=msg-9',
+        initial: false,
+      })).toBe(`/sessions/s-123?focusClientId=msg-9&focusRequestKey=${Date.now()}`);
+    });
+
+    it('keeps guest shared-task links on the original route contract', () => {
+      const peer = sharedTaskGuestPeer('task', 'member', 'host-7');
+      const path = `cindy://session/task?device=${encodeURIComponent(peer)}`;
+      expect(redirectSystemPath({ path, initial: false })).toBe(path);
+    });
+  });
+
   it('opens an already joined task from the copied link without creating an invitation', () => {
     const peer = sharedTaskHostPeer('share', 'host');
     const link = buildMobileSessionDeepLink('task', { deviceId: peer });
@@ -209,7 +296,6 @@ describe('mobile native deep-link redirects', () => {
       const route = redirectSystemPath({ path, initial });
       expect(route).toBe('/provider-share');
       expect(takeProviderShareLinkIntent()).toEqual({ link });
-      // 取走即清空;共享任务的邀请不受影响。
       expect(peekProviderShareLinkIntentForTest()).toBeNull();
       expect(getPendingSharedTaskInvitationIntent()).toBeNull();
     }
@@ -243,8 +329,6 @@ describe('mobile native deep-link redirects', () => {
     expect(peekProviderShareLinkIntentForTest()).toBeNull();
   });
 
-  // Self-hosted relay join (docs/self-hosted-relay-plan.md §5.1): the one-time join code is a secret,
-  // so the router only ever sees the bare join page; the parsed link lives in memory for that page.
   it.each([true, false])('routes relay join links to the join page without the join code (initial=%s)', initial => {
     for (const path of [
       relayIncoming,
@@ -268,7 +352,6 @@ describe('mobile native deep-link redirects', () => {
   it('keeps nothing for malformed relay join links and forgets a valid one after expiry or an account switch', () => {
     for (const path of [
       relayIncoming.replace('c=' + relayCode, 'c=short'),
-      // Pre-signature links carry no owner key / pairing secret, so the certificate could never be checked.
       relayUnsignedIncoming,
       'cindy://relay/join?u=' + encodeURIComponent('ftp://relay.home.example') + '&c=' + relayCode,
       'xdt-maker://relay/join?u=https%3A%2F%2Frelay.home.example&c=' + relayCode,
@@ -282,14 +365,12 @@ describe('mobile native deep-link redirects', () => {
     expect(getPendingRelayJoinIntent()).toBeNull();
 
     redirectSystemPath({ path: relayIncoming, initial: false });
-    setMobileAuthOwner('first'); // the first sign-in claims a link scanned while signed out
+    setMobileAuthOwner('first');
     expect(getPendingRelayJoinIntent()?.link).not.toBeNull();
     invalidateMobileAuthOwnerForSwitch();
     expect(getPendingRelayJoinIntent()).toBeNull();
   });
 
-  // 首次登录的真实账号发布顺序：匿名扫码 → switching 缓存清理 → 账号提交。
-  // 旧测试只直接 setMobileAuthOwner，漏掉了会清空扫码意图的中间步骤。tier: unit，生产深链入口。
   it('preserves an anonymous relay join through fresh-login cleanup and clears it on a later account switch', () => {
     expect(redirectSystemPath({ path: relayIncoming, initial: true })).toBe('/relay-join');
     const original = getPendingRelayJoinIntent();
@@ -365,5 +446,58 @@ describe('mobile native deep-link redirects', () => {
       path: '/sessions/session-1',
       initial: false,
     })).toBe('/sessions/session-1');
+  });
+
+  it.each([true, false])('captures QR login Universal Links and scheme fallbacks without leaking tokens to routes (initial=%s)', (initial) => {
+    clearQrLoginIntent();
+    const payload = {
+      kind: 'handoff' as const,
+      region: 'cn' as const,
+      id: 'H'.repeat(22),
+      scanToken: 'T'.repeat(32),
+      deviceName: 'Dash Mac',
+      platform: 'darwin',
+    };
+    const universalCn = encodeQrLoginUrl('https://cindy.cn/app/login', payload);
+    const encoded = new URL(universalCn).searchParams.get('cindy_login')!;
+    const cases = [
+      universalCn,
+      encodeQrLoginUrl('https://cindy.app/app/login', { ...payload, region: 'global' }),
+      encodeQrLoginUrl('https://login.example.com/app/login', payload),
+      encodeQrLoginUrl('https://cindy.cn/download/', payload),
+      `cindycn://qr-login?cindy_login=${encoded}`,
+      `cindy://qr-login?cindy_login=${encoded}`,
+      `cindydev://qr-login?cindy_login=${encoded}`,
+      `cindy:///qr-login?cindy_login=${encoded}`,
+      `cindycn:///app/login?cindy_login=${encoded}`,
+      `/app/login?cindy_login=${encoded}`,
+      `/qr-login?cindy_login=${encoded}`,
+    ];
+    for (const incomingPath of cases) {
+      expect(redirectSystemPath({ path: incomingPath, initial })).toBe(initial ? '/' : null);
+      const taken = takePendingQrLoginIntent();
+      expect(taken?.payload?.id).toBe(payload.id);
+      expect(taken?.payload?.scanToken).toBe(payload.scanToken);
+      expect(getPendingQrLoginIntent()).toBeNull();
+    }
+
+    for (const malformed of [
+      'https://cindy.cn/app/login?cindy_login=broken',
+      'https://cindy.app/app/login',
+      'cindy://qr-login?cindy_login=not-valid',
+      'cindy:///qr-login?cindy_login=not-valid',
+      '/qr-login',
+    ]) {
+      expect(redirectSystemPath({ path: malformed, initial })).toBe(initial ? '/' : null);
+      expect(takePendingQrLoginIntent()?.payload).toBeNull();
+    }
+
+    expect(redirectSystemPath({ path: universalCn, initial })).toBe(initial ? '/' : null);
+    expect(getPendingQrLoginIntent()?.payload?.id).toBe(payload.id);
+    vi.advanceTimersByTime(2 * 60_000);
+    expect(getPendingQrLoginIntent()).toBeNull();
+
+    expect(redirectSystemPath({ path: 'https://cindy.cn/download/', initial: false })).toBe('https://cindy.cn/download/');
+    expect(getPendingQrLoginIntent()).toBeNull();
   });
 });

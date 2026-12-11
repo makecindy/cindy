@@ -1,0 +1,103 @@
+---
+const { dir, pagination, lang } = Astro.locals.starlightRoute;
+const { prev, next } = pagination;
+const isZh = lang.toLowerCase().startsWith('zh');
+---
+
+{(prev || next) && (
+  <div class="cindy-pagination print:hidden" dir={dir}>
+    {prev ? (
+      <a href={prev.href} rel="prev" class="cindy-page-link is-prev">
+        <span class="cindy-page-dir">
+          <span class="cindy-page-arrow" aria-hidden="true">←</span>
+          <span>{isZh ? '上一页' : 'PREVIOUS'}</span>
+        </span>
+        <span class="cindy-page-name">{prev.label}</span>
+      </a>
+    ) : (
+      <div class="cindy-page-spacer" aria-hidden="true"></div>
+    )}
+
+    {next && (
+      <a href={next.href} rel="next" class="cindy-page-link is-next">
+        <span class="cindy-page-dir">
+          <span>{isZh ? '下一页' : 'NEXT'}</span>
+          <span class="cindy-page-arrow" aria-hidden="true">→</span>
+        </span>
+        <span class="cindy-page-name">{next.label}</span>
+      </a>
+    )}
+  </div>
+)}
+
+<style>
+  .cindy-pagination {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.9rem;
+    margin-top: 0.25rem;
+  }
+
+  @media (max-width: 38rem) {
+    .cindy-pagination {
+      grid-template-columns: 1fr;
+    }
+    .cindy-page-spacer {
+      display: none;
+    }
+  }
+
+  .cindy-page-link {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 1.05rem 1.2rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: var(--cindy-surface);
+    text-decoration: none !important;
+    transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
+  }
+
+  .cindy-page-link.is-next {
+    align-items: flex-end;
+    text-align: end;
+  }
+
+  .cindy-page-link:hover {
+    border-color: var(--cindy-red);
+    background: var(--cindy-surface-2);
+    transform: translateY(-2px);
+  }
+
+  .cindy-page-dir {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    color: var(--cindy-fg-subtle);
+  }
+
+  .cindy-page-arrow {
+    color: var(--cindy-red);
+    transition: transform 0.18s ease;
+  }
+
+  .cindy-page-link.is-prev:hover .cindy-page-arrow {
+    transform: translateX(-3px);
+  }
+
+  .cindy-page-link.is-next:hover .cindy-page-arrow {
+    transform: translateX(3px);
+  }
+
+  .cindy-page-name {
+    font-size: 0.975rem;
+    font-weight: 600;
+    line-height: 1.38;
+    color: var(--cindy-fg-strong);
+  }
+</style>

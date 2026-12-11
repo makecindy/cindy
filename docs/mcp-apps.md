@@ -92,7 +92,7 @@ CSP 域名不得超出 `network.hosts`。旧 Host 保留 v3 顶层未知 `mcpApp
 ### 页面尺寸与操作确认
 
 对话卡片使用 28px 高、12px 字的紧凑标题栏，保留边框；内容高度范围为 80–5000 像素，
-通过 `containerDimensions: {width, maxHeight}` 通知页面。短时间连续增高或来回振荡的保护仅用于内容高度模式。
+通过 `containerDimensions: {width, maxHeight}` 通知页面。资源可以声明可选的 `initialHeight`（80–720 CSS px）作为首帧占位，宿主仍以页面就绪后上报的实际尺寸为准。短时间连续增高或来回振荡的保护仅用于内容高度模式。
 不要在此模式同时使用 `100vh` 和 SDK `autoResize`，以免分配高度又被当作内容高度反馈。
 本机卡片离屏保留、挂起与释放沿既有生命周期；远程卡片离屏即释放，卸载撤回待确认操作。
 
@@ -140,7 +140,7 @@ CSP 域名不得超出 `network.hosts`。旧 Host 保留 v3 顶层未知 `mcpApp
 | App 调工具                | 只连接产生该卡片的 MCP server；复用任务权限卡；发起审批前、审批后与结果返回前再次核对归属、清空与配置                                              | 可见性 / owner / 撤销 / IPC 回归 |
 | MCP 资源与通知            | 转发 resources/read/list/templates、工具列表、prompts/list 与 list_changed；不开放任意 server 或 endpoint                                          | 官方 SDK、连接和操作测试         |
 | `ui/open-link`            | 仅 http/https，无内嵌凭证；在当前查看设备的系统浏览器打开，失败返回 RPC 错误                                                                       | controller / Host / URL 单测     |
-| `ui/message`              | 支持 text、resourceLink；原生命令转为普通文字，历史保留原文；保留 user role 和真实 App 来源，不作为主人授权；入队及最终派发前重新核验卡片和 View   | 官方 SDK 互操作、来源与发送回归  |
+| `ui/message`              | 支持 text、resourceLink；原生命令转为普通文字，历史保留原文；保留 user role 和真实 App 来源，不作为用户授权；入队及最终派发前重新核验卡片和 View   | 官方 SDK 互操作、来源与发送回归  |
 | `ui/update-model-context` | 支持 text、structuredContent；按 View 替换最新值，不启动模型；下次发送或插话附加外部应用上下文，接受后消费这份快照，失败保留；不进入 system prompt | 官方 SDK、发送链回归             |
 | 显示模式 / 尺寸           | Desktop inline+fullscreen，Mobile inline；返回实际模式；size-changed 调整高度；Host context 同步模式变化                                           | 互操作、controller 生命周期      |
 | 主题 / 环境               | Light/Dark、CSS variables、locale、时区、尺寸和设备能力通过 Host context 传递                                                                      | Electron 中主题切换、类型检查    |
@@ -186,7 +186,7 @@ App 的完整 CSP，proxy 的资源地址由宿主固定，不能被普通桥消
 同一个 WebView；卡片离屏或实际页面卸载后，先将内容移回屏幕外 host，保留消息回调，
 收到 teardown 响应或满 1 秒后移除 WebView、停止两项资源服务并清理专属缓存。退后台
 关闭旧 View，原生资源最多保留本次后台代次 1 秒；回前台打开新 View，不重放工具调用。
-这改变两端 runtime fingerprint，必须按冷更边界在 PR 中写明原因、存量装机影响与发版节奏，并发布原生新包；不能仅 OTA 交付。
+这改变两端 runtime fingerprint，按冷更边界在 PR 中说明影响平台、体验／能力变化与旧原生包兼容，并随原生新包交付；不能仅 OTA 交付。
 旧安装包缺少 App 承载能力时保留已保存文本并提示更新手机，不回退到同源或 opaque-origin
 `srcdoc`。下次进程首次打开时清理中断遗留的本功能随机目录。iOS 使用非持久 WebView
 数据存储；Android 不使用会清空其他 View cookie 的 incognito 开关，只删除本 View 的
@@ -204,10 +204,34 @@ iOS 另保留显式顶层请求拦截；可信 proxy 同时检查实际 `event.o
 
 ## 接入
 
-在 Cindy 设置中添加普通自定义 MCP，选择 Streamable HTTP 或 SSE 地址及所需认证。
-凭证留在 Main 的现有密钥存储中，不进入 iframe。Claude Code、Codex、Pi 都通过同一
-Host facade 调用自定义 MCP；支持 Apps 的工具执行时生成独立卡片，历史卡片可重新连接。
-不支持 UI 扩展的普通 MCP 保持文本工具使用方式。
+### 配置自定义 MCP 服务器
+
+在 Cindy 桌面端打开「设置 → 工具 → 外部工具」，选择「添加 MCP 服务器」。填写显示名称、
+传输类型（Streamable HTTP 或 SSE）和端点 URL，例如 `https://mcp.example.org/mcp`。
+需要认证时，在表单中填写 Bearer token 或服务要求的请求头。只有本地命令和参数的
+stdio 服务无法在这里启动，需要服务方先提供 Cindy 桌面端能访问的 HTTP 或 SSE 端点。
+
+也可以在本机桌面任务里请 Cindy 添加服务。助手用 `request_mcp_setup` 打开同一张表单，
+可预填名称、公开 URL 和传输类型。用户在表单内输入凭证并保存；取消会结束此次添加。
+远程任务或手机上无法打开此表单时，请在运行任务的桌面端设置中添加。
+
+### 外部配置管理工具能写到哪里？
+
+Cindy 当前没有供 magpie 等外部工具管理自定义 MCP 列表的全局 `mcp.json`、CLI 或公开本地 API。
+写入 Claude Code、Codex 或 Pi 的原生配置文件也不会更新 Cindy 设置中的列表。例如，本机 Claude Code
+任务可使用原生连接；Cindy 读取这些配置来识别重复连接，用户可在设置中选择保留的来源。
+
+外部工具可向用户
+展示服务名称、公开端点和传输类型，引导用户在上述表单中保存。请勿把凭证放进示例 URL 或聊天消息。
+
+桌面端将服务列表保存在当前账号的本地数据库中。Bearer token 单独保存在安全存储中，
+非空自定义请求头经 Electron `safeStorage` 加密后随配置入库。数据库属于应用内部存储，
+直接修改数据库或复制凭证文件均不属于受支持的配置方式。换电脑时可使用 Cindy 的
+新设备配置迁移。请求头的保存方式遵循本地加密凭证存储逻辑。
+
+保存后，桌面端刷新 Claude Code、Codex 和 Pi 的工具列表；新建或重启的普通 Agent 会话使用更新后的配置。
+伙伴在本对话的配置表单中添加工具后，下一条消息就可以使用。三个引擎通过 Cindy 的 MCP Apps Host
+调用服务，凭证不会传给页面。普通 MCP 可直接提供文本工具；支持 Apps 的工具还可生成独立卡片，历史卡片可重新连接。
 
 App 发起的 `tools/call` 在 Host 到 MCP server 这一段有 30 分钟总时限；服务端进度不会
 延长这个总时限。Host 按单次请求映射进度 token，再将原始进度值、总量与消息转发给
@@ -234,7 +258,7 @@ SSH 远端使用既有认证桥和 Session instance 路由；只暴露实际配�
 仍拒绝无关的本机 MCP。伙伴的自定义 server 还需出现在冻结的工具装配名单里。
 设备互联和手机端只负责显示与转发，不下放凭证。远程调用授权已做 loopback 回归；
 尚未验证真实 SSH 主机与真机 Mobile 的端到端行为。
-共享任务访客在 Desktop 和 Mobile 只显示卡片名称、已保存结果中的 text 块和主人专属
+共享任务访客在 Desktop 和 Mobile 只显示卡片名称、已保存结果中的 text 块和任务发起人专属
 操作说明，不挂载交互 View、不请求 MCP Apps channel；没有文字结果时仍保留名称与说明。
 历史、增量推送和离线队列在 Host 的共享访客 wire 边界统一投影为仅含版本、名称和公开
 文本的 `mcpAppHistory`；不下发调用参数、服务器身份、schema、structuredContent、
@@ -270,7 +294,7 @@ Host 最多保留 256 份待发送上下文；达到条数上限或任务聚合�
 回归见 `contextBudget.test.ts`。发送与插话在实际派发前重新核验快照对应的卡片、账号与
 MCP 配置；普通发送在 metadata、附件及视觉准备后再次复核，插话也覆盖视觉准备后的
 边界。复核不消费上下文，派发失败保留仍合法的更新，接受后只消费本次捕获值。
-只复核 App 上下文时保留原有主人意图，不把外部 App 文本提升为授权；宿主明确返回的
+只复核 App 上下文时保留原有用户意图，不把外部 App 文本提升为授权；宿主明确返回的
 空意图仍会清除旧授权。回归见 `makerSendTransaction.test.ts`、
 `pluginTaskAuthorshipWiring.test.ts` 与 `packages/maker-core/src/session.origin.test.ts`。
 Host 资源加载最多 90 秒，远程打开
@@ -341,7 +365,7 @@ pnpm.cmd --filter desktop test:mcp-apps:conformance
 顺序运行协议、连接、授权与 IPC 回归，再分别启动真实 Electron 沙箱加载官方 SDK 申请表
 和独立 JSON-RPC 看板。HTTP/SSE、text/blob、metadata 来源、分页与变更通知、取消、
 销毁、显示、主题和 CSP 都纳入覆盖。前序两种 App 的沙箱检查通过，
-逐项证据与边界见 [本地协议验证记录](./mcp-apps-validation.md)。
+逐项边界由 `packages/lizi-mcps` 与桌面端自动化测试覆盖。
 
 ## 检查入口
 
@@ -398,6 +422,6 @@ EmbeddedResource 或本卡授权文件，一次最多 16 件，每件系统另�
 得到标准不支持错误。没有新增跨端协议、数据库状态或非标准 View 方法。
 
 `ui/message` 中获本卡授权的本插件媒体图片走正常消息附件链（含排队和历史恢复），
-保留外部应用来源，不转成主人授权；其它链接保持现状，模型上下文更新不接收图片。
+保留外部应用来源，不转成用户授权；其它链接保持现状，模型上下文更新不接收图片。
 验证覆盖官方 App SDK 和直接 JSON-RPC；file input 用独立 Electron/CDP 验证，拖放
 验证到 DOM 事件。系统选择/另存为对话框仅测试进程替换，原生点击与 OS 拖放未验证。

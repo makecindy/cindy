@@ -1,19 +1,24 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { FormField } from '@/components/ui/form-field';
+import { Input } from '@/components/ui/input';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ExternalLink, Folder, MessageCircle, Timer, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select } from '@/components/ui/select';
 import { Tip } from '@/components/ui/tooltip';
 import {
   addRecentFolder,
   FolderPickerPopover,
+  type FolderPickerDeviceScope,
   type FolderPickerOption,
 } from '@/components/new-chat/FolderPickerPopover';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useDetectCwd } from '@/hooks/useWorktreeQueries';
 import { useAgentCapabilities, type ModelDescriptor } from '@/hooks/useAgentCapabilities';
 import { useProviders } from '@/hooks/useProviders';
@@ -24,7 +29,8 @@ import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
 import { ModelRouteSelectorContent } from '@/components/new-chat/ModelRouteSelector';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
-import { pluginEngineModelName, resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { ModelGroupIcon, type ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
+import { isSamePluginEngineChoice, pluginEngineModelName, resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { useModelDiscoveryPending } from '@/components/new-chat/useModelDiscoveryPending';
 import {
   effectiveSourceIdForModel,
@@ -73,7 +79,6 @@ interface ChipButtonProps {
   active?: boolean;
   variant?: 'toolbar' | 'pill';
   className?: string;
-  /** 悬停 / 读屏的完整说明(label 会被截断时用)。 */
   title?: string;
   onClick?: () => void;
 }
@@ -114,7 +119,7 @@ export const ChipButton = React.forwardRef<HTMLButtonElement, ChipButtonProps>(f
 });
 
 const POPOVER_BASE = cn(
-  'z-[10010] rounded-xl border p-2 shadow-[shadow:var(--shadow-menu)]',
+  'rounded-xl border p-2 shadow-[shadow:var(--shadow-menu)]',
   'border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]',
 );
 
@@ -130,6 +135,8 @@ export function ProjectChip({
   projectOptions,
   disabled,
   onChangeDestination,
+  deviceScope,
+  onRemoveRemoteProject,
 }: {
   value: string;
   workspaceKind: 'project' | 'dialogue';
@@ -138,13 +145,18 @@ export function ProjectChip({
   projectOptions: readonly FolderPickerOption[];
   disabled?: boolean;
   onChangeDestination?: (v: Destination) => void;
+  deviceScope?: FolderPickerDeviceScope;
+  onRemoveRemoteProject?: (option: FolderPickerOption) => void | Promise<void>;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const display = useMemo(() => {
     if (workspaceKind === 'dialogue') return t(getProjectPickerEmptyLabelKey('generic'));
-    return getProjectPickerDisplayName(value, projectOptions) ?? t('newChat.folderPicker.selectProject');
-  }, [projectOptions, t, value, workspaceKind]);
+    return (
+      getProjectPickerDisplayName(value, projectOptions, deviceScope?.deviceId ?? null) ??
+      t('newChat.folderPicker.selectProject')
+    );
+  }, [deviceScope?.deviceId, projectOptions, t, value, workspaceKind]);
 
   const handleSelect = (path: string, source: 'project' | 'recent' | 'browse' | 'dialogue') => {
     if (source === 'dialogue') {
@@ -153,7 +165,7 @@ export function ProjectChip({
       onChangeDestination?.('local');
       return;
     }
-    if (source !== 'project') addRecentFolder(path);
+    if (!deviceScope && source !== 'project') addRecentFolder(path);
     onChangeWorkspaceKind('project');
     onChange(path);
     onChangeDestination?.('local');
@@ -165,6 +177,8 @@ export function ProjectChip({
       onOpenChange={(v) => !disabled && setOpen(v)}
       onSelect={handleSelect}
       projectOptions={projectOptions}
+      deviceScope={deviceScope}
+      onRemoveRemoteProject={onRemoveRemoteProject}
       align="start"
       sideOffset={6}
       collisionPadding={16}
@@ -175,7 +189,7 @@ export function ProjectChip({
         active={open}
         disabled={disabled}
         variant="pill"
-        className="[&>span:nth-child(2)]:min-w-[94px] max-w-[220px] gap-[7px]"
+        className="[&>span:nth-child(2)]:min-w-[94px] max-w-[220px] gap-1.5"
       />
     </FolderPickerPopover>
   );
@@ -190,7 +204,6 @@ export function ScheduleSettingsButton({
   cwd: string | null;
   enabled: boolean;
   onEnabledChange: (v: boolean) => void;
-  /** true → 隐藏 worktree on/off toggle。 */
   lockEnabled?: boolean;
 }) {
   const { t } = useTranslation();
@@ -243,10 +256,10 @@ export function ScheduleSettingsButton({
         )}
 
         {!lockEnabled && (
-        <Tip text={switchDisabled && cantUseReason ? cantUseReason : null} side="top" contentClassName="z-[10020]">
+        <Tip text={switchDisabled && cantUseReason ? cantUseReason : null} side="top" contentClassName="z-modal-popover-nested">
           <label
             className={cn(
-              'flex h-8 w-full items-center gap-2 rounded-md px-2 text-13 transition-colors',
+              'flex h-8 w-full items-center gap-2 rounded-lg px-2 text-13 transition-colors',
               switchDisabled
                 ? 'cursor-not-allowed opacity-50'
                 : 'cursor-pointer hover:bg-[var(--surface-hover)] dark:hover:bg-[var(--settings-btn-secondary-hover-bg)]',
@@ -275,12 +288,10 @@ type EditableScheduleMenuMode =
   | 'daily'
   | 'weekdays'
   | 'weekly'
-  | 'monthly';
+  | 'monthly'
+  | 'custom';
 type ScheduleMenuMode = EditableScheduleMenuMode | 'exactInterval';
 
-// Note: these mode strings mirror codex i18n keys (settings.automations.scheduleMode.*),
-// kept stable as IDs. Display labels are looked up via t('scheduler.chips.scheduleMenu.<mode>').
-// Minutes 放最前 — 是最灵活 / 最高频的调度粒度，适合开发/调试场景
 const SCHEDULE_MENU_MODES: ReadonlyArray<EditableScheduleMenuMode> = [
   'intervalMinutes',
   'interval',
@@ -288,6 +299,7 @@ const SCHEDULE_MENU_MODES: ReadonlyArray<EditableScheduleMenuMode> = [
   'weekdays',
   'weekly',
   'monthly',
+  'custom',
 ];
 
 const INTERVAL_MENU_MODES: ReadonlyArray<EditableScheduleMenuMode> = [
@@ -323,13 +335,13 @@ export function ScheduleChip({
   const displayCronExpr = timingPresentation.kind === 'intervalExact'
     ? cronExpr
     : timingPresentation.displayCronExpr;
-  const [config, setConfig] = useState<CodexScheduleConfig>(() => normalizeScheduleConfig(cronToConfig(displayCronExpr)));
+  const [config, setConfig] = useState<CodexScheduleConfig>(() => scheduleConfigFromCron(displayCronExpr));
 
   useEffect(() => {
     setConfig((prev) => {
-      const next = normalizeScheduleConfig(cronToConfig(displayCronExpr));
-      if (configToCron(prev) === displayCronExpr) return prev;
-      return next;
+      const previousCron = prev.mode === 'custom' ? prev.customCron : configToCron(prev);
+      if (previousCron === displayCronExpr) return prev;
+      return scheduleConfigFromCron(displayCronExpr);
     });
   }, [displayCronExpr]);
 
@@ -352,7 +364,7 @@ export function ScheduleChip({
 
   const update = (patch: Partial<CodexScheduleConfig>) => {
     const next = normalizeScheduleConfig({ ...config, ...patch });
-    const nextCronExpr = configToCron(next);
+    const nextCronExpr = next.mode === 'custom' ? next.customCron : configToCron(next);
     setConfig(next);
     onChangeSchedule({
       cronExpr: nextCronExpr,
@@ -374,10 +386,11 @@ export function ScheduleChip({
   };
 
   const setMode = (mode: EditableScheduleMenuMode) => {
-    // Re-selecting the visible mode is not an instruction to replace a legacy value.
-    // An exact interval has its own activeMode and can still enter a supported preset.
+    if (mode === 'custom') {
+      setConfig({ ...config, mode, customCron: cronExpr });
+      return;
+    }
     if (mode === 'intervalMinutes' && mode === activeMode) return;
-    // Exact intervals have no preset config; their compatibility Cron is not authoritative.
     const presetConfig = activeMode === 'exactInterval' ? DEFAULT_CONFIG : config;
     const patch: Partial<CodexScheduleConfig> = { mode };
     if (mode === 'interval') patch.intervalHours = presetConfig.mode === 'interval' ? presetConfig.intervalHours : 1;
@@ -385,6 +398,10 @@ export function ScheduleChip({
       patch.intervalMinutes = resolveIntervalMinutesPresetValue(presetConfig);
     }
     update(patch);
+  };
+
+  const closeOnBlankPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.target === e.currentTarget) setOpen(false);
   };
 
   return (
@@ -396,37 +413,24 @@ export function ScheduleChip({
         align="start"
         sideOffset={8}
         collisionPadding={16}
-        className="z-[10010] w-[600px] rounded-xl bg-transparent p-0 shadow-none border-0"
+        className="w-[600px] rounded-xl bg-transparent p-0 shadow-none border-0"
         onWheel={stopWheel}
       >
         <div
           className="flex flex-col gap-2"
-          onPointerDown={(e) => {
-            if (e.target === e.currentTarget) setOpen(false);
-          }}
+          onPointerDown={closeOnBlankPointerDown}
         >
           <div className="rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]">
-            <div className="flex h-[34px] items-center gap-1 rounded-lg bg-[var(--chat-input-chip-bg)] p-[3px]">
-              {(['cron', 'interval'] as const).map((mode) => {
-                const active = timingMode === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setTimingMode(mode)}
-                    className={cn(
-                      'h-full flex-1 rounded-md border px-3 text-12 font-medium transition-colors',
-                      active
-                        ? 'border-[var(--confirm-btn-secondary-border)] bg-[var(--cmd-palette-bg)] text-[var(--msg-assistant-text)]'
-                        : 'border-transparent text-[var(--cmd-palette-item-meta)] hover:text-[var(--msg-assistant-text)]',
-                    )}
-                  >
-                    {t(`scheduler.chips.timingMode.${mode}`)}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              aria-label={t('scheduler.chips.timingMode.label')}
+              value={timingMode}
+              options={(['cron', 'interval'] as const).map((mode) => ({
+                value: mode,
+                label: t(`scheduler.chips.timingMode.${mode}`),
+              }))}
+              onValueChange={setTimingMode}
+              fullWidth
+            />
             <p className="px-1 pt-1.5 text-11 leading-4 text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
               {t(
                 timingMode === 'interval' && !intervalIsPreset
@@ -435,9 +439,12 @@ export function ScheduleChip({
               )}
             </p>
           </div>
-          <div className="flex items-start gap-2">
+          <div
+            className="flex items-start gap-2"
+            onPointerDown={closeOnBlankPointerDown}
+          >
             <div className="w-[260px] shrink-0 rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]">
-              <div className="flex flex-col gap-[2px]">
+              <div className="flex flex-col gap-0.5">
                 {availableModes.map((mode) => {
                 const active = activeMode === mode;
                 return (
@@ -511,6 +518,21 @@ function ScheduleConfigPanel({
   return (
     <div className="min-w-0 flex-1 rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]">
       <div className="flex flex-col gap-2">
+        {mode === 'custom' && (
+          <FormField label={t('scheduler.chips.scheduleMenu.custom')}>
+            {(control) => (
+              <Input
+                {...control}
+                mono
+                spellCheck={false}
+                autoCapitalize="off"
+                placeholder="0 9,18 * * *"
+                value={panelConfig.customCron}
+                onChange={(customCron) => onUpdate({ mode: 'custom', customCron })}
+              />
+            )}
+          </FormField>
+        )}
         {mode === 'intervalMinutes' && (
           <>
             <div className="flex min-h-[34px] w-full items-center gap-1.5">
@@ -645,7 +667,7 @@ function IntervalMinutesInput({
         if (open) onFocus();
       }}
       onValueChange={(next) => onChange(Number(next))}
-      className="w-[88px] px-2 text-center text-13"
+      width="xs"
     />
   );
 }
@@ -843,7 +865,7 @@ function TimePicker({
         align="end"
         sideOffset={6}
         collisionPadding={16}
-        className={cn(POPOVER_BASE, 'z-[10020] w-[168px]')}
+        className={cn(POPOVER_BASE, 'z-modal-popover-nested w-[168px]')}
         onWheel={stopWheel}
       >
         <div className="grid grid-cols-2 gap-1.5">
@@ -888,7 +910,7 @@ function TimeColumn({
               type="button"
               onClick={() => onChange(option)}
               className={cn(
-                'flex h-7 w-full items-center justify-center rounded-md text-13 transition-colors',
+                'flex h-7 w-full items-center justify-center rounded-lg text-13 transition-colors',
                 active
                   ? 'bg-[var(--chat-input-chip-bg)] font-medium text-[var(--msg-assistant-text)] dark:bg-[var(--chat-input-chip-bg)] dark:text-[var(--msg-assistant-text)]'
                   : 'text-[var(--cmd-palette-item-meta)] hover:bg-[var(--surface-hover)] dark:text-[var(--settings-section-desc)] dark:hover:bg-[var(--settings-btn-secondary-hover-bg)]',
@@ -1007,7 +1029,6 @@ function inputPillClass(className?: string) {
 
 function normalizeScheduleConfig(config: CodexScheduleConfig): CodexScheduleConfig {
   if (config.mode === 'hourly') return { ...config, mode: 'interval', intervalHours: 1 };
-  // 'minute' (cron `* * * * *`) 现在归到 intervalMinutes(1)，让用户看到友好语义
   if (config.mode === 'minute') return { ...config, mode: 'intervalMinutes', intervalMinutes: 1 };
   if (config.mode === 'weekends') return { ...config, mode: 'custom', customCron: config.customCron || configToCron(config) };
   if (config.mode === 'interval') return { ...config, intervalHours: Math.max(1, config.intervalHours || 1) };
@@ -1015,10 +1036,16 @@ function normalizeScheduleConfig(config: CodexScheduleConfig): CodexScheduleConf
   return config;
 }
 
+function scheduleConfigFromCron(cronExpr: string): CodexScheduleConfig {
+  const config = normalizeScheduleConfig(cronToConfig(cronExpr));
+  if (!cronExpr.trim()) return { ...DEFAULT_CONFIG };
+  return config.mode === 'custom' ? { ...config, customCron: cronExpr } : config;
+}
+
 function toMenuMode(config: CodexScheduleConfig): EditableScheduleMenuMode {
   if (config.mode === 'hourly' || config.mode === 'interval') return 'interval';
   if (config.mode === 'minute' || config.mode === 'intervalMinutes') return 'intervalMinutes';
-  if (config.mode === 'daily' || config.mode === 'weekdays' || config.mode === 'weekly' || config.mode === 'monthly') return config.mode;
+  if (config.mode === 'custom' || config.mode === 'daily' || config.mode === 'weekdays' || config.mode === 'weekly' || config.mode === 'monthly') return config.mode;
   return 'daily';
 }
 
@@ -1033,6 +1060,7 @@ export function ModelEffortChip({
   onSelect,
   onFollowSession,
   hostOnly,
+  hostDeviceId,
   agentKind,
   agentDeviceId,
   modelValue,
@@ -1041,16 +1069,19 @@ export function ModelEffortChip({
   onChangeEffort,
   disabled,
   followSession,
+  followModel,
   providerId,
   onChangeProviderId,
   onNavigateToProviders,
   fastMode,
   onChangeFast,
   pluginEngines,
+  modelGroups,
 }: {
   onSelect: NonNullable<React.ComponentProps<typeof ModelRouteSelectorContent>['onUnifiedSelect']>;
   onFollowSession: () => void;
   hostOnly?: boolean;
+  hostDeviceId?: string | null;
   agentKind: AgentKind;
   agentDeviceId?: string;
   modelValue: string;
@@ -1058,22 +1089,15 @@ export function ModelEffortChip({
   effortValue: EffortValue | '';
   onChangeEffort: (v: EffortValue | '') => void;
   disabled?: boolean;
-  /** Bound automations may explicitly inherit the session model when modelValue is empty. */
   followSession?: boolean;
-  /** 显式选定来源(供应商)id;'' = 跟随该 agent 原生默认来源(no-break)。 */
+  followModel?: { active: boolean; label: string; onFollow: () => void };
   providerId: string;
-  /** 用户在来源轨选了某供应商时回调(等于原生默认时归一化为 '')。 */
   onChangeProviderId: (providerId: string) => void;
-  /** 0 个 / 引导连接来源时跳设置→供应商页;不传则来源轨不显示「连接」入口。 */
   onNavigateToProviders?: () => void;
-  /** Fast 模式状态 + 回调(与聊天一致,收进模型选择器 Edit 配置列)。绑定任务同样保存，下一次触发时应用。 */
   fastMode?: boolean | 'ultrafast';
   onChangeFast?: (v: boolean | 'ultrafast') => void;
-  /**
-   * 本机的插件引擎(docs/plans/acp-plugin-bridge.md)，只给每次新建任务、在本机运行的自动任务传。
-   * active 有值时触发器显示「引擎 · 模型 · 思考深度」。
-   */
   pluginEngines?: PluginEnginesPickerProps;
+  modelGroups?: ModelGroupsPickerProps;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -1082,33 +1106,32 @@ export function ModelEffortChip({
     openRef.current = next;
     setOpen(next);
   }, []);
-  // 与聊天的模型选择器同一套「发现在途」状态(理由见 useModelDiscoveryPending):
-  // 定时任务这边同样是打开就触发一次发现,静默的话用户看到的清单同样可能是上一轮的。
   const discovery = useModelDiscoveryPending();
+  const readPluginEngineCatalogue = pluginEngines?.readCatalogue;
   const handleOpenChange = useCallback(
     (next: boolean): void => {
       const nextOpen = disabled ? false : next;
       const wasOpen = openRef.current;
       openRef.current = nextOpen;
       if (nextOpen && !wasOpen) {
-        discovery.begin(() =>
-          window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
-        );
+        readPluginEngineCatalogue?.();
+        if (!hostDeviceId) {
+          discovery.begin(() =>
+            window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
+          );
+        }
       }
       if (!nextOpen) discovery.reset();
       setOpen(nextOpen);
     },
-    [disabled, discovery],
+    [disabled, discovery, hostDeviceId, readPluginEngineCatalogue],
   );
-  const pickerAgents = useModelPickerAgents(agentKind, agentDeviceId || undefined);
-  const caps = useAgentCapabilities(agentKind, agentDeviceId || undefined);
-  // 触发器(trigger)展示用:仍按 openai-codex/ 与 codex/ 折扣模型的 XD 网关来源可见性过滤,算出当前
-  // 选中模型名。下拉内容本体改用聊天的 ModelSelectorContent(它内部按来源/api-key 自行
-  // 过滤 + 分组),这里只为 trigger 文案保留最小化 model 解析。
+  const catalogDeviceId = (agentDeviceId || hostDeviceId) || undefined;
+  const pickerAgents = useModelPickerAgents(agentKind, catalogDeviceId);
+  const caps = useAgentCapabilities(agentKind, catalogDeviceId);
   const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(agentDeviceId || undefined);
-  const { providers } = agentDeviceId ? remoteProviders : localProviders;
-  // 触发器的位置说明与统一选择器使用相同候选，沿用设备名称的统一回退规则。
+  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const { providers } = catalogDeviceId ? remoteProviders : localProviders;
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: null,
     leadAgentDeviceId: agentDeviceId,
@@ -1125,16 +1148,13 @@ export function ModelEffortChip({
       ),
     [availableModels, agentKind, xdConnected],
   );
-  // A partial bound override must remain visible instead of looking fully inherited.
   const isFollowingSession = isFollowingSessionSelection({
     followSession,
     model: modelValue,
     providerId,
     effort: effortValue,
   });
-  const followsSessionModel = usesBoundSessionModel({ followSession, model: modelValue });
-  // The form owns default resolution. Empty means no selected model, not permission
-  // to resolve another default from this chip's independent catalog snapshot.
+  const followsSessionModel = followModel?.active || usesBoundSessionModel({ followSession, model: modelValue });
   const effectiveId = followsSessionModel ? '' : modelValue;
   const effectiveProviderId = providerId || null;
   const current = models.find((m) => m.id === effectiveId);
@@ -1145,7 +1165,7 @@ export function ModelEffortChip({
   const modelLabel = catalogModel?.name || current?.displayName || effectiveId || t('scheduler.chips.model.default');
   const agentLabel = t(`newChat.modelSelector.trigger.agent.${agentKind === 'claude-code' ? 'claudeCode' : agentKind}`);
   const effortLabel = (e: EffortValue) => t(`effortLevels.${e}`);
-  const display = followsSessionModel
+  const display = followModel?.active ? followModel.label : followsSessionModel
     ? [
       t('scheduler.chips.model.followSession'),
       providerId.trim()
@@ -1153,12 +1173,11 @@ export function ModelEffortChip({
         : null,
       effortValue ? effortLabel(effortValue) : null,
     ].filter(Boolean).join(' · ')
-    : [agentLabel, modelLabel, effectiveEffort ? effortLabel(effectiveEffort as EffortValue) : null,
+    : [modelLabel, effectiveEffort ? effortLabel(effectiveEffort as EffortValue) : null,
       effectiveId && fastMode ? '⚡' : null].filter(Boolean).join(' · ');
+  const displayTitle = followModel?.active || followsSessionModel ? display : `${agentLabel} · ${display}`;
 
   const vendorKey = agentKind === 'claude-code' ? 'cc' : agentKind;
-  // This label starts with the Agent identity; its icon must identify that same
-  // Agent. Model/source branding remains in the model picker.
   const agentIcon = !followsSessionModel ? (
     <VendorIcon vendor={agentKindToVendor(agentKind)} size={14} colorClassName="text-current" />
   ) : undefined;
@@ -1166,11 +1185,13 @@ export function ModelEffortChip({
   const agentDeviceTitle = agentDeviceName
     ? t('newChat.modelSelector.trigger.agentDevice', { device: agentDeviceName })
     : null;
-  // 选中插件引擎时触发器写引擎自己的名字、模型与档位(插件停用后用通用名称)，不画内置 Harness 的标志。
   const activeEngineSelection = pluginEngines?.active ?? null;
   const activeEngine = activeEngineSelection
-    ? pluginEngines?.engines.find((engine) => engine.providerId === activeEngineSelection.providerId) ?? null
+    ? pluginEngines?.engines.find((engine) => isSamePluginEngineChoice(engine, activeEngineSelection)) ?? null
     : null;
+  const activeEngineDeviceId = activeEngineSelection?.deviceId ?? null;
+  const activeEngineDeviceName = activeEngine?.deviceName
+    ?? (activeEngineDeviceId ? deviceDisplayName(activeEngineDeviceId, undefined, routeDevices.devices ?? []) : null);
   const engineDisplay = activeEngineSelection
     ? [
         activeEngine?.name ?? t('newChat.pluginEngines.genericName'),
@@ -1184,41 +1205,70 @@ export function ModelEffortChip({
         })(),
       ].filter(Boolean).join(' · ')
     : null;
+  const engineIcon = engineDisplay
+    ? <PluginEngineIcon size={14} iconDataUrl={activeEngine?.iconDataUrl} className='text-current' />
+    : undefined;
+  const engineTitle = engineDisplay
+    ? (activeEngineDeviceName
+        ? `${engineDisplay} · ${t('newChat.modelSelector.trigger.agentDevice', { device: activeEngineDeviceName })}`
+        : engineDisplay)
+    : undefined;
+
+  const activeModelGroup = modelGroups?.active
+    ? modelGroups.config.routes.find((route) => route.id === modelGroups.active?.id && !(modelGroups.onAttach && route.parent)) ?? null
+    : null;
+  const activeModelGroupEffort = activeModelGroup?.effort
+    ? t(`effortLevels.${activeModelGroup.effort}`, { defaultValue: activeModelGroup.effort })
+    : '';
+  const activeModelGroupLabel = activeModelGroup
+    ? [activeModelGroup.name, activeModelGroupEffort].filter(Boolean).join(' · ')
+    : null;
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
+        {activeModelGroup && activeModelGroupLabel ? (
+          <ChipButton
+            icon={<ModelGroupIcon size={14} />}
+            label={activeModelGroupLabel}
+            title={t('scheduler.chips.model.modelGroupTitle', { name: activeModelGroup.name })}
+            active={open}
+            disabled={disabled}
+            className="max-w-[240px] px-2"
+          />
+        ) : (
         <ChipButton
-          icon={engineDisplay
-            ? <PluginEngineIcon size={14} iconDataUrl={activeEngine?.iconDataUrl} className='text-current' />
+          icon={engineIcon
+            ? (activeEngineDeviceId ? <RemoteSourceMark markSize={14}>{engineIcon}</RemoteSourceMark> : engineIcon)
             : agentDeviceId && agentIcon ? <RemoteSourceMark markSize={14}>{agentIcon}</RemoteSourceMark> : agentIcon}
           label={engineDisplay ?? display}
-          title={engineDisplay ? engineDisplay : agentDeviceTitle ? `${display} · ${agentDeviceTitle}` : undefined}
+          aria-label={engineDisplay ? undefined : displayTitle}
+          title={engineTitle ?? (agentDeviceTitle ? `${displayTitle} · ${agentDeviceTitle}` : displayTitle)}
           active={open}
           disabled={disabled}
           className="[&>span:last-of-type]:min-w-[106px] max-w-[240px] px-2"
         />
+        )}
       </PopoverTrigger>
       <PopoverContent
         align="end"
         sideOffset={8}
         collisionPadding={16}
         className={cn(
-          // z-[10010]:本 chip 在 ScheduleFormDialog 内,弹层必须盖过对话框(沿用原
-          // POPOVER_BASE 的层级——丢了它会渲染在对话框下层、点了"没反应")。
-          'z-[10010] overflow-hidden rounded-[12px] p-0 shadow-[shadow:var(--shadow-menu)]',
+          'overflow-hidden rounded-xl p-0 shadow-[shadow:var(--shadow-menu)]',
+          'flex min-h-0 max-h-[var(--radix-popover-content-available-height)] flex-col',
           'bg-[var(--model-dropdown-bg)] border border-[var(--model-dropdown-border)]',
-          // 宽度由内容自适应(单栏 320;Edit 展开 ~517 向左加宽),与聊天选择器同口径。
-          'w-auto',
+          'w-auto flex max-h-[var(--radix-popover-content-available-height)] flex-col',
         )}
         onWheel={stopWheel}
       >
-        {/* 直接复用聊天的下拉内容本体(唯一真源:聊天选择器改了这里跟着变)。
-            来源轨 / 模型分组 / 搜索 / effort / 空态全套自带;followSession 行为 opt-in。 */}
         <ModelRouteSelectorContent
+          purpose="task-config"
+          deviceId={hostDeviceId || undefined}
           hostOnly={hostOnly}
           agentDeviceId={agentDeviceId || null}
           fastModeConfigurable={['codex', 'pi']}
+          {...(modelGroups ? { modelGroups } : {})}
           unifiedAgents={pickerAgents}
           onUnifiedSelect={onSelect}
           vendorKey={vendorKey}
@@ -1239,14 +1289,12 @@ export function ModelEffortChip({
             }
           }}
           onNavigateToProviders={onNavigateToProviders}
-          // An explicit selection always pins the connection, including the native default.
           reselectEmitsChange
-          selectedRowClickOpensConfiguration
-          overlayContentClassName="z-[10020]"
+          overlayContentClassName="z-modal-popover-nested"
           discoveringModels={discovery.pending}
           {...(pluginEngines ? { pluginEngines } : {})}
           followSession={
-            followSession
+            followModel ?? (followSession
               ? {
                   active: isFollowingSession,
                   label: t('scheduler.chips.model.followSession'),
@@ -1254,7 +1302,7 @@ export function ModelEffortChip({
                     onFollowSession();
                   },
                 }
-              : undefined
+              : undefined)
           }
         />
       </PopoverContent>
@@ -1262,18 +1310,18 @@ export function ModelEffortChip({
   );
 }
 
-export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
-  /** 当前 form.targetSessionId;'__pending__' 占位在组件内映射为空选。 */
+export function ThreadPickerInline({
+  value,
+  onSelect,
+  onOpen,
+  reference,
+  deviceId = null,
+}: {
   value: string;
-  /**
-   * 选中会话(null = 选回占位)。回传整个 Session 对象,调用方需要 agentKind
-   * 做联动(锁 agent tabs / 映射 schedule agentKind)。
-   */
   onSelect: (session: Session | null) => void;
-  /** 已选真实会话时显示"打开会话"按钮;调用方负责 navigate + 关 dialog。 */
   onOpen?: (sessionId: string) => void;
-  /** 当前绑定由 main 层解析出的生命周期状态。 */
   reference?: SessionReference;
+  deviceId?: string | null;
 }) {
   const { t } = useTranslation();
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -1281,7 +1329,20 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (deviceId) {
+      const sync = () => {
+        const remote = remoteProjectsStore
+          .getDeviceSessions(deviceId, 'active')
+          .filter((session) => !isReviewSessionSource(session.source));
+        setSessions(remote);
+        setError(null);
+        setLoading(false);
+      };
+      sync();
+      return remoteProjectsStore.subscribe(sync);
+    }
     let alive = true;
+    setLoading(true);
     void sessionService
       .list(50, 'active')
       .then((list) => {
@@ -1296,14 +1357,12 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [deviceId]);
 
   const hasRealValue = !!value && value !== PENDING_SESSION_ID;
   const referenceUnavailable =
     reference?.state === 'deleted' || reference?.state === 'missing';
 
-  // 单行布局:select 占满 + 已选真实会话时右侧"打开会话"按钮。换选即换绑,
-  // 不需要单独的"解除绑定"——切换三态/重新选择都是非破坏性的(hook 层 remembered)。
   return (
     <div className="flex items-center gap-2">
       {loading ? (
@@ -1316,19 +1375,14 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
         <>
           <select
             aria-label={t('scheduler.editor.thread.label')}
-            // '__pending__' 占位映射为空选;真实 id 直接选中(含下方合成 option)
             value={value === PENDING_SESSION_ID ? '' : value}
             onChange={(e) => {
               const picked = sessions.find((s) => s.id === e.target.value) ?? null;
-              // 选回占位项 → onSelect(null),调用方写回 '__pending__'(绝不能写 '',
-              // 会被 deriveRunMode 判成 fresh 导致三态选择器跳态)
               onSelect(picked);
             }}
             className={cn(selectClass, 'min-w-0 flex-1')}
           >
             <option value="">{t('scheduler.editor.thread.selectPlaceholder')}</option>
-            {/* 编辑时绑定会话可能已归档(不在 active 列表):插入 disabled 合成
-                option 保住 select 显示,避免空白;disabled 防止 find 失败误写占位 */}
             {hasRealValue && !sessions.some((s) => s.id === value) && (
               <option value={value} disabled>
                 {referenceUnavailable

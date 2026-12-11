@@ -9,11 +9,6 @@ import type { RemoteSession } from "./types";
 import { quotaCountdown } from "./mobileModelRowPresentation";
 import { quotaLevelFromRemaining, type QuotaLevel } from "@cindy/maker-shared/quota-level";
 
-/**
- * Time left until a quota resets, used as the window label like the desktop status
- * chip ("7 hours": one unit, rounded up). Null once the reset time has passed.
- * A known windowMinutes caps it so a just-reset weekly window never reads "8 days".
- */
 export function formatQuotaResetCountdown(
   resetsAt: number,
   now: number,
@@ -38,8 +33,9 @@ export function formatSessionUsageMoney(money: RemoteMoney): string {
 }
 
 export function sessionUsageAmounts(
-  session: Pick<RemoteSession, "totalMoney" | "totalCostUsd">,
+  session: Pick<RemoteSession, "totalMoney" | "totalCostUsd" | "totalCostUsdIsApproximate">,
   estimate: RemoteMoney | null,
+  estimateAmounts?: RemoteMoney[],
 ) {
   const actual =
     normalizeRemoteMoney(session.totalMoney) ??
@@ -49,12 +45,16 @@ export function sessionUsageAmounts(
       ? {
           amount: session.totalCostUsd,
           currency: "USD" as const,
-          approximate: false,
+          approximate: session.totalCostUsdIsApproximate === true,
           kind: "actual-cost" as const,
         }
       : null);
-  // Do not combine incompatible currencies or relabel a value estimate as a bill.
-  const values = [actual, estimate].filter(
+  const actualAmounts = actual ? [actual] : [];
+  if (actual?.currency === "CNY" && typeof session.totalCostUsd === "number" && Number.isFinite(session.totalCostUsd) && session.totalCostUsd > 0) {
+    actualAmounts.push({ amount: session.totalCostUsd, currency: "USD", kind: "actual-cost", approximate: session.totalCostUsdIsApproximate === true });
+  }
+  const estimates = estimateAmounts?.length ? estimateAmounts : estimate ? [estimate] : [];
+  const values = [...actualAmounts, ...estimates].filter(
     (value): value is RemoteMoney => value !== null && value.amount > 0,
   );
   const total =
@@ -72,14 +72,13 @@ export function sessionUsageAmounts(
               : ("actual-cost" as const),
           }
         : null;
-  return { actual, estimate, total, mixed: values.length > 1 };
+  return { actual, estimate, actualAmounts, estimates, total, mixed: values.length > 1 };
 }
 
 export interface AccountUsageRow {
   label: string;
   value: string;
   detail?: string;
-  /** Shared quota rule (`@cindy/maker-shared/quota-level`): yellow at 30% left, red at 10%. */
   level?: QuotaLevel;
 }
 
@@ -92,8 +91,6 @@ export function accountUsageRows(
   if (!account) return [];
   const rows: AccountUsageRow[] = [];
   for (const window of account.windows) {
-    // The countdown replaces the window name; without one (unknown or elapsed
-    // reset) the row falls back to naming the window.
     const countdown =
       window.resetsAt === null
         ? null
@@ -101,7 +98,6 @@ export function accountUsageRows(
             window.resetsAt,
             now,
             t,
-            // xAI resetsAt may fall back to a non-weekly period end; only its label is weekly.
             account.source === "xai" ? null : window.minutes,
           );
     const label =

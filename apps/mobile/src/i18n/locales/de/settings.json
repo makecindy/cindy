@@ -73,6 +73,8 @@
       "saveFailed": "Die Hintergrundeinstellung konnte nicht gespeichert werden.",
       "static": "Statisch",
       "dynamic": "Dynamisch",
+      "visibilityLabel": "Sichtbarkeit des Hintergrundbilds",
+      "blurLabel": "Unschärfe des Hintergrundbilds",
       "motionLabel": "Anzeige",
       "options": {
         "none": "Keine",
@@ -82,7 +84,10 @@
         "cindy-scarlet-stroll": "Scharlachroter Spaziergang",
         "cindy-neon": "Neonsilhouette",
         "cindy-prism": "Prismensplitter"
-      }
+      },
+      "followApp": "Wie App",
+      "followAppHint": "Gilt für die gesamte App mit diesem Freund. Folgt derzeit dem App-Hintergrundbild: {{name}}.",
+      "companionHint": "Gilt für die gesamte App mit diesem Freund. Wähle „Wie App“, um zum App-Hintergrundbild zurückzukehren."
     },
     "userBubble": {
       "title": "Farbe meiner Nachrichtenblasen",
@@ -117,6 +122,22 @@
         "wordmark": "Cindy-Wortmarke",
         "mark": "Cindy-Symbol"
       }
+    },
+    "readingScale": {
+      "title": "Leseschriftgröße",
+      "options": {
+        "xs": "Sehr klein",
+        "sm": "Klein",
+        "md": "Standard",
+        "lg": "Groß",
+        "xl": "Sehr groß"
+      },
+      "preview": "Ich habe die wichtigsten Punkte zum Nachlesen zusammengestellt.",
+      "saveFailed": "Diese Einstellung konnte nicht gespeichert werden."
+    },
+    "colorBlindFriendly": {
+      "title": "Farben für barrierefreie Statusanzeigen",
+      "saveFailed": "Diese Einstellung konnte nicht gespeichert werden."
     }
   },
   "language": {
@@ -134,6 +155,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {
@@ -169,7 +191,7 @@
     "checking": "Wird geprüft",
     "checkingAccessibility": "Suche nach Updates",
     "testFlightCheckingAccessibility": "Suche nach Inhaltsupdates",
-    "testFlightUpdateManaged": "Installiere neue Test-Builds über TestFlight.",
+    "testFlightUpdateManaged": "Installiere neue Test-Builds über TestFlight. Aktiviere dort automatische Updates für stille Hintergrund-Aktualisierungen.",
     "testFlightNoContentUpdate": "Kein Inhaltsupdate verfügbar.",
     "testFlightContentUpdateUnavailable": "Dieser Build kann nicht nach Inhaltsupdates suchen.",
     "googlePlayUpdateManaged": "Aktualisiere über Google Play auf neue Versionen.",
@@ -184,7 +206,10 @@
     "checkFailedDetail": "Update-Prüfung fehlgeschlagen: {{detail}}",
     "checkFailed": "Update-Prüfung fehlgeschlagen. Versuch es später erneut.",
     "currentLabel": "Aktuelle Version",
-    "pairedDesktopLabel": "Version des gekoppelten Computers"
+    "pairedDesktopLabel": "Version des gekoppelten Computers",
+    "tryBetaHint": "Vorabversionen testen? Auf unserer Website ansehen ›",
+    "tryBetaHintAccessibility": "Cindy-Downloadseite im Browser für Vorabversionen öffnen",
+    "releaseNotesAction": "Versionshinweise"
   },
   "betaChannel": {
     "title": "Beta-Kanal",
@@ -213,7 +238,15 @@
     "actionReplyPlaceholder": "Antwort eingeben",
     "actionNotDelivered": "Das ist nicht bei deinem Computer angekommen. Öffne Cindy, um zu antworten.",
     "actionReplyNotDelivered": "Deine Antwort wurde nicht gesendet. Öffne Cindy, um sie erneut zu senden: {{text}}",
-    "actionRequestEnded": "Diese Anfrage wurde bereits beantwortet oder ist abgelaufen."
+    "actionRequestEnded": "Diese Anfrage wurde bereits beantwortet oder ist abgelaufen.",
+    "liveActivity": "Live-Aktivitäten",
+    "liveActivityHint": "Zeigt laufende Aufgaben auf dem Sperrbildschirm und in der Dynamic Island. Unabhängig von Mitteilungen – das eine auszuschalten betrifft das andere nicht.",
+    "liveActivitySystemOff": "Live-Aktivitäten für {{appName}} sind in den iOS-Einstellungen deaktiviert. Aktiviere sie dort, um Aufgaben zu sehen.",
+    "liveActivityOpenSystem": "Einstellungen öffnen",
+    "liveActivitySaveFailed": "Die Einstellung gilt vorerst, konnte aber nicht gespeichert werden.",
+    "liveUpdates": "Live-Updates",
+    "liveUpdatesHint": "Zeigt laufende Aufgaben auf dem Sperrbildschirm und in der Statusleiste. Unabhängig von Mitteilungen – das eine auszuschalten betrifft das andere nicht.",
+    "liveUpdatesSystemOff": "Live-Updates für {{appName}} sind in den Android-Einstellungen deaktiviert. Aktiviere sie dort, um Aufgaben zu sehen."
   },
   "about": {
     "sectionTitle": "Über dieses Smartphone",
@@ -227,8 +260,8 @@
     "connecting": "Verbindung mit Relay wird hergestellt",
     "stopped": "Relay nicht verbunden",
     "lastSynced": "Zuletzt synchronisiert: {{time}}",
-    "canSync": "Remote-Sitzungen können synchronisiert werden.",
-    "reconnectHint": "Remote-Sitzungen werden automatisch erneut abonniert, sobald das Netzwerk wieder verfügbar ist.",
+    "canSync": "Remote-Aufgaben können synchronisiert werden.",
+    "reconnectHint": "Remote-Aufgaben werden automatisch erneut abonniert, sobald das Netzwerk wieder verfügbar ist.",
     "resumeHint": "Die Verbindung wird fortgesetzt, wenn du zur App zurückkehrst oder dich erneut anmeldest."
   },
   "header": {
@@ -292,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Abmelden?",
-    "logoutConfirmRunning": "Einige Sitzungen laufen noch. Sie laufen auf deinem Computer weiter, aber dieses Smartphone empfängt sie nicht mehr und kann sie nicht mehr steuern. Alle auf diesem Smartphone gespeicherten Konten und lokalen Spiegelkopien werden gelöscht.",
-    "logoutHint": "Löscht alle Konten und die Remote-Spiegelkopie auf diesem Smartphone. Sitzungen auf deinem Computer sind nicht betroffen.",
+    "logoutConfirmRunning": "Einige Aufgaben laufen noch. Sie laufen auf deinem Computer weiter, aber dieses Smartphone empfängt sie nicht mehr und kann sie nicht mehr steuern. Alle auf diesem Smartphone gespeicherten Konten und lokalen Spiegelkopien werden gelöscht.",
+    "logoutHint": "Löscht alle Konten und die Remote-Spiegelkopie auf diesem Smartphone. Aufgaben auf deinem Computer sind nicht betroffen.",
     "logout": "Abmelden",
     "loggingOut": "Abmeldung läuft",
     "loggingOutAccessibility": "Abmeldung läuft"
@@ -306,7 +339,7 @@
   "voiceDictionary": {
     "sectionTitle": "Sprachwörterbuch",
     "label": "Wörterbuch ansehen",
-    "hint": "Bearbeite das Wörterbuch am Computer; es wird automatisch synchronisiert. Auf diesem Smartphone kannst du es nur lesen.",
+    "hint": "Online direkt bearbeiten; Änderungen werden automatisch synchronisiert. Offline im Cache lesbar.",
     "openAccessibility": "Sprachwörterbuch ansehen",
     "screenTitle": "Sprachwörterbuch",
     "entryCount": "{{count}} Begriffe",
@@ -317,14 +350,36 @@
     "refreshAccessibility": "Wörterbuch aktualisieren",
     "readOnlyHint": "Auf dem Smartphone ansehen; Einträge am Computer hinzufügen oder entfernen.",
     "offlineHint": "Deine Computer sind offline. Das zuletzt synchronisierte Wörterbuch wird angezeigt.",
-    "noDesktops": "Melde dich auf einem Computer mit demselben Konto an, um dein Wörterbuch zu synchronisieren."
+    "noDesktops": "Melde dich auf einem Computer mit demselben Konto an, um dein Wörterbuch zu synchronisieren.",
+    "addEntry": "Begriff hinzufügen",
+    "addModalTitle": "Neuer Wörterbucheintrag",
+    "editModalTitle": "Begriff bearbeiten",
+    "edit": "Bearbeiten",
+    "tapToEditHint": "Tippen, um Begriff und Aliase zu bearbeiten",
+    "termLabel": "Begriff",
+    "termPlaceholder": "Gewünschte Schreibweise eingeben",
+    "termRequired": "Gib vor dem Speichern einen Begriff ein.",
+    "aliasesLabel": "Häufig falsch verstanden als",
+    "aliasesPlaceholder": "Eine Fehlerkennung pro Zeile",
+    "aliasesHint": "Einen Alias pro Zeile eingeben.",
+    "searchPlaceholder": "Begriffe oder Aliase suchen",
+    "noSearchResults": "Keine passenden Begriffe.",
+    "save": "Speichern",
+    "saving": "Speichert…",
+    "saveFailed": "Wörterbuchänderung konnte nicht gespeichert werden.",
+    "cancel": "Abbrechen",
+    "delete": "Löschen",
+    "deleteConfirmTitle": "Begriff löschen?",
+    "deleteConfirmMessage": "„{{term}}“ aus deinem synchronisierten Wörterbuch auf allen Geräten entfernen.",
+    "editableHint": "Änderungen werden über deinen verbundenen Computer synchronisiert. Zwischengespeicherte Begriffe bleiben offline lesbar.",
+    "upgradeDesktopHint": "Aktualisiere Cindy auf deinem Computer, um Begriffe vom Smartphone aus zu bearbeiten. Zwischengespeicherte Einträge bleiben sichtbar."
   },
   "voiceSpeakerFilter": {
     "actionFailed": "Die Änderung konnte nicht gespeichert werden. Versuch es erneut.",
     "title": "Meine Stimme erkennen",
     "sectionTitle": "Stimmprofilfilter",
     "label": "Meine Stimme erkennen",
-    "entryHint": "Blendet andere Personen bei der Spracheingabe aus. Dein Stimmprofil bleibt auf diesem Smartphone.",
+    "entryHint": "Blendet andere Stimmen bei Sprachgespräch und Spracheingabe aus. Der Stimmabdruck bleibt auf diesem Gerät.",
     "openAccessibility": "Einstellungen zur Erkennung meiner Stimme öffnen",
     "on": "Ein",
     "off": "Aus",
@@ -466,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + Steuerkreuz auf/ab",
       "triggerScroll": "Sichtbaren Inhalt scrollen",
       "sendText": "Eingegebenen Text senden",
-      "taskHint": "Diese Kurzbefehle gelten auf Sitzungsseiten. Ist eine Taste der Spracheingabe zugewiesen, hat diese Vorrang; beim Loslassen bleibt der Text im Nachrichtenfeld."
+      "taskHint": "Diese Kurzbefehle gelten auf Aufgabenseiten. Ist eine Taste der Spracheingabe zugewiesen, hat diese Vorrang; beim Loslassen bleibt der Text im Nachrichtenfeld."
     }
   },
   "projectInfo": {
@@ -509,7 +564,32 @@
     "keepEditing": "Weiter bearbeiten",
     "discard": "Verwerfen",
     "colors": {
-      "default": "Standard (dem Design folgen)"
+      "default": "Standard (dem Design folgen)",
+      "soft": "Sanft",
+      "vivid": "Kräftig",
+      "gradient": "Verlauf",
+      "peach": "Pfirsich",
+      "apricot": "Aprikose",
+      "butter": "Buttergelb",
+      "lime": "Limette",
+      "mint": "Minze",
+      "aqua": "Aquamarin",
+      "sky": "Himmelblau",
+      "periwinkle": "Immergrün",
+      "lilac": "Flieder",
+      "orchid": "Orchidee",
+      "sakura": "Kirschblüte",
+      "rosy": "Rosé",
+      "gradient-sunset": "Sonnenuntergang",
+      "gradient-glow": "Abendrot",
+      "gradient-grape": "Traube",
+      "gradient-ocean": "Ozean",
+      "gradient-forest": "Wald",
+      "gradient-lime": "Limette",
+      "gradient-rainbow": "Regenbogen",
+      "gradient-holo": "Holografisch",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropisch"
     },
     "directories": "Projektverzeichnisse",
     "directoriesHint": "Gilt ab dem nächsten Durchlauf für alle Aufgaben dieses Projekts. Bestehende aufgabenspezifische Verzeichnisse bleiben erhalten.",
@@ -540,14 +620,119 @@
     "sourceShort_blank": "Neu",
     "sourceShort_existing": "Ordner",
     "sourceShort_repository": "Repository",
-    "automaticMain": "Hauptordner · Automatisch",
+    "folderExists": "Ordner bereits vorhanden",
+    "pathOccupied": "Name bereits vergeben",
+    "useExistingFolder": "Vorhandenen Ordner verwenden",
+    "createNamedFolder": "{{name}} erstellen",
+    "checkLocationFailed": "Der Speicherort konnte nicht geprüft werden. Bitte erneut versuchen.",
+    "automaticMain": "Voraussichtlicher Speicherort. Gibt es den Ordner bereits, hängt Cindy -2, -3 usw. an.",
     "source_local": "Lokaler Ordner",
     "sourceShort_local": "Lokaler Ordner",
     "sourceHint_local": "Einen Namen zum Erstellen eingeben oder einen vorhandenen Ordner wählen.",
     "chooseExistingFolder": "Vorhandenen Ordner wählen",
-    "changeMainDirectory": "Ändern"
+    "changeMainDirectory": "Ändern",
+    "muteNotifications": "Benachrichtigungen stummschalten",
+    "unmuteNotifications": "Benachrichtigungen erlauben",
+    "muteNotificationsHint": "Aufgaben in diesem Projekt bleiben standardmäßig still: normale Abschlüsse senden keine Benachrichtigungen, zeigen keinen ungelesenen Punkt und landen nicht in Ausstehend. Fehler und Rückfragen melden sich wie gewohnt.",
+    "muteFailed": "Projektbenachrichtigungen konnten nicht aktualisiert werden. Bitte erneut versuchen.",
+    "mutedBadge": "Stummgeschaltet"
   },
   "navigation": {
     "unavailable": "Die Einstellungen des Zielcomputers konnten nicht geöffnet werden. Prüfe, ob er online ist und Fernsteuerung erlaubt. Aktualisiere Cindy bei einer älteren Version."
+  },
+  "qrLogin": {
+    "scanTitle": "Zum Anmelden scannen",
+    "hintLogin": "Scanne den Code, den Cindy am Computer zeigt",
+    "hintLoginDetail": "Am Computer: Handy-Symbol neben deinem Avatar → Cindy fernsteuern",
+    "cameraNeeded": "Zum Scannen braucht Cindy die Kamera",
+    "grantCamera": "Kamera erlauben",
+    "openSettings": "Einstellungen öffnen",
+    "wrongCode": "Das ist kein Cindy-Anmeldecode"
+  },
+  "voice": {
+    "sectionTitle": "Sprache",
+    "label": "Sprachgespräch & Erkennung",
+    "screenTitle": "Sprache",
+    "entryHint": "Globalen Gesprächsmodus, Modelle, Stimmen sowie Sprachwörterbuch und Stimmabdruck verwalten.",
+    "openAccessibility": "Spracheinstellungen öffnen",
+    "hostSection": "Synchronisierter Computer",
+    "hostHint": "Sprachgespräch-Einstellungen werden auf dem ausgewählten Computer gespeichert.",
+    "hostOnline": "Online",
+    "hostOffline": "Offline",
+    "noOnlineHost": "Kein Computer ist online. Nach der Wiederverbindung lassen sich Modelle und Stimmen einstellen.",
+    "conversationModeTitle": "Standard-Gesprächsmodus",
+    "conversationModeHint": "Echtzeit-Sprache bietet geringste Latenz; Sprachsynthese nutzt das Chatmodell mit TTS.",
+    "realtimeModelTitle": "Echtzeit-Sprachmodell",
+    "speechModelTitle": "Sprachsynthese-Modell",
+    "speechModelHint": "Für Sprachsynthese-Anrufe und Vorlesen.",
+    "speedTitle": "Sprechtempo",
+    "sentencePlayback": "Satzweise Wiedergabe",
+    "sentencePlaybackHint": "Spricht fertige Sätze sofort aus, um Wartezeit zu verringern.",
+    "callPromptsTitle": "Anrufhinweise",
+    "callPromptsHint": "Spielt beim Start der Aufnahme einen kurzen Startton und danach eine kurze gesprochene Begrüßung ab, damit Sie wissen, dass Sie sprechen können. Bei aktiviertem VoiceOver oder TalkBack auf dem Smartphone wird die gesprochene Begrüßung automatisch pausiert.",
+    "interactionSound": "Signaltöne",
+    "openingGreeting": "Begrüßung zum Start",
+    "secondaryModeHint": "Optional Reserve-Modell und Stimme für den anderen Modus festlegen.",
+    "configureSpeechFallback": "Reserve-Sprachsynthese einrichten",
+    "configureRealtimeFallback": "Reserve-Echtzeit-Sprache einrichten",
+    "restoreDefaults": "Standard-Spracheinstellungen wiederherstellen",
+    "sharedSectionTitle": "Gemeinsame Erkennung",
+    "sharedSectionHint": "Sprachwörterbuch und Stimmabdruck gelten für Sprachgespräche und Spracheingabe.",
+    "realtimeTierStandard": "Standard (Empfohlen)",
+    "realtimeTierPro": "Hohe Qualität (Pro)",
+    "realtimeTierCustom": "Benutzerdefiniert",
+    "realtimeTierCustomHint": "Kompatibles Cindy-AI- oder eigenes BYOK-Echtzeitmodell wählen",
+    "realtimeTierOptionWithPrice": "{{model}} · ca. {{price}} / Min.",
+    "realtimeCustomModelTitle": "Benutzerdefiniertes Echtzeitmodell"
+  },
+  "connection": {
+    "title": "Verbindung"
+  },
+  "aboutCindy": {
+    "title": "Über {{appName}}"
+  },
+  "sharing": {
+    "title": "Teilen & Geschenkkarten"
+  },
+  "community": {
+    "sectionTitle": "Community",
+    "officialGroupLabel": "Cindy-Community",
+    "officialGroupHint": "Tritt der offiziellen Gruppe in Cindy bei, um Feedback und Tipps mit dem Team und anderen Benutzern zu teilen."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnose & Feedback",
+    "toggle": "Absturz- und Fehlerdiagnosen senden",
+    "footer": "In Store-Versionen standardmäßig aus, in TestFlight-, Beta- und Canary-Builds standardmäßig an. Du kannst es jederzeit ausschalten. Gesendet werden nur anonymisierte Fehlertypen, Fehlercodes und Zähler – niemals deine Chats, Anhänge oder die detaillierten Debug-Logs auf diesem Telefon.",
+    "unconfigured": "Diagnose-Upload ist in diesem Build nicht verfügbar.",
+    "status": {
+      "idle": "Keine Diagnosen in der Warteschlange",
+      "uploading": "Wird gesendet…",
+      "pending": "{{n}} wartend",
+      "lastUpload": "Zuletzt gesendet {{time}}",
+      "lastUploadCode": "Zuletzt gesendet {{time}} · #{{code}}",
+      "waitingNetwork": "Wird gesendet, sobald du online bist"
+    },
+    "snapshot": "Status-Snapshot senden",
+    "upload": "Diagnosen hochladen",
+    "sending": "Wird gesendet…",
+    "enabledFeedback": "An. Bei Abstürzen und Fehlern werden Diagnosen automatisch gesendet.",
+    "disabledFeedback": "Aus. Wartende Diagnosen auf diesem Telefon wurden gelöscht.",
+    "saveFailed": "Einstellung konnte nicht gespeichert werden. Nach einem Neustart gilt eventuell der alte Wert.",
+    "result": {
+      "uploaded": "Gesendet. Referenz #{{code}}",
+      "uploadedCopied": "Gesendet. Referenz #{{code}} kopiert",
+      "uploadedNoCode": "Gesendet",
+      "queuedOffline": "Keine Verbindung. Wird gesendet, sobald du online bist.",
+      "queuedRetry": "Noch nicht gesendet. Wird automatisch erneut versucht.",
+      "offline": "Keine Verbindung. Versuche es erneut, wenn du online bist.",
+      "unconfigured": "Diagnose-Upload ist in diesem Build nicht verfügbar.",
+      "consentRequired": "Akzeptiere die Datenschutzerklärung, bevor du Diagnosen hochlädst.",
+      "consentUnknown": "Deine Datenschutzeinwilligung konnte nicht bestätigt werden. Versuche es gleich erneut.",
+      "authPending": "Anmeldung wird noch geprüft. Versuche es gleich erneut.",
+      "busy": "Wird bereits gesendet. Bitte warten.",
+      "disabled": "Schalte zuerst die Absturz- und Fehlerdiagnosen ein.",
+      "failed": "Senden fehlgeschlagen. Versuche es später erneut."
+    }
+
   }
 }

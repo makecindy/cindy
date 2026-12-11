@@ -148,8 +148,6 @@ function bindOperationSnapshot(snapshot: LocalPluginShareSnapshot, operation: Op
   if (snapshot.contentSha256 !== operation.content?.sha256 || snapshot.ghostId !== operation.content?.ghostId ||
       snapshot.version !== operation.expected.version || (id && snapshot.snapshotId !== id))
     throwIpcError('PRECONDITION_FAILED', 'Local share does not match the checked content');
-  // The server may retain another ZIP encoding of the same verified content.
-  // Once selected, that exact ZIP remains fixed for this operation's material.
   if (operation.snapshot && (snapshot.sha256 !== operation.snapshot.sha256 || snapshot.sizeBytes !== operation.snapshot.sizeBytes))
     throwIpcError('PRECONDITION_FAILED', 'Local share does not match the selected package');
   return snapshot;
@@ -191,7 +189,6 @@ async function upload(operation: Operation): Promise<LocalPluginShareSnapshot> {
       await putLocalFile(handle, { putUrl: prepared.putUrl, headers: prepared.headers, sizeBytes: bundle.sizeBytes });
     } catch (error) {
       if (!(error instanceof PluginPublisherPutError) || error.disposition !== 'commit_same_upload') throw error;
-      // The PUT may have completed: commit this operation before deciding to resend.
     } finally { await handle.close(); }
   } else if (prepared.status !== 'validating') throwIpcError('PRECONDITION_FAILED', 'Local share upload is unavailable');
   let progress = parseLocalPluginShareUpload(await request('plugin', `/api/local-plugin-shares/uploads/${prepared.snapshotId}/commit`, 'POST'));
@@ -205,7 +202,6 @@ async function upload(operation: Operation): Promise<LocalPluginShareSnapshot> {
   return bindOperationSnapshot(progress.snapshot!, operation, prepared.snapshotId);
 }
 
-/** Exact instance + per-dialog operation; never accepts filesystem paths or publish targets. */
 export async function prepareLocalPluginShare(caller: number, instanceId: string, id: string, options: ShareOptions, expected: LocalPluginShareBinding, uploadConfirmed: boolean): Promise<SharePreparation> {
   if (!Number.isSafeInteger(caller) || caller <= 0 || typeof instanceId !== 'string' || instanceId.length > 256 ||
       typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(id) || !options || typeof options !== 'object' ||
@@ -286,7 +282,6 @@ export async function readLocalPluginShare(snapshotId: string): Promise<LocalPlu
   return snapshot;
 }
 
-/** Download only the clicked snapshot; the original manual transaction owns consent and placement. */
 export async function installLocalPluginShare(snapshotId: string, expected: unknown, prompt: GhostInstallConsentPrompt, assertScope?: () => void) {
   if (!isLocalPluginSnapshotId(snapshotId)) throwIpcError('INVALID_PARAMS', 'Invalid local share ID');
   const snapshot = parseLocalPluginShareSnapshot(expected);

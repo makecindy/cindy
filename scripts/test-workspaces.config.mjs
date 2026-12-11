@@ -1,38 +1,12 @@
 import os from 'node:os';
 
 import { nodeWebstorageEnabled } from './shared/node-webstorage.mjs';
+import {
+  DEFAULT_LOCAL_VITEST_MAX_WORKERS,
+  resolveExplicitLocalVitestMaxWorkers,
+} from './shared/vitest-local-workers.mjs';
 
 const vitestBin = (...args) => ({ type: 'packageBin', bin: 'vitest', args });
-// The unit tier pins the threads pool. Vitest's default `forks` pool keeps
-// `isolate` on and so recycles a child process per test file: this tier's ~1845
-// files cost ~1.9k process spawns per gate run, measured at 21 LaunchServices
-// check-ins/second on an 18-core macOS host. On 2026-07-30 that sustained churn
-// took down macOS 27.0 beta's launchservicesd, which came back with an empty
-// running-application registry — leaving the session with no frontmost app at
-// all: no menu bar, no keyboard input anywhere, Dock tiles vanishing on click,
-// and only a reboot to recover. Worker threads keep the same per-file isolation
-// at zero process cost (same 180 desktop files: 189 check-ins versus 1,
-// identical results, slightly faster).
-//
-// Not everything moves. The heavy manual tiers (db, migration, git-integration)
-// stay on the default pool: they bootstrap runtime assets and drive real
-// Git/SQLite subprocesses. CI selects DB/migration on database-related changes;
-// Git integration has its own job. A workspace also
-// opts out when its tests cannot survive a worker thread; the known blockers
-// are recorded at their call site below — desktop needs the webstorage flag on a
-// Node that installs those globals, and the flag cannot coexist with worker
-// threads (scripts/shared/node-webstorage.mjs), while maker-core fakes HOME,
-// which a worker cannot see because `process.env` there is a thread-local copy
-// while `os.homedir()` reads the real environment through libuv.
-//
-// Node 24+ opts desktop out of threads: the suite segfaults during native-addon
-// finalization on macOS as well as Windows, even without the webstorage
-// execArgv. Older Node 22 macOS runs stay on threads to avoid process churn;
-// Windows has no launchservicesd, so it stays on forks regardless of version.
-//
-// Keep every opt-out listed in the pool regression test, and keep the list
-// short: at 1330 of this tier's 1845 files, desktop alone decides whether the
-// churn is a trickle or back to where it started.
 const UNIT_POOL_DEFAULT = 'threads';
 const UNIT_TEST_SHARD_ENV = 'XDT_UNIT_TEST_SHARD';
 
@@ -45,11 +19,6 @@ export function desktopUnitPool(
   return webstorageEnabled || platform === 'win32' || nodeMajor >= 24 ? 'forks' : 'threads';
 }
 
-/**
- * Split every Vitest workspace by the same CI shard so the parallel shard jobs
- * still form one complete unit gate. The runner adds `passWithNoTests` only
- * when a workspace has fewer selected files than the configured shard count.
- */
 export function unitTestShardArgs(value = process.env[UNIT_TEST_SHARD_ENV]) {
   if (value == null || String(value).trim() === '') return [];
   const normalized = String(value).trim();
@@ -63,9 +32,6 @@ export function unitTestShardArgs(value = process.env[UNIT_TEST_SHARD_ENV]) {
   return [`--shard=${index}/${count}`];
 }
 
-// Workspace-level parallelism owns the global process budget. Keep ordinary
-// Vitest workspaces at one worker each so outer concurrency cannot multiply
-// every child process's default CPU-sized pool.
 const unitVitestCommand = (workers = 1, pool = UNIT_POOL_DEFAULT) =>
   vitestBin('run', `--pool=${pool}`, `--maxWorkers=${workers}`, ...unitTestShardArgs());
 const noCollectableTestsReason = 'No collectable tests yet. Add tests and mark a tier required when this workspace gains testable logic.';
@@ -85,6 +51,8 @@ const desktopDbExclude = [
 const desktopGitIntegrationInclude = [
   'src/main/**/*.git-integration.test.ts',
 ];
+const desktopCredentialCompatibilityTest =
+  'src/renderer/components/new-chat/__tests__/l342SignedCompatibility.test.tsx';
 const makerCoreIntegrationInclude = [
   'src/agents/codex/*.integration.test.ts',
   'src/agents/claude-code/__tests__/*.integration.test.ts',
@@ -92,7 +60,6 @@ const makerCoreIntegrationInclude = [
 ];
 const makerCoreGuardInclude = [
   'src/agents/shared/auto-review-remote-wiring.test.ts',
-  // Host-owned extra-directory authority and private filesystem-root disclosure contract.
   'src/agents/pi/__tests__/pi-extra-dirs-prompt.test.ts',
 ];
 const makerPiManagerIntegrationInclude = [
@@ -100,20 +67,16 @@ const makerPiManagerIntegrationInclude = [
 ];
 const desktopE2eInclude = [
   'src/main/maker-host/__tests__/*.e2e.test.ts',
-  // The Terra proxy regression starts a real Codex binary when explicitly configured.
   'src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts',
   'src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts',
-  // Guest fork through a provider group with a real Claude Code; skipped without apps/claude-code-bin.
   'src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts',
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
 ];
 const mobileGuardInclude = [
-  // Swift/delegate authorization, recording lifecycle, and native clipping are cross-runtime contracts.
+  'src/__tests__/platformFileResolution.test.ts',
   'src/__tests__/mobileNativeBoundaryContracts.test.ts',
   'src/__tests__/messageNativeLifecycleContracts.test.ts',
   'src/__tests__/nativeE2eContracts.test.ts',
-  // Credential ownership, retry protocol, and cross-file design contracts:
-  // these read production sources to cover call-site boundaries, not runtime behavior.
   'src/__tests__/authWeakNetworkBootstrap.test.ts',
   'src/__tests__/mobileAuthServerLogin.test.ts',
   'src/__tests__/messageSelectionHighlight.test.ts',
@@ -123,12 +86,9 @@ const mobileGuardInclude = [
   'src/__tests__/sendEnqueueRetry.test.ts',
   'src/__tests__/sessionScreenshotShare.test.ts',
   'src/auth/__tests__/xdOrgBetaWiring.test.ts',
-  // CSP must be applied at the WebView and download call sites, not only in its helper.
   'src/__tests__/htmlPreviewCsp.test.ts',
-  // Whole-repo static scan of text colours (five neutral tiers, placeholders); reads production sources.
   'src/__tests__/textColorDiscipline.test.ts',
   'src/auth/__tests__/loginHandoffState.test.ts',
-  // DESIGN.md §16.2 copy budget: catalog strings against the login layout constants.
   'src/auth/__tests__/loginConsentCopyBudget.test.ts',
   'src/__tests__/accountDeletion.test.ts',
   'src/__tests__/androidSessionInteractionParity.test.tsx',
@@ -159,41 +119,38 @@ const mobileGuardInclude = [
   'src/__tests__/startupSplashOverlay.test.ts',
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
-// Static source-contract checks (security, permission, and design rules) run
-// in the explicit guard tier. Keeping an exact allowlist makes it impossible
-// for a new source scan to silently become part of the ordinary unit gate.
 const desktopGuardInclude = [
-  // Actual send closures: Pi startup/retry race and literal-input isolation (#11112).
+  'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
+  'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
-  // Host and desktop source contracts: lines the Node Host copies or wires as the desktop does.
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
-  // Usage cores shared with the Host: desktop code reaches them only through wrappers that bind every port they use.
+  'src/main/maker-orchestration/__tests__/orchestrationNodeLoadable.guard.test.ts',
+  'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',
+  'src/main/mcp-integrations/__tests__/sharedTaskDispatchWiring.guard.test.ts',
   'src/main/__tests__/usageCorePortWiring.guard.test.ts',
-  // Build fuses and Node worker entrypoints are a cross-file packaging contract.
   'src/main/cindy-brain/__tests__/nodeRuntimePackaging.test.ts',
   'src/renderer/components/settings/__tests__/settingsSearchCatalog.guard.test.ts',
-  // User copy rule (2026-11-18): the Cindy background service is never called "Host" in any locale.
+  'src/renderer/components/settings/__tests__/providersPageElectronApi.guard.test.ts',
   'src/renderer/i18n/__tests__/hostWordInCopy.guard.test.ts',
-  // Cross-file host/engine prompt ownership and remote-authorization isolation.
+  'src/shared/__tests__/settingsReadCatalog.test.ts',
   'src/main/plugin-oauth/__tests__/runtimePrompt.test.ts',
-  // Cross-hook voice stop/refine ownership and composer hydration race wiring.
   'src/renderer/__tests__/voiceInputEnterToSend.test.ts',
   'src/renderer/__tests__/sessionAgentSwitchRemoteRouting.contract.test.ts',
   'src/main/__tests__/deviceLinkVoiceCredentialBootstrap.test.ts',
   'src/main/__tests__/discordExternalization.test.ts',
   'src/main/__tests__/sessionRuntimeControlWiring.test.ts',
-  // Orca queued acceptance must keep using delivery-scoped authority, not the round guard.
   'src/main/maker-ipc/__tests__/orcaDeliveryWiring.contract.test.ts',
-  // Orca auto-bridge batching: host-only stamping and wire-mark stripping are trust boundaries.
   'src/main/maker-ipc/__tests__/orcaAutoBridgeBatch.contract.test.ts',
+  'src/main/__tests__/disableOrcaStrandedLead.test.ts',
+  'src/main/maker-ipc/__tests__/workerLimitScope.contract.test.ts',
   'src/main/localDb/ipc/__tests__/sessionCreatedBroadcast.test.ts',
   'src/renderer/__tests__/promptRecommendationBadge.test.ts',
   'src/renderer/__tests__/sessionHeaderMenuParity.test.ts',
   'src/renderer/__tests__/typographyDiscipline.test.ts',
   'src/renderer/__tests__/designEffectsDiscipline.test.ts',
+  'src/renderer/__tests__/modalBlockingLayer.guard.test.ts',
   'src/renderer/__tests__/motionDiscipline.test.ts',
   'src/renderer/__tests__/windowBackdropAcrylic.test.ts',
-  // Existing credential/permission/protocol contracts, separated from runtime units.
   'src/main/__tests__/providerImportWiring.test.ts',
   'src/main/__tests__/analyticsConsentMigrationGuards.test.ts',
   'src/main/__tests__/authAccountDeletionLifecycle.test.ts',
@@ -206,27 +163,24 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/xUsageGuideRiskContrast.test.ts',
   'src/main/__tests__/authHostedCallback.contract.test.ts',
   'src/main/__tests__/loginScenarioHarness.contract.test.ts',
-  // DESIGN.md §16.2 copy budget: locale catalogs against the login layout tokens.
+  'src/main/instance-runtime/__tests__/loginPublication.test.ts',
   'src/renderer/components/login/__tests__/loginConsentCopyBudget.test.ts',
   'src/main/__tests__/officialProfileMigrationPolicy.contract.test.ts',
   'src/renderer/__tests__/authContextRace.contract.test.ts',
   'src/main/__tests__/mobileClientPromptNote.contract.test.ts',
   'src/main/cindy-brain/__tests__/legacyGhostRecoveryOrchestration.contract.test.ts',
+  'src/main/cindy-brain/__tests__/residentEntrypoints.contract.test.ts',
   'src/main/cindy-brain/__tests__/codexImageAuthBinding.contract.test.ts',
   'src/main/__tests__/authCredentialStoreHealth.contract.test.ts',
   'src/main/__tests__/authLoginFlowReset.contract.test.ts',
   'src/main/maker-ipc/__tests__/messageDeleteHandler.contract.test.ts',
   'src/renderer/__tests__/orcaWorkerAttentionWatcherMount.test.ts',
   'src/renderer/__tests__/userMessageSourceLabels.test.ts',
-  // These native host suites also protect cross-runtime privacy/permission
-  // and packaging contracts unavailable through a JS-only helper fake.
   'src/main/__tests__/sessionDragReleaseNativeHost.test.ts',
   'src/main/computer-permission-guide/__tests__/MacComputerPermissionGuideNativeHost.test.ts',
   'src/main/cindy-brain/__tests__/libraryExtraDirGrantContract.test.ts',
   'src/main/agent-island/__tests__/nativeContracts.test.ts',
   'src/main/xbox-gamepad/__tests__/nativeContracts.test.ts',
-  // Native input caller authentication plus its production Forge/fuse boundary.
-  // macOS executes the native probe; other platforms enforce the packaging contract.
   'src/main/remote-desktop/__tests__/macosInput.test.ts',
   'src/main/__tests__/authCaptchaIpcSecurity.test.ts',
   'src/main/__tests__/appearanceUtilityWindowRegistration.test.ts',
@@ -246,21 +200,12 @@ const desktopGuardInclude = [
   'src/main/__tests__/remoteAgentSetModelWiring.test.ts',
   'src/main/__tests__/writableDirectoryGrantWiring.test.ts',
   'src/main/__tests__/windowThemeVibrancyIpcSecurity.test.ts',
-  // This contract executes the exported close-generation functions in isolation because importing
-  // the full device-link singleton would start Electron runtime wiring. Keep it in the explicit
-  // guard tier rather than letting its source extraction enter ordinary unit tests.
   'src/main/mcp-apps/__tests__/remoteViews.test.ts',
-  // Executes the picker admission and confirmation branches it extracts from the source text of
-  // register.ts and of sessionRuntimeSelectionApply.ts (handleSetModel moved there). Importing
-  // register.ts would load Electron, so the test reads source text instead; that extraction stays in
-  // the guard tier, as remoteViews above.
   'src/main/maker-ipc/__tests__/orcaModelSelectionIntent.test.ts',
   'src/renderer/features/cc-agent/sidebar/__tests__/sessionCardReviewRegressions.test.ts',
   'src/renderer/__tests__/orcaModelWindowSelection.test.ts',
   'src/renderer/__tests__/markdownRendererXdtAudio.test.ts',
   'src/renderer/__tests__/markdownDiffBlock.test.ts',
-  // Cross-file entry isolation and privileged-link propagation contracts;
-  // component rendering and cache-lease behavior remain in the unit tier.
   'src/renderer/__tests__/resourceUsageEntryIsolation.test.ts',
   'src/renderer/__tests__/markdownTargetRendererContract.test.ts',
   'src/renderer/__tests__/bulkSessionStatusRouting.test.ts',
@@ -269,8 +214,6 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/remoteAgentRelocationWiring.test.ts',
   'src/renderer/features/bots/__tests__/botPermissionSwitch.test.ts',
   'src/renderer/features/bots/__tests__/botChatSurface.test.ts',
-  // Shared sidebar geometry and non-wrapping metadata are cross-file design
-  // contracts retained from main; component behavior stays in sidebar units.
   'src/renderer/features/bots/__tests__/teammatesSectionSpacing.test.ts',
   'src/main/cindy-brain/__tests__/forgeOidcInstallEntry.test.ts',
   'src/main/cindy-brain/__tests__/forge.connection.test.ts',
@@ -312,7 +255,6 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/makerExperimentalThemeContract.test.ts',
   'src/renderer/__tests__/iconButtonTooltips.test.ts',
   'src/renderer/__tests__/modalSurfaceContract.test.ts',
-  // Existing project-picker source assertions enforce cross-file routing/design contracts.
   'src/renderer/__tests__/newMakerProjectPicker.test.ts',
   'src/renderer/__tests__/orcaWorkflowRoute.test.ts',
   'src/renderer/__tests__/projectsSidebarSection.test.ts',
@@ -330,11 +272,14 @@ const desktopGuardInclude = [
 
 export function desktopUnitWorkerCount(
   availableParallelism = os.availableParallelism(),
+  env = process.env,
 ) {
+  const override = resolveExplicitLocalVitestMaxWorkers(env);
+  if (override !== undefined) return override;
   const available = Number.isFinite(availableParallelism)
     ? Math.floor(availableParallelism)
     : 1;
-  return Math.max(1, Math.min(8, available));
+  return Math.max(1, Math.min(DEFAULT_LOCAL_VITEST_MAX_WORKERS, available));
 }
 
 const noCollectableWorkspace = (name, cwd, reason = noCollectableTestsReason) => ({
@@ -362,6 +307,7 @@ const requiredUnitWorkspace = (name, cwd, { workers = 1, execution, pool, exclud
 export default {
   workspaces: [
     requiredUnitWorkspace('cindy-headless', 'apps/cindy-headless'),
+    requiredUnitWorkspace('@cindy/remote-daemon', 'apps/remote-daemon'),
     noCollectableWorkspace('@cindy/host', 'apps/host',
       'Uses node:test and runs in the dedicated Host regressions CI job on macOS, Windows and Linux (pnpm --dir apps/host test).'),
     {
@@ -372,19 +318,6 @@ export default {
         unit: {
           status: 'required',
           execution: 'exclusive',
-          // Desktop unit tests spawn many Git/filesystem subprocesses. Benchmarking
-          // found eight workers to be the best complexity/resource tradeoff.
-          // Lower-CPU hosts stay capped by their available parallelism.
-          // It runs exclusively so these workers never overlap outer workspaces.
-          // The pool follows the webstorage flag, because the flag cannot
-          // coexist with worker threads — see scripts/shared/node-webstorage.mjs
-          // for the crash it causes and the measurements. On Node 22, which is
-          // what local dev and CI run, the flag is a no-op, so this suite's 1330
-          // files take threads and stop spawning a process each. On a
-          // webstorage-enabled Node the flag wins and the suite stays on forks.
-          // win32 stays on forks unconditionally — threads segfaults there and
-          // the churn threads exists to avoid is macOS-only (see the pool note
-          // at the top of this file).
           command: unitVitestCommand(
             desktopUnitWorkerCount(),
             desktopUnitPool(),
@@ -393,6 +326,7 @@ export default {
             '**/*.git-integration.test.ts',
             '**/*.integration.test.ts',
             '**/*.e2e.test.ts',
+            desktopCredentialCompatibilityTest,
             'src/main/localDb/**',
             'src/main/__tests__/*Migration.test.ts',
             'src/main/__tests__/schemaDriftRepair.test.ts',
@@ -409,7 +343,7 @@ export default {
         },
         integration: {
           status: 'manual',
-          reason: 'Local Agent protocol tests use real sockets; Skill archive size regressions perform large encrypted disk transfers; the Host Pi package parity runs the bundled Pi binary.',
+          reason: 'Local Agent protocol tests use real sockets; Skill archive regressions transfer large encrypted files; Ollama Linux archive extraction spawns real system tar; Host compatibility and Pi parity run isolated subprocesses.',
           execution: 'exclusive',
           coverage: 'allowlist',
           command: vitestBin('run', '--maxWorkers=2'),
@@ -417,8 +351,13 @@ export default {
             'src/main/local-agent/__tests__/*.integration.test.ts',
             'src/main/device-link/__tests__/linkTraffic.integration.test.ts',
             'src/main/bot-import/__tests__/skillArchive.integration.test.ts',
+            'src/main/local-model-runtime/__tests__/ollamaInstall.integration.test.ts',
+            'src/main/maker-host/__tests__/codexResponsesLifecycle.integration.test.ts',
+            'src/main/maker-host/__tests__/byokModelRelay.integration.test.ts',
             'src/main/maker-host/__tests__/codexSmartNamespace.integration.test.ts',
+            'src/main/maker-host/__tests__/codexHostedModelRefusal.integration.test.ts',
             'src/main/maker-host/__tests__/hostPiPackagesParity.integration.test.ts',
+            desktopCredentialCompatibilityTest,
           ],
         },
         'git-integration': {
@@ -473,9 +412,6 @@ export default {
         guard: {
           status: 'required',
           coverage: 'allowlist',
-          // The typed-send guard builds a ~1 GiB TypeScript Program. Give it
-          // the workspace budget and keep other Desktop files out of its CPU
-          // slot rather than letting two default-sized guard pools contend.
           execution: 'exclusive',
           command: vitestBin('run', '--maxWorkers=1'),
           include: [
@@ -486,8 +422,6 @@ export default {
         },
       },
     },
-    // Mobile has enough test files to become the critical path at one worker.
-    // Give it the full worker budget, but never overlap it with other workspaces.
     {
       name: 'mobile',
       cwd: 'apps/mobile',
@@ -507,12 +441,6 @@ export default {
         },
       },
     },
-    // Stays on forks: palette-scanner's tests stub HOME and the scanner resolves
-    // it through os.homedir(), which a worker thread cannot see (see
-    // UNIT_POOL_DEFAULT above).
-    // At one worker it was the last workspace still running in every CI shard;
-    // it scales linearly (2026-10-16: 248s / 125s / 65s at 1 / 2 / 4 workers),
-    // so it runs exclusively with the full worker budget, like mobile.
     {
       name: '@cindy/maker-core',
       cwd: 'packages/maker-core',
@@ -612,9 +540,26 @@ export default {
     requiredUnitWorkspace('@cindy/im', 'packages/lizi-im'),
     requiredUnitWorkspace('@cindy/mcps', 'packages/lizi-mcps'),
     requiredUnitWorkspace('@cindy/maker-cc-manager', 'packages/maker-cc-manager'),
-    requiredUnitWorkspace('@cindy/maker-remote-ssh', 'packages/maker-remote-ssh'),
-    // 轮 42:新包 maker-pi-manager(TS 单例 pi daemon)已随 SSH remote 交付;
-    // 漏登记会让 test-workspaces 的 manifest 覆盖校验失败(全量门禁拒跑)。
+    {
+      name: '@cindy/maker-remote-ssh',
+      cwd: 'packages/maker-remote-ssh',
+      status: 'required',
+      tiers: {
+        unit: {
+          status: 'required',
+          command: unitVitestCommand(),
+          exclude: ['src/__tests__/installer-download.integration.test.ts'],
+        },
+        integration: {
+          status: 'manual',
+          reason: 'Installer download policy exercises three real Bash bootstrap scripts.',
+          execution: 'exclusive',
+          coverage: 'allowlist',
+          command: vitestBin('run', '--pool=forks', '--maxWorkers=1'),
+          include: ['src/__tests__/installer-download.integration.test.ts'],
+        },
+      },
+    },
     {
       name: '@cindy/maker-pi-manager',
       cwd: 'packages/maker-pi-manager',

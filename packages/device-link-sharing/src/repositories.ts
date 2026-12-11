@@ -4,6 +4,7 @@ import type { ProviderShareRepository, StoredProviderShare, StoredProviderShareL
   StoredProviderShareRequest, StoredGuestCredential } from './providerShares.js';
 
 export interface ResourceBinding { kind: 'shared-task' | 'provider-share'; resourceId: string; networkId: string; }
+export interface LinkedProviderShare { shareId: string; networkId: string; hostDeviceId: string; ownerAccountId: string; linkedAt: number; generation: number; removedAt?: number; }
 export interface SharingState {
   version: 1;
   tasks: StoredSharedTask[];
@@ -13,11 +14,10 @@ export interface SharingState {
   requests: StoredProviderShareRequest[];
   credentials: StoredGuestCredential[];
   bindings: ResourceBinding[];
+  linkedShares?: LinkedProviderShare[];
 }
 export const emptySharingState = (): SharingState => ({ version: 1, tasks: [], invitations: [], shares: [],
   links: [], requests: [], credentials: [], bindings: [] });
-/** The host supplies a single-writer, durable transaction. Values returned by
- * read and transaction are snapshots, never mutable references to committed state. */
 export interface SharingStorage {
   read(): SharingState;
   revision?(): unknown;

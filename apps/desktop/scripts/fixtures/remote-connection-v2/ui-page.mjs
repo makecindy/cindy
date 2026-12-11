@@ -5,12 +5,12 @@ export default {
   name: 'remote-connection-v2',
   entry: './fixture.tsx',
   viewport: { width: 1180, height: 1100 },
-  real: 'RemoteControlSection with the Agent-Net (Beta) switch on: RemoteConnectionV2Section, RemoteConnectionTopology, TopologyFlow, PlatformGlyph, DeviceNodePopover, with only the MyDevicesPanel card of this computer above it, then RelayServicePanel',
+  real: 'RemoteControlSection with the Agent-Net (Beta) switch on: RemoteConnectionV2Section, RemoteConnectionTopology, TopologyFlow, PlatformGlyph, DeviceNodePopover, below My devices (MyDevicesPanel: this computer pinned, the other devices in the collapsible list, the 云主机 row for an organization member with the entry), then RelayServicePanel',
   notCovered:
     'Live device-link IPC, real RTT and traffic sampling (send/receive times are fixture values), relay switching, SSH hosts, remote desktop launch; the legacy list page is covered by remoteControlDevicesDeepLink.test.tsx',
   stubs: {
     'src/renderer/contexts/AuthContext': {
-      partial: 'export function useAuth() { return { deviceId: "self", user: null, mode: "cloud" }; }',
+      partial: 'export function useAuth() { return { deviceId: "self", user: null, mode: "cloud" }; } export function useOptionalAuthUser() { return globalThis.__uiPageAuthUser ?? null; } export function useOptionalDataOwnerGeneration() { return 0; }',
     },
   },
   cases: {
@@ -28,6 +28,16 @@ export default {
       about: 'Nine direct devices split in two; the relay group sits below the second direct group, so its label goes under the relay point, clear of this computer’s name',
       storage: V2_ON,
     },
+    'relay-below': {
+      about: 'Seven direct devices split in two and two relayed under the left direct group, so the relay point sits well below this computer and the line to it is steep; this computer\'s leg (UDP · 9 ms) stays whole on that line',
+      storage: V2_ON,
+      viewport: { width: 1400, height: 1000 },
+    },
+    'relay-below-long-name': {
+      about: 'A long computer name beside the steep relay line leaves the transport label by the relay point, away from the name',
+      storage: V2_ON,
+      viewport: { width: 1400, height: 1000 },
+    },
     'self-device-link': {
       about: 'Agent-Net switch on, but this computer runs on Device Link this time: Device Link under its name, in its card and on every peer',
       storage: V2_ON,
@@ -44,6 +54,10 @@ export default {
     },
     empty: { about: 'Only this computer, master switch off', storage: V2_ON },
     'legacy-off': { about: 'Agent-Net off: no topology; 我的设备 and the relay route are unchanged' },
+    'cloud-computer': {
+      about: 'Organization member with a running cloud computer and room for another: the 云主机 row under this computer, with 管理云主机 and 添加云主机; My devices expanded above the topology',
+      storage: V2_ON,
+    },
     'remote-switch': {
       about: 'Prototype: switch another computer between Device Link and Agent-Net from its topology card (switching, reverted, outdated, phone, control off, already Agent-Net)',
       storage: V2_ON,
@@ -60,9 +74,20 @@ export default {
       about: 'Controller requires Agent-Net: card and batch explain why it cannot switch a peer to Device Link',
       storage: V2_ON,
     },
+    'removed-rejoin': {
+      about: 'This computer was removed from the account on the official network: its card explains it and offers Rejoin, which runs once',
+      storage: V2_ON,
+    },
   },
   async check(page, ui) {
     await page.getByRole('switch', { name: await ui.t('settings.remoteControl.v2.switch.title') }).waitFor();
+    if (ui.case === 'removed-rejoin') {
+      await page.getByText(await ui.t('settings.devices.rejoin.hint'), { exact: true }).waitFor({ timeout: 3000 });
+      await ui.capture('removed');
+      await page.getByRole('button', { name: await ui.t('settings.devices.rejoin.action'), exact: true }).click();
+      await page.waitForFunction(() => window.__rejoinCalls === 1);
+      return;
+    }
     if (ui.case === 'rename-self') {
       const self = page.locator('[data-device-id="self"]');
       await self.getByText('Office desktop', { exact: true }).waitFor({ timeout: 3000 });
@@ -109,15 +134,23 @@ export default {
         assert.equal(await card.getByRole('button').count(), 0);
         await ui.capture('friend-card');
         await page.keyboard.press('Escape');
-        await page.getByText('future-app · Lab Mac', { exact: true }).waitFor();
+        await page.getByText('future-app · Lab Mac', { exact: true }).filter({ visible: true }).waitFor();
         await page.getByRole('button', { name: /^future-app · Lab Mac/ }).click();
         const unknownCard = page.getByRole('dialog');
         await unknownCard.getByText('future-app 1.4.0', { exact: false }).waitFor();
         assert.equal(await unknownCard.getByRole('button').count(), 0);
         await ui.capture('unknown-app-card');
         await page.keyboard.press('Escape');
-        await page.getByText(`${await ui.t('settings.devices.apps.cindyFriend')} · Travel Mac`, { exact: true }).waitFor();
+        await page.getByText(`${await ui.t('settings.devices.apps.cindyFriend')} · Travel Mac`, { exact: true }).filter({ visible: true }).waitFor();
       }
+      return;
+    }
+    if (ui.case === 'cloud-computer') {
+      for (const action of ['manageCloud', 'addCloud']) {
+        await page.getByRole('button', { name: await ui.t(`settings.remoteControl.cloudComputer.actions.${action}`) }).waitFor();
+      }
+      await page.getByRole('button', { name: new RegExp(`^${await ui.t('settings.remoteControl.sections.myDevices')}`) }).click();
+      await page.locator('[data-device-id]').filter({ visible: true }).first().waitFor();
       return;
     }
     if (ui.case === 'switched-here') {
@@ -148,7 +181,6 @@ export default {
           await ui.capture(shot);
           await page.keyboard.press('Escape');
         };
-        // 打开卡片先问对方：问的时候写「正在确认」，问完才给按钮或原因。
         await open('Work PC', 'card-checking', { wait: 0 });
         await open('Work PC', 'card-switchable');
         await open('MacBook Air', 'card-outdated');
@@ -163,7 +195,6 @@ export default {
         if (await page.getByRole('button', { name: await t('toDeviceLink'), exact: true }).count()) throw new Error('V2-only relay offers a Device Link switch-back');
         await ui.capture('card-agent-net-only-relay');
         await page.keyboard.press('Escape');
-        // 单台切换：点了先列三步；Home PC 的 Agent-Net 不通，期限过后显示已退回。
         await page.getByRole('button', { name: /^Home PC/ }).click();
         await page.getByRole('dialog').waitFor();
         await page.waitForTimeout(1000);
@@ -175,13 +206,11 @@ export default {
         await page.keyboard.press('Escape');
         return;
       }
-      // 批量：先逐台确认，再先切一台、其余随后；之后可以全部切回。
       await page.getByRole('button', { name: await t('batch.toAgentNet'), exact: true }).click();
       await page.getByRole('dialog').waitFor();
       await ui.capture('batch-checking');
       await page.waitForTimeout(1000);
       await ui.capture('batch-confirm');
-      // 面板里最后一个按钮就是「切换 N 台」。
       await page.getByRole('dialog').getByRole('button').last().click();
       await page.waitForTimeout(1200);
       await ui.capture('batch-canary');
@@ -203,19 +232,18 @@ export default {
       assert.equal(await traffic.count(), 0);
       return;
     }
-    // 这台电脑名字下面写它实际用的连接方式;读屏名字同样带上(用户要求 2026-11-18)。
     const agentNet = await ui.t('settings.remoteControl.v2.protocol.agentNet');
     const deviceLink = await ui.t('settings.remoteControl.v2.protocol.deviceLink');
     const selfProtocol = ui.case === 'self-device-link' ? deviceLink : agentNet;
-    const hub = page.getByRole('button', { name: `Studio Mac · ${selfProtocol}`, exact: true });
+    const hasLongName = ui.case === 'relay-below-long-name';
+    const selfName = hasLongName ? 'Conference Room Editing Workstation' : 'Studio Mac';
+    const hub = page.getByRole('button', { name: `${selfName} · ${selfProtocol}`, exact: true });
     await hub.waitFor();
     const topology = page.locator('div.select-none').filter({ has: hub });
-    // 2026-11-18 用户反馈:中转站的字写在圆点下面、朝中间排开,和这台电脑的名字、连接方式挤成一团。
-    // 中转站的字要整个落在这台电脑的字与细环之外。
-    // 同日用户要求：中转站写出协议，以及经中转的数据走 UDP 还是 WS(Agent-Net 两种都可能,Device Link 只有 WS),
-    // 往返是那条路的。三行：名字 / 协议 /「UDP · 25 ms」;读屏名字是「名字 · 协议 · 走法 · 往返」。
     const relayName = await ui.t('settings.remoteControl.v2.relay.official');
-    const relayRtt = await ui.t('settings.remoteControl.v2.ms', { value: ui.case === 'many' ? 22 : 25 });
+    const relayBelow = ui.case === 'relay-below' || hasLongName;
+    const relayRttValue = ui.case === 'many' ? 22 : relayBelow ? 9 : 25;
+    const relayRtt = await ui.t('settings.remoteControl.v2.ms', { value: relayRttValue });
     const relayTransport = await ui.t(ui.case === 'self-device-link' || ui.case === 'fleet' || ui.case === 'narrow-fleet'
       ? 'settings.remoteControl.v2.relayTransport.websocket' : 'settings.remoteControl.v2.relayTransport.udp');
     const relayRoute = `${selfProtocol} · ${relayTransport}`;
@@ -227,7 +255,6 @@ export default {
       const below = async (text) => {
         for (const el of await page.getByText(text, { exact: true }).all()) {
           const box = await el.boundingBox();
-          // 连接方式那行的文字前面有 12px 图标,文字本身比圆盘中心偏右几像素。
           if (box && box.y >= hubBox.y + hubBox.height && Math.abs(box.x + box.width / 2 - hubX) < 12) return box;
         }
         throw new Error(`no "${text}" under this computer in the topology`);
@@ -235,26 +262,31 @@ export default {
       const dotBox = await relayDot.boundingBox();
       const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
       const dotX = dotBox.x + dotBox.width / 2;
+      const relayPath = `${relayTransport} · ${relayRtt}`;
+      const pathOnTrunk = ui.case !== 'narrow-relay' && ui.case !== 'narrow-fleet' && !hasLongName;
       const labels = [];
       for (const el of await page.getByText(relayName, { exact: true }).all()) {
         const label = el.locator('..');
         const box = await label.boundingBox();
         if (box && Math.abs(box.x + box.width / 2 - dotX) < 80 && Math.abs(box.y + box.height / 2 - dotBox.y) < 80) {
-          labels.push({ box, lines: [
+          if (hasLongName) assert.equal(await label.getByText(relayPath, { exact: true }).count(), 1, 'the trunk label must clear the long computer name');
+          labels.push({ box, label, lines: [
             await el.boundingBox(),
             await label.getByText(selfProtocol, { exact: true }).boundingBox(),
-            await label.getByText(`${relayTransport} · ${relayRtt}`, { exact: true }).boundingBox(),
+            ...(pathOnTrunk ? [] : [await label.getByText(relayPath, { exact: true }).boundingBox()]),
           ] });
         }
       }
       assert.equal(labels.length, 1, 'relay station label');
-      const [{ box: relayLabel, lines }] = labels;
-      // The full-size cases miss overlaps at the minimum Settings content width.
-      // One relay peer exercises the point; the narrow fleet exercises the station caption beside a neighboring peer.
+      const [{ box: relayLabel, label: relayLabelEl, lines }] = labels;
+      if (pathOnTrunk) assert.equal(await relayLabelEl.getByText(relayPath, { exact: true }).count(), 0, 'relay path still above the relay point');
+      const roundClipped = await topology.locator('span.grid').evaluateAll((els) =>
+        els.filter((el) => el.children.length > 1 && parseFloat(getComputedStyle(el).borderTopRightRadius) > 4).length);
+      assert.equal(roundClipped, 0, 'a two-line link label keeps pill corners that cut off its text');
       if (ui.case === 'narrow-relay' || ui.case === 'narrow-fleet') {
         const expected = ui.case === 'narrow-relay'
-          ? [[relayTransport, 24]]
-          : [[relayTransport, 194], [await ui.t('settings.remoteControl.v2.linkTransport.webrtc'), 38], ['', 316]];
+          ? [[await ui.t('settings.remoteControl.v2.relayTransport.websocket'), 24]]
+          : [[await ui.t('settings.remoteControl.v2.relayTransport.udp'), 194], [await ui.t('settings.remoteControl.v2.linkTransport.webrtc'), 38], ['', 316]];
         for (const [transport, value] of expected) {
           const peerRtt = await ui.t('settings.remoteControl.v2.ms', { value });
           const pill = page.getByText(new RegExp(`^${transport}[\\s·]*${peerRtt}$`));
@@ -271,21 +303,32 @@ export default {
         }
         return;
       }
-      // 名字、连接方式、往返三行都在，从上到下排着、不互相压住。
       for (const [i, line] of lines.entries()) {
         assert.ok(line, `relay label line ${i} is missing`);
         if (i > 0) assert.ok(line.y >= lines[i - 1].y + lines[i - 1].height - 1, 'relay label lines overlap');
       }
-      // 细环按圆算:字的每一行离圆心最近的点都要在环外。
       const ringY = hubBox.y + hubBox.height / 2;
       const inRing = (a) => Math.hypot(Math.min(Math.max(hubX, a.x), a.x + a.width) - hubX, Math.min(Math.max(ringY, a.y), a.y + a.height) - ringY) < 36;
-      const blockers = [['name', await below('Studio Mac')], ['protocol', await below(selfProtocol)], ['relay point', dotBox]];
+      const blockers = [['name', await below(selfName)], ['protocol', await below(selfProtocol)], ['relay point', dotBox]];
       for (const line of lines) {
         assert.ok(!inRing(line), 'relay label overlaps the ring');
         for (const [what, box] of blockers) assert.ok(!overlaps(line, box), `relay label overlaps ${what}`);
       }
-      // 只有中转站整个落在这台电脑的字下面时(split-direct),字才写到圆点下面。
-      if (ui.case === 'split-direct') assert.ok(relayLabel.y >= dotBox.y + dotBox.height, 'relay label under the relay point');
+      if (pathOnTrunk) {
+        const [near, far] = dotX < hubX ? [dotBox.x + dotBox.width, hubX - 36] : [hubX + 36, dotBox.x];
+        let trunk = null;
+        let trunkBox = null;
+        for (const el of await topology.getByText(new RegExp(`^${relayTransport}[\\s·]*${relayRtt}$`)).all()) {
+          const box = await el.boundingBox();
+          if (box && box.x + box.width / 2 > Math.min(near, far) && box.x + box.width / 2 < Math.max(near, far)) [trunk, trunkBox] = [el, box];
+        }
+        assert.ok(trunk && trunkBox, 'relay path is not on the line from this computer to the relay point');
+        assert.ok(trunkBox.x >= near && trunkBox.x + trunkBox.width <= far, 'relay path is not between the relay point and the ring');
+        assert.ok(!inRing(trunkBox), 'relay path overlaps the ring');
+        for (const [what, box] of [...blockers, ['relay label', relayLabel]]) assert.ok(!overlaps(trunkBox, box), `relay path overlaps ${what}`);
+        assert.ok(await trunk.evaluate((el) => [el, ...el.children].every((part) => part.scrollWidth <= part.clientWidth)), 'relay path on the line is truncated');
+      }
+      if (ui.case === 'split-direct' || relayBelow) assert.ok(relayLabel.y >= dotBox.y + dotBox.height, 'relay label under the relay point');
       else assert.ok(relayLabel.y + relayLabel.height <= dotBox.y, 'relay label above the relay point');
     }
     const hubCardStatus = `${await ui.t('settings.devices.linkStatus.online')} · ${relayTransport} · ${await ui.t('settings.remoteControl.v2.ms', { value: 25 })}`;
@@ -300,8 +343,6 @@ export default {
       return;
     }
     if (ui.case === 'default' || ui.case === 'fleet') {
-      // 默认截图是减弱动效(在用的线是略粗的绿色实线);这里放开动效,有消息的线变成流动的绿色虚线。
-      // 隔半节虚线的时间再截一帧(flow-later),两帧的空隙应整体往消息方向挪了一点。
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await page.waitForTimeout(600);
       await ui.capture('flow');
@@ -315,10 +356,10 @@ export default {
       await page.mouse.move(0, 0);
     }
     if (ui.case === 'default') {
-      // Fractional RTT samples must render as whole milliseconds alongside each link's actual transport protocol.
       const udp = await ui.t('settings.remoteControl.v2.relayTransport.udp');
+      const ws = await ui.t('settings.remoteControl.v2.relayTransport.websocket');
       const webrtc = await ui.t('settings.remoteControl.v2.linkTransport.webrtc');
-      const labels = await Promise.all([[webrtc, 3], [udp, 1], [udp, 97]].map(async ([transport, value]) => ({
+      const labels = await Promise.all([[webrtc, 3], [udp, 1], [ws, 97]].map(async ([transport, value]) => ({
         transport,
         latency: await ui.t('settings.remoteControl.v2.ms', { value }),
       })));
@@ -326,9 +367,7 @@ export default {
         const pill = page.getByText(`${transport} · ${latency}`, { exact: true });
         assert.ok(await pill.evaluate((el) => el.scrollWidth <= el.clientWidth), 'single-line peer label is fully visible');
       }
-      await page.getByText(`${relayTransport} · ${relayRtt}`, { exact: true }).waitFor();
-      // Browser layout regression: the wide and minimum-width fixtures alone miss the
-      // intermediate width where WebRTC and UDP on opposite sides used different line counts.
+      await topology.getByText(new RegExp(`^${relayTransport}[\\s·]*${relayRtt}$`)).waitFor();
       const assertStackedLabels = async () => {
         for (const { transport, latency } of labels) {
           const pill = page.getByText(new RegExp(`^${transport}[\\s·]*${latency}$`));
@@ -342,7 +381,6 @@ export default {
       await assertStackedLabels();
       await ui.capture('stacked-links');
       await page.setViewportSize(ui.viewport);
-      // The maximum UI font setting scales text-11 to 19px. It also needs a shared two-line layout.
       const previousFontSize = await page.evaluate(() => {
         const previous = document.body.style.getPropertyValue('--text-11');
         document.body.style.setProperty('--text-11', '19px');
@@ -350,10 +388,8 @@ export default {
       });
       await assertStackedLabels();
       await page.evaluate((previous) => document.body.style.setProperty('--text-11', previous), previousFontSize);
-      // Mixed real routes: both protocols share the topology, independently of direct/relay grouping.
       await topology.getByText(deviceLink, { exact: true }).first().waitFor();
       await topology.getByText(agentNet, { exact: true }).first().waitFor();
-      // 拓扑卡片只展示连接信息(本机的配置在上方「我的设备」的本机卡片,其它设备不再列出)。
       await page.getByRole('button', { name: /^Work PC/ }).click();
       await page.getByRole('dialog').waitFor();
       await page.getByRole('dialog').getByText(`· ${webrtc}`, { exact: true }).waitFor();
@@ -362,22 +398,20 @@ export default {
       await page.keyboard.press('Escape');
       await page.getByRole('button', { name: /^Home server/ }).click();
       await page.getByRole('dialog').getByText(await ui.t('settings.remoteControl.v2.protocol.agentNet'), { exact: true }).waitFor();
-      await page.getByRole('dialog').getByText(`· ${udp}`, { exact: true }).waitFor();
+      const legs = `${await ui.t('settings.remoteControl.v2.popover.relayLegSelf', { transport: udp })} · ${await ui.t('settings.remoteControl.v2.popover.relayLegPeer', { transport: ws })}`;
+      await page.getByRole('dialog').getByText(`· ${legs}`, { exact: true }).waitFor();
       await ui.capture('agent-net-card');
       await page.keyboard.press('Escape');
-      // 这台电脑的卡只展示连接信息;本机设置直接使用同页上方的卡片。
       await hub.click();
       const hubCard = page.getByRole('dialog');
       await hubCard.getByText(agentNet, { exact: true }).waitFor();
       await hubCard.getByText(hubCardStatus, { exact: true }).waitFor();
       await ui.capture('hub-card');
       await page.keyboard.press('Escape');
-      // 要处理的设备:点开卡片,「状态」用红字写原因(没有单独的「需要处理」卡片)。
       await page.getByRole('button', { name: /^MacBook Air/ }).click();
       await page.getByRole('dialog').waitFor();
       await ui.capture('attention-card');
       await page.keyboard.press('Escape');
-      // 最近活动:拓扑右上角的图标,点开是弹出层。
       await page.getByRole('button', { name: await ui.t('settings.remoteControl.v2.recent.title') }).click();
       await page.getByRole('dialog').waitFor();
       await ui.capture('recent');
@@ -393,7 +427,6 @@ export default {
       await page.getByText(await ui.t('settings.devices.deleteTitle', { name: 'Old laptop' }), { exact: true }).waitFor();
       const cancel = page.getByRole('alertdialog').getByRole('button', { name: await ui.t('commonUi.confirmDialog.cancel') });
       await cancel.and(page.locator(':focus')).waitFor();
-      // A held Enter must not confirm deletion with the next repeated keydown.
       await page.keyboard.down('Enter');
       await page.keyboard.up('Enter');
       await offlineDevice.and(page.locator(':focus')).waitFor();

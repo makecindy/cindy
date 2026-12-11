@@ -1,22 +1,3 @@
-/**
- * useLinkOpenPreference — 消息流左键的"默认打开方式"偏好。
- * ---------------------------------------------------------------------------
- * 拆成两个互不影响的开关(设置 → 个性化 → 链接打开方式):
- *   - web   外部网页。默认 'external'(系统默认浏览器)。
- *   - local 内部网页:本地硬盘 HTML 与本机地址(localhost / loopback)。
- *           默认 'sidebar'(内置侧边栏浏览器)。
- *
- * 规则 20:localStorage 只存 override。选回该开关当前系统默认时**删除**
- * 对应 key,未自定义的用户跟随新版本默认值;isCustomized 即"存在 override"。
- *
- * 旧单 key `chat.linkOpenPreference` 的一次性迁移基于"是否自定义":
- * key 仍在 = 用户对旧统一开关做过选择。把该显式选择写到新开关上**仅当**
- * 它不同于新默认;等于新默认的不落盘。不根据旧值猜测意图。
- *
- * 模块级内存 SoT + `storage` 事件跨窗口同步。消息流点击 handler 走同步读
- * getLinkOpenPreference / getLinkOpenPreferenceForUrl,不需要订阅重渲。
- */
-
 import { useCallback, useEffect, useState } from 'react';
 
 export type LinkOpenPreference = 'sidebar' | 'external';
@@ -48,7 +29,6 @@ function isIPv4Loopback(host: string): boolean {
   return match.slice(1).every((octet) => Number(octet) <= 255);
 }
 
-/** 本地硬盘(file:)或本机 loopback(localhost / 127/8 / ::1)。不含局域网地址。 */
 export function isLocalOpenUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -63,7 +43,6 @@ export function isLocalOpenUrl(url: string): boolean {
   }
 }
 
-/** 模块级内存 SoT;null = 尚未被本窗口读定/写定。 */
 const memoryValue: Record<LinkOpenKind, LinkOpenPreference | null> = {
   web: null,
   local: null,
@@ -85,7 +64,6 @@ function migrateLegacyIfNeeded(): void {
     });
     localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch {
-    // localStorage 不可用——保持新默认,不落定内存。
   }
 }
 
@@ -93,24 +71,20 @@ function clearDefaultOverride(kind: LinkOpenKind): void {
   try {
     localStorage.removeItem(STORAGE_KEYS[kind]);
   } catch {
-    // localStorage 不可用——保留内存中的默认值即可。
   }
 }
 
-/** 同步读——给消息流点击 handler 等非 hook 路径用。 */
 export function getLinkOpenPreference(kind: LinkOpenKind): LinkOpenPreference {
   migrateLegacyIfNeeded();
   if (memoryValue[kind] !== null) return memoryValue[kind];
   try {
     const parsed = parsePreference(localStorage.getItem(STORAGE_KEYS[kind]));
     if (parsed === LINK_OPEN_DEFAULTS[kind]) {
-      // 清掉误写入的默认值,避免阻断未来默认值迁移。
       clearDefaultOverride(kind);
       return (memoryValue[kind] = parsed);
     }
     if (parsed) return (memoryValue[kind] = parsed);
   } catch {
-    // localStorage 不可用——退回默认(不落定内存,留待后续写入)。
   }
   return LINK_OPEN_DEFAULTS[kind];
 }
@@ -127,7 +101,6 @@ function notifyListeners(): void {
 
 export function useLinkOpenPreference(kind: LinkOpenKind): {
   preference: LinkOpenPreference;
-  /** 是否存在用户 override(≠ 该开关当前系统默认)。设置页据此显示「恢复默认」。 */
   isCustomized: boolean;
   setPreference: (next: LinkOpenPreference) => void;
 } {
@@ -144,7 +117,6 @@ export function useLinkOpenPreference(kind: LinkOpenKind): {
           localStorage.setItem(STORAGE_KEYS[kind], next);
         }
       } catch {
-        // localStorage 不可用——内存 SoT 已生效;仅跨窗口同步缺失。
       }
       notifyListeners();
     },
@@ -179,7 +151,6 @@ export function useLinkOpenPreference(kind: LinkOpenKind): {
   };
 }
 
-/** 测试专用:清空内存 SoT,让下一次读回落 localStorage / 默认值。 */
 export function _resetLinkOpenPreferenceForTests(): void {
   memoryValue.web = null;
   memoryValue.local = null;

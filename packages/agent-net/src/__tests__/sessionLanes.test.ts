@@ -1,16 +1,9 @@
-/** 测试价值
- * - 生产入口与可观察结果：Agent-Net 会话层的三条通道（`SessionLanes`，docs/agent-net-session-plan.md 第 10.1 节）；
- *   业务拿到消息的先后：结果等它之前发出的推送，交互请求等它之前的普通请求，但都不等后台通道上的大块数据。
- * - Bug／规则依据：基线里小请求一直等到大消息传完（Device Link 一条队列）；拆成通道以后又不能丢掉业务依赖的先后（第 5.2 节）。
- * - 现有覆盖缺口：新模块，没有别处覆盖。
- * - 最小失败输入：一条推送、一条后台大结果、一条交互结果，通道字节按不同顺序到达；以及普通、后台、交互三条请求；
- *   一条通道上连着五条推送，按单字节、不规则分片、整段一片三种切法到达（一片里有几帧加半帧，收齐一帧才拼接）；
- *   一条因为太大改走后台通道的写之后的读与写（2026-11-17 审查：之后的「发送」可能先于它执行）；一条关链之前的推送与订阅
- *   （关链走控制通道时越过了它们，推送被对方丢掉、订阅在关链之后才处理）。
- * - tier：unit，内存里的字节，默认按 1、5、64、3 字节轮流拆开喂。 */
 import { afterEach, expect, it, vi } from 'vitest';
+import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { SessionLanes, type SessionLane } from '../session/lanes.js';
-import { SessionPeer, type SessionHandle, type SessionRole } from '../session/peer.js';
+import { agentNetRequestLane } from '../session/sessionLinks.js';
+import { base64Codec, type Base64Platform } from '../session/binarySegments.js';
+import { RESULT_STALL_MS, SessionPeer, type SessionHandle, type SessionRole } from '../session/peer.js';
 import { serveWorkerSessions, WorkerSessions, SESSION_BACKLOG_REPORT_MS } from '../session/workerSessions.js';
 
 function pair() {
@@ -18,7 +11,6 @@ function pair() {
   const delivered: unknown[] = [];
   const sender = new SessionLanes({ write: (lane, bytes) => wire[lane].push(bytes), deliver() {}, onError(error) { throw error; } });
   const receiver = new SessionLanes({ write() {}, deliver: (message) => { delivered.push(message); }, onError(error) { throw error; } });
-  // 把一条通道上已写出的字节按不规则的片交给对端：分片任意，按序到达。
   const arrive = (lane: SessionLane, sizes = [1, 5, 64, 3]) => {
     const bytes = Uint8Array.from(wire[lane].splice(0).flatMap((chunk) => [...chunk]));
     for (let offset = 0, index = 0; offset < bytes.length; index++) {
@@ -82,7 +74,6 @@ it('holds a link close until the pushes and requests sent before it are delivere
   expect(delivered).toEqual(['last-push', 'subscribe', 'close']);
 });
 
-// Wire validation keeps malformed dependency metadata inside this session's error handler.
 it.each([{ p: [0] }, { r: -1 }, { b: 1.5 }, { o: 2 }])('refuses invalid lane dependencies: %j', (dependency) => {
   const deliver = vi.fn(), onError = vi.fn();
   const receiver = new SessionLanes({ write() {}, deliver, onError });
@@ -104,15 +95,6 @@ it('delivers every message in order whatever the chunk boundaries', () => {
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：会话层的 `SessionPeer.request`（Desktop 的会话跑在 Agent-Net worker 里，超时也在这里算）；
- *   调用方已经报了超时的请求，被控端还会不会交给业务。
- * - Bug／规则依据：docs/agent-net-session-plan.md 第 5.4 节「调用方已判定失败的请求之后也不执行」。原来超时只在本机报失败：
- *   断网十几秒、请求超时后网络恢复，核心把请求重传过去照样执行，界面说失败、消息却发出去了，用户再发一次就重复。
- *   Device Link 在这种情况下把超时的请求从待发队列里撤掉。
- * - 现有覆盖缺口：会话层其它用例只测先后和送达，没有测超时以后。
- * - 最小失败输入：断网 15 秒（调用方 10 秒超时），恢复后请求比「取消」先到；以及会话上第一条请求超时后「取消」先到。
- * - tier：unit，内存里的字节、假时钟，没有真实等待。 */
 function peers() {
   const sent: Record<SessionLane, Uint8Array[]> = { control: [], normal: [], background: [] };
   let toPeer!: (lane: SessionLane, bytes: Uint8Array) => void;
@@ -138,7 +120,6 @@ it('does not start a request that reaches the peer after its time limit, even ah
   await settle();
   expect(ran).toEqual(['test:list']);
   const sending = caller.request('test:send-message', [], { timeoutMs: 10_000 });
-  // 断网 15 秒：调用方 10 秒时报了超时；恢复后核心先重传更早写出的请求，取消后到。
   vi.advanceTimersByTime(15_000);
   await expect(sending).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
   arrive('normal');
@@ -147,17 +128,6 @@ it('does not start a request that reaches the peer after its time limit, even ah
   expect(ran).toEqual(['test:list']);
 });
 
-/** 测试价值（委托里的单向会话）
- * - 生产入口与可观察结果：`SessionPeer` 的 `role`（跨账号委托里的会话由 portableSocket.ts 的 sessionScope 给定）：
- *   受邀者一端只能建链、调用、取消、关闭，分享资源一端只能接受、回结果、推送、关闭；对方发来不该它发的消息不交给业务，
- *   本端越界的调用直接报 FORBIDDEN。
- * - Bug／规则依据：供应商分享 §9 第 1 条「绝不降级为整台电脑的远程控制」，以及 scopedRoutes.ts 里分享帧的边界（受邀者只发
- *   link-open / link-close / invoke，分享资源一端只发 link-accept / link-close / invoke-result / push）。跨账号改走会话层以后，
- *   这条边界由会话自己守。
- * - 现有覆盖缺口：新能力；其余会话用例都是同账号设备之间的双向会话。
- * - 最小失败输入：不守规矩的受邀者（双向会话）向分享资源一端推送、发在线状态；分享资源一端反过来建链、调用；
- *   不守规矩的分享资源一端（双向会话）向受邀者建链、调用。
- * - tier：unit，内存里的字节，假计时器，没有真实等待。 */
 function linked(roles: [SessionRole, SessionRole]) {
   const toPeer: Array<(lane: SessionLane, bytes: Uint8Array) => void> = [];
   const seen: [string[], string[]] = [[], []];
@@ -176,7 +146,6 @@ function linked(roles: [SessionRole, SessionRole]) {
 
 it('keeps a session inside a delegation one-way whichever end misbehaves', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-  // A modified guest that does not hold itself to its role, against the resource's computer.
   const { ends: [guest, host], seen } = linked(['both', 'serve']);
   guest.push('test:forged-event', 1);
   guest.presence({ remoteControlEnabled: true });
@@ -189,7 +158,6 @@ it('keeps a session inside a delegation one-way whichever end misbehaves', async
   expect(() => host.presence({})).toThrow(expect.objectContaining({ code: 'FORBIDDEN' }));
   expect(seen[0]).toEqual([]);
 
-  // A modified resource side against a guest: it may answer and push, never take control of the guest's computer.
   const reverse = linked(['both', 'call']);
   const [owner, visitor] = reverse.ends;
   const opening = owner.open({ controllerName: 'owner' }, 1000);
@@ -225,7 +193,6 @@ it('drops a timed-out request when its cancel gets to the peer first', async () 
   const sending = caller.request('test:send-message', [], { timeoutMs: 10_000 });
   vi.advanceTimersByTime(10_000);
   await expect(sending).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
-  // 取消走控制通道先到；这是会话上的第一条请求，单看到达时间看不出它晚了，只能靠取消。
   arrive('control');
   arrive('normal');
   await settle();
@@ -233,12 +200,32 @@ it('drops a timed-out request when its cancel gets to the peer first', async () 
 });
 
 
-/** 测试价值
- * - 生产入口与可观察结果：Main 读到的会话积压（WorkerSessions 给出的 bufferedAmount，Desktop 当作链路的队列深度，
- *   高了就先不推任务文字）。worker 的通道还压着数据时，积压清掉以后 Main 自己就能读到，不用等下一次调用。
- * - Bug 依据：2026-11-17 审查，积压只在 Main 发下一条消息时更新；推送因为「队列满」全被拦下后再没有消息，读数一直是满的，
- *   对方那边任务文字停住，直到隔十几秒的后台读取带回新读数。
- * - 最小失败输入：一次推送后 worker 的通道里还有数据，之后清空，Main 不再发任何消息。tier：unit（真实的两半，内存里相连）。 */
+it('settles a worker-side link open immediately when writing its first frame fails', async () => {
+  vi.useFakeTimers();
+  const session = new SessionPeer({
+    wire: {
+      write() { throw new Error('stream finished'); },
+      bufferedAmount: 0,
+      onData() {},
+    },
+    laneFor: () => 'normal',
+  });
+  const main = new WorkerSessions((message) => worker(message), () => {});
+  const worker = serveWorkerSessions({
+    useSessions() {},
+    session: () => session,
+    onSession() {},
+  }, (message) => main.receive(message));
+  main.use({ laneFor: () => 'normal', handlers: () => ({}) });
+  main.receive({ type: 'session-up', peer: 'peer', device: 'peer' });
+
+  const rejected = vi.fn();
+  void main.session('peer')!.open({ controllerName: 'test' }, 10_000).catch(rejected);
+  await Promise.resolve();
+  expect(rejected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'DEVICE_OFFLINE', message: 'stream finished' }));
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('lets Main see a session backlog drain without sending anything more', async () => {
   vi.useFakeTimers();
   let backlog = 0;
@@ -259,4 +246,416 @@ it('lets Main see a session backlog drain without sending anything more', async 
   backlog = 0;
   await vi.advanceTimersByTimeAsync(SESSION_BACKLOG_REPORT_MS * 2);
   expect(announced!.bufferedAmount).toBe(0);
+});
+
+it('forwards cancellation from Main to the worker session immediately', async () => {
+  const { caller, ran, arrive } = peers();
+  const main = new WorkerSessions((message) => worker(message), () => {});
+  let onSession: Parameters<Parameters<typeof serveWorkerSessions>[0]['onSession']>[0] | undefined;
+  const worker = serveWorkerSessions({
+    useSessions() {},
+    session: () => caller,
+    onSession(listener) { onSession = listener; },
+  }, (message) => main.receive(message));
+  main.use({ laneFor: () => 'normal', handlers: () => ({}) });
+  onSession!('peer', caller, 'peer');
+  const proxy = main.session('peer')!;
+  const result = proxy.request('test:read', [], { id: 'listing', timeoutMs: 10_000 });
+  proxy.cancelRequest('listing');
+  await expect(result).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+  arrive('control');
+  arrive('normal');
+  await settle();
+  expect(ran).toEqual([]);
+});
+
+function bodyPair(options: { bodies?: boolean } = {}) {
+  const wire: Record<SessionLane, Uint8Array[]> = { control: [], normal: [], background: [] };
+  const streams = new Map<number, { lane: SessionLane; bytes: Uint8Array[]; end?: 'finish' | 'abandon'; sent: number }>();
+  const delivered: unknown[] = [], progress: Array<[string, number, number]> = [];
+  const sender = new SessionLanes({ write: (lane, bytes) => wire[lane].push(bytes), deliver() {}, onError(error) { throw error; },
+    ...(options.bodies === false ? {} : { openBody: (lane: SessionLane, key: number) => {
+      const stream: { lane: SessionLane; bytes: Uint8Array[]; end?: 'finish' | 'abandon'; sent: number } = { lane, bytes: [], sent: 0 };
+      streams.set(key, stream);
+      return { write: (bytes: Uint8Array) => { stream.bytes.push(bytes); }, finish: () => { stream.end ??= 'finish'; }, abandon: () => { stream.end = 'abandon'; } };
+    } }) });
+  const receiver = new SessionLanes({ write() {}, deliver: (message) => { delivered.push(message); }, onError(error) { throw error; },
+    onProgress: (id, received, total) => { progress.push([id, received, total]); } });
+  const arrive = (lane: SessionLane) => { for (const bytes of wire[lane].splice(0)) receiver.receive(lane, bytes); };
+  const arriveBody = (key: number, upTo: number, end: boolean) => {
+    const stream = streams.get(key)!, all = Buffer.concat(stream.bytes);
+    for (; stream.sent < Math.min(upTo, all.length); stream.sent += 7000) {
+      receiver.receiveBody(key, new Uint8Array(all.subarray(stream.sent, Math.min(upTo, all.length, stream.sent + 7000))));
+    }
+    stream.sent = Math.min(stream.sent, upTo, all.length);
+    if (end) receiver.receiveBody(key, null);
+  };
+  return { sender, receiver, wire, streams, delivered, progress, arrive, arriveBody };
+}
+const sizeOf = (chunks: Uint8Array[]) => chunks.reduce((total, chunk) => total + chunk.length, 0);
+
+it('v2: carries a large result on a stream of its own, reports its progress and hands it over in v1 order', () => {
+  const { sender, wire, streams, delivered, progress, arrive, arriveBody } = bodyPair();
+  const result = { listed: 'row '.repeat(25_000) };
+  sender.send('normal', 'push', 'push-1');
+  sender.send('normal', 'result', result, { id: 'call-1' });
+  sender.send('normal', 'push', 'push-2');
+  sender.send('normal', 'result', 'small-result', { id: 'call-2' });
+  expect(streams.size).toBe(1);
+  const [key] = streams.keys(), total = JSON.stringify(result).length;
+  expect(streams.get(key)).toMatchObject({ lane: 'normal', end: 'finish' });
+  expect(sizeOf(wire.normal)).toBeLessThan(1024);
+  arriveBody(key, 49_000, false);
+  arrive('normal');
+  expect(delivered).toEqual(['push-1']);
+  expect(progress.at(-1)).toEqual(['call-1', 49_000, total]);
+  arriveBody(key, Infinity, true);
+  expect(progress.at(-1)).toEqual(['call-1', total, total]);
+  expect(delivered).toEqual(['push-1', result, 'push-2', 'small-result']);
+});
+
+it('v2: skips a result its caller gave up on, whenever the notice comes, and keeps its lane going', () => {
+  for (const when of ['notice-first', 'placeholder-first', 'no-head-sent', 'ended-short'] as const) {
+    const { sender, streams, delivered, arrive, arriveBody } = bodyPair();
+    sender.send('normal', 'result', 'x'.repeat(200_000), { id: 'gone' });
+    sender.send('normal', 'push', 'after');
+    const [key] = streams.keys();
+    expect(sender.abandonResult('gone')).toBe(true);
+    expect(sender.abandonResult('gone')).toBe(false);
+    expect(streams.get(key)!.end).toBe('abandon');
+    if (when === 'notice-first') { arrive('control'); arrive('normal'); }
+    if (when === 'placeholder-first') { arriveBody(key, 14_000, false); arrive('normal'); expect(delivered).toEqual([]); arrive('control'); }
+    if (when === 'no-head-sent') { arrive('normal'); expect(delivered).toEqual([]); arrive('control'); }
+    if (when === 'ended-short') { arriveBody(key, 14_000, true); arrive('normal'); }
+    expect(delivered, when).toEqual(['after']);
+    arriveBody(key, 28_000, true);
+    arrive('control');
+    sender.send('normal', 'push', 'later');
+    arrive('normal');
+    expect(delivered, when).toEqual(['after', 'later']);
+  }
+});
+
+it('v2: stays usable after more given-up results than it keeps notices for', () => {
+  const delivered: unknown[] = [];
+  const receiver = new SessionLanes({ write() {}, deliver: (message) => { delivered.push(message); }, onError(error) { throw error; } });
+  const frame = (lane: SessionLane, value: object) => {
+    const body = Buffer.from(JSON.stringify(value)), bytes = Buffer.alloc(4 + body.length);
+    bytes.writeUInt32BE(body.length, 0); body.copy(bytes, 4);
+    receiver.receive(lane, new Uint8Array(bytes));
+  };
+  for (let key = 1; key <= 1500; key++) {
+    frame('control', { c: 'control', x: key });
+    frame('normal', { c: 'result', p: [0, 0, 0], z: [key, 70_000], i: `call-${key}` });
+    receiver.receiveBody(key, new Uint8Array(1350));
+    receiver.receiveBody(key, null);
+  }
+  frame('normal', { m: 'still-open', c: 'push' });
+  expect(delivered).toEqual(['still-open']);
+});
+
+it('v2: writes the same frame bytes as v1 to a v1 peer and for messages below a body', () => {
+  const v1 = (message: unknown, kind: string, p?: number[]) => {
+    const body = Buffer.from(JSON.stringify({ m: message, c: kind, ...(p ? { p } : {}) }));
+    const bytes = Buffer.alloc(4 + body.length); bytes.writeUInt32BE(body.length, 0); body.copy(bytes, 4);
+    return bytes;
+  };
+  const large = { rows: ['ü'.repeat(70_000)] }, small = { rows: ['a', null, 1.5] };
+  for (const bodies of [false, true]) {
+    const { sender, wire, streams } = bodyPair({ bodies });
+    sender.send('normal', 'push', small);
+    sender.send('normal', 'result', bodies ? small : large, { id: 'call-1' });
+    expect(streams.size).toBe(0);
+    expect(Buffer.concat(wire.normal)).toEqual(Buffer.concat([v1(small, 'push'), v1(bodies ? small : large, 'result', [0, 1, 0])]));
+  }
+});
+
+function bodyPeers() {
+  const bodies = new Map<number, { bytes: Uint8Array[]; end?: 'finish' | 'abandon'; sent: number }>();
+  let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void, toCallee!: (lane: SessionLane, bytes: Uint8Array) => void;
+  let bodyToCaller!: (key: number, bytes: Uint8Array | null) => void;
+  const requests: string[] = [];
+  const pushes: Array<[string, unknown]> = [];
+  let toCallerBytes = 0;
+  const caller = new SessionPeer({ bodies: true, laneFor: () => 'normal', wire: { write: (lane, bytes) => toCallee(lane, bytes),
+    bufferedAmount: 0, onData: (handler) => { toCaller = handler; }, onBody: (handler) => { bodyToCaller = handler; } },
+    onPush: (channel, payload) => { pushes.push([channel, payload]); } });
+  const callee: SessionPeer = new SessionPeer({ bodies: true, laneFor: () => 'normal',
+    wire: { write: (lane, bytes) => { toCallerBytes += bytes.length; toCaller(lane, bytes); }, bufferedAmount: 0,
+      onData: (handler) => { toCallee = handler; },
+      openBody: (_lane, key) => {
+        const body: { bytes: Uint8Array[]; end?: 'finish' | 'abandon'; sent: number } = { bytes: [], sent: 0 };
+        bodies.set(key, body);
+        return { write: (bytes) => { body.bytes.push(bytes); }, finish: () => { body.end ??= 'finish'; }, abandon: () => { body.end = 'abandon'; } };
+      } },
+    onRequest: (request) => { requests.push(request.id); } });
+  const trickle = async (key: number, count: number, everyMs: number, end = false) => {
+    const body = bodies.get(key)!, all = Buffer.concat(body.bytes);
+    for (let index = 0; index < count && body.sent < all.length; index++) {
+      await vi.advanceTimersByTimeAsync(everyMs);
+      const piece = all.subarray(body.sent, body.sent + 10_000);
+      body.sent += piece.length;
+      bodyToCaller(key, new Uint8Array(piece));
+    }
+    if (end) bodyToCaller(key, null);
+  };
+  return { caller, callee, bodies, requests, pushes, trickle, sentToCaller: () => toCallerBytes };
+}
+
+it('v2: lets a large result take as long as its bytes keep coming, and gives up on one that stalls', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, trickle } = bodyPeers();
+  const listing = { items: 'i'.repeat(190_000) };
+  const slow = caller.request('test:list', [], { timeoutMs: 10_000 });
+  callee.respond(requests[0], { ok: true, result: listing });
+  const [first] = bodies.keys();
+  await trickle(first, 20, 5_000, true);
+  await expect(slow).resolves.toEqual({ ok: true, result: listing });
+
+  const stalled = caller.request('test:list', [], { timeoutMs: 10_000 });
+  callee.respond(requests[1], { ok: true, result: listing });
+  const second = [...bodies.keys()][1];
+  await trickle(second, 1, 1_000);
+  await vi.advanceTimersByTimeAsync(RESULT_STALL_MS);
+  await expect(stalled).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+  expect(bodies.get(second)!.end).toBe('abandon');
+  await trickle(second, 3, 10, true);
+  const echo = caller.request('test:echo', [], { timeoutMs: 1_000 });
+  callee.respond(requests[2], { ok: true, result: 'echo' });
+  await expect(echo).resolves.toEqual({ ok: true, result: 'echo' });
+});
+
+it('v2: delivers ready independent results without head-of-line blocking behind a larger body still arriving', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, trickle } = bodyPeers();
+  const larger = { rows: 'r'.repeat(200_000) }, smaller = { rows: 's'.repeat(90_000) };
+  const first = caller.request('test:list', [], { timeoutMs: 10_000 });
+  const second = caller.request('test:list', [], { timeoutMs: 10_000 });
+  const tiny = caller.request('test:echo', [], { timeoutMs: 10_000 });
+  callee.respond(requests[0], { ok: true, result: larger });
+  callee.respond(requests[1], { ok: true, result: smaller });
+  callee.respond(requests[2], { ok: true, result: 'ok' });
+  const [a, b] = bodies.keys();
+  await expect(tiny).resolves.toEqual({ ok: true, result: 'ok' });
+  await trickle(b, 100, 0, true);
+  await expect(second).resolves.toEqual({ ok: true, result: smaller });
+  await trickle(a, 100, 5_000, true);
+  await expect(first).resolves.toEqual({ ok: true, result: larger });
+});
+
+it('v2: keeps a push and any later result waiting behind an earlier incomplete body, and fails only when the session goes quiet', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, pushes, trickle } = bodyPeers();
+  const larger = { rows: 'r'.repeat(200_000) }, smaller = { rows: 's'.repeat(90_000) };
+  const first = caller.request('test:list', [], { timeoutMs: 10_000 }), second = caller.request('test:list', [], { timeoutMs: 10_000 });
+  callee.respond(requests[0], { ok: true, result: larger });
+  callee.push('test:changed', { rev: 1 });
+  callee.respond(requests[1], { ok: true, result: smaller });
+  const [a, b] = bodies.keys();
+  await trickle(b, 100, 0, true);
+  await trickle(a, 14, 5_000);
+  let settled = false;
+  void second.then(() => { settled = true; });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(settled).toBe(false);
+  expect(pushes).toEqual([]);
+  await trickle(a, 100, 5_000, true);
+  await expect(first).resolves.toEqual({ ok: true, result: larger });
+  await expect(second).resolves.toEqual({ ok: true, result: smaller });
+  expect(pushes).toEqual([['test:changed', { rev: 1 }]]);
+
+  const third = caller.request('test:list', []), fourth = caller.request('test:list', [], { timeoutMs: 10_000 });
+  callee.respond(requests[2], { ok: true, result: larger });
+  callee.push('test:changed', { rev: 2 });
+  callee.respond(requests[3], { ok: true, result: smaller });
+  const [, , c, d] = bodies.keys();
+  await trickle(d, 100, 0, true);
+  await trickle(c, 1, 1_000);
+  await vi.advanceTimersByTimeAsync(RESULT_STALL_MS - 2_000);
+  let quiet = false;
+  void fourth.then(() => { quiet = true; });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(quiet).toBe(false);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await expect(fourth).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+  void third;
+});
+
+it('v2: delivers later background results immediately while holding a normal-lane push behind an incomplete body', () => {
+  const { sender, streams, delivered, arrive, arriveBody } = bodyPair();
+  const largeA = { rows: 'a'.repeat(90_000) };
+  const largeB = { rows: 'b'.repeat(90_000) };
+  sender.send('background', 'result', largeA, { id: 'bg-1' });
+  sender.send('background', 'result', largeB, { id: 'bg-2' });
+  sender.send('background', 'result', 'bg-small', { id: 'bg-3' });
+  const [keyA, keyB] = [...streams.keys()];
+  arrive('background');
+  expect(delivered).toEqual(['bg-small']);
+  arriveBody(keyB, Infinity, true);
+  expect(delivered).toEqual(['bg-small', largeB]);
+  arriveBody(keyA, Infinity, true);
+  expect(delivered).toEqual(['bg-small', largeB, largeA]);
+
+  const largeNormal = { rows: 'n'.repeat(90_000) };
+  sender.send('normal', 'result', largeNormal, { id: 'n-1' });
+  sender.send('normal', 'push', 'n-push');
+  sender.send('normal', 'result', 'n-after-push', { id: 'n-2' });
+  const keyNormal = [...streams.keys()][2]!;
+  arrive('normal');
+  expect(delivered).toEqual(['bg-small', largeB, largeA]);
+  arriveBody(keyNormal, Infinity, true);
+  expect(delivered).toEqual(['bg-small', largeB, largeA, largeNormal, 'n-push', 'n-after-push']);
+});
+
+it('v2: does not send the result of a request its caller gave up on while the business ran it', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, sentToCaller } = bodyPeers();
+  const call = caller.request('test:export', [], { timeoutMs: 1_000 });
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(call).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+  const before = sentToCaller();
+  callee.respond(requests[0], { ok: true, result: 'e'.repeat(500_000) });
+  expect(bodies.size).toBe(0);
+  expect(sentToCaller()).toBe(before);
+});
+
+it('v2: carries long base64 strings as their bytes and hands every string back exactly', () => {
+  const { sender, streams, delivered, arrive, arriveBody } = bodyPair();
+  const random = (length: number) => Buffer.from(Array.from({ length }, (_, index) => (index * 7919 + length) % 251));
+  const file = random(300_000).toString('base64');
+  const nonCanonical = random(30_001).toString('base64').replace(/.(=+)$/, (_, padding: string) => 'B' + padding);
+  const message = {
+    data: file, nonCanonical, urlSafe: random(30_000).toString('base64url'), unpadded: random(30_001).toString('base64').replace(/=+$/, ''),
+    short: random(3_000).toString('base64'), marked: '\u0000\u0001b#0', markedEscape: '\u0000\u0001b=x', nested: [{ again: file }],
+    [random(20_000).toString('base64')]: 'base64 as a key',
+  };
+  expect(Buffer.from(nonCanonical, 'base64').toString('base64')).not.toBe(nonCanonical);
+  sender.send('normal', 'result', message, { id: 'read-1' });
+  const [key] = streams.keys(), sent = sizeOf(streams.get(key)!.bytes);
+  arrive('normal');
+  arriveBody(key, Infinity, true);
+  expect(delivered).toEqual([message]);
+  expect(sent).toBeLessThan(JSON.stringify(message).length - 2 * (file.length - file.length * 3 / 4) + 1024);
+});
+
+it.each(['buffer', 'atob', 'table'] as const)('v2: encodes and decodes body bytes the same with %s', (mode) => {
+  const platform = mode === 'buffer' ? { Buffer } : mode === 'atob' ? { atob, btoa } : {};
+  const { base64Of, canonicalBase64Bytes } = base64Codec(platform as Base64Platform);
+  for (const length of [0, 1, 2, 3, 4, 5, 8191, 8192, 8193, 70_001]) {
+    const bytes = Uint8Array.from({ length }, (_, index) => (index * 131 + length) % 256);
+    const text = base64Of(bytes);
+    expect(text).toBe(Buffer.from(bytes).toString('base64'));
+    expect(canonicalBase64Bytes(text)).toEqual(bytes);
+  }
+  expect(canonicalBase64Bytes('QQ==')).toEqual(Uint8Array.of(65));
+  for (const bad of ['QR==', 'QUJ=x', 'QUI', 'QU-_', 'Q===']) expect(canonicalBase64Bytes(bad)).toBeNull();
+});
+
+it('routes remote-desktop signaling and control ops onto the control lane while keeping heavy payloads normal', () => {
+  for (const op of ['capabilities', 'screens', 'permissions', 'start', 'offer', 'ice', 'heartbeat', 'input', 'stop']) {
+    expect(agentNetRequestLane(REMOTE_DESKTOP_CHANNEL, [{ op }]), op).toBe('control');
+  }
+  for (const op of ['frame', 'clipboardContent', 'windowAction']) {
+    expect(agentNetRequestLane(REMOTE_DESKTOP_CHANNEL, [{ op }]), op).toBeUndefined();
+  }
+});
+
+it('self-heals skewed deadlines in one RTT without running expired invokes and preserves §5.4 deadline protection across wall-clock jumps', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  try {
+    const toCallee: Array<{ lane: SessionLane; bytes: Uint8Array }> = [];
+    const toCaller: Array<{ lane: SessionLane; bytes: Uint8Array }> = [];
+    let onCalleeData: (lane: SessionLane, bytes: Uint8Array) => void = () => undefined;
+    let onCallerData: (lane: SessionLane, bytes: Uint8Array) => void = () => undefined;
+    const ran: Array<{ id: string; channel: string }> = [];
+
+    const caller = new SessionPeer({
+      laneFor: () => 'normal',
+      wire: {
+        write: (lane, bytes) => { toCallee.push({ lane, bytes }); },
+        bufferedAmount: 0,
+        onData: (handler) => { onCallerData = handler; },
+      },
+    });
+    const callee = new SessionPeer({
+      laneFor: () => 'normal',
+      wire: {
+        write: (lane, bytes) => { toCaller.push({ lane, bytes }); },
+        bufferedAmount: 0,
+        onData: (handler) => { onCalleeData = handler; },
+      },
+      onOpen: (id) => { callee.accept(id, { accepted: true }); },
+      onRequest: (req) => {
+        ran.push({ id: req.id, channel: req.channel });
+        callee.respond(req.id, { ok: true, result: req.channel });
+      },
+    });
+
+    const flushToCallee = () => {
+      for (const frame of toCallee.splice(0)) onCalleeData(frame.lane, frame.bytes);
+    };
+    const flushToCaller = () => {
+      for (const frame of toCaller.splice(0)) onCallerData(frame.lane, frame.bytes);
+    };
+
+    const opened = caller.open({}, 10_000);
+    flushToCallee();
+    vi.advanceTimersByTime(4_000);
+    flushToCaller();
+    await expect(opened).resolves.toEqual({ accepted: true });
+
+    const skewed = caller.request('test:skewed', [], { timeoutMs: 1_000 });
+    flushToCallee();
+    expect(ran).toEqual([]);
+    flushToCaller();
+    await expect(skewed).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+
+    const healed = caller.request('test:healed', [], { timeoutMs: 1_000 });
+    flushToCallee();
+    flushToCaller();
+    await expect(healed).resolves.toEqual({ ok: true, result: 'test:healed' });
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed']);
+
+    vi.setSystemTime(Date.now() + 30_000);
+    const lateWrite = caller.request('write:after-ntp-jump', [], { timeoutMs: 20 });
+    vi.advanceTimersByTime(100);
+    await expect(lateWrite).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+    for (const frame of toCallee.splice(0).filter((f) => f.lane === 'normal')) onCalleeData(frame.lane, frame.bytes);
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed']);
+    flushToCaller();
+
+    const onTimeWrite = caller.request('write:on-time', [], { timeoutMs: 1_000 });
+    flushToCallee();
+    flushToCaller();
+    await expect(onTimeWrite).resolves.toEqual({ ok: true, result: 'write:on-time' });
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed', 'write:on-time']);
+
+    const remoteClockLagMs = 30_000;
+    const realNow = performance.now.bind(performance);
+    const slowAfterRemoteSleep = caller.request('test:slow-after-remote-sleep', [], { timeoutMs: 10_000 });
+    const reqFrames = toCallee.splice(0);
+    vi.advanceTimersByTime(3_000);
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() - remoteClockLagMs);
+    try {
+      for (const frame of reqFrames) onCalleeData(frame.lane, frame.bytes);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    flushToCaller();
+    await expect(slowAfterRemoteSleep).resolves.toEqual({ ok: true, result: 'test:slow-after-remote-sleep' });
+
+    const lateAfterRemoteSleep = caller.request('write:late-after-remote-sleep', [], { timeoutMs: 20 });
+    vi.advanceTimersByTime(100);
+    await expect(lateAfterRemoteSleep).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+    const lateNormalFrames = toCallee.splice(0).filter((f) => f.lane === 'normal');
+    const nowSpy2 = vi.spyOn(performance, 'now').mockImplementation(() => realNow() - remoteClockLagMs);
+    try {
+      for (const frame of lateNormalFrames) onCalleeData(frame.lane, frame.bytes);
+    } finally {
+      nowSpy2.mockRestore();
+    }
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed', 'write:on-time', 'test:slow-after-remote-sleep']);
+  } finally {
+    vi.useRealTimers();
+  }
 });

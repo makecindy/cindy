@@ -1,20 +1,13 @@
-/**
- * 共享群（Chat Server）的群设置，与电脑端同一结构（docs/product-rules/bot-group-chat.md）：
- * 顶部群身份 + 唯一的「邀请」菜单，「群设置 | 成员」两个分段。群设置先放你自己的（我在本群、
- * 我的伙伴），群级默认收进只有群主和管理员能进的「群管理」；编辑群资料、本群资料、伙伴在
- * 本群、邀请伙伴都是同一个面板里的下一页。卡片里只放「名称 + 取值 / 箭头」，说明写在分组下；
- * 点不了的入口不摆出来，原因写进说明（mobile-design-guide §4）。
- *
- * 直连时读写走账号自己的聊天服务（`management`）；经电脑打开的群只能做电脑支持的那几项，
- * 其余入口不显示。
- */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useMemo, useState, type ReactNode } from 'react';
+import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import { Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } from 'lucide-react-native';
+import { AtSign, Camera, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
 import { BOT_GROUP_NAME_MAX_CHARS, type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupMembership, isActiveBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupHumanDisplayName, chatGroupMembership, isActiveBotGroupMember, sortBotGroupMembers } from '@cindy/maker-shared/botGroupPresentation';
+import { BotGroupExternalBadge } from './BotGroupExternalBadge';
+import { botGroupMentionDisplayName } from './botGroupMentions';
 import { useAuth } from '@/auth/AuthContext';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
@@ -31,6 +24,7 @@ import type { BotGroupIdentityLookup } from './BotGroupPlan';
 import { BotGroupMenu } from './BotGroupMenu';
 import { botGroupActionErrorText } from './botGroupCopy';
 import { BOT_GROUP_TEAMMATES_COLLECTION_ID, botGroupMemberAvatar } from './botGroupRemote';
+import { useAssistantComputerOptions } from './useAssistantComputerOptions';
 import { CompanionSheet } from './CompanionSheet';
 import { FileBrowserSegmentedControl } from './FileBrowserSegmentedControl';
 import { GroupMaskAvatar } from './GroupMaskControls';
@@ -59,17 +53,16 @@ export interface ChatGroupSettingsSheetProps {
   host: RemoteResourceHostTarget;
   identityFor: BotGroupIdentityLookup;
   online: boolean;
-  /** Lifecycle (hide / leave / dissolve) and, through a computer, the settings it supports. */
   act: Act;
-  /** Present when the phone talks to the chat service itself. */
   management?: ReturnType<typeof useBotGroupSettingsManagement>;
   mask?: GroupPersonalMask;
   onMask?(): void;
+  onMentionHistory?(): void;
   onClose(): void;
   onClosed?(): void;
 }
 
-export function ChatGroupSettingsSheet({ visible, group, host, identityFor, online, act, management, mask, onMask, onClose, onClosed }: ChatGroupSettingsSheetProps) {
+export function ChatGroupSettingsSheet({ visible, group, host, identityFor, online, act, management, mask, onMask, onMentionHistory, onClose, onClosed }: ChatGroupSettingsSheetProps) {
   const { t, i18n } = useTranslation();
   const k: Translate = (name, values) => t(`groupChat.groupSettings.${name}`, values);
   const { colors } = useTheme();
@@ -77,21 +70,19 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const { user, accountGeneration } = useAuth();
   const chat = useChatClient();
   const navigation = useTeammateNavigation();
+  const { computers, menuOptionsFor: computerMenuOptionsFor, formatTriggerLabel: formatComputerLabel } = useAssistantComputerOptions(group);
   const direct = !!management;
   const membership = chatGroupMembership(group);
   const me = membership.self;
   const dissolved = !!group.dissolvedAt;
   const archived = !!group.archived;
   const owner = membership.owner && !dissolved;
-  // A computer that predates role-checked settings decides who may change them, as before.
   const hostDecides = !direct && group.supportsSettingsManagement !== true;
   const manager = (membership.manager || hostDecides) && !dissolved;
   const canLeave = membership.canLeave && !dissolved;
   const soleOwner = me?.role === 'owner' && group.members.length === 1;
   const ownBots = group.members.filter(member => member.actorKind === 'bot' && member.isOwned === true && member.assistant !== true && !!member.actorId);
-  // Group-wide writes need an owner/admin you control, a connection, and a path that carries them.
   const writable = manager && online && !archived && (!direct || management.editable);
-  // Your own identity and teammates' grants go to the chat service as yourself.
   const selfWritable = direct && online && !archived && !dissolved && management.ready;
 
   const [page, setPage] = useState<Page>({ kind: 'home' });
@@ -100,28 +91,22 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   const busyRef = useRef(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  // An edit keeps the revision it started from; after a failed save the next one uses the latest.
   const [draft, setDraft] = useState({ name: '', topic: '', description: '', base: { name: '', topic: '', description: '' }, revision: group.revision, failed: false });
   const [nickname, setNickname] = useState('');
-  // Each opening is its own scope: a reply to a request from an earlier opening changes nothing.
   const [opening, setOpening] = useState(0);
   useEffect(() => { if (visible) setOpening(count => count + 1); }, [visible]);
   const scope = `${accountGeneration}:${group.id}:${visible}:${opening}`;
   const live = useRef(scope); live.current = scope;
   useEffect(() => () => { live.current = ''; }, []);
-  // A reopened sheet does not wait for a request the closed one started.
   useEffect(() => { busyRef.current = false; setBusy(false); }, [scope]);
-  // A closed sheet opens again on its first page.
   useEffect(() => { if (!visible) { setPage({ kind: 'home' }); setTab('settings'); setError(''); setNotice(''); } }, [visible]);
   useEffect(() => { setError(''); }, [page]);
   const companion = page.kind === 'companion' ? ownBots.find(member => member.actorId === page.actorId) : undefined;
-  // A page that no longer applies (no longer an admin, the teammate left, the group dissolved) closes itself.
   useEffect(() => {
     if ((page.kind === 'companion' && !companion) || ((page.kind === 'manage' || page.kind === 'edit') && !manager)
       || ((page.kind === 'profile' || page.kind === 'inviteBots') && dissolved)) setPage({ kind: 'home' });
   }, [page.kind, companion, manager, dissolved]);
 
-  /** One write at a time; its error stays on the page that made it. */
   async function run(write: () => Promise<unknown>, fallbackKey = 'groupChat.groupSettings.saveFailed') {
     if (busyRef.current) return false;
     const captured = live.current;
@@ -130,7 +115,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     catch (failure) { if (live.current === captured) setError(botGroupActionErrorText(t, failure, fallbackKey)); return false; }
     finally { if (live.current === captured) { busyRef.current = false; setBusy(false); } }
   }
-  // A computer with role-checked settings takes each write against the revision you saw.
   const throughComputer = (input: Record<string, unknown>) => group.supportsSettingsManagement ? { expectedRevision: group.revision, ...input } : input;
   const settings = (actionId: GroupSettingsActionId, input: Record<string, unknown> = {}) => run(() => management
     ? management.act(actionId, input) : act(actionId as BotGroupRemoteActionId, throughComputer(input)));
@@ -165,18 +149,28 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   };
 
   const identityOf = (member: BotGroupMemberView) => identityFor(member.botId, member.name);
+  const heroAvatar = <BotGroupDuoAvatar deviceId={host.deviceId} members={group.members.map(identityOf)} online={online}
+    picture={{ name: group.name, url: group.avatarUrl ?? null }} />;
+  const canChangePicture = writable && direct && group.conversationKind !== 'direct' && group.supportsGroupAvatar === true;
+  const changePicture = (reset: boolean) => void run(async () => {
+    if (reset) { await management!.act('group-avatar', { avatar: null }); return; }
+    const picked = await pickGroupAvatar();
+    if (!picked) return;
+    try { await management!.act('group-avatar', { avatar: await chat.uploadAvatar(picked) }); }
+    finally { picked.release(); }
+  }, 'groupChat.groupSettings.groupPictureFailed');
   const avatar = (identity: BotGroupIdentity, size = BOT_GROUP_ROW_AVATAR_SIZE) =>
     <BotGroupAvatar deviceId={host.deviceId} identity={identity} size={size} online={online} />;
 
-  // 邀请朋友: a join link from an eligible joined actor, in a system dialog with 复制.
   async function inviteFriends() {
     if (!management) return;
-    let invite: { link: string; expiresAt: string | null; reusable?: boolean } | null = null;
+    let invite: { link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean } | null = null;
     if (!await run(async () => { invite = await management.invite(); }) || !invite) return;
-    const { link, expiresAt, reusable } = invite as { link: string; expiresAt: string | null; reusable?: boolean };
+    const { link, expiresAt, reusable, publicAddress } = invite as { link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean };
     const validity = reusable ? k('reusableLink') : k('singleUseUntil', { date: expiresAt ? new Date(expiresAt).toLocaleString(i18n.language) : '' });
+    const note = publicAddress ? k('publicAddressHint') : `${k('inviteLinkNote')} ${validity}`;
     const captured = live.current;
-    if (!await showConfirm({ title: k('inviteTitle'), message: `${k('inviteLinkNote')} ${validity}\n\n${link}`,
+    if (!await showConfirm({ title: k('inviteTitle'), message: `${note}\n\n${link}`,
       cancelLabel: k('close'), confirmLabel: k('copy') }) || live.current !== captured) return;
     try {
       const Clipboard = await import('expo-clipboard');
@@ -198,13 +192,11 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
         () => management ? management.act('archive', { archived: archive }) : act('delete', throughComputer({})))} />;
   } else if (page.kind === 'edit') {
     title = k('editTitle');
-    // Only what you changed is sent, so a retry on the latest revision keeps others' concurrent edits.
     const name = draft.name.trim();
     const changes = { ...(name !== draft.base.name ? { name } : {}),
       ...(direct && draft.topic !== draft.base.topic ? { topic: draft.topic } : {}),
       ...(direct && draft.description !== draft.base.description ? { description: draft.description } : {}) };
     dirty = Object.keys(changes).length > 0;
-    // A computer only renames the group; the topic and description are edited where they are stored.
     content = <EditPage k={k} draft={draft} full={direct} editable={writable && !busy} onChange={change => setDraft(current => ({ ...current, ...change }))} />;
     trailing = { label: k('save'), busy, disabled: !writable || !name, testID: 'botGroup.settings.editSave',
       onPress: () => { if (!Object.keys(changes).length) { home(); return; }
@@ -226,7 +218,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
       onPress: () => void settings('nickname', { actorId: me.actorId, nickname }).then(ok => { if (ok) home(); }) };
   } else if (page.kind === 'companion' && companion) {
     title = k('companionTitle', { name: companion.name });
-    // The teammate's own tools live with it on its main computer; offer the way there only when it is known.
     const hosted = companion.homeDeviceId ? readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, BOT_GROUP_TEAMMATES_COLLECTION_ID)
       .find(row => row.host.deviceId === companion.homeDeviceId && row.item.ref.id === companion.botId) : undefined;
     content = <CompanionPage k={k} member={companion} identity={identityOf(companion)} avatar={avatar} editable={selfWritable && !busy}
@@ -249,7 +240,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     const roleLabel = me?.role === 'owner' ? k('youAreOwner') : me?.role === 'admin' ? k('youAreAdmin') : '';
     const maskRow = !!onMask && !!mask?.state && !archived && !dissolved;
     const maskCompanion = mask?.state?.companions.find(item => item.id === mask.state?.settings.companionId);
-    // Your own teammates join as yourself when direct; a computer adds them as a manager.
     const canInviteBots = direct ? selfWritable : writable;
     content = <>
       {management && (management.loading || management.reason === 'unavailable') ? <View style={styles.status} testID="botGroup.settings.management">
@@ -260,7 +250,15 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
           <Text style={styles.retryText}>{t('groupChat.settings.retry')}</Text></Pressable> : null}
       </View> : null}
       <View style={styles.hero} testID="botGroup.settings.hero">
-        <BotGroupDuoAvatar deviceId={host.deviceId} members={group.members.map(identityOf)} online={online} />
+        {canChangePicture ? <BotGroupMenu title={k('changeGroupPicture')} accessibilityLabel={k('changeGroupPicture')} disabled={busy} testID="botGroup.settings.groupPicture"
+          sections={[{ id: 'picture', options: [{ id: 'pick', title: k('changeGroupPicture') }, ...(group.avatarUrl ? [{ id: 'reset', title: k('resetGroupPicture') }] : [])] }]}
+          onSelect={id => changePicture(id === 'reset')}>
+          {open => <Pressable accessibilityRole="button" accessibilityLabel={k('changeGroupPicture')} onPress={open} disabled={busy} hitSlop={8}
+            testID="botGroup.settings.groupPictureButton" style={({ pressed }) => pressed && mobileInteractionStyles.pressed}>
+            {heroAvatar}
+            <View style={styles.pictureBadge}><Camera size={iconSize.xs} color={colors.textSecondary} /></View>
+          </Pressable>}
+        </BotGroupMenu> : heroAvatar}
         <View style={styles.flex}>
           <Text accessibilityRole="header" style={styles.heroName}>{group.name}</Text>
           <Text style={styles.heroMeta}>{[t('groupChat.memberCount', { count }), roleLabel].filter(Boolean).join(' · ')}</Text>
@@ -294,16 +292,28 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
           {archived && !dissolved ? <Notice>{k('archived')}</Notice> : null}
           {soleOwner && !archived && !dissolved ? <Notice>{k('soleOwnerHint')}</Notice> : null}
           <About k={k} group={group} canEdit={writable} canFill={direct} onEdit={openEdit} />
-          {!dissolved && me?.actorId && (direct || maskRow) ? <SettingsGroup title={k('me')} footer={maskRow ? k('maskHint') : null} testID="botGroup.settings.me">
+          {!dissolved && me?.actorId && (direct || maskRow || onMentionHistory || group.assistantComputers) ? <SettingsGroup title={k('me')} footer={maskRow ? k('maskHint') : null} testID="botGroup.settings.me">
             {direct ? <ActionInfoRow key="profile" lead={avatar(identityOf(me))} label={k('myProfile')} value={me.name} accessibilityLabel={k('myProfile')}
               onPress={() => { setNickname(me.nickname ?? ''); setPage({ kind: 'profile' }); }} testID="botGroup.settings.profile" /> : null}
+            {computers ? <BotGroupMenu testID="botGroup.settings.assistantComputer" title={k('assistantComputer')} accessibilityLabel={k('assistantComputer')}
+              disabled={!online || archived || busy || (direct && !management?.ready) || !computers.length}
+              sections={[{ id: 'computer', options: computerMenuOptionsFor(group.assistantDeviceId) }]}
+              onSelect={deviceId => { if (deviceId !== group.assistantDeviceId) void settings('assistantDevice', { deviceId }); }}>
+              {open => {
+                const selectedComputer = computers.find(device => device.id === group.assistantDeviceId);
+                return <ActionInfoRow label={k('assistantComputer')} accessibilityLabel={k('assistantComputer')}
+                  value={selectedComputer ? formatComputerLabel(selectedComputer) : k('chooseComputer')} onPress={open} />;
+              }}
+            </BotGroupMenu> : null}
+            {onMentionHistory ? <ActionInfoRow testID="botGroup.settings.mentions" lead={<RowIcon><AtSign size={iconSize.md} color={colors.textSecondary} /></RowIcon>}
+              label={t('groupChat.mask.catchup.title')} accessibilityLabel={t('groupChat.mask.catchup.title')} onPress={onMentionHistory} /> : null}
             {maskRow ? <ActionInfoRow key="mask" testID="botGroup.settings.mask"
               lead={maskCompanion ? <GroupMaskAvatar self={mask!.state!.self} companion={maskCompanion} deviceId={host.deviceId} />
                 : <RowIcon><Reply size={iconSize.md} color={colors.textSecondary} /></RowIcon>}
               label={t('groupChat.mask.title')} value={t(`groupChat.mask.status.${mask!.state!.status}`)} accessibilityLabel={t('groupChat.mask.title')} onPress={onMask} /> : null}
           </SettingsGroup> : null}
           {!dissolved && me?.actorId && group.supportsNotificationSettings && group.notificationMode ? <GroupNotificationSettings key={scope}
-            title={direct || maskRow ? undefined : k('me')} mode={group.notificationMode}
+            title={direct || maskRow || onMentionHistory || group.assistantComputers ? undefined : k('me')} mode={group.notificationMode} inherited={group.notificationModeInherited}
             disabled={!visible || !online || archived || busy || (direct && !management.ready)}
             save={mode => management ? management.act('notifications', { mode }) : act('notifications', { mode })} /> : null}
           {(direct || group.supportsOwnBotRemoval === true) && !dissolved && !archived && ownBots.length ? <SettingsGroup title={k('myTeammates')} footer={k('myTeammatesCaption')} testID="botGroup.settings.myTeammates">
@@ -315,7 +325,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
             <ActionInfoRow lead={<RowIcon><SlidersHorizontal size={iconSize.md} color={colors.textSecondary} /></RowIcon>} label={k('manage')}
               accessibilityLabel={k('manage')} onPress={() => setPage({ kind: 'manage' })} testID="botGroup.settings.manage" />
           </SettingsGroup> : null}
-          {/* Your own exits. The owner leaves only after handing the group over, said under 移除 rather than a disabled row. */}
           {group.supportsListRemoval ? <SettingsGroup footer={k('hideHint')} testID="botGroup.settings.hideGroup"
             messages={[owner && !canLeave && !soleOwner && { text: k('leaveBlocked'), testID: 'botGroup.settings.leaveBlocked' }]}>
             <ActionInfoRow chevron={false} label={t('groupChat.lifecycle.hide')} accessibilityLabel={t('groupChat.lifecycle.hide')}
@@ -331,8 +340,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     </>;
   }
 
-  // An unsaved edit stays open until it is saved or the user goes Back.
-  // Save sits under the form on both platforms: the iOS system sheet has no header slot for it.
   const footer = trailing ? <View style={styles.footer}>
     <MainWindowActionButton action={{ label: t('devices.common.cancel'), disabled: busy, onPress: home, testID: 'botGroup.settings.cancel' }} />
     <MainWindowActionButton action={{ ...trailing, tone: 'primary' }} />
@@ -347,7 +354,6 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   </CompanionSheet>;
 }
 
-/** 群介绍: the topic, then the description. Members see it read-only, and not at all when empty. */
 function About({ k, group, canEdit, canFill, onEdit }: { k: Translate; group: BotGroupRemoteChatData; canEdit: boolean; canFill: boolean; onEdit(): void }) {
   const styles = useThemedStyles(makeStyles);
   const topic = group.topic?.trim() ?? '';
@@ -375,16 +381,17 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
-  const needle = query.trim().toLocaleLowerCase();
-  const shown = needle ? group.members.filter(member => member.name.toLocaleLowerCase().includes(needle)) : group.members;
+  const orderedMembers = useMemo(() => sortBotGroupMembers(group.members), [group.members]);
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(orderedMembers, botGroupMentionDisplayName), [orderedMembers]);
+  const shown = useMemo(() => searchMembers(query), [searchMembers, query]);
   return <>
     <TextInput value={query} onChangeText={setQuery} accessibilityLabel={k('searchMembers')} placeholder={k('searchMembers')}
       placeholderTextColor={colors.textPlaceholder} autoCorrect={false} returnKeyType="search" style={styles.search} testID="botGroup.settings.memberSearch" />
     {shown.length ? <View style={styles.card} testID="botGroup.settings.members">
       {shown.map((member, index) => {
+        const displayName = botGroupMentionDisplayName(member);
         const bot = member.actorKind === 'bot';
         const mine = bot && member.isOwned === true && member.assistant !== true && !!member.actorId;
-        // Owners manage everyone but themselves; admins everyone but the owner. Ownership goes to a person.
         const manageable = manager && member.assistant !== true && !member.isSelf && !!member.actorId && (owner || member.role !== 'owner');
         const transferable = direct && owner && manager && !!member.actorId && member.actorKind === 'human' && member.role !== 'owner';
         const options = [
@@ -394,15 +401,18 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           ...((manageable && (direct || group.supportsMemberRemoval) || mine && ownRemoval) ? [{ id: 'remove', title: t('groupChat.settings.remove'), destructive: true }] : []),
         ];
         const paused = !isActiveBotGroupMember(member);
-        const meta = bot ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}` : t(`groupChat.settings.roles.${member.role ?? 'member'}`);
-        // With a native menu the system opens it from the row; the fallback sheet passes `open`.
-        const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={`${member.name}, ${meta}`}
+        const orgInfo = !bot ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null)) : null;
+        const meta = bot && member.assistant === true ? k(paused ? 'paused' : 'assistantHint') : bot
+          ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
+          : [t(`groupChat.settings.roles.${member.role ?? 'member'}`), orgInfo].filter(Boolean).join(' · ');
+        const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ')}
           disabled={!menu || busy} onPress={open} style={({ pressed }) => [styles.memberRow, pressed && menu && mobileInteractionStyles.pressed]}
           testID={`botGroup.settings.member.${member.botId}`}>
           <View style={paused ? styles.inactive : undefined}>{avatar(identityOf(member))}</View>
           <View style={styles.flex}>
             <View style={styles.nameLine}>
-              <Text numberOfLines={1} style={styles.rowTitle}>{member.name}</Text>
+              <Text numberOfLines={1} style={styles.rowTitle}>{displayName}</Text>
+              {member.external === true ? <BotGroupExternalBadge /> : null}
               {member.isSelf ? <Text style={styles.tag}>{k('you')}</Text> : null}
             </View>
             <Text numberOfLines={1} style={styles.rowMeta}>{meta}</Text>
@@ -411,7 +421,7 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           {index < shown.length - 1 ? <View style={styles.memberDivider} /> : null}
         </Pressable>;
         if (!options.length || group.dissolvedAt) return <View key={member.botId}>{row(false)}</View>;
-        return <BotGroupMenu key={member.botId} title={member.name} disabled={busy} accessibilityLabel={member.name}
+        return <BotGroupMenu key={member.botId} title={displayName} disabled={busy} accessibilityLabel={displayName}
           testID={`botGroup.settings.memberMenu.${member.botId}`} sections={[{ id: 'member', options }]}
           onSelect={id => { if (id === 'access') access(member.actorId!); else if (id === 'role') role(member); else if (id === 'transfer') transfer(member); else remove(member); }}>
           {open => row(true, open)}
@@ -425,7 +435,6 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
   k: Translate; group: BotGroupRemoteChatData; owner: boolean; writable: boolean; online: boolean; busy: boolean; direct: boolean;
   settings(actionId: GroupSettingsActionId, input: Record<string, unknown>): Promise<boolean>;
   lifecycle(action: 'dissolve'): void; archive(archive: boolean): void;
-  /** Through a computer the group name is the one 群资料 field the phone can change. */
   rename?(): void;
 }) {
   const { t } = useTranslation();
@@ -439,32 +448,69 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
     </BotGroupMenu>;
   if (group.archived) return <>
     <Notice>{k('archived')}</Notice>
-    {/* Archived groups are read-only here; only 取消归档 remains, which a computer cannot carry. */}
     {online && direct ? <SettingsGroup footer={k('unarchiveRowHint')}>
       <ActionInfoRow chevron={false} label={k('unarchive')} accessibilityLabel={k('unarchive')} disabled={busy} onPress={() => archive(false)} testID="botGroup.settings.unarchive" />
     </SettingsGroup> : null}
   </>;
+  const topicMode = group.chatMode === 'topic';
+  const toggleTopicMode = (enabled: boolean) => {
+    if (!enabled) {
+      void settings('update', { chatMode: 'standard' });
+      return;
+    }
+    if (group.replyMode === 'all') {
+      void (async () => {
+        if (!await showConfirm({
+          title: t('groupChat.settings.topicModeSwitchTitle'),
+          message: t('groupChat.settings.topicModeSwitchMessage'),
+          cancelLabel: t('devices.common.cancel'),
+          confirmLabel: t('groupChat.settings.topicModeSwitchConfirm'),
+        })) return;
+        await settings('update', { chatMode: 'topic', replyMode: 'mentioned' });
+      })();
+      return;
+    }
+    void settings('update', { chatMode: 'topic' });
+  };
   return <>
     {rename ? <SettingsGroup>
       <ActionInfoRow label={k('name')} value={group.name} accessibilityLabel={k('name')} disabled={!writable || busy} onPress={rename} testID="botGroup.settings.rename" />
     </SettingsGroup> : null}
+    {group.supportsTopicMode ? <SettingsGroup title={t('groupChat.settings.topicModeSection')} footer={t('groupChat.settings.topicModeHint')}>
+      <SettingsSwitchRow label={t('groupChat.settings.topicMode')} value={topicMode}
+        disabled={!writable || busy} switchTestID="botGroup.settings.topicMode"
+        onValueChange={toggleTopicMode} />
+      {topicMode ? choice(t('groupChat.settings.topicPostPermission'), group.topicPostPermission ?? 'all', [
+        { id: 'all', title: t('groupChat.settings.topicPostPermissionAll') },
+        { id: 'managers', title: t('groupChat.settings.topicPostPermissionManagers') },
+      ], 'topicPostPermission', 'botGroup.settings.topicPostPermission') : null}
+    </SettingsGroup> : null}
+    {group.supportsMemberInvites ? <SettingsGroup title={k('memberPermissions')} footer={t('groupChat.settings.allowMemberInvitesHint')}>
+      <SettingsSwitchRow label={t('groupChat.settings.allowMemberInvites')} value={group.allowMemberInvites === true}
+        disabled={!writable || busy} switchTestID="botGroup.settings.allowMemberInvites"
+        onValueChange={allowMemberInvites => { void settings('update', { allowMemberInvites }); }} />
+    </SettingsGroup> : null}
+    {group.supportsMemberMentionAll ? <SettingsGroup title={group.supportsMemberInvites ? undefined : k('memberPermissions')} footer={t('groupChat.settings.allowMemberMentionAllHint')}>
+      <SettingsSwitchRow label={t('groupChat.settings.allowMemberMentionAll')} value={group.allowMemberMentionAll === true}
+        disabled={!writable || busy} switchTestID="botGroup.settings.allowMemberMentionAll"
+        onValueChange={allowMemberMentionAll => { void settings('update', { allowMemberMentionAll }); }} />
+    </SettingsGroup> : null}
     <SettingsGroup title={k('replies')} footer={group.replyMode === 'all'
-      ? t(group.singleSpeaker ? 'groupChat.settings.replyModeNoteQueue' : 'groupChat.settings.replyModeNote') : k('replyModeMentionedNote')}>
+      ? t(topicMode ? 'groupChat.settings.replyModeTopicAllNote' : group.singleSpeaker ? 'groupChat.settings.replyModeNoteQueue' : 'groupChat.settings.replyModeNote') : k('replyModeMentionedNote')}>
       {choice(t('groupChat.settings.replyMode'), group.replyMode, [
         { id: 'mentioned', title: t('groupChat.settings.replyModeMentioned') }, { id: 'all', title: t('groupChat.settings.replyModeAll') },
       ], 'replyMode', 'botGroup.settings.replyMode')}
     </SettingsGroup>
+    {group.supportsGroupAssistant && typeof group.assistantEnabled === 'boolean' ? <SettingsGroup footer={k('assistantHint')}>
+      <SettingsSwitchRow label={k('assistant')} value={group.assistantEnabled}
+        disabled={!writable || busy || (!direct && !group.supportsAssistantManagement) || group.revision === undefined} switchTestID="botGroup.settings.assistant"
+        onValueChange={assistant => { void settings('set-assistant', { assistant, expectedRevision: group.revision }); }} />
+    </SettingsGroup> : null}
     {group.supportsMentionAudiences && owner ? <SettingsGroup footer={t('groupChat.settings.allowMentionAllBotsHint')}>
       <SettingsSwitchRow label={t('groupChat.settings.allowMentionAllBots')} value={group.allowMentionAllBots === true}
         disabled={!writable || busy} switchTestID="botGroup.settings.allowMentionAllBots"
         onValueChange={allowMentionAllBots => { void settings('update', { allowMentionAllBots }); }} />
     </SettingsGroup> : null}
-    {group.supportsMemberInvites ? <SettingsGroup footer={t('groupChat.settings.allowMemberInvitesHint')}>
-      <SettingsSwitchRow label={t('groupChat.settings.allowMemberInvites')} value={group.allowMemberInvites === true}
-        disabled={!writable || busy} switchTestID="botGroup.settings.allowMemberInvites"
-        onValueChange={allowMemberInvites => { void settings('update', { allowMemberInvites }); }} />
-    </SettingsGroup> : null}
-    {/* Single-speaker servers always answer one teammate at a time, so there is no speaking mode. */}
     {group.singleSpeaker ? null : <SettingsGroup footer={t(group.speakingMode === 'sequential' ? 'groupChat.settings.speakingModeSequentialNote' : 'groupChat.settings.speakingModeAutoNote')}>
       {choice(t('groupChat.settings.speakingMode'), group.speakingMode, [
         { id: 'auto', title: t('groupChat.settings.speakingModeAuto') }, { id: 'sequential', title: t('groupChat.settings.speakingModeSequential') },
@@ -512,7 +558,6 @@ function ProfilePage({ k, me, identity, avatar, nickname, onNickname, editable, 
   const styles = useThemedStyles(makeStyles);
   return <>
     <View style={styles.profileHead}>
-      {/* The member's avatar is already this group's photo when one is set. */}
       {avatar(identity, AVATAR_LARGE)}
       {canChangeAvatar ? <BotGroupMenu title={k('changeAvatar')} accessibilityLabel={k('changeAvatar')} disabled={!editable} testID="botGroup.settings.avatar"
         sections={[{ id: 'avatar', options: [{ id: 'pick', title: k('changeAvatar') }, ...(me.groupAvatar ? [{ id: 'reset', title: k('resetAvatar') }] : [])] }]}
@@ -524,7 +569,7 @@ function ProfilePage({ k, me, identity, avatar, nickname, onNickname, editable, 
     </View>
     <View style={styles.section}>
       <Text style={styles.sectionTitle}>{k('nickname')}</Text>
-      <TextInput accessibilityLabel={k('nickname')} value={nickname} maxLength={40} editable={editable} placeholder={me.displayName ?? me.name}
+      <TextInput accessibilityLabel={k('nickname')} value={nickname} maxLength={40} editable={editable} placeholder={chatGroupHumanDisplayName({ ...me, nickname: null, name: me.displayName ?? me.name })}
         onChangeText={onNickname} placeholderTextColor={colors.textPlaceholder} style={styles.input} testID="botGroup.settings.nickname" />
       <Text style={styles.note}>{k('nicknameHint')}</Text>
     </View>
@@ -566,7 +611,6 @@ function CompanionPage({ k, member, identity, avatar, editable, choose, openCapa
   </>;
 }
 
-/** Your teammates not in the group yet: one searchable page, tap to add. */
 function InviteBotsPage({ k, group, host, direct, visible, online, busy, avatar, add }: {
   k: Translate; group: BotGroupRemoteChatData; host: RemoteResourceHostTarget; direct: boolean; visible: boolean; online: boolean; busy: boolean;
   avatar(identity: BotGroupIdentity): ReactNode; add(id: string, name: string): void;
@@ -579,7 +623,6 @@ function InviteBotsPage({ k, group, host, direct, visible, online, busy, avatar,
   const computer = useHostTeammates(host, !direct && visible, query);
   const local = direct ? [] : computer.rows.map(row => ({ id: row.item.ref.id, actorId: undefined as string | undefined,
     name: resolveRemoteText(row.item.display.title, i18n.language), avatar: row.item.display.avatar, avatarUrl: undefined as string | undefined }));
-  // A computer also adds your teammates whose main computer is another one, by their stable external id.
   const remote = cloud.rows.filter(row => direct || (row.externalId && row.homeDeviceId && row.homeDeviceId !== host.deviceId
     && !local.some(item => item.id === row.externalId))).map(row => {
     const image = chatMemberAvatar(row.avatar);
@@ -633,6 +676,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   retry: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
   retryText: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
   hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  pictureBadge: { position: 'absolute', right: -2, bottom: -2, width: iconSize.xs + spacing.sm, height: iconSize.xs + spacing.sm, alignItems: 'center', justifyContent: 'center',
+    borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.surfaceElevated },
   heroName: { color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.subtitle, fontWeight: fontWeight.medium },
   heroMeta: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   invite: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.md,

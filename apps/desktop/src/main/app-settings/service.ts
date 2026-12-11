@@ -7,16 +7,23 @@ export interface AppSettingsSection {
   effective: string;
   schema: z.ZodType<Record<string, unknown>>;
   read(): unknown | Promise<unknown>;
-  update(patch: Record<string, unknown>): unknown | Promise<unknown>;
-  reset?(): unknown | Promise<unknown>;
+  update(patch: Record<string, unknown>, guard?: AppSettingsWriteGuard): unknown | Promise<unknown>;
+  reset?(guard?: AppSettingsWriteGuard): unknown | Promise<unknown>;
 }
 
-/** Explicit setting sections, not arbitrary IPC or file access. Adapters own side effects. */
+export interface AppSettingsWriteGuard {
+  assertUnchanged(): void;
+  readonly expected?: Readonly<Record<string, unknown>>;
+}
+
+const isNotApplied = (result: unknown): boolean => !!result && typeof result === 'object' && 'ok' in result && result.ok === false;
+
 export function createAppSettingsService(sections: readonly AppSettingsSection[]) {
   const byId = new Map(sections.map(section => [section.id, section]));
   if (byId.size !== sections.length) throw new Error('Duplicate settings section');
   return async (input: { operation: 'list' | 'get' | 'update' | 'reset'; section?: string;
-    query?: string; patch?: Record<string, unknown> }, assertCurrent: () => Promise<void>) => {
+    query?: string; patch?: Record<string, unknown> }, assertCurrent: () => Promise<void>,
+  write: { guard?: AppSettingsWriteGuard; onPersisted?(): void } = {}) => {
     await assertCurrent();
     if (input.operation === 'list') {
       const query = input.query?.trim().toLowerCase();
@@ -35,14 +42,15 @@ export function createAppSettingsService(sections: readonly AppSettingsSection[]
         schema: z.toJSONSchema(section.schema),
       };
       await assertCurrent();
-      result = await section.update(parsed.data);
+      result = await section.update(parsed.data, write.guard);
     } else if (input.operation === 'reset') {
       if (!section.reset) return { ok: false, errorCode: 'RESET_NOT_SUPPORTED', message: '此分类不提供整组恢复，请按字段修改。' };
       await assertCurrent();
-      result = await section.reset();
+      result = await section.reset(write.guard);
     }
+    if ((input.operation === 'update' || input.operation === 'reset') && !isNotApplied(result)) write.onPersisted?.();
     await assertCurrent();
-    if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+    if (isNotApplied(result)) {
       const failure = result as { errorCode?: unknown; message?: unknown };
       return {
         ok: false,

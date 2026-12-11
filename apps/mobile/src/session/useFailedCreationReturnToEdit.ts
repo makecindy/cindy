@@ -1,15 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { NewSessionCreationTask } from './newSessionCreation';
 import { returnNewSessionToEdit } from './returnNewSessionToEdit';
 
 type RecoveryOptions = Parameters<typeof returnNewSessionToEdit>[0];
 
-/** A failed creation has one next step: restore its draft in the new-task form. */
 export function useFailedCreationReturnToEdit({ task, focused, sending = false, connectionEpoch, getToken, stashDraft, beforeNavigate, onReady, onError }: {
   task: NewSessionCreationTask | null;
   focused: boolean;
-  /** A send already retaining/writing its bytes must settle before recovery reads the outbox. */
   sending?: boolean;
   connectionEpoch: number;
   getToken?: RecoveryOptions['getToken'];
@@ -33,7 +31,7 @@ export function useFailedCreationReturnToEdit({ task, focused, sending = false, 
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  useEffect(() => {
+  const returnToEdit = useCallback(() => {
     if (!failed || !focused || sending || !sessionId || !deviceId) return;
     const identity = JSON.stringify([deviceId, sessionId, startedAt]);
     if (navigated.current === identity) return;
@@ -59,7 +57,9 @@ export function useFailedCreationReturnToEdit({ task, focused, sending = false, 
     }).catch(error => {
       if (isCurrent()) callbacks.current.onError(error);
     });
-    // Recovery itself continues after leaving. Re-entry (or restored connection)
-    // can resume the existing recovery; ordinary store updates never retry it.
-  }, [sessionId, deviceId, failed, startedAt, focused, sending, connectionEpoch, readyForEdit]);
+  }, [sessionId, deviceId, failed, startedAt, focused, sending]);
+  useEffect(() => {
+    if (!task?.enteredWithAttachments) returnToEdit();
+  }, [returnToEdit, task?.enteredWithAttachments, connectionEpoch, readyForEdit]);
+  return returnToEdit;
 }

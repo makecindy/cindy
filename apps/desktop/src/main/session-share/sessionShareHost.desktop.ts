@@ -12,20 +12,22 @@ import { cleanupReplacedSessionMediaRefs, commitShareImport, type CommitShareImp
   type CommitShareImportResult } from './sessionShareImport.js';
 import { SHARE_FILE_EXT } from './xdtshareFormat.pure.js';
 
-/** Existing native save location and filename, shared by the UI and Agent tools. */
-export async function chooseSessionShareExportPath(sessionId: string): Promise<string | null> {
-  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
-  if (!win) return null;
+export async function sessionShareExportFileName(sessionId: string): Promise<string> {
   const row = await getDbClient().queryOne<{ title: string | null }>('SELECT title FROM sessions WHERE id = ? LIMIT 1', [sessionId]);
   const name = (row?.title || 'session')
     // eslint-disable-next-line no-control-regex -- Windows filename characters.
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80).trim() || 'session';
-  const result = await dialog.showSaveDialog(win, { defaultPath: `${name}${SHARE_FILE_EXT}`,
+  return `${name}${SHARE_FILE_EXT}`;
+}
+
+export async function chooseSessionShareExportPath(sessionId: string): Promise<string | null> {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  if (!win) return null;
+  const result = await dialog.showSaveDialog(win, { defaultPath: await sessionShareExportFileName(sessionId),
     filters: [{ name: `${BRAND_NAME} Session Share`, extensions: [SHARE_FILE_EXT.slice(1)] }] });
   return result.canceled ? null : result.filePath ?? null;
 }
 
-/** One owner-bound transaction and lifecycle cleanup for UI, Agent and plugin imports. */
 export async function commitSessionShareOnHost(options: CommitShareImportOptions,
   assertCallerCurrent: () => void = () => {}): Promise<CommitShareImportResult> {
   const ownerScopeKey = activeOwnerScopeKey();
@@ -43,7 +45,6 @@ export async function commitSessionShareOnHost(options: CommitShareImportOptions
     dbClient: importDbClient, assertStillValid, refCompensationScope,
     requestWorktreeRecycle: sessionId => requestSessionWorktreeRecycle(importDbClient.drizzle, sessionId),
   });
-  // Only the committed replacement graph may clean up runtime/UI and media references.
   for (const replaced of result.replacedSessions) {
     if (!isStillCurrent()) break;
     clearSessionAttention(replaced.id, 'explicit');

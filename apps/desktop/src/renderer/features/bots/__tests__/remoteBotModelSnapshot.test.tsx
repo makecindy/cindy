@@ -12,14 +12,13 @@ vi.mock('react-router-dom', () => ({ useLocation: () => ({ search: '', state: nu
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => null,
   useDeviceLinkDeviceListRequestState: () => ({ status: 'ready', error: null }),
+  useDeviceLinkDeviceListAuthoritative: () => true,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../useRemoteBots', () => ({
   markRemoteBotRead: vi.fn(),
   useRemoteBots: () => [{ id: 'writer', deviceId: 'snapshot-host', deviceName: 'Host', name: 'Writer', sessionId: 'canonical', online: true }],
 }));
-// Keep the real entry, mirror, reconciliation, model projection and transport.
-// The expensive transcript/editor tree is represented by its model/send consumer.
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ sessionIdProp }: { sessionIdProp: string }) => {
     const session = useRemoteProjectSessions().find((row) => row.id === sessionIdProp);

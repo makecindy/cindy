@@ -31,9 +31,16 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { spacing, useTheme } from "@/theme";
 import type { SessionSearchNativeProps } from "./SessionSearchNative";
+import { useNativeSheetPresentation } from "./nativeModalPresentation";
 
 export function SessionSearchNative(props: SessionSearchNativeProps) {
   const { colors, mode } = useTheme();
+  const presentation = useNativeSheetPresentation({
+    kind: "search-sheet",
+    name: "session.search",
+    visible: props.visible,
+    awaitDismiss: true,
+  });
   return (
     <Host
       colorScheme={mode}
@@ -45,8 +52,12 @@ export function SessionSearchNative(props: SessionSearchNativeProps) {
         fitToContents
         isPresented={props.visible}
         onIsPresentedChange={(presented) => {
-          if (!presented) props.onClose();
+          if (!presented) {
+            if (props.visible) presentation.markCloseRequested();
+            props.onClose();
+          }
         }}
+        onDismiss={presentation.markDismissed}
       >
         <Group modifiers={[presentationDragIndicator("visible")]}>
           <SearchContent {...props} />

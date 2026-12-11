@@ -81,26 +81,38 @@ describe('useReviewSource', () => {
   });
 
   it('loads a turn-set through the historical source and skips every git source hook', async () => {
-    const recordedDiff = diff('src/a.ts');
+    const recordedDiff = { ...diff('src/a.ts'), id: 'set-1:src/a.ts', source: 'turn' as const };
+    const otherDiff = { ...recordedDiff, id: 'set-2:src/a.ts' };
     mocks.getTurnChangeSets.mockResolvedValue([
       {
         id: 'set-1',
+        cwd: '/repo',
         state: 'partial',
         diffs: [recordedDiff],
+      },
+      {
+        id: 'set-2',
+        cwd: '/worktree',
+        state: 'complete',
+        diffs: [otherDiff],
       },
     ]);
 
     const { result } = renderHook(() =>
       useReviewSource(
-        { kind: 'turn-set', targetSessionId: 'worker-session', changeSetIds: ['set-1'] },
+        { kind: 'turn-set', targetSessionId: 'worker-session', changeSetIds: ['set-1', 'set-2'] },
         'host-session',
         { hideWhitespace: false, deviceLinkDeviceId: null, remoteHostId: null },
       ),
     );
 
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(mocks.getTurnChangeSets).toHaveBeenCalledWith('worker-session', ['set-1']);
-    expect(result.current.diffs).toEqual([recordedDiff]);
+    expect(mocks.getTurnChangeSets).toHaveBeenCalledWith('worker-session', ['set-1', 'set-2']);
+    expect(result.current.diffs).toEqual([recordedDiff, otherDiff]);
+    expect(result.current.turnFileRoots).toEqual(new Map([
+      [recordedDiff.id, '/repo'],
+      [otherDiff.id, '/worktree'],
+    ]));
     expect(result.current.isPartial).toBe(true);
     expect(mocks.useReviewGitState).toHaveBeenCalledWith(null, false, null, null);
     expect(mocks.useReviewCommitDiff).toHaveBeenCalledWith(null, null, false, null, null);

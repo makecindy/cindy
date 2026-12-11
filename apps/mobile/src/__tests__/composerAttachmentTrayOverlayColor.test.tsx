@@ -102,7 +102,7 @@ vi.mock("lucide-react-native", async () => {
     (name: string) =>
     ({ color }: { color: string }) =>
       createElement("i", { "data-testid": name, "data-color": color });
-  return { Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x") };
+  return { Pen: icon("pen"), RefreshCw: icon("retry-icon"), X: icon("x"), Info: icon("info-icon") };
 });
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
@@ -198,12 +198,10 @@ describe("composer attachment tray overlay foreground", () => {
         expect(button.textContent).toContain(files[index].name);
         expect(button.getAttribute("aria-label")).toContain(files[index].name);
         const layout = JSON.parse(button.getAttribute("data-layout")!);
-        // flex: 1 gives Yoga a zero basis inside the intrinsic-width chip.
         expect(layout.flex).toBeUndefined();
         expect(layout.flexShrink).toBe(1);
         expect(layout.minHeight).toBeUndefined();
         expect(layout.alignSelf).toBe("stretch");
-        // The shared outer chip owns the touch height in both upload states.
         expect(JSON.parse(chip.getAttribute("data-layout")!)).toEqual(pendingLayouts[index]);
         expect(JSON.parse(chip.getAttribute("data-layout")!).maxWidth).toBe("100%");
         act(() => button.click());
@@ -216,8 +214,6 @@ describe("composer attachment tray overlay foreground", () => {
     },
   );
 
-  // PR #6291: production expansion hook, with a button representing the card's
-  // collapse gesture. Existing tray tests do not exercise new-task expansion.
   it("opens for new images but respects collapse through paste and upload completion", () => {
     function Composer({
       uploaded,
@@ -261,22 +257,20 @@ describe("composer attachment tray overlay foreground", () => {
     render(0, 1);
     expect(host.textContent).toBe("expanded");
     act(() => host.querySelector("button")!.click());
-    render(1, 1); // delivered/pending overlap
+    render(1, 1);
     expect(host.textContent).toBe("collapsed");
     render(1, 0);
     expect(host.textContent).toBe("collapsed");
-    render(1, 0, 1, 2); // paste another image
+    render(1, 0, 1, 2);
     expect(host.textContent).toBe("expanded");
     act(() => host.querySelector("button")!.click());
-    render(1, 1, 0, 2); // placeholder becomes a pending upload, no new selection
+    render(1, 1, 0, 2);
     expect(host.textContent).toBe("collapsed");
     render(0, 0);
-    render(1, 0); // restored image draft
+    render(1, 0);
     expect(host.textContent).toBe("expanded");
   });
 
-  // 用户反馈：在途图片只能看缩略图。既有颜色测试不覆盖点击；unit 层用一张
-  // 上传中图片验证真实托盘打开本地预览，并在上传完成后仍保持查看器。
   it("switches an open preview to the durable URI when the temporary file is deleted", () => {
     theme.files = new Set(["file:///uploading.jpg"]);
     function Composer({
@@ -340,11 +334,10 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///uploading.jpg",
     );
-    render(true, false, false); // Keyboard blur unmounts the attachment tray.
+    render(true, false, false);
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///uploading.jpg",
     );
-    // The same open viewer upgrades from the picker thumbnail before PUT finishes.
     theme.files.add("file:///original.jpg");
     render(true, false, false, "file:///original.jpg");
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
@@ -354,7 +347,6 @@ describe("composer attachment tray overlay foreground", () => {
     theme.files.delete("file:///original.jpg");
     theme.files.delete("file:///uploading.jpg");
     theme.files.add("file:///durable.jpg");
-    // onUploaded publishes the delivered attachment before the controller removes pending.
     render(true, true, false);
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///durable.jpg",
@@ -363,7 +355,7 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///durable.jpg",
     );
-    expect(theme.mounts).toBe(1); // No native modal dismissal/presentation race.
+    expect(theme.mounts).toBe(1);
     act(() =>
       host
         .querySelector<HTMLButtonElement>('[data-testid="lightbox"]')!
@@ -417,7 +409,6 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')).toBeNull();
   });
 
-  // 遮罩 scrim 两种模式都是深色:前景必须恒白,不能跟着主题反相成近黑。
   it.each(["light", "dark"])(
     "keeps spinner, retry and +N readable on the dark scrim in %s mode",
     async (mode) => {
@@ -459,6 +450,57 @@ describe("composer attachment tray overlay foreground", () => {
       );
       expect(plusN?.getAttribute("data-color")).toBe(colors.swipeActionText);
       expect(colors.swipeActionText).not.toBe(darkColors.ctaText);
+    },
+  );
+
+  it.each(["light", "dark"])(
+    "shows the stay-in-place hint only while an upload is in flight in %s mode",
+    async (mode) => {
+      theme.mode = mode;
+      const { darkColors, lightColors } = await import("@/theme/tokens");
+      const colors = mode === "light" ? lightColors : darkColors;
+      const render = (pendingUploads: PendingLocalAttachmentUpload[]) =>
+        act(() =>
+          root.render(
+            <ComposerAttachmentTray
+              attachments={[]}
+              previews={{}}
+              onRemove={() => {}}
+              onPreview={() => {}}
+              onPreviewPending={() => {}}
+              pendingUploads={pendingUploads}
+              testIDPrefix="t"
+            />,
+          ),
+        );
+
+      render([pending("uploading")]);
+      const hint = host.querySelector('[data-testid="t.attachmentUploadHint"]')!;
+      expect(hint).not.toBeNull();
+      expect(JSON.parse(hint.getAttribute("data-layout")!).width).toBe("100%");
+      const hintText = [...host.querySelectorAll("span")].find(
+        (node) =>
+          node.textContent ===
+          i18n.t("composer.attachments.uploadInProgressHint"),
+      )!;
+      expect(hintText.textContent).toBe(
+        i18n.t("composer.attachments.uploadInProgressHint"),
+      );
+      expect(hintText.getAttribute("data-color")).toBe(colors.textSecondary);
+      const textLayout = JSON.parse(hintText.getAttribute("data-layout")!);
+      expect(textLayout.flexShrink).toBe(1);
+      expect(textLayout.width).toBeUndefined();
+      expect(colorOf('[data-testid="info-icon"]')).toBe(colors.textSecondary);
+      render([pending("failed", true)]);
+      expect(
+        host.querySelector('[data-testid="t.attachmentUploadHint"]'),
+      ).toBeNull();
+      expect(
+        host.querySelector('[data-testid="t.attachmentPendingRetryButton"]'),
+      ).not.toBeNull();
+      expect(
+        host.querySelector('[data-testid="t.attachmentPendingRemoveButton"]'),
+      ).not.toBeNull();
     },
   );
 });

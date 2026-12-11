@@ -1,5 +1,3 @@
-// macOS 公证编排回归测试。所有命令与文件操作都通过依赖注入模拟，
-// 不连接 Apple 服务、不读取真实凭证，也不创建打包产物。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -356,8 +354,6 @@ test('notarizeMacApp: submit 命令失败时保留 zip 且输出脱敏诊断', (
   harness.assertQueueDrained();
 });
 
-// notarytool 对 Invalid 提交的 exit code 随 Xcode 版本变化；非 0 退出这条路径同样
-// 必须从 stdout 里救出 submission id 去拉 Apple 的详细原因，否则发布失败无从定位。
 test('notarizeMacApp: submit 非 0 退出但 stdout 带 Invalid 时仍拉取详细日志', () => {
   const harness = createHarness([
     {

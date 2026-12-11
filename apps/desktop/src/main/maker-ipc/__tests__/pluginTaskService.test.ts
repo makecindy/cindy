@@ -1,9 +1,16 @@
+import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
+import { deliverRemotePluginTaskReturn, withRemotePluginTaskCreation } from '../remotePluginTaskReturn.js';
+import { bindTaskActionInput, taskActionInputGuard } from '../taskActionAuthorization.js';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as modelRoute from '@cindy/maker-shared/model-route';
 import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import { createOrcaTeamService, type OrcaTeamServiceDeps } from '../orcaTeamService.js';
-import { pluginTaskRouteAttempts, pluginTaskSelectionIsOpen } from '../pluginTaskDefaultRoute.js';
+import { pluginTaskRouteAttempts, resolveLightestPluginTaskFallback, pluginTaskSelectionIsOpen } from '../pluginTaskDefaultRoute.js';
 import { createSessionExecutionResolver } from '../sessionExecutionSelection.js';
 import { Session } from '@cindy/maker-core';
 import { handlePluginTaskRequest } from '../../cindy-brain/taskSlot.js';
@@ -23,14 +30,17 @@ import {
 } from '../pluginTaskService.js';
 import type { PluginTaskRoute, PluginTaskView } from '../../../shared/pluginTasks.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, withdrawOwnedSessionInputs } from '../sessionExecutionOwnership.js';
-import { PLUGIN_TEAM_PLAN_MAX_JSON_CHARS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
+import { PLUGIN_TEAM_PLAN_MAX_JSON_CHARS, PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
 import { resolveRemotePluginTaskRoute, savedPluginTaskRemoteRoute } from '../pluginTaskModelRoute.js';
 import type { ProviderView } from '@cindy/model-providers';
+import { eq, getTableColumns, getTableName } from 'drizzle-orm';
+import * as schema from '../../localDb/schema.js';
+import { createDbClient } from '../../localDb/client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { clearPluginPageActivity, createPluginTaskStore, openPluginPageSession, updatePluginPageSession } from '../pluginTaskStore.js';
+import { PLUGIN_SESSION_SOURCE_SQL } from '../../localDb/sessionQueries.js';
+import { sessionToCamel } from '../../localDb/mapper.js';
 
-// User contract: plugin IM entrances share project settings. Existing route tests
-// lack project defaults, directory boundaries and permission changes on continuation.
-// Minimal cases: one create retry after a setting change; one existing task; one moved task.
-// Tier: unit, production task service with in-memory persistence.
 it('creates from shared IM settings and replays creation after those settings change', async () => {
   const f = fixture();
   const shared = { ...f.route, agentDeviceId: 'share:owner', effort: 'medium' };
@@ -69,7 +79,7 @@ it('follows project model and permission in the same task through both runtime w
   f.deps.setModel = async (id, selected, assertCurrent, permissionMode) => {
     await assertCurrent();
     Object.assign(f.tasks.get(id)!, { resolvedConfig: selected, revision: 2 });
-    await assertCurrent(); // actual SessionControlService checks again before permission
+    await assertCurrent();
     Object.assign(f.tasks.get(id)!, { permissionMode, revision: 3 });
     return { status: 'applied' };
   };
@@ -96,10 +106,82 @@ it('does not move an existing task or override a project configuration changed d
   expect(await f.service.get('p', task.taskId)).toEqual(task);
 });
 
-// User decision 2026-11-18: one IM conversation in a plugin may keep its own model and permission on
-// top of the shared project; a permission looser than the project needs the user's allow in Cindy.
-// Existing cases only followed the project. Minimal inputs: own route + stricter permission; looser
-// without a grant, with another project's grant, then with this project's grant. Tier: unit.
+it('restores an archived IM task through followImProject and applies updated project settings', async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  f.deps.assertImProjectDispatch = () => {};
+  const task = await f.create();
+  let revision = task.revision;
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  f.deps.restoreArchived = vi.fn(async (id, assertAllowed, beforeWrite) => {
+    await assertAllowed();
+    beforeWrite();
+    Object.assign(f.tasks.get(id)!, { status: 'active', revision: ++revision });
+    return true;
+  });
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', permissionMode: 'auto', revision: ++revision });
+  const sameResult = await f.service.followImProject('p', { taskId: task.taskId, expectedRevision: revision, imProject: 'chat' });
+  expect(sameResult).toMatchObject({ status: 'unchanged', task: { taskId: task.taskId, status: 'active', revision } });
+  expect(f.deps.restoreArchived).toHaveBeenCalledTimes(1);
+
+  const nextRoute = { ...f.route, effort: 'low', agentDeviceId: 'share:owner' };
+  f.deps.resolveImProject = async () => ({ route: nextRoute, permissionMode: 'ask', assertCurrent: () => {}, matches: () => true });
+  f.deps.setModel = vi.fn(async (id, selected, assertCurrent, permissionMode) => {
+    await assertCurrent();
+    Object.assign(f.tasks.get(id)!, { resolvedConfig: selected, revision: ++revision });
+    await assertCurrent();
+    Object.assign(f.tasks.get(id)!, { permissionMode, revision: ++revision });
+    return { status: 'applied' };
+  });
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', revision: ++revision });
+  const updated = await f.service.followImProject('p', { taskId: task.taskId, expectedRevision: revision, imProject: 'chat' });
+  expect(updated).toMatchObject({ status: 'applied', task: { taskId: task.taskId, status: 'active', resolvedConfig: nextRoute, permissionMode: 'ask', revision } });
+  const run = await f.service.send('p', { taskId: task.taskId, expectedRevision: updated.task.revision, requestKey: 'after-restore', text: 'continue' });
+  expect(run.taskId).toBe(task.taskId);
+  expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+});
+
+it('keeps an archived IM task archived when project, grant, revision or directory checks fail', async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  const task = await f.create();
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', permissionMode: 'auto', revision: 2 });
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'TASK_BUSY' });
+
+  const restoreArchived = vi.fn(async (_id, assertAllowed: () => Promise<void>, beforeWrite: () => void) => {
+    await assertAllowed();
+    beforeWrite();
+    return false;
+  });
+  f.deps.restoreArchived = restoreArchived;
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 1, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'STALE_REVISION' });
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => false });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: '/other' }))
+    .rejects.toMatchObject({ code: 'PROJECT_MISMATCH' });
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'ask', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat', imOverride: { permissionMode: 'bypassPermissions' } }))
+    .rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+  expect(restoreArchived).not.toHaveBeenCalled();
+
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'PROJECT_MISMATCH' });
+  expect(restoreArchived).toHaveBeenCalledTimes(1);
+  expect(f.tasks.get(task.taskId)!.status).toBe('archived');
+
+  f.deps.restoreArchived = vi.fn(async (id, assertAllowed, beforeWrite) => {
+    await assertAllowed();
+    beforeWrite();
+    Object.assign(f.tasks.get(id)!, { status: 'active', permissionMode: 'ask', revision: 3 });
+    return true;
+  });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'STALE_REVISION' });
+});
+
 it("applies a conversation's own settings and loosens only with a grant for that project", async () => {
   const f = fixture();
   f.deps.readPermissionMode = () => undefined;
@@ -125,12 +207,10 @@ it("applies a conversation's own settings and loosens only with a grant for that
   await expect(follow({ permissionMode: 'bypassPermissions', permissionGrant: grant }))
     .resolves.toMatchObject({ task: { resolvedConfig: f.route, permissionMode: 'bypassPermissions' } });
   expect(JSON.parse(f.rows.get(task.taskId)!.payload)).toMatchObject({ imProject: 'chat', imPermissionGrant: grant });
-  // Dispatch receives the user's grant; following the project again forgets it.
   const granted = vi.fn();
   f.deps.assertImProjectDispatch = (_plugin, _project, _task, mode) => granted(mode);
   await f.service.send('p', { taskId: task.taskId, expectedRevision: revision, requestKey: 'loose', text: 'hi' });
   expect(granted).toHaveBeenLastCalledWith('bypassPermissions');
-  // PR #11208 unit regression: TASK_BUSY must leave the previous grant usable.
   const autoGrant = await f.service.recordImPermissionGrant('p', 'chat', 'auto');
   const oldResolver = f.deps.resolveImProject;
   f.deps.resolveImProject = async (...args) => ({ ...await oldResolver(...args), permissionMode: 'ask' });
@@ -144,8 +224,6 @@ it("applies a conversation's own settings and loosens only with a grant for that
   expect(f.tasks.get(task.taskId)).toMatchObject({ resolvedConfig: f.route, permissionMode: 'auto' });
 });
 
-// PR #11208 unit regression: a legacy task without a project can still send after
-// a failed permission change. Previously the rejection left a project binding behind.
 it('preserves legacy dispatch when following an IM project fails before changing permissions', async () => {
   const f = fixture();
   f.deps.readPermissionMode = () => undefined;
@@ -168,15 +246,11 @@ it('preserves legacy dispatch when following an IM project fails before changing
   await expect(f.service.assertDispatch('p', task.taskId)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 });
 
-// Same decision for the first message of a conversation. Existing creation cases had no per-conversation
-// input. Minimal inputs: looser without a grant, then own route + granted permission, then a retry
-// after the conversation went back to following the project (same creation key). Tier: unit.
 it('creates with conversation settings, needs a grant to loosen and replays without a conflict', async () => {
   const f = fixture();
   f.deps.readPermissionMode = () => undefined;
   let defaultOffline = false;
   f.deps.resolveImProject = async (_plugin, _project, route) => {
-    // PR #11208 unit regression: an offline default must not prevent explicit routing.
     if (defaultOffline && !route) throw new Error('Default source offline');
     return { route: route ?? f.route, workingDir: '/project', permissionMode: 'ask', assertCurrent: () => {}, matches: () => true };
   };
@@ -195,9 +269,272 @@ it('creates with conversation settings, needs a grant to loosen and replays with
   expect(await f.service.create('p', request)).toEqual(task);
 });
 
-// PR #9155 P1: a cold/offline remote read held the shared receipt queue, so
-// even another plugin's already running task could not stop. Existing lifecycle
-// tests did not suspend admission while cancelling. Production service, unit.
+it("binds a conversation's smart route on creation and keeps the route's source on later messages", async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  const smart = { ...f.route, model: 'fallback', modelGroup: 'src:opus' };
+  const picked = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'opus', effort: 'max', fastMode: false, agentDeviceId: 'share:team' };
+  const resolveRoute = vi.fn(async (_plugin: string, r?: PluginTaskRoute, _call?: string, purpose?: 'switch') =>
+    (r?.modelGroup ? (purpose === 'switch' ? { ...picked, modelGroup: r.modelGroup } : picked) : r ?? f.route));
+  f.deps.resolveRoute = resolveRoute;
+  f.deps.resolveImProject = async (_plugin, _project, route) => ({ route: route ?? f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  const task = await f.service.create('p', { requestKey: 'im-smart', title: 'Group', imProject: 'chat', imOverride: { route: smart } });
+  expect(f.deps.createSession).toHaveBeenLastCalledWith('p', task.taskId, 'Group', picked, undefined,
+    { ...picked, modelGroup: 'src:opus' }, expect.any(Function), undefined, undefined, expect.anything(), 'auto');
+  expect(JSON.parse(f.rows.get(task.taskId)!.payload).route).toEqual(picked);
+
+  let bound: string | undefined = 'src:opus';
+  f.deps.readModelGroupId = () => bound;
+  const failover = { ...picked, providerId: 'anthropic-2', agentDeviceId: undefined };
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: failover, permissionMode: 'auto' });
+  const setModel = vi.fn(async (id: string, selected: PluginTaskRoute) => {
+    Object.assign(f.tasks.get(id)!, { resolvedConfig: selected, revision: f.tasks.get(id)!.revision + 1 });
+    bound = selected.modelGroup;
+    return { status: 'applied' };
+  });
+  f.deps.setModel = setModel as PluginTaskServiceDeps['setModel'];
+  const follow = (imOverride?: object) => f.service.followImProject('p',
+    { taskId: task.taskId, expectedRevision: f.tasks.get(task.taskId)!.revision, imProject: 'chat', ...(imOverride ? { imOverride } : {}) });
+  resolveRoute.mockClear();
+  await expect(follow({ route: smart })).resolves.toMatchObject({ status: 'unchanged', task: { resolvedConfig: failover } });
+  expect(resolveRoute).not.toHaveBeenCalled();
+  expect(setModel).not.toHaveBeenCalled();
+
+  const concrete = { ...failover };
+  delete (concrete as { agentDeviceId?: string }).agentDeviceId;
+  await follow({ route: concrete });
+  expect(setModel).toHaveBeenLastCalledWith(task.taskId, concrete, expect.any(Function), undefined, { detachModelGroup: true });
+  await follow({ route: smart });
+  expect(resolveRoute).toHaveBeenLastCalledWith('p', smart, undefined, 'switch');
+  expect(setModel).toHaveBeenLastCalledWith(task.taskId, { ...picked, modelGroup: 'src:opus' }, expect.any(Function), undefined, undefined);
+  expect(bound).toBe('src:opus');
+});
+
+it('admits tasks.send via bound auto-switching smart route when the concrete source is unavailable', async () => {
+  const f = fixture();
+  const deadShare: PluginTaskRoute = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'share:dead-source',
+  };
+  const healthyShare: PluginTaskRoute = {
+    ...deadShare,
+    providerId: 'anthropic-sub-healthy',
+    agentDeviceId: 'share:healthy-source',
+  };
+  let boundGroup: string | undefined = 'src:opus';
+  let autoSwitch = true;
+  let healthyAvailable = true;
+  f.deps.readModelGroupId = () => boundGroup;
+  f.deps.isModelGroupAutoSwitchEnabled = () => autoSwitch;
+  f.deps.resolveRoute = vi.fn(async (_pluginId, route) => {
+    if (route?.modelGroup === 'src:opus' && healthyAvailable) {
+      return { ...healthyShare, modelGroup: 'src:opus' };
+    }
+    if (route?.agentDeviceId === 'share:dead-source') {
+      throw new PluginTaskError('ROUTE_UNAVAILABLE', '远程模型来源不可用');
+    }
+    return route ?? f.route;
+  });
+
+  const task = await f.create();
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare });
+
+  const run = await f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'smart-fallback-ok',
+    text: 'hello',
+  });
+  expect(run.status).toBe('queued');
+  expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+  expect(f.deps.resolveRoute).toHaveBeenLastCalledWith('p', { ...deadShare, modelGroup: 'src:opus' }, undefined, 'switch');
+
+  autoSwitch = false;
+  await expect(f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'smart-fallback-off',
+    text: 'hello 2',
+  })).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+
+  autoSwitch = true;
+  healthyAvailable = false;
+  await expect(f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'smart-fallback-all-dead',
+    text: 'hello 3',
+  })).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+
+  healthyAvailable = true;
+  boundGroup = undefined;
+  await expect(f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'smart-fallback-unbound',
+    text: 'hello 4',
+  })).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+});
+
+it('accepts a smart-route pre-send switch within the same accepted route, and rejects detached or autoSwitch-off changes', async () => {
+  const f = fixture();
+  const deadShare: PluginTaskRoute = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'share:dead-source',
+  };
+  const healthyShare: PluginTaskRoute = {
+    ...deadShare,
+    providerId: 'anthropic-sub-healthy',
+    agentDeviceId: 'share:healthy-source',
+  };
+  let boundGroup: string | undefined = 'src:opus';
+  let autoSwitch = true;
+  f.deps.readModelGroupId = () => boundGroup;
+  f.deps.isModelGroupAutoSwitchEnabled = () => autoSwitch;
+  f.deps.resolveRoute = vi.fn(async (_pluginId, route) => {
+    if (route?.modelGroup === 'src:opus') return { ...healthyShare, modelGroup: 'src:opus' };
+    if (route?.agentDeviceId === 'share:dead-source') {
+      throw new PluginTaskError('ROUTE_UNAVAILABLE', '远程模型来源不可用');
+    }
+    return route ?? healthyShare;
+  });
+
+  const task = await f.service.create('p', { requestKey: 'accept-smart', title: 'Chat' });
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare });
+
+  const run = await f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'accept-smart-1',
+    text: 'hello',
+  });
+  expect('acceptedModelGroup' in run).toBe(false);
+
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: healthyShare, revision: task.revision + 1 });
+  f.deps.inspect = vi.fn(async () => ({ pending: [], execution: f.execution }));
+  await expect(
+    f.service.accept(task.taskId, { clientId: run.inputMessageId }, f.execution),
+  ).resolves.toBeUndefined();
+  const accepted = await f.service.getRun('p', run.runId);
+  expect(accepted.status).toBe('running');
+  expect(accepted.acceptedConfig).toEqual(healthyShare);
+  expect('acceptedModelGroup' in accepted).toBe(false);
+
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare, revision: task.revision + 2 });
+  const run2 = await f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision + 2,
+    requestKey: 'accept-smart-2',
+    text: 'hello 2',
+  });
+  boundGroup = undefined;
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: healthyShare, revision: task.revision + 3 });
+  await expect(
+    f.service.accept(task.taskId, { clientId: run2.inputMessageId }, f.execution),
+  ).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE', message: 'Accepted route changed before dispatch' });
+
+  boundGroup = 'src:opus';
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare, revision: task.revision + 4 });
+  const run3 = await f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision + 4,
+    requestKey: 'accept-smart-3',
+    text: 'hello 3',
+  });
+  autoSwitch = false;
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: healthyShare, revision: task.revision + 5 });
+  await expect(
+    f.service.accept(task.taskId, { clientId: run3.inputMessageId }, f.execution),
+  ).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE', message: 'Accepted route changed before dispatch' });
+});
+
+it('preserves shared IM project smart route binding on create and followImProject, and re-picks if permission update hits ROUTE_UNAVAILABLE', async () => {
+  const f = fixture();
+  const deadShare: PluginTaskRoute = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'share:dead-source',
+  };
+  const healthyShare: PluginTaskRoute = {
+    ...deadShare,
+    providerId: 'anthropic-sub-healthy',
+    agentDeviceId: 'share:healthy-source',
+  };
+  let projectPermission: 'ask' | 'auto' = 'auto';
+  let projectPicked: PluginTaskRoute = deadShare;
+  f.deps.resolveImProject = vi.fn(async (_pluginId, _project, selectedRoute) => ({
+    label: 'Chat',
+    permissionMode: projectPermission,
+    matches: () => true,
+    assertCurrent: () => {},
+    route: selectedRoute ?? { ...projectPicked, modelGroup: 'src:project-opus' },
+  }));
+
+  const task = await f.service.create('p', { requestKey: 'proj-smart', title: 'Chat', imProject: 'chat' });
+  expect(f.deps.createSession).toHaveBeenLastCalledWith(
+    'p',
+    task.taskId,
+    'Chat',
+    deadShare,
+    undefined,
+    { ...deadShare, modelGroup: 'src:project-opus' },
+    expect.any(Function),
+    undefined,
+    undefined,
+    expect.anything(),
+    'auto',
+  );
+
+  let bound: string | undefined = 'src:project-opus';
+  f.deps.readModelGroupId = () => bound;
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare, permissionMode: 'auto' });
+  projectPicked = healthyShare;
+  const setModel = vi.fn(async (id: string, selected: PluginTaskRoute, _assertCurrent: () => Promise<void>, perm?: string) => {
+    if (selected.agentDeviceId === 'share:dead-source') {
+      throw new PluginTaskError('ROUTE_UNAVAILABLE', 'dead share');
+    }
+    const { modelGroup, ...concrete } = selected;
+    Object.assign(f.tasks.get(id)!, {
+      resolvedConfig: concrete,
+      ...(perm ? { permissionMode: perm } : {}),
+      revision: f.tasks.get(id)!.revision + 1,
+    });
+    bound = modelGroup;
+    return { status: 'applied' };
+  });
+  f.deps.setModel = setModel as PluginTaskServiceDeps['setModel'];
+
+  await expect(f.service.followImProject('p', {
+    taskId: task.taskId,
+    expectedRevision: f.tasks.get(task.taskId)!.revision,
+    imProject: 'chat',
+  })).resolves.toMatchObject({ status: 'unchanged' });
+  expect(setModel).not.toHaveBeenCalled();
+  expect(bound).toBe('src:project-opus');
+
+  projectPermission = 'ask';
+  await expect(f.service.followImProject('p', {
+    taskId: task.taskId,
+    expectedRevision: f.tasks.get(task.taskId)!.revision,
+    imProject: 'chat',
+  })).resolves.toMatchObject({
+    status: 'applied',
+    task: { resolvedConfig: healthyShare, permissionMode: 'ask' },
+  });
+  expect(bound).toBe('src:project-opus');
+});
+
 it.each(['create-route', 'create-session', 'setModel-route', 'setModel-runtime', 'send', 'accept'] as const)(
   'keeps cancellation responsive while %s awaits a remote source', async phase => {
     const f = fixture();
@@ -233,8 +570,6 @@ it.each(['create-route', 'create-session', 'setModel-route', 'setModel-runtime',
     const cancellations = [f.service.cancel('p', run.runId), f.service.cancel('other-plugin', remoteRun.runId)];
     const outcome = pending.catch(error => error);
     try {
-      // Fixture reads/writes use microtasks only. One event-loop turn proves the
-      // independent cancellation was admitted without releasing remote I/O.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(drained).toBe(false);
       expect(f.deps.cancel).toHaveBeenCalledTimes(2);
@@ -251,9 +586,6 @@ it.each(['create-route', 'create-session', 'setModel-route', 'setModel-runtime',
   },
 );
 
-// User regression: picker routes were not executable by plugin tasks. The existing
-// local lifecycle matrix never exercised source identity at acceptance or after restart.
-// Production service + remote admission; paired/share sources, completion/cancellation. Tier: unit.
 it.each([
   ['other-computer', 'completed'], ['share:provider', 'completed'],
   ['other-computer', 'cancelled'], ['share:provider', 'cancelled'],
@@ -276,7 +608,6 @@ it.each([
     expect((await f.service.cancel('p', run.runId)).status).toBe('stopping');
     expect(f.deps.cancel).toHaveBeenCalledWith('p', task.taskId, expect.arrayContaining([run.inputMessageId]), f.execution);
   }
-  // A terminal from a previous remote proxy/turn cannot complete this input.
   await f.service.settle(task.taskId, { ...f.execution, generation: 0 }, 'completed', 'stale');
   expect((await f.service.getRun('p', run.runId)).status).toBe(outcome === 'cancelled' ? 'stopping' : 'running');
   await f.service.settle(task.taskId, f.execution, outcome, 'remote-output');
@@ -289,8 +620,6 @@ it.each([
   expect(readProviders.mock.calls.every(([id]) => id === agentDeviceId)).toBe(true);
 });
 
-// Split admission must re-read configuration and preserve exactly-once receipts;
-// the old tests covered mutations inside one locked request, not concurrent sends.
 it('deduplicates concurrent sends after unlocked remote admission', async () => {
   const f = fixture();
   const task = await f.service.create('p', { requestKey: 'remote', title: 'Remote', route: { ...f.route, agentDeviceId: 'other-computer' } });
@@ -341,7 +670,6 @@ it('blocks a revoked remote source before vendor acceptance and never substitute
   await expect(f.service.accept(task.taskId, { clientId: run.inputMessageId }, f.execution))
     .rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
   expect(JSON.parse(f.rows.get(run.runId)!.payload).status).toBe('queued');
-  // A source-only change is a different configuration even if all model fields are identical.
   f.tasks.get(task.taskId)!.resolvedConfig = { ...f.route, agentDeviceId: 'different' };
   await expect(f.service.accept(task.taskId, { clientId: run.inputMessageId }, f.execution))
     .rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
@@ -360,7 +688,140 @@ it('rejects oversized plans before saving and refuses oversized legacy receipts 
   await expect(f.service.setTeamPlan('p',task.taskId,{concurrency:1,items:[]})).rejects.toMatchObject({code:'INVALID_REQUEST'});
 });
 
-function fixture() {
+it('creates and restores two page Sessions through the plugin pipe without resolving an AI route', async () => {
+  const f = fixture();
+  const pages = new Map<string, { taskId: string; title: string; status: 'active' | 'archived' }>();
+  f.deps.readPage = async id => pages.get(id) ?? null;
+  f.deps.resolvePage = (_pluginId, viewId) => ({ viewId, name: 'Test plugin', sourceKey: 'local' });
+  f.deps.createPage = async (receipt, title, beforeWrite) => {
+    beforeWrite();
+    await f.deps.store.insert(receipt);
+    pages.set(receipt.id, { taskId: receipt.id, title, status: 'active' });
+  };
+  const applyUpdate = vi.fn(async (taskId: string, patch: { title?: string }, beforeWrite: () => void) => {
+    beforeWrite();
+    if (patch.title) pages.set(taskId, { ...pages.get(taskId)!, title: patch.title });
+  });
+  f.deps.updatePage = applyUpdate;
+  const ghost = { enabled: true, taskCapabilityApproved: true, approval: { state: 'approved' },
+    manifest: { agent: { tasks: true } } } as InstalledGhost;
+  let service = f.service;
+  const invoke = (pluginId: string, request: Record<string, unknown>) =>
+    handlePluginTaskRequest(pluginId, { type: 'tasks-request', ...request }, {
+      getGhost: () => ghost, isCurrent: () => true,
+      handler: (id, value) => value.kind === 'createPage' ? service.createPage(id, value)
+        : value.kind === 'updatePage' ? service.updatePage(id, value) : Promise.reject(new Error('Unexpected operation')),
+    });
+  const create = { kind: 'createPage', requestKey: 'first', viewId: 'editor', title: 'Work' };
+  const first = await invoke('p', create);
+  const second = await invoke('p', { ...create, requestKey: 'second' });
+  expect(first).toMatchObject({ ok: true, data: { title: 'Work', viewId: 'editor' } });
+  expect(second).toMatchObject({ ok: true, data: { title: 'Work', viewId: 'editor' } });
+  expect(second).not.toEqual(first);
+  expect(pages.size).toBe(2);
+  expect(f.deps.resolveRoute).not.toHaveBeenCalled();
+  expect(f.deps.createSession).not.toHaveBeenCalled();
+  service = createPluginTaskService(f.deps);
+  expect(await invoke('p', create)).toEqual(first);
+  const taskId = [...pages.keys()][0];
+  pages.get(taskId)!.status = 'archived';
+  const update = { kind: 'updatePage', taskId, title: 'Renamed' };
+  expect(await invoke('other', update)).toMatchObject({ ok: false, error: { code: 'TASK_NOT_FOUND' } });
+  expect(await invoke('p', update)).toMatchObject({ ok: true, data: { title: 'Renamed', status: 'archived' } });
+  const display = { kind: 'updatePage', taskId, phase: 'running', preview: '  Processing  ', hoverText: 'Example' };
+  expect(await invoke('other', display)).toMatchObject({ ok: false, error: { code: 'TASK_NOT_FOUND' } });
+  expect(await invoke('p', display)).toMatchObject({ ok: true, data: { taskId } });
+  expect(applyUpdate.mock.lastCall?.[1]).toMatchObject({ phase: 'running', preview: 'Processing', hoverText: 'Example' });
+  for (const invalid of [{ phase: 'working' }, { preview: { text: 'Structured' } }, { hoverText: 'x'.repeat(501) }]) {
+    expect(await invoke('p', { ...display, ...invalid })).toMatchObject({ ok: false, error: { code: 'INVALID_REQUEST' } });
+  }
+  expect(applyUpdate).toHaveBeenCalledTimes(2);
+  expect(await invoke('p', { ...create, title: 'Different' })).toMatchObject({ ok: false, error: { code: 'IDEMPOTENCY_CONFLICT' } });
+  await expect(service.get('p', taskId)).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+});
+
+it('rolls back an interrupted page registration and replays only an existing Session', async () => {
+  const db = await createDbClient({ useInlineWorker: true });
+  setCurrentDbClient(db, 'plugin-page-test');
+  try {
+    for (const table of [schema.sessions, schema.pluginTaskRequests]) {
+      const columns = Object.values(getTableColumns(table)).map(column =>
+        column.name + (column.name === 'id' ? ' TEXT PRIMARY KEY' : ''));
+      await db.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
+    }
+    const f = fixture();
+    f.deps.store = createPluginTaskStore(db);
+    f.deps.resolvePage = (_pluginId, viewId) => ({ viewId, name: 'Editor', sourceKey: 'local' });
+    f.deps.readPage = async taskId => {
+      const row = await db.queryOne<{ title: string; status: 'active' | 'archived' | 'deleted' }>(
+        "SELECT title,status FROM sessions WHERE id=? AND source='plugin-page'", [taskId],
+      );
+      return row && row.status !== 'deleted' ? { taskId, title: row.title, status: row.status } : null;
+    };
+    f.deps.createPage = (receipt, title, assertCurrent) => openPluginPageSession(db, receipt, title, assertCurrent);
+    const request = { requestKey: 'publish-page', viewId: 'editor', title: 'Document' };
+    await db.exec("CREATE TRIGGER interrupted BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'interrupted registration'); END");
+    await expect(createPluginTaskService(f.deps).createPage('p', request)).rejects.toThrow('interrupted registration');
+    expect(await db.query('SELECT id FROM plugin_task_requests')).toEqual([]);
+    expect(await db.query('SELECT id FROM sessions')).toEqual([]);
+
+    await db.exec('DROP TRIGGER interrupted');
+    const created = await createPluginTaskService(f.deps).createPage('p', request);
+    expect(await createPluginTaskService(f.deps).createPage('p', request)).toEqual(created);
+    expect(await db.query('SELECT id FROM plugin_task_requests')).toEqual([{ id: created.taskId }]);
+
+    const owner = { pluginId: 'p', viewId: 'editor', name: 'Editor', sourceKey: 'local' };
+    const update = async (patch: Parameters<typeof updatePluginPageSession>[2]) =>
+      updatePluginPageSession(db, created.taskId, patch, () => {}, owner);
+    const previousActivity = 1_700_000_000_000;
+    await db.exec('UPDATE sessions SET updated_at = ?, last_activity_at = ?', [previousActivity, previousActivity]);
+    await update({ hoverText: 'Older tooltip', title: 'Document' });
+    expect(await db.queryOne('SELECT updated_at,last_activity_at FROM sessions')).toEqual({
+      updated_at: previousActivity, last_activity_at: previousActivity,
+    });
+    await db.exec("CREATE TRIGGER interrupted_update BEFORE UPDATE OF payload ON plugin_task_requests BEGIN SELECT RAISE(ABORT, 'interrupted update'); END");
+    await expect(update({ title: 'During run', preview: 'Progress', hoverText: 'Hover', phase: 'running' })).rejects.toThrow('interrupted update');
+    expect(await db.queryOne('SELECT title,list_preview,last_activity_at FROM sessions')).toEqual({
+      title: 'Document', list_preview: null, last_activity_at: previousActivity,
+    });
+    await db.exec('DROP TRIGGER interrupted_update');
+    const progress = await update({ preview: 'Progress', hoverText: 'Hover', phase: 'running' });
+    const read = async () => {
+      const [row] = await db.drizzle.select({ session: schema.sessions, pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL })
+        .from(schema.sessions);
+      return sessionToCamel({ ...row.session, pluginSessionJson: row.pluginSessionJson, messageCount: 0 });
+    };
+    expect(await read()).toMatchObject({ preview: 'Progress', pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'running', _count: { messages: 0 } });
+    const activity = (await read()).lastActivityAt!;
+    expect(Date.parse(activity)).toBeGreaterThan(previousActivity);
+    expect((await read()).updatedAt).toBe(activity);
+    expect(progress).toMatchObject({ lastActivityAt: Date.parse(activity), updatedAt: Date.parse(activity) });
+    expect(await clearPluginPageActivity(db, 'other', 'local')).toEqual([]);
+    expect(await clearPluginPageActivity(db, 'p', 'other-origin')).toEqual([]);
+    expect((await read()).pluginPageActivityPhase).toBe('running');
+    expect(await clearPluginPageActivity(db, 'p', 'local')).toEqual([{ id: created.taskId }]);
+    expect(await read()).toMatchObject({
+      title: 'Document', preview: 'Progress', pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'idle',
+      lastActivityAt: activity,
+    });
+    expect(await clearPluginPageActivity(db, 'p', 'local')).toEqual([]);
+    await update({ phase: 'completed', preview: '**Result**' });
+    expect(await read()).toMatchObject({ preview: 'Result', pluginPageHoverText: 'Hover', pluginPageActivityPhase: 'completed' });
+    await update({ hoverText: null, preview: null, phase: 'idle' });
+    expect(await read()).toMatchObject({ preview: null, pluginPageActivityPhase: 'idle' });
+    expect((await read()).pluginPageHoverText).toBeUndefined();
+
+    await db.exec("UPDATE sessions SET status='deleted' WHERE id=?", [created.taskId]);
+    await expect(update({ preview: 'Too late' })).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    await expect(createPluginTaskService(f.deps).createPage('p', request)).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    expect(await db.query('SELECT id FROM sessions')).toEqual([{ id: created.taskId }]);
+  } finally {
+    clearCurrentDbClient();
+    await db.dispose();
+  }
+});
+
+function fixture(now = () => 1) {
   let seq = 0;
   let current = true;
   const rows = new Map<string, PluginTaskReceipt>();
@@ -401,6 +862,10 @@ function fixture() {
       ),
     forSession: async (t) =>
       copy([...rows.values()].filter((r) => r.operation === 'send' && r.targetId === t)),
+    findRemoteFollowUp: async (target, key) => [...rows.values()].find(r =>
+      r.targetId === target && r.operation === 'send' && r.requestKey === key && r.fingerprint === ''),
+    followUpLinks: async (t) =>
+      copy([...rows.values()].filter((r) => r.operation === 'followUp' && r.targetId === t)),
     insert: async (r) => {
       expect(rows.has(r.id)).toBe(false);
       rows.set(r.id, copy(r));
@@ -435,7 +900,7 @@ function fixture() {
       if (!current) throw new Error('Owner changed');
     },
     id: () => `id-${++seq}`,
-    now: () => 1,
+    now,
     resolveRoute: vi.fn(async (_, r) => r ?? route),
     createSession: vi.fn(async (_, taskId, title, resolvedConfig, _isolated, _requested, onPersistenceStarted) => {
       onPersistenceStarted();
@@ -473,8 +938,6 @@ function fixture() {
   };
 }
 
-// Exercise the production Main creator with an in-memory persistence boundary;
-// service-only mocks cannot catch a permission choice being dropped by register.
 const permissionCreatorSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
 const permissionCreatorStart = permissionCreatorSource.indexOf('      createSession: async (pluginId, taskId, title, route,');
 const permissionCreatorCode = ts.transpileModule('return (' + permissionCreatorSource.slice(
@@ -495,14 +958,14 @@ function useProductionPermissionCreator(f: ReturnType<typeof fixture>, configure
     PluginTaskError, isPluginTaskPermissionAllowed, createPluginTaskSession: persist,
     clampPluginTaskPermissionMode: (mode: unknown) => mode ?? 'ask', snapshot,
     getCurrentDbClientSnapshot: () => snapshot, isPluginTaskAuthorized: () => true,
+    pendingPluginGroupStarts: new Map(), pluginGroupKey: () => '',
+    modelGroupSessionStart: { attach: () => {} },
   };
   f.deps.readPermissionMode = () => useDefaults ? configured.permissionMode : undefined;
   f.deps.createSession = new Function(...Object.keys(deps), permissionCreatorCode)(...Object.values(deps));
   return persist;
 }
 
-// unit: new per-create permissions must reach ordinary Session persistence while
-// remaining within the user policy. Previous cases only exercised the default.
 it('persists the chosen creation permission without changing defaults or duplicate requests', async () => {
   const f = fixture(), configured = { permissionMode: 'bypassPermissions' };
   const persist = useProductionPermissionCreator(f, configured);
@@ -520,8 +983,6 @@ it('persists the chosen creation permission without changing defaults or duplica
   expect(configured).toEqual({ permissionMode: 'bypassPermissions' });
 });
 
-// unit: a hidden card cannot cap explicit creation, sending or queued acceptance.
-// Enabled-card cases below retain their original ceiling and revocation behavior.
 it.each(['auto', 'bypassPermissions'] as const)('uses the hidden plugin configuration through %s creation and queued acceptance', async permissionMode => {
   const f = fixture(), configured = { permissionMode: 'ask' };
   useProductionPermissionCreator(f, configured, false);
@@ -535,8 +996,6 @@ it.each(['auto', 'bypassPermissions'] as const)('uses the hidden plugin configur
   expect(configured.permissionMode).toBe('plan');
 });
 
-// unit: full access must work through ordinary send/accept, but a revoked user
-// ceiling must block the queued input before execution. No full-access path existed before.
 it('delivers an authorized full-access task and rechecks the ceiling before acceptance', async () => {
   const f = fixture(), configured = { permissionMode: 'bypassPermissions' };
   useProductionPermissionCreator(f, configured);
@@ -576,9 +1035,6 @@ it.each(['route', 'persistence'] as const)('rechecks creation permission after %
   expect(f.rows.size).toBe(0);
 });
 
-// 通用统计：保护真实 send 接受边界，不将空任务、拒绝或同键重放计为新调用。
-// unit: new-title intent lives in the existing create receipt; context must reach
-// dispatch and participate in deduplication, but must not become title-model material.
 it('persists automatic naming intent and dispatches separate context without duplicating title requests', async () => {
   const f = fixture();
   const schedule = vi.fn();
@@ -597,9 +1053,6 @@ it('persists automatic naming intent and dispatches separate context without dup
     .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
 });
 
-// unit: message-source.md「插件转发的 IM 消息」(2026-11-16). relay joins the send identity only when
-// present: the digest literal below was written by the build before relay existed, so a plugin
-// retrying an old requestKey still replays instead of conflicting. Relay reaches dispatch as-is.
 it('keeps relay-free send receipts replayable and binds a relay to its request key', async () => {
   const f = fixture(), task = await f.create();
   const request = { taskId: task.taskId, expectedRevision: task.revision, requestKey: 'send',
@@ -612,7 +1065,6 @@ it('keeps relay-free send receipts replayable and binds a relay to its request k
   await expect(f.service.send('p', { ...request, relay })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
   const run = await f.service.send('p', { ...request, requestKey: 'relay', relay });
   expect(f.deps.dispatch).toHaveBeenLastCalledWith('p', task.taskId, run.inputMessageId, request.text, [], request.context, relay);
-  // Key order is not identity; a changed relay is.
   const { sender, ...rest } = relay;
   expect(await f.service.send('p', { ...request, requestKey: 'relay', relay: { sender, ...rest } })).toEqual(run);
   await expect(f.service.send('p', { ...request, requestKey: 'relay', relay: { ...relay, sender: { ...sender, isOwner: true } } }))
@@ -620,8 +1072,243 @@ it('keeps relay-free send receipts replayable and binds a relay to its request k
   expect(f.deps.dispatch).toHaveBeenCalledTimes(2);
 });
 
-// unit: plugin-agent-tasks.md「消息附件」(2026-11-17). A relayed photo may come without words, and
-// model-only references (group history) bind to the request key and reach dispatch separately.
+it('turns word back from a task an opted-in run opened into a follow-up run, and nothing else', async () => {
+  const f = fixture();
+  let clock = 1;
+  const relay = { platform: 'wechat', chatType: 'group' as const, chatName: '产品群', sender: { id: 'wxid_a', name: 'Chris', isOwner: true } };
+  const readInputRelay = vi.fn(async () => relay);
+  const service = createPluginTaskService({ ...f.deps, now: () => clock, readInputRelay });
+  const task = await service.create('p', { requestKey: 'create', title: 'WeChat group' });
+  const base = { taskId: task.taskId, expectedRevision: task.revision };
+  const plain = await service.send('p', { ...base, requestKey: 'plain', text: 'plain' });
+  const asked = await service.send('p', { ...base, requestKey: 'asked', text: '查一下', followUps: true });
+  expect([plain.followUps, asked.followUps]).toEqual([undefined, { tasks: 0 }]);
+  await service.noteOpenedTask(task.taskId, [plain.inputMessageId], 'helper');
+  expect(await service.openFollowUp('helper', task.taskId)).toBeUndefined();
+  await service.noteOpenedTask(task.taskId, [asked.inputMessageId], 'helper');
+  await service.noteOpenedTask(task.taskId, [asked.inputMessageId], 'helper');
+  expect(readInputRelay).toHaveBeenCalledExactlyOnceWith(task.taskId, [asked.inputMessageId]);
+  expect((await service.getRun('p', asked.runId)).followUps).toEqual({ tasks: 1, until: 1 + PLUGIN_TASK_FOLLOW_UP_MS });
+  for (const [sender, target] of [['other', task.taskId], ['helper', 'another-task']])
+    expect(await service.openFollowUp(sender, target)).toBeUndefined();
+  const followUp = (await service.openFollowUp('helper', task.taskId))!;
+  expect(followUp).toEqual({ runId: expect.any(String), clientId: `plugin-task:${followUp.runId}`, pluginId: 'p', relay });
+  f.tasks.get(task.taskId)!.resolvedConfig = { ...f.route, model: 'changed' };
+  await expect(service.accept(task.taskId, { clientId: followUp.clientId }, f.execution)).resolves.toBeUndefined();
+  await service.settle(task.taskId, f.execution, 'completed', 'answer');
+  expect(await service.getRun('p', followUp.runId)).toMatchObject({ status: 'completed', outputMessageId: 'answer',
+    followUpOf: asked.runId, followUps: { tasks: 0 }, acceptedConfig: { model: 'changed' } });
+  expect((await service.listRuns('p', task.taskId)).items.map(run => run.runId)).toContain(followUp.runId);
+  await expect(service.getRun('other', followUp.runId)).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+  const next = (await service.openFollowUp('helper', task.taskId))!;
+  await expect(service.cancel('p', next.runId)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await service.abandonFollowUp(next.runId);
+  expect(await service.getRun('p', next.runId)).toMatchObject({ status: 'failed' });
+  clock = 2 + PLUGIN_TASK_FOLLOW_UP_MS;
+  expect(await service.openFollowUp('helper', task.taskId)).toBeUndefined();
+});
+
+it('delivers one plugin-visible final answer when an authenticated child replies before its create ack', async () => {
+  const f = fixture();
+  const relay = { platform: 'wechat', chatType: 'group' as const, sender: { id: 'fixture', name: 'Fixture', isOwner: true } };
+  const service = createPluginTaskService({ ...f.deps, readInputRelay: async () => relay });
+  const task = await service.create('p', { requestKey: 'create', title: 'Fixture task' });
+  const parent = await service.send('p', { taskId: task.taskId, expectedRevision: task.revision,
+    requestKey: 'question', text: 'fixture question', followUps: true });
+  const accepted = { ok: true, wakeKind: 'queued', agentKind: 'codex', targetTitle: null, targetLastUserSendAt: null } as const;
+  const send = vi.fn(async (_input: SessionHandoffSendParams): Promise<SessionHandoffSendResult> => accepted);
+  const open = vi.fn(service.openFollowUp);
+  const ports = { send, open, name: () => 'Fixture plugin', abandon: service.abandonFollowUp };
+  let entering!: () => void;
+  const lookupRequested = new Promise<void>(resolve => { entering = resolve; });
+  const released: string[] = [];
+  const handle = () => createSessionHandoffHandler({ send,
+    validate: async (_device, receipt) => {
+      if (receipt.release) { released.push(receipt.receiptId); return true; }
+      return receipt.receiptId !== 'denied' && !released.includes(receipt.receiptId);
+    },
+    sendTaskReturn: (input, guard) => {
+      const result = deliverRemotePluginTaskReturn(input, guard, ports);
+      if (input.origin?.kind === 'session' && input.origin.senderSessionId === 'peer::child') entering();
+      return result;
+    },
+  });
+  const request = { sender: { sessionId: 'child' }, sessionId: task.taskId, message: 'fixture result', taskActionReceipt: 'return' };
+  const receiver = handle();
+  expect((await receiver('peer', { ...request, taskActionReceipt: 'denied' })).ok).toBe(false);
+  await receiver('unrelated', request);
+  expect(send.mock.calls[0][0].origin).not.toHaveProperty('pluginReply');
+  let acknowledge!: () => void;
+  const received = new Promise<void>(resolve => { acknowledge = resolve; });
+  const creation = withRemotePluginTaskCreation('peer::child',
+    child => service.noteOpenedTask(task.taskId, [parent.inputMessageId], child),
+    async () => { await received; return { ...accepted, wakeKind: 'created' }; });
+  const returning = receiver('peer', request);
+  await lookupRequested;
+  expect(open).not.toHaveBeenCalledWith('peer::child', task.taskId, expect.any(String));
+  acknowledge();
+  await creation;
+  expect((await returning).ok).toBe(true);
+  const input = send.mock.calls[1][0];
+  expect(input).toMatchObject({ clientId: expect.stringMatching(/^plugin-task:/), forceQueue: true,
+    resumeWithStoredPermissionMode: true, taskActionDeliveryGuard: expect.any(Function),
+    origin: { kind: 'session', senderSessionId: 'peer::child', pluginReply: { pluginId: 'p', relay } } });
+  expect(await receiver('peer', request)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  await input.taskActionDeliveryGuard!();
+  const pending = await service.openFollowUp('peer::child', task.taskId, 'remote-task-action:return');
+  expect(pending?.clientId).toBe(input.clientId);
+  expect(pending?.previousDelivery).toBe(true);
+  await service.accept(task.taskId, { clientId: input.clientId! }, f.execution);
+  await service.settle(task.taskId, f.execution, 'completed', 'fixture-answer');
+  expect((await handle()('peer', request)).ok).toBe(false);
+  expect(send).toHaveBeenCalledTimes(2);
+  const replies = (await service.listRuns('p', task.taskId)).items.filter(run => run.followUpOf === parent.runId);
+  expect(replies).toHaveLength(1);
+  expect(replies[0]).toMatchObject({ status: 'completed', outputMessageId: 'fixture-answer' });
+});
+
+it('keeps a restored follow-up unconfirmed across link expiry and settles only proven pre-queue failures', async () => {
+  let now = 1;
+  const f = fixture(() => now);
+  const task = await f.create();
+  const parent = await f.service.send('p', { taskId: task.taskId, expectedRevision: task.revision,
+    requestKey: 'parent', text: 'Fixture question', followUps: true });
+  await f.service.noteOpenedTask(task.taskId, [parent.inputMessageId], 'peer::child');
+  type Item = Parameters<AgentInputCoordinator['enqueue']>[1];
+  let snapshot: Item[] = [];
+  const queueDeps: AgentInputCoordinatorDeps = {
+    isTurnRunning: () => true, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+    getSdkSessionId: async () => undefined, createUserMessage: vi.fn(), touchUserSend: async () => {},
+    sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), emitProjection: vi.fn(),
+    loadQueueSnapshot: async () => structuredClone(snapshot),
+    persistQueueSnapshot: (_id, items) => { snapshot = structuredClone(items); },
+  };
+  let queue = new AgentInputCoordinator(queueDeps);
+  await queue.ensureQueueRestored(task.taskId);
+  const send = vi.fn(async (params: SessionHandoffSendParams): Promise<SessionHandoffSendResult> => {
+    if (params.message === 'before') throw new Error('Fixture preparation failed');
+    const clientId = params.clientId!;
+    const item: Item = {
+      clientId, origin: params.origin, text: params.message, persistedContent: params.message, model: 'model',
+      effort: 'medium', permissionMode: 'default', workingDir: '/fixture',
+      chatMessage: { clientId, role: 'user', content: params.message, isStreaming: false, createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'model', effort: 'medium', permissionMode: 'default',
+        workingDir: '/fixture', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+    };
+    bindTaskActionInput(task.taskId, item, params.taskActionDeliveryGuard);
+    params.assertDispatchCurrent?.();
+    queue.enqueue(task.taskId, item);
+    if (params.message === 'after') throw new Error('Fixture lost acknowledgement');
+    return { ok: true, wakeKind: 'queued', agentKind: 'codex', targetTitle: null, targetLastUserSendAt: null };
+  });
+  const released = new Set<string>();
+  const receiver = () => createSessionHandoffHandler({ send,
+    validate: async (_peer, { receiptId, release }) => {
+      if (release) { released.add(receiptId); return true; }
+      return !released.has(receiptId);
+    },
+    sendTaskReturn: (input, guard) => deliverRemotePluginTaskReturn(input, guard, {
+      send, open: f.service.openFollowUp, name: () => undefined, abandon: f.service.abandonFollowUp,
+    }),
+  });
+  const wire = (key: string) => ({ sessionId: task.taskId, sender: { sessionId: 'child' }, taskActionReceipt: key, message: key });
+  const first = receiver();
+  await expect(first('peer', wire('before'))).resolves.toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+  const runs = () => f.service.listRuns('p', task.taskId);
+  const failed = (await runs()).items.find(row => row.followUpOf === parent.runId)!;
+  expect(failed.status).toBe('failed');
+  expect(snapshot).toHaveLength(0);
+  expect(released.has('before')).toBe(true);
+  expect(await first('peer', wire('before'))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+
+  now += PLUGIN_TASK_FOLLOW_UP_MS - 1;
+  expect(await first('peer', wire('queued'))).toMatchObject({ ok: true, wakeKind: 'queued' });
+  expect(snapshot).toHaveLength(1);
+  const pendingId = snapshot[0].clientId;
+  queue = new AgentInputCoordinator(queueDeps);
+  await queue.ensureQueueRestored(task.taskId);
+  const restored = queue.getQueueControlSnapshot(task.taskId).pendingQueue[0]!;
+  expect(restored.clientId).toBe(pendingId);
+  await expect(taskActionInputGuard(task.taskId, restored)!()).rejects.toThrow('AUTHORIZATION_REQUIRED');
+  const restarted = receiver();
+  expect(await restarted('peer', wire('queued'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(snapshot.map(item => item.clientId)).toEqual([pendingId]);
+  expect(released.has('queued')).toBe(false);
+
+  expect(await restarted('peer', wire('after'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(await restarted('peer', wire('after'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(snapshot).toHaveLength(2);
+  expect(released.has('after')).toBe(false);
+  const followUps = (await runs()).items.filter(run => run.followUpOf === parent.runId);
+  expect(followUps).toHaveLength(3);
+  expect(followUps.filter(run => run.status === 'failed').map(run => run.runId)).toEqual([failed.runId]);
+
+  now += 2;
+  const afterExpiry = receiver();
+  expect(await afterExpiry('peer', wire('queued'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(snapshot).toHaveLength(2);
+  expect(released.has('queued')).toBe(false);
+  expect(await afterExpiry('peer', wire('fresh'))).toMatchObject({ ok: true });
+  expect(send.mock.lastCall?.[0]).toMatchObject({ clientId: 'remote-task-action:fresh' });
+  expect(send.mock.lastCall?.[0].origin).not.toHaveProperty('pluginReply');
+});
+
+it('revalidates the same receipt after a read-only lookup failure but retains the claim on an uncertain insert', async () => {
+  const f = fixture();
+  const task = await f.create();
+  const parent = await f.service.send('p', { taskId: task.taskId, expectedRevision: task.revision,
+    requestKey: 'parent', text: 'Question', followUps: true });
+  await f.service.noteOpenedTask(task.taskId, [parent.inputMessageId], 'peer::child');
+  const send = vi.fn(async () => ({ ok: true, wakeKind: 'queued', agentKind: 'codex',
+    targetTitle: null, targetLastUserSendAt: null } as const));
+  const validate = vi.fn(async () => true);
+  const makeReceiver = () => createSessionHandoffHandler({ send, validate,
+    sendTaskReturn: (input, guard) => deliverRemotePluginTaskReturn(input, guard, {
+      send, open: f.service.openFollowUp, name: () => undefined, abandon: f.service.abandonFollowUp,
+    }),
+  });
+  const handle = makeReceiver();
+  const wire = { sessionId: task.taskId, sender: { sessionId: 'child' }, taskActionReceipt: 'read', message: 'Fixture' };
+  f.deps.store.followUpLinks = vi.fn(f.deps.store.followUpLinks!).mockRejectedValueOnce(new Error('Fixture read failed'));
+  expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(validate).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+  expect((await f.service.listRuns('p', task.taskId)).items).toHaveLength(1);
+  expect(await handle('peer', wire)).toMatchObject({ ok: true, wakeKind: 'queued' });
+  expect(validate).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledOnce();
+
+  const insert = f.deps.store.insert;
+  vi.spyOn(f.deps.store, 'insert').mockImplementationOnce(async row => {
+    await insert(row);
+    throw new Error('Fixture lost insert acknowledgement');
+  });
+  const uncertain = { ...wire, taskActionReceipt: 'write' };
+  expect(await handle('peer', uncertain)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(await handle('peer', uncertain)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(validate).toHaveBeenCalledTimes(3);
+  expect(send).toHaveBeenCalledOnce();
+  const restarted = makeReceiver();
+  vi.spyOn(f.deps.store, 'findRemoteFollowUp').mockRejectedValueOnce(new Error('Fixture dedup read failed'));
+  expect(await restarted('peer', uncertain)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(await restarted('peer', uncertain)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(validate).toHaveBeenCalledTimes(5);
+  expect(send).toHaveBeenCalledOnce();
+  expect((await f.service.listRuns('p', task.taskId)).items).toHaveLength(3);
+});
+
+it('keeps a lost creation acknowledgement recoverable without registering a proven rejection', async () => {
+  const note = vi.fn(async (_id: string) => {});
+  for (const errorCode of ['REMOTE_UNSUPPORTED', 'DELIVERY_UNKNOWN', 'CREATED_NOT_DELIVERED'] as const) {
+    const result = { ok: false as const, errorCode, message: 'fixture outcome' };
+    expect(await withRemotePluginTaskCreation('peer::child', note, async () => result)).toBe(result);
+    expect(note).toHaveBeenCalledTimes(errorCode === 'REMOTE_UNSUPPORTED' ? 0 : 1);
+    note.mockClear();
+  }
+});
+
 it('accepts an attachment-only relay through the public boundary and binds its context attachments', async () => {
   const f = fixture(), task = await f.create();
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64');
@@ -631,7 +1318,6 @@ it('accepts an attachment-only relay through the public boundary and binds its c
     type: 'tasks-request', kind: 'send', taskId: task.taskId, expectedRevision: task.revision, ...request,
   } as never, { getGhost: () => ghost, isCurrent: () => true,
     handler: (pluginId, value) => f.service.send(pluginId, value as never) });
-  // Words are still required when nothing of the message itself is attached.
   expect(await send({ requestKey: 'empty', text: '', contextAttachments: [{ base64: png }] }))
     .toMatchObject({ ok: false, error: { code: 'INVALID_REQUEST' } });
   const first = await send({ requestKey: 'photo', text: '', attachments: [{ base64: png, name: 'photo.png' }],
@@ -645,8 +1331,6 @@ it('accepts an attachment-only relay through the public boundary and binds its c
   expect(f.deps.dispatch).toHaveBeenCalledOnce();
 });
 
-// unit: a failed naming-metadata read must not leave an unsent receipt that
-// suppresses the retry. Inject the store failure after host bookkeeping starts.
 it('retries after a failed naming-metadata read without leaving an unsent receipt', async () => {
   const f = fixture(), task = await f.create();
   const get = f.deps.store.get;
@@ -664,7 +1348,6 @@ it('retries after a failed naming-metadata read without leaving an unsent receip
   expect(f.deps.dispatch).toHaveBeenCalledOnce();
 });
 
-// unit；现有任务测试检查任务状态，未检查宿主统计观察者收到哪些事实。
 it('records one accepted input after create and does not count receipt replay or rejected dispatch', async () => {
   const f = fixture();
   const accepted: string[] = [];
@@ -681,9 +1364,6 @@ it('records one accepted input after create and does not count receipt replay or
   expect(accepted).toEqual([run.runId]);
 });
 
-// Targets create in a selected project through the same service, not directly through
-// session persistence. Without its create receipt, helper tools and uninstall lose ownership.
-// Minimal regression: a Host-supplied task ID + project, then get and uninstall (unit).
 it('retains task ownership and uninstall revocation for Host-selected project creation', async () => {
   const f = fixture();
   const context = { taskId: 'target-project-task', workingDir: '/selected-project', assertCurrent: vi.fn() };
@@ -721,7 +1401,6 @@ it('includes message images in owned-task replay identity without persisting scr
     .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
 });
 
-// Exercise the public pipe with the real service, including its error sanitization.
 it.each(['INVALID_ATTACHMENTS', 'TASK_BUSY'] as const)('preserves %s across the public task boundary', async code => {
   const f = fixture(), task = await f.create();
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -730,7 +1409,6 @@ it.each(['INVALID_ATTACHMENTS', 'TASK_BUSY'] as const)('preserves %s across the 
   const pending: Promise<unknown>[] = [];
   try {
     if (code === 'TASK_BUSY') {
-      // Two held sends, each using the whole per-send budget across shown and context attachments.
       const large = Buffer.alloc(PLUGIN_ATTACHMENT_MAX_BYTES / 2);
       png.copy(large);
       const attachments = [{ base64: large.toString('base64') }];
@@ -742,7 +1420,6 @@ it.each(['INVALID_ATTACHMENTS', 'TASK_BUSY'] as const)('preserves %s across the 
     const result = await handlePluginTaskRequest('p', {
       type: 'tasks-request', kind: 'send', taskId: task.taskId, requestKey: 'attachment-error',
       expectedRevision: task.revision, text: 'context',
-      // Non-canonical base64 (padding bits set) cannot be decoded faithfully.
       attachments: [{ base64: code === 'TASK_BUSY' ? png.toString('base64') : 'AB==' }],
     }, {
       getGhost: () => ghost, isCurrent: () => true,
@@ -797,7 +1474,6 @@ describe('plugin dispatch uses live Plan execution authority', () => {
       expect(f.deps.dispatch).not.toHaveBeenCalled();
       releaseSwitch();
       await pending;
-      // Native/Host recovery to a stable non-plan state restores the same API.
       if (entry === 'send') await expect(invoke()).resolves.toMatchObject({ status: 'queued' });
       else await expect(invoke()).resolves.toBeUndefined();
     } finally {
@@ -885,6 +1561,14 @@ it.each(['completed','failed','cancelled','interrupted'] as const)('prefers a ne
   }
 });
 
+function productionCancelAdapter(deps: Record<string, unknown>): PluginTaskServiceDeps['cancel'] {
+  const source=readFileSync(new URL('../register.ts',import.meta.url),'utf8');
+  const start=source.indexOf('      cancel: async (pluginId, taskId, inputClientIds, execution, mode) => {');
+  const block=source.slice(start+'      cancel: '.length,source.indexOf('\n      },',start)+8);
+  const js=ts.transpileModule('return ('+block+');',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  return new Function(...Object.keys(deps),js)(...Object.values(deps));
+}
+
 it.each(['restore','restart'] as const)('the production cancel adapter rechecks revoked ownership after %s waits', async point => {
   const f=fixture(),run=await f.send();
   let release!:()=>void,entered!:()=>void,restores=0;
@@ -903,11 +1587,7 @@ it.each(['restore','restart'] as const)('the production cancel adapter rechecks 
     withSessionRestartLock:async(_id:string,operation:()=>Promise<void>)=>{if(point==='restart')await pause();await operation();},
     readExecution:()=>f.execution,resetAutomaticRecoveryForExplicitStop:vi.fn(),contextOverflowRolloverHolder:null,
     sessionControlService:{stopSessionTurn:stop}};
-  const source=readFileSync(new URL('../register.ts',import.meta.url),'utf8');
-  const start=source.indexOf('      cancel: async (pluginId, taskId, inputClientIds, execution) => {');
-  const block=source.slice(start+'      cancel: '.length,source.indexOf('\n      },',start)+8);
-  const js=ts.transpileModule('return ('+block+');',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-  const cancel=new Function(...Object.keys(deps),js)(...Object.values(deps));
+  const cancel=productionCancelAdapter(deps);
   const operation=cancel('p',run.taskId,[run.inputMessageId],f.execution);
   const result=expect(operation).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
   await started;await f.service.withUninstall('p',async()=>{});release();await result;
@@ -994,7 +1674,6 @@ describe('plugin ordinary task receipts', () => {
     expect([...f.tasks]).toEqual(before);
     expect(f.rows.has(task.taskId)).toBe(true);
     expect(f.rows.has(run.runId)).toBe(true);
-    // The new installation remains authorized under the same plugin ID.
     const restarted = createPluginTaskService(f.deps);
     for (const service of [f.service,restarted]) {
       expect((await service.list('p')).items).toEqual([]);
@@ -1141,10 +1820,6 @@ describe('plugin ordinary task receipts', () => {
       outputMessageId: 'output',
     });
   });
-  // Side panel streaming (2026-11-17, capabilities().runPreview): getRun shows the run's own live
-  // streaming block. Entry: service.getRun; nothing covered preview before. Minimum inputs: the
-  // task now executing a different generation, an empty snapshot, an oversized block, and a run
-  // that already settled while a stale block lingers. Tier: unit (in-memory deps).
   it('previews only the streaming text of the run\'s own live execution', async () => {
     const f = fixture();
     const run = await f.send();
@@ -1287,6 +1962,126 @@ describe('plugin ordinary task receipts', () => {
     ).resolves.toBeUndefined();
     expect(await f.service.getRun('p', run.runId)).toMatchObject({ status: 'failed' });
   });
+  it('withdraws the rejected plugin input from the live queue and restart snapshot', async () => {
+    const f = fixture();
+    const run = await f.send();
+    const task = await f.create();
+    const other = await f.service.send('p', { taskId: task.taskId, expectedRevision: task.revision,
+      requestKey: 'second', text: 'next' });
+    const sid = run.taskId;
+    type Item = Parameters<AgentInputCoordinator['enqueue']>[1];
+    const item = (clientId: string): Item => ({
+      clientId, text: 'hello', persistedContent: 'hello', model: 'model', effort: 'medium',
+      permissionMode: 'default', workingDir: '/repo',
+      chatMessage: { clientId, role: 'user', content: 'hello', isStreaming: false, createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'model', effort: 'medium', permissionMode: 'default',
+        workingDir: '/repo', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+    });
+    const snapshots = new Map<string, Item[]>();
+    let busy = true;
+    let settlement: Promise<void> | undefined;
+    let original!: Item;
+    const deps: AgentInputCoordinatorDeps = {
+      isTurnRunning: () => busy, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, createUserMessage: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), emitProjection: vi.fn(),
+      loadQueueSnapshot: async id => snapshots.get(id) ?? [],
+      persistQueueSnapshot: (id, items) => { snapshots.set(id, structuredClone(items)); },
+      sendToAgent: async () => {
+        busy = true;
+        return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED', message: 'unavailable' };
+      },
+      onRejectedUserTurn: (id, rejected) => {
+        original = rejected;
+        settlement = f.service.discard(id, rejected, 'failed', async () => { queue.discardRejectedInput(id, rejected); });
+      },
+    };
+    const queue = new AgentInputCoordinator(deps);
+    for (const id of [sid, 'other-session']) await queue.ensureQueueRestored(id);
+    queue.enqueue(sid, item(run.inputMessageId));
+    queue.enqueue(sid, item(other.inputMessageId));
+    queue.enqueue('other-session', item(run.inputMessageId));
+    busy = false;
+    queue.wakeSession(sid, 'test');
+    await vi.waitFor(() => expect(settlement).toBeDefined());
+    await settlement;
+    expect((await f.service.getRun('p', run.runId)).status).toBe('failed');
+    const ids = (items: readonly Item[]) => items.map(row => row.clientId);
+    expect({ live: ids(queue.getProjection(sid).pendingQueue), saved: ids(snapshots.get(sid)!) })
+      .toEqual({ live: [other.inputMessageId], saved: [other.inputMessageId] });
+    expect(ids(queue.getProjection('other-session').pendingQueue)).toEqual([run.inputMessageId]);
+    const revision = f.rows.get(run.runId)!.revision;
+    await f.service.discard(sid, original, 'failed', async () => {
+      expect(queue.discardRejectedInput(sid, original)).toBe(false);
+    });
+    expect(f.rows.get(run.runId)!.revision).toBe(revision);
+    const restarted = new AgentInputCoordinator(deps);
+    await restarted.ensureQueueRestored(sid);
+    expect(ids(restarted.getProjection(sid).pendingQueue)).toEqual([other.inputMessageId]);
+    const consuming = queue.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    let release!: () => void;
+    const steerEntered = new Promise<void>(entered => {
+      deps.steerToAgent = async () => { entered(); await new Promise<void>(resolve => { release = resolve; }); };
+    });
+    const steering = queue.steer(sid, consuming, { removeFromQueue: true });
+    await steerEntered;
+    try {
+      expect(queue.discardRejectedInput(sid, consuming)).toBe(false);
+      expect(ids(queue.getQueueControlSnapshot(sid).pendingQueue)).toEqual([other.inputMessageId]);
+    } finally {
+      release();
+      await steering;
+    }
+  });
+
+  it('repairs the old queue snapshot through the owning plugin cancel receipt', async () => {
+    const f = fixture(), run = await f.send();
+    await f.service.discard(run.taskId, { clientId: run.inputMessageId }, 'failed');
+    const failed = await f.service.getRun('p', run.runId);
+    const rows = [{ clientId: run.inputMessageId }, { clientId: 'another-run' },
+      { clientId: 'user-retry', retrySourceClientId: run.inputMessageId }];
+    let saved = structuredClone(rows);
+    let pending: typeof rows = [];
+    let restored = false;
+    let consuming = true;
+    let flushFails = true;
+    const adapter = {
+      assertPlugin: () => {}, assertCurrent: () => {}, PluginTaskError,
+      pluginTaskServiceForCurrentOwner: () => f.service,
+      inputCoordinator: {
+        ensureQueueRestored: async (id: string) => {
+          expect(id).toBe(run.taskId);
+          if (!restored) pending = structuredClone(saved);
+          restored = true;
+        },
+        isQueueRestored: () => restored,
+        getActiveInputClientIds: () => consuming ? [run.inputMessageId] : [],
+        getQueueControlSnapshot: () => ({ pendingQueue: pending, steeringQueueClientIds: [] }),
+        discardRejectedInput: (_id: string, item: typeof rows[number]) => {
+          pending = pending.filter(row => row !== item);
+          return true;
+        },
+      },
+      awaitAgentInputQueueSnapshotPersistence: async () => {
+        if (flushFails) throw new Error('snapshot write failed');
+        saved = structuredClone(pending);
+      },
+    };
+    f.deps.cancel = productionCancelAdapter(adapter);
+    await expect(f.service.cancel('other-plugin', run.runId)).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+    expect(restored).toBe(false);
+    await expect(f.service.cancel('p', run.runId)).rejects.toMatchObject({ code: 'TASK_BUSY' });
+    expect(pending).toEqual(rows);
+    consuming = false;
+    await expect(f.service.cancel('p', run.runId)).rejects.toThrow('snapshot write failed');
+    expect(saved).toEqual(rows);
+    flushFails = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await f.service.cancel('p', run.runId)).toEqual(failed);
+      expect(saved).toEqual(rows.slice(1));
+    }
+  });
+
   it('keeps multi-hop recovery aliases but never adopts an unrelated user input', async () => {
     const f = fixture();
     const run = await f.send();
@@ -1411,9 +2206,6 @@ function releaseWorkerHandler(deps: Record<string, unknown>) {
  return new Function(...Object.keys(deps),js)(...Object.values(deps));
 }
 
-// PR #7824: exercise setTeamPlan -> public updateWorker -> releaseWorker.
-// Existing release coverage only used unchanged labels. A renamed Worker must
-// still archive by ID, including an archived retry, without rewriting old receipts (unit).
 it.each(['active', 'archived'])('releases a renamed planned Worker by ID from %s', async status => {
  const f = fixture(), task = await f.create();
  const plan = {concurrency: 1, items: [{label: 'w0', workingDir: '/answer', route: f.route}]};
@@ -1460,8 +2252,6 @@ it.each(['validation', 'archive', 'alreadyArchived', 'failure'] as const)('drain
   await beforeArchive();
   if (phase === 'archive' || phase === 'failure') await pause();
   if (phase === 'failure') throw new Error('archive failed');
-  // Native completion enqueues work on the real receipt tail. Holding that
-  // tail across archive would deadlock this callback.
   await f.create();
   return {ok:true};
  });
@@ -1497,13 +2287,14 @@ it.each([false, true])('team start drain excludes confirmation and includes nati
  const source = readFileSync(new URL('../register.ts',import.meta.url),'utf8');
  const helper = source.slice(source.indexOf('  const startOrcaTeamForCaller ='),source.indexOf('  const pluginPermissionRequests ='));
  const deps = {assertLeadCollabProjectEnabled:async()=>{},getWorkerPermissionModeFromCreationPrefs:()=> 'auto',
+  getCurrentDbClientSnapshot: () => ({ clientEpoch: 1 }),
   t:(key:string)=>key,orcaWorkerPermissionConfirmBridge:{request:()=>dialog},
   startOrcaTeamWithPermissionGate:async (params:unknown, handlers:{startTeam:(params:unknown)=>Promise<unknown>})=>{await dialog;return handlers.startTeam(params);},
   orcaLifecycleService:{startTeam:async()=>{entered();await native;await f.create();if(fails)throw new Error('failed');return {ok:true};}}};
  const js = ts.transpileModule(`${helper}\nreturn startOrcaTeamForCaller;`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const run = new Function(...Object.keys(deps),js)(...Object.values(deps));
  const operation = run('lead',undefined,async()=>{},f.service.completeOperation);
- await f.service.drain(); // An unanswered dialog must not block logout.
+ await f.service.drain();
  confirm();await started;
  let drained=false;const drain=f.service.drain().then(()=>{drained=true;});
  await new Promise(resolve=>setTimeout(resolve,0));expect(drained).toBe(false);
@@ -1549,6 +2340,7 @@ describe('current plugin dispatch authority', () => {
     for (const mode of [...modes, 'unknown', undefined]) {
       expect(isPluginTaskPermissionAllowed(mode, configured)).toBe(modes.includes(mode!) && modes.indexOf(mode!) <= modes.indexOf(configured));
     }
+    expect(isPluginTaskPermissionAllowed('default', configured)).toBe(modes.indexOf('ask') <= modes.indexOf(configured));
     expect(isPluginTaskPermissionAllowed('auto', undefined)).toBe(false);
   });
   it.each(['before', 'route', 'insert'])('blocks a new dispatch after revocation at %s', async point => {
@@ -1577,7 +2369,6 @@ describe('current plugin dispatch authority', () => {
       f.deps.store.save = async row => { await save(row); mode = 'plan'; };
     }
     await expect(f.service.accept(run.taskId,{clientId:run.inputMessageId},f.execution)).rejects.toMatchObject({code:'PERMISSION_DENIED'});
-    // Same-key retries observe the existing receipt; they never reopen dispatch.
     const calls = vi.mocked(f.deps.dispatch).mock.calls.length;
     await f.send(); expect(f.deps.dispatch).toHaveBeenCalledTimes(calls);
     await expect(f.service.cancel('p',run.runId)).resolves.toMatchObject({status:'cancelled'});
@@ -1606,7 +2397,6 @@ describe('current plugin dispatch authority', () => {
       const restarted = createPluginTaskService(f.deps);
       expect(await restarted.send('p', request)).toEqual(run);
       expect(f.deps.dispatch).not.toHaveBeenCalled();
-      // Restored authority permits an explicit new request, never replay of the old input.
       f.deps.store.insert = insert;
       Object.assign(f.tasks.get(task.taskId)!, { planModeEnabled: false, status: 'active' });
       f.deps.readPermissionMode = () => 'auto';
@@ -1702,7 +2492,6 @@ it('rechecks plugin defaults for the same task on every request without resettin
   let preference = { ...f.route, model: 'grok' };
   f.deps.readModelPreference = () => preference;
   f.deps.resolveRoute = vi.fn(async (_plugin, requested) => requested ?? { ...preference });
-  // First install: creation already respects the saved preference.
   let task = await f.create();
   expect(task.resolvedConfig.model).toBe('grok');
   f.deps.setModel = vi.fn(async (id, route, assertCurrent) => {
@@ -1735,9 +2524,28 @@ it('rechecks plugin defaults for the same task on every request without resettin
   expect(f.deps.setModel).toHaveBeenCalledTimes(3);
 });
 
+it('applies a different default smart route even when the concrete model matches', async () => {
+  const f = fixture();
+  const task = await f.create();
+  const modelGroup = 'route:new';
+  let binding = 'route:old';
+  f.deps.readModelGroupId = () => binding;
+  f.deps.readModelPreference = () => ({ ...f.route, modelGroup });
+  f.deps.resolveRoute = async () => ({ ...f.route, modelGroup });
+  f.deps.setModel = async (_, route, assertCurrent) => {
+    await assertCurrent();
+    binding = route.modelGroup!;
+    return { status: 'applied' };
+  };
+  const request = { taskId: task.taskId, expectedRevision: task.revision, route: 'plugin-default' as const };
+  expect((await f.service.setModel('p', request)).status).toBe('applied');
+  expect(binding).toBe(modelGroup);
+  expect((await f.service.setModel('p', request)).status).toBe('unchanged');
+});
+
 it.each([
   { model: 'new-model' }, { providerId: 'new-provider' },
-  { agentKind: 'pi' as const }, { effort: 'low' }, { fastMode: true },
+  { agentKind: 'pi' as const }, { effort: 'low' }, { fastMode: true }, { modelGroup: 'route:other' },
 ])('rejects preferences changed during async route admission: %j', async patch => {
   const f = fixture(), task = await f.create();
   const preference = { ...f.route };
@@ -1760,7 +2568,6 @@ it.each([
   finish(); await rejected;
   expect(f.deps.setModel).not.toHaveBeenCalled();
   expect((await f.service.get('p', task.taskId)).revision).toBe(task.revision);
-  // No stale input was accepted; retry resolves and applies the newly saved choice.
   f.deps.resolveRoute = async () => ({ ...preference });
   const next = await f.service.setModel('p', request);
   expect(next.task.resolvedConfig).toEqual(preference);
@@ -1782,9 +2589,6 @@ it('rechecks saved preferences at the runtime mutation boundary', async () => {
 });
 
 it('an open plugin selection without a source session follows the auxiliary chain at low effort', async () => {
-  // Rule: a plugin's own persistent task must not borrow the new-task composer
-  // model; the settings copy says it follows the system auxiliary model. It runs
-  // on Pi when the provider offers the model there (2026-10-28). tier: unit.
   const f = fixture();
   const selected = { harness: 'codex' as const, model: 'next', providerId: f.route.providerId, effort: 'high' as const, fastMode: false };
   const resolver = createSessionExecutionResolver({
@@ -1798,6 +2602,7 @@ it('an open plugin selection without a source session follows the auxiliary chai
       codex: [{ id: f.route.providerId, name: 'provider', models: ['next', 'cheap', 'nolow', 'onpi'] }] },
       resolveDefaultProviderIdForModel: () => f.route.providerId }),
   });
+  const reportFallback = vi.fn();
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const resolveStart = source.indexOf('    const resolveRoute = async');
   const resolve = source.slice(resolveStart, source.indexOf('    const readExecution', resolveStart));
@@ -1807,42 +2612,52 @@ it('an open plugin selection without a source session follows the auxiliary chai
       resolveSessionExecution: resolver, PluginTaskError, routeUnavailable: () => { throw Error('unavailable'); },
       getEffectiveAuxiliaryModelRefs: () => ['chain'], getEffectiveAuxiliaryModelChainSnapshot: () => 'chain',
       auxiliaryChainSessionCandidates: () => candidates, pluginTaskRouteAttempts, pluginTaskSelectionIsOpen,
+      resolveLightestPluginTaskFallback, reportPluginTaskAuxiliaryFallback: reportFallback,
       savedPluginTaskRemoteRoute, readPluginRouteProviders: async () => [],
-      // Remote catalog admission is covered by resolveRemotePluginTaskRoute's own tests; mark the path taken.
+      readRemotePluginEngines: async () => [],
+      admitLocalPluginEngineTaskRoute: (sel: Record<string, unknown>) => ({
+        agentKind: 'acp' as const,
+        providerId: String(sel.providerId ?? ''),
+        model: String(sel.model ?? ''),
+        effort: typeof sel.effort === 'string' ? sel.effort : '',
+        fastMode: false as const,
+      }),
+      isPluginEngineKind: (kind: unknown) => kind === 'acp',
+      maker: { getSessionMeta: async () => null },
       resolveRemotePluginTaskRoute: async (route: PluginTaskRoute) => ({ ...route, viaRemoteCatalog: true }) };
     const js = ts.transpileModule(`${resolve}\nreturn resolveRoute;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     return new Function(...Object.keys(deps), js)(...Object.values(deps))('p', requested) as Promise<{ model: string; effort: string }>;
   };
-  // First usable candidate wins, at low effort; a model Pi does not offer stays on the chain's harness.
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'missing' }, { agentKind: 'codex', providerId: f.route.providerId, model: 'cheap' }]))
     .resolves.toMatchObject({ model: 'cheap', effort: 'low', agentKind: 'codex' });
-  // A model the provider offers on Pi runs on Pi, at its lightest level.
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'onpi' }]))
     .resolves.toMatchObject({ model: 'onpi', effort: 'medium', agentKind: 'pi' });
-  // A chain head without a light effort level yields to the next candidate that has one.
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'nolow' }, { agentKind: 'codex', providerId: f.route.providerId, model: 'cheap' }]))
     .resolves.toMatchObject({ model: 'cheap', effort: 'low' });
-  // Only when no candidate offers a light level does a model route at its default effort.
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'nolow' }])).resolves.toMatchObject({ model: 'nolow' });
-  // No usable candidate: the new-task selection remains the last resort.
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'missing' }])).resolves.toMatchObject({ model: 'next', effort: 'high' });
-  // An explicit plugin model never consults the chain.
+  expect(reportFallback).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'next' }));
+  selected.model = 'cheap';
+  await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'missing' }])).resolves.toMatchObject({ model: 'cheap', effort: 'low' });
+  selected.model = 'next';
+  await run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'cheap' }]);
+  expect(reportFallback).toHaveBeenLastCalledWith(null);
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'cheap' }], { model: 'next' })).resolves.toMatchObject({ model: 'next' });
-  // Rule (2026-11-16): a saved run location applies without an explicit route and is admitted
-  // by that location's catalog, never the local resolver or chain.
   const savedRemote = { agentKind: 'codex' as const, providerId: 'only-remote', model: 'remote-model', agentDeviceId: 'share:abc' };
   await expect(run([{ agentKind: 'codex', providerId: f.route.providerId, model: 'cheap' }], savedRemote))
     .resolves.toEqual({ ...savedRemote, effort: '', fastMode: false, viaRemoteCatalog: true });
-  // An explicit local route replaces the whole saved choice, including its location.
   const explicitLocal = { agentKind: 'codex' as const, providerId: f.route.providerId, model: 'next', effort: 'high', fastMode: false };
   const local = await run([], savedRemote, undefined, explicitLocal);
   expect(local).toMatchObject({ model: 'next', providerId: f.route.providerId });
   expect(local).not.toHaveProperty('agentDeviceId');
   expect(local).not.toHaveProperty('viaRemoteCatalog');
+  const explicitAcpLocal: PluginTaskRoute = { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', effort: 'high', fastMode: false };
+  await expect(run([], {}, undefined, explicitAcpLocal)).resolves.toEqual(explicitAcpLocal);
+  const explicitAcpRemote: PluginTaskRoute = { ...explicitAcpLocal, agentDeviceId: 'mac-mini' };
+  await expect(run([], {}, undefined, explicitAcpRemote)).resolves.toEqual({ ...explicitAcpRemote, viaRemoteCatalog: true });
 });
 
 it('archives only its own idle task through the host writer and treats archived tasks as done', async () => {
-  // Rule: plugins rotate per-video tasks and archive the previous one; a working task is never cut off. tier: unit.
   const f = fixture(), task = await f.create();
   f.deps.archive = vi.fn(async (taskId: string, assertAllowed: () => void) => {
     assertAllowed();
@@ -1860,14 +2675,12 @@ it('archives only its own idle task through the host writer and treats archived 
   await expect(bare.service.archive('p', { taskId: plain.taskId })).rejects.toMatchObject({ code: 'HOST_NOT_READY' });
 });
 
-// Review 2026-10-29 (Greptile P1): the idle check ran before the archive waited for the session
-// write lock, so input sent in between was archived out from under the user. tier: unit.
 it('does not archive a task that became busy while the archive waited for the session lock', async () => {
   const f = fixture(), task = await f.create();
   let busy = false;
   f.deps.isBusy = () => busy;
   f.deps.archive = vi.fn(async (taskId: string, assertAllowed: () => void) => {
-    busy = true; // the user sends input while the write waits for the lock
+    busy = true;
     assertAllowed();
     f.tasks.set(taskId, { ...f.tasks.get(taskId)!, status: 'archived' });
   });
@@ -1914,9 +2727,19 @@ it.each([
   const deps = { getPluginTaskDefaults: () => config, getSelectedNewMakerRoute: () => selected,
     activeOwnerScopeKey: () => 'owner', assertPlugin: () => {}, getPluginTaskSourceSessionId: () => undefined,
     resolveSessionExecution: resolver, PluginTaskError, routeUnavailable: () => { throw Error('unavailable'); },
-    // No auxiliary chain configured in this scenario: the new-task selection stays the inherited default.
     getEffectiveAuxiliaryModelRefs: () => [], getEffectiveAuxiliaryModelChainSnapshot: () => '',
-    auxiliaryChainSessionCandidates: () => [], pluginTaskRouteAttempts, pluginTaskSelectionIsOpen, savedPluginTaskRemoteRoute };
+    auxiliaryChainSessionCandidates: () => [], pluginTaskRouteAttempts, pluginTaskSelectionIsOpen, savedPluginTaskRemoteRoute,
+    readRemotePluginEngines: async () => [],
+    admitLocalPluginEngineTaskRoute: (sel: Record<string, unknown>) => ({
+      agentKind: 'acp' as const,
+      providerId: String(sel.providerId ?? ''),
+      model: String(sel.model ?? ''),
+      effort: typeof sel.effort === 'string' ? sel.effort : '',
+      fastMode: false as const,
+    }),
+    isPluginEngineKind: (kind: unknown) => kind === 'acp',
+    maker: { getSessionMeta: async () => null },
+    resolveLightestPluginTaskFallback, reportPluginTaskAuxiliaryFallback: () => {} };
   const js = ts.transpileModule(`${resolve}\nreturn {${preference} resolveRoute};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -2013,7 +2836,6 @@ describe('background tasks', () => {
     expect(f.deps.createSession).toHaveBeenCalledWith('p', task.taskId, 'Background', f.route, undefined, undefined, expect.any(Function), undefined, true);
     expect((await f.service.get('p', task.taskId)).hidden).toBe(true);
     expect((await f.service.list('p')).items.map(item => item.hidden)).toEqual([true]);
-    // Exact replay reads the same task; the hidden flag is part of the request fingerprint.
     expect((await f.service.create('p', { requestKey: 'bg', title: 'Background', hidden: true })).taskId).toBe(task.taskId);
     await expect(f.service.create('p', { requestKey: 'bg', title: 'Background' })).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
   });
@@ -2023,7 +2845,6 @@ describe('background tasks', () => {
     const task = await f.service.create('p', { requestKey: 'plain', title: 'Plain', hidden: false });
     expect(task.hidden).toBe(false);
     expect((await f.service.create('p', { requestKey: 'plain', title: 'Plain' })).taskId).toBe(task.taskId);
-    // Views without the field (older readers) are normalized to a boolean.
     const legacy = fixture();
     expect((await legacy.create()).hidden).toBe(false);
   });
@@ -2062,4 +2883,117 @@ describe('background tasks', () => {
     expect(revoke).toHaveBeenCalledTimes(1);
     expect(remove).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  { name: 'same ACP engine and location', target: {}, immediate: true },
+  { name: 'other ACP engine', target: { providerId: 'acp-plugin:other:engine' }, immediate: false },
+  { name: 'other ACP location', target: { agentDeviceId: 'other-computer' }, immediate: false },
+  { name: 'builtin target', target: { agentKind: 'codex' as const, providerId: 'openai' }, immediate: false },
+])('lands the same ACP smart route before plugin send or stages another route: $name', async ({ target, immediate }) => {
+  const f = fixture();
+  const task = await f.create();
+  const a: PluginTaskRoute = { agentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'old-model', effort: 'high', fastMode: false, agentDeviceId: 'test-computer' };
+  const b = { ...a, model: 'next-model', ...target };
+  const db = await createDbClient({ useInlineWorker: true });
+  const directory = mkdtempSync(join(tmpdir(), 'acp-task-route-'));
+  const ownerContext = await import('../../ownerContext.js');
+  const owner = vi.spyOn(ownerContext, 'activeDataOwnerId').mockReturnValue('test-owner');
+  const scoped = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation(name => join(directory, name));
+  try {
+    const columns = Object.values(getTableColumns(schema.sessions)).map(column =>
+      column.name + (column.name === 'id' ? ' TEXT PRIMARY KEY' : ''));
+    await db.exec('CREATE TABLE sessions (' + columns.join(', ') + ')');
+    await db.exec('INSERT INTO sessions (id, source, status, agent_kind, provider_id, model, effort, fast_mode, agent_device_id, permission_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [task.taskId, 'plugin', 'active', a.agentKind, a.providerId, a.model, a.effort, 0, a.agentDeviceId!, 'plan']);
+    const { createSessionModelChoiceStore } = await import('../../localDb/sessionModelChoice.js');
+    const { createModelGroupHandlers } = await import('../../model-groups/handlersCore.js');
+    const { readModelGroupSessionBinding } = await import('../../model-groups/sessionBindings.js');
+    const { resolvePluginTaskReadRoute } = await import('../pluginTaskModelRoute.js');
+    const { findModelGroupRoute, modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
+    const store = createSessionModelChoiceStore(() => db);
+    const readRow = async () => (await db.drizzle.select().from(schema.sessions).where(eq(schema.sessions.id, task.taskId)).limit(1))[0]!;
+    const route = { type: 'route' as const, id: 'new-route' };
+    await store.write(task.taskId, { kind: 'route', selection: { type: 'route', id: 'old-route' }, options: {} });
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw new Error('No route runtime needed for binding'); },
+      routeNotePorts: {} as Parameters<typeof createModelGroupHandlers>[0]['routeNotePorts'],
+      isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
+      readSessionTarget: readRow,
+      readSessionModelChoice: store.read,
+      cancelDeferredRouteChoice: async id => { const saved = await store.read(id); return !!saved && saved.choice.kind !== 'manual' && await store.clear(id, saved.raw); },
+      saveDeferredRouteChoice: async (id, selection, options) => { await store.write(id, { kind: 'route', selection, options }); },
+    });
+    const configStore = await import('../../model-groups/store.js');
+    const modelGroupsConfig = {
+      routes: [{ id: route.id, name: 'New route', strategy: 'order', candidates: [b] }],
+    } satisfies ReturnType<typeof configStore.readModelGroupsConfigForSelected>;
+    const config = vi.spyOn(configStore, 'readModelGroupsConfigForSelected').mockReturnValue(modelGroupsConfig);
+    try {
+      const source = readFileSync(new URL('../../../renderer/features/cc-agent/CCAgentSessionView.tsx', import.meta.url), 'utf8');
+      const start = source.indexOf('  const switchTaskByModelGroup = useCallback(');
+      const callback = source.slice(start, source.indexOf('\n  const ', start));
+      const compile = (text: string, deps: Record<string, unknown>) => new Function(...Object.keys(deps),
+        ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(deps));
+      const result = { outcome: 'routed', supportsDeferredSessionSelection: true, route: b, groupName: 'New route', modelName: b.model, sourceName: b.providerId };
+      const writeModel = vi.fn(async () => { await db.exec('UPDATE sessions SET model=? WHERE id=?', [b.model, task.taskId]); return true; });
+      const pick = compile(callback + '\nreturn switchTaskByModelGroup;', {
+        ...modelRoute, useCallback: (fn: unknown) => fn, sessionId: task.taskId, session: a,
+        pluginEngineTask: true, pluginEngineAgentDeviceId: a.agentDeviceId,
+        modelGroupsConfig, findModelGroupRoute, hasPendingAgentSwitchOperation: () => false,
+        t: (key: string) => key, modelGroupsTaskDeviceId: undefined, hasPendingAgentSendDispatch: () => false,
+        beginAgentSwitchOperation: () => () => {}, sessionNavigationVersionRef: { current: 1 },
+        resolveModelGroup: async () => result, setDetachedBindingKey: () => {},
+        toast: { success: () => {}, warning: () => {} }, pluginEngineSwitchSelectRef: { current: writeModel },
+        isPluginEngineEffort: () => true, uiLocale: 'en', modelGroupSwitchLocationName: (id: string) => id,
+        modelGroupSwitchFailedText: () => 'failed', modelGroupSwitchUnavailableText: () => 'unavailable',
+        stageSessionModelGroup: async (id: string, selection: unknown, deferSelection: unknown) =>
+          ({ staged: (await handlers.bindSession({ sessionId: id, selection, deferSelection }))?.deferred === true }),
+        bindModelGroupSession: async (id: string, selection: unknown, picked: typeof result, opts: object) =>
+          handlers.bindSession({ sessionId: id, selection, route: picked.route, ...opts }),
+      });
+      expect(await pick(route)).toBe(true);
+      if (!immediate) {
+        expect((await readRow()).model).toBe(a.model);
+        expect((await store.read(task.taskId))?.choice).toMatchObject({ kind: 'route', selection: route });
+        expect(readModelGroupSessionBinding(task.taskId)).toBeNull();
+        return;
+      }
+      expect(await readRow()).toMatchObject({ model: b.model, pendingModelChoice: null });
+      expect(await store.read(task.taskId)).toBeNull();
+      expect(readModelGroupSessionBinding(task.taskId)).toMatchObject({ selection: route, pickedKey: modelGroupCandidateKey(b) });
+      const host = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+      const readStart = host.indexOf('      readSession: async taskId =>');
+      const readProperty = host.slice(readStart, host.indexOf('      scheduleAutoTitle:', readStart)).trim().replace(/,$/, '');
+      f.deps.readSession = compile('return ({' + readProperty + '}).readSession;', {
+        assertCurrent: () => {}, snapshot: { client: db }, sessions: schema.sessions, eq,
+        pluginTaskConfigHash: createHash, resolvePluginTaskReadRoute, readProviderGroupBinding: () => null,
+        providerGroupService: null, agentSwitchPending: { get: () => undefined }, readSessionRuntimeProfiles: async () => null,
+      });
+      f.deps.resolveRoute = async (_plugin, requested) => resolveRemotePluginTaskRoute(requested!, {
+        assertCurrent: () => {}, readProviders: async () => [], readPluginEngines: async () => [{
+          key: 'test:engine', providerId: b.providerId, ghostId: 'test', harnessId: 'engine', name: 'Test',
+          availability: { state: 'available' }, models: [{ id: b.model, displayName: 'B', efforts: ['high'] }],
+          permissionModes: [], defaultPermissionMode: 'ask',
+        }],
+      });
+      const view = await f.service.get('p', task.taskId);
+      expect(view.resolvedConfig).toEqual(b);
+      const vendorSend = vi.fn();
+      f.deps.dispatch = vi.fn(async (_plugin, taskId, clientId) => {
+        await f.service.accept(taskId, { clientId }, f.execution);
+        vendorSend((await readRow()).model);
+        return { ok: true };
+      });
+      const run = await f.service.send('p', { taskId: task.taskId, expectedRevision: view.revision, requestKey: 'route-send', text: 'hello' });
+      expect(run.acceptedConfig).toEqual(b);
+      expect(run.status).toBe('running');
+      expect(vendorSend).toHaveBeenCalledExactlyOnceWith(b.model);
+    } finally { config.mockRestore(); }
+  } finally {
+    owner.mockRestore();
+    scoped.mockRestore();
+    await db.dispose();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

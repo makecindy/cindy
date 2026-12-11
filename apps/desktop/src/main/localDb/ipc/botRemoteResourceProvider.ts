@@ -10,6 +10,7 @@ import { WORKING_PHASES } from '../../../shared/workingStatus.js';
 import { resolveSystemLocale } from '../../../shared/locale.js';
 import type { botRemoteManagement } from './botRemoteManagement.js';
 import { editorCopy } from './botRemoteEditors.js';
+import { createTeammatesCollection } from './botRemoteManagementCore.js';
 import { BOT_SETTINGS_ACTION_ID } from '../../../shared/botRemoteSettings.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../device-link/broadcast-tap.js';
 import {
@@ -22,18 +23,11 @@ import { isIpcError } from '../../../shared/ipc-errors.js';
 import {
   BOT_REMOTE_RESOURCE_KIND,
   TEAMMATES_REMOTE_COLLECTION_ID,
-  TEAMMATES_TITLE,
   botRemoteCollectionItemFromSource,
   botRemoteResourceFromSource,
   visibleBotRemoteResourceSources,
 } from './botRemoteResourceProjection.js';
 
-/**
- * A missing or hidden teammate is an ordinary absence. `readBotRemoteResourceSource`
- * reports that as `[NOT_FOUND]`; leaving it uncaught makes the registry wrap the
- * read as INTERNAL, so other devices show "the remote call did not complete".
- * The roster skips the same absence one companion at a time in `listBotRemoteResourceSources`.
- */
 async function readVisibleBotSource(botId: string): Promise<BotRemoteResourceSource | null> {
   try {
     const [source] = visibleBotRemoteResourceSources([await getBotRemoteResourceSource(botId)]);
@@ -44,10 +38,6 @@ async function readVisibleBotSource(botId: string): Promise<BotRemoteResourceSou
   }
 }
 
-/**
- * Every live session of each companion — its canonical conversation and live delegations — highest roster
- * priority first. Plugins' cindy.companions collects pending requests from all of them.
- */
 export async function rosterBotActivityCandidates(sources: readonly BotRemoteResourceSource[]) {
   const running = getAgentIslandService()?.getSessionActivitySnapshots() ?? [];
   const bySession = new Map(running.map(activity => [activity.sessionId, activity]));
@@ -68,7 +58,6 @@ export async function rosterBotActivityCandidates(sources: readonly BotRemoteRes
   ]));
 }
 
-/** The canonical conversation and live delegations share the local roster priority: the one session the roster shows. */
 export async function rosterBotActivities(sources: readonly BotRemoteResourceSource[]) {
   const candidates = await rosterBotActivityCandidates(sources);
   return new Map([...candidates].map(([id, activities]) => [id, activities[0]]));
@@ -76,19 +65,10 @@ export async function rosterBotActivities(sources: readonly BotRemoteResourceSou
 
 let registered = false;
 
-/** Register the Bot module through the same API future host modules use. */
 export function registerBotRemoteResourceProvider(management?: typeof botRemoteManagement): void {
   if (registered) return;
   remoteResourceRegistry.register({
-    collection: {
-      id: TEAMMATES_REMOTE_COLLECTION_ID,
-      resourceKind: BOT_REMOTE_RESOURCE_KIND,
-      title: TEAMMATES_TITLE,
-      placement: 'home-scope',
-      icon: { name: 'users', fallbackText: '••' },
-      // `management:settings` tells a desktop controller this host runs the teammate settings pages itself.
-      ...(management ? { actions: [{ id: 'open-create', label: editorCopy.create }, { id: BOT_SETTINGS_ACTION_ID, label: 'Buddy settings' }] } : {}),
-    },
+    collection: createTeammatesCollection(management ? { settings: true, create: true } : {}),
     async list(_context, request) {
       const scope = captureDataOwnerBroadcastScope();
       const rawQuery = request.query?.trim().toLocaleLowerCase() ?? '';
@@ -123,8 +103,6 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
     },
     async get(context, request) {
       if (request.ref.id.startsWith('todos:')) {
-        // Teammates no longer keep todos. An older computer still opens this page, so answer with
-        // an empty list rather than an error; new clients are never linked here.
         const source = await readVisibleBotSource(request.ref.id.slice(6));
         if (!source) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
         return { ref: request.ref, revision: 'empty', display: { title: source.name }, links: [],
@@ -133,7 +111,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
 
       if (management && (request.ref.id === 'create' || request.ref.id.startsWith('settings:'))) {
         const resource = await management.getEditor(context, request.ref.id, request.client.locale, { query: request.query, primitives: request.client.primitives });
-        if (request.ref.id === 'create') resource.actions = [...(resource.actions ?? []), { id: 'open-agent-import', label: { fallback: 'Import an Agent', translations: { 'zh-CN': '从其他 Agent 导入', 'zh-TW': '從其他 Agent 匯入', ja: 'Agent からインポート', ko: 'Agent에서 가져오기' , "es":"Importar un Agent","fr":"Importer un Agent","de":"Agent importieren","pt-PT":"Importar um Agent","pt-BR":"Importar um Agent","zh-Hant-x-lzh":"自他 Agent 納入","zh-Hans-x-lzh":"自他 Agent 纳入"} } }];
+        if (request.ref.id === 'create') resource.actions = [...(resource.actions ?? []), { id: 'open-agent-import', label: { fallback: 'Import an Agent', translations: { 'zh-CN': '从其他 Agent 导入', 'zh-TW': '從其他 Agent 匯入', ja: 'Agent からインポート', ko: 'Agent에서 가져오기' , "es":"Importar un Agent","fr":"Importer un Agent","de":"Agent importieren","pt-PT":"Importar um Agent","pt-BR":"Importar um Agent","id":"Impor Agent","zh-Hant-x-lzh":"自他 Agent 納入","zh-Hans-x-lzh":"自他 Agent 纳入"} } }];
         return resource;
       }
       if (request.ref.id.startsWith('working:')) {
@@ -164,7 +142,6 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
           if (block) block.data = data;
           else resource.blocks?.push({ id: page, primitive: 'list', fallbackMarkdown: '', data });
         }
-        // The `memory` block stays the toggle/USER.md form; saved entries are a separate list page.
         resource.blocks?.push({ id: 'memories', primitive: 'list', fallbackMarkdown: '', data: {
           entries: [{ id: 'memories', title: editorCopy.memories, resourceId: `settings:${source.id}/memory` }],
         } });
@@ -173,9 +150,6 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
     },
     async invoke(context, request) {
       if (request.actionId === 'read') {
-        // The device showed this conversation up to `at` (host time, the reply it displayed).
-        // With `threadSessionId` it is one of the teammate's private-chat topics, which keep their
-        // own position and never move the main chat's.
         const scope = captureDataOwnerBroadcastScope();
         const botId = request.resourceRef?.id;
         const at = request.input?.at;
@@ -194,12 +168,10 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
             eq(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt),
           )).limit(1);
           if (!link || !isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Topic unavailable');
-          // A topic reply's time is not in the roster row: never past this computer's clock.
           const key = `thread:${threadSessionId}`;
           markBotReadPositions({ [key]: Math.min(Math.floor(at), Date.now()) });
           return { effects: [], lastReadAt: readBotReadPosition(key) ?? 0 };
         }
-        // Never past what exists here: a clock-skewed or future report cannot pre-read replies.
         const latest = Math.max(source.lastMessageAt ?? 0, source.lastReplyAt ?? 0);
         if (latest > 0) markBotReadPositions({ [botId]: Math.min(Math.floor(at), latest) });
         return { effects: [], lastReadAt: readBotReadPosition(botId) ?? 0 };

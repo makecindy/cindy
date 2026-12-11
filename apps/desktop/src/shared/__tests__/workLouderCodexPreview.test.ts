@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   WORKLOUDER_CODEX_ENCODER_DETENT_DEG,
   WORKLOUDER_CODEX_STICK_PREVIEW_TRAVEL_PX,
+  WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH,
+  capWorkLouderTaskTitle,
   workLouderCodexStickPreviewOffset,
 } from '../workLouderCodex';
 
@@ -39,5 +41,27 @@ describe('workLouderCodexStickPreviewOffset', () => {
 
   it('treats a detent as a fixed encoder step', () => {
     expect(WORKLOUDER_CODEX_ENCODER_DETENT_DEG).toBe(18);
+  });
+});
+
+describe('capWorkLouderTaskTitle', () => {
+  it('keeps short titles and caps long ones at the device limit', () => {
+    expect(capWorkLouderTaskTitle('Fix #1234')).toBe('Fix #1234');
+    const long = 'a'.repeat(WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH + 40);
+    expect(capWorkLouderTaskTitle(long)).toBe(
+      'a'.repeat(WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH),
+    );
+  });
+
+  it('drops a half surrogate pair left at the cut so the device shows no broken glyph', () => {
+    const title = `${'a'.repeat(511)}😀`;
+    expect(title.length).toBe(513);
+    expect(capWorkLouderTaskTitle(title)).toBe('a'.repeat(511));
+  });
+
+  it('keeps an emoji that fits entirely', () => {
+    const title = `${'a'.repeat(510)}😀`;
+    expect(title.length).toBe(WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH);
+    expect(capWorkLouderTaskTitle(title)).toBe(title);
   });
 });

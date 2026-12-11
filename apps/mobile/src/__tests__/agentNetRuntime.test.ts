@@ -1,57 +1,247 @@
-/** Production runtime registration -> real attachment entry. Known V2 offline
- * errors must prevent plaintext, while V1 sharing stays usable. The media-player
- * suite mocks agentNetRuntime and manually installed a backend, so it could not
- * catch the production callback swallowing errors. This suite loads the real
- * runtime once; native/notification/transport boundaries are inert memory fakes.
- * Unit tier: one scoped offline destination and one V1-only route, no I/O/waits.
- */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { RoutedDeviceLinkClient, sharedTaskHostPeer } from '@cindy/device-link';
+import { AppState } from 'react-native';
+import { DeviceLinkRegistrationRemovedError, RoutedDeviceLinkClient, sharedTaskHostPeer } from '@cindy/device-link';
 import { createPrivateNetwork, generateIdentity, verifyCertificate } from '../../../../packages/agent-net-relay/src/index.js';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { parseAttachmentOssRef } from '@/session/attachmentOssRef';
 
 const fake = vi.hoisted(() => ({ target: vi.fn(), open: vi.fn(), identity: vi.fn(), enabled: false, agentNetOnly: false,
-  createTransport: vi.fn(), rawFetch: vi.fn(), verifyCertificate: vi.fn(), readDirectory: vi.fn() }));
+  presentation: {} as Record<string, unknown>,
+  onlyEncrypted: false, createTransport: vi.fn(), rawFetch: vi.fn(), verifyCertificate: vi.fn(), readDirectory: vi.fn(),
+  routeGeneration: 0, preferencesGeneration: 0, preferencesReady: true, readPreferences: vi.fn(async () => {}),
+  routeListeners: new Set<() => void>(), preferenceListeners: new Set<() => void>(),
+  setPreferences: vi.fn(async (_patch: unknown) => undefined),
+  nativeLocalIps: null as null | (() => Promise<string[] | null>),
+  nativeResolveHost: null as null | ((host: string) => Promise<string | null>),
+  modeIdentity: null as null | { seed: string; context: string; deviceId: string } }));
 vi.mock('@cindy/agent-net/portable', async original => ({ ...await original<typeof import('@cindy/agent-net/portable')>(),
   AgentNetSocket: { openWithBindings: fake.open }, NativeTransport: { create: fake.createTransport } }));
 vi.mock('@/api/client', async original => ({
   ...await original<typeof import('@/api/client')>(), apiFetchRaw: fake.rawFetch,
 }));
 vi.mock('expo-network', () => ({ getIpAddressAsync: vi.fn() }));
-vi.mock('react-native', () => ({ AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) } }));
+vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: vi.fn(() => ({ remove: vi.fn() })) } }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => fake.presentation }));
 vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://relay.example.test',
   getOfficialDeviceLinkApiBaseUrl: () => 'https://relay.example.test', getOfficialAgentNetApiBaseUrl: () => 'https://agent-net.example.test' }));
-vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: { available: () => true } }));
-vi.mock('@/device-link/agentNetIdentity', () => ({ ensureMobileAgentNetIdentity: fake.identity, clearMobileAgentNetIdentity: vi.fn(), currentMobileAgentNetIdentity: () => null }));
+vi.mock('@/device-link/agentNetNative', () => ({
+  MobileAgentNetEngine: {
+    available: () => true,
+    supportsLocalIpAddresses: () => fake.nativeLocalIps !== null,
+    localIpAddresses: () => fake.nativeLocalIps ? fake.nativeLocalIps() : Promise.resolve(null),
+    supportsResolveHost: () => fake.nativeResolveHost !== null,
+    resolveHost: (host: string) => fake.nativeResolveHost ? fake.nativeResolveHost(host) : Promise.resolve(null),
+  },
+}));
+vi.mock('@/device-link/agentNetIdentity', () => ({ ensureMobileAgentNetIdentity: fake.identity, clearMobileAgentNetIdentity: vi.fn(), currentMobileAgentNetIdentity: () => null,
+  currentMobileAgentNetModeIdentity: () => fake.modeIdentity }));
+vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.agentNetOnly ? { signing: { agentNet: { certificate: {} } } } : null,
-  getSelfHostedRelayRouteGeneration: () => 0, isAgentNetOnlyRoute: () => fake.agentNetOnly,
-  subscribeSelfHostedRelayRoute: () => () => {}, deviceLinkMediaApiBaseUrl: () => 'https://relay.example.test' }));
-vi.mock('@/device-link/agentNetPreferences', () => ({ getMobileAgentNetPreferences: () => ({ ready: true, enabled: fake.enabled, onlyEncrypted: false, generation: 0 }),
-  mobileAgentNetRequiresEncryption: () => false, subscribeMobileAgentNetPreferences: () => () => {} }));
+  getSelfHostedRelayRouteGeneration: () => fake.routeGeneration, isAgentNetOnlyRoute: () => fake.agentNetOnly,
+  subscribeSelfHostedRelayRoute: (listener: () => void) => { fake.routeListeners.add(listener); return () => fake.routeListeners.delete(listener); },
+  deviceLinkMediaApiBaseUrl: () => 'https://relay.example.test' }));
+vi.mock('@/device-link/agentNetPreferences', () => ({ getMobileAgentNetPreferences: () => ({ ready: fake.preferencesReady, enabled: fake.enabled, onlyEncrypted: fake.onlyEncrypted, generation: fake.preferencesGeneration }),
+  mobileAgentNetRequiresEncryption: () => fake.onlyEncrypted,
+  subscribeMobileAgentNetPreferences: (listener: () => void) => { fake.preferenceListeners.add(listener); return () => fake.preferenceListeners.delete(listener); },
+  setMobileAgentNetPreferences: fake.setPreferences, waitForMobileAgentNetPreferences: fake.readPreferences }));
 vi.mock('@/device-link/agentNetNotifications', () => ({ clearMobileAgentNetNotifications: vi.fn(),
   clearMobileAgentNetNotificationDelivery: vi.fn(), refreshMobileAgentNetNotificationPreferences: vi.fn(),
   mobileAgentNetNotificationScope: vi.fn(), mutateMobileAgentNetNotificationRegistration: vi.fn(),
   updateMobileAgentNetNotificationTrust: vi.fn(), sendMobileAgentNetNotification: vi.fn() }));
 vi.mock('@/device-link/agentNetLan', () => ({ mobileAgentNetDiscovery: vi.fn() }));
 vi.mock('@/device-link/agentNetProtocol', () => ({ verifyMobileAgentNetCertificate: fake.verifyCertificate, verifyMobileAgentNetDelegation: vi.fn() }));
-vi.mock('@/device-link/agentNetDirectoryCache', () => ({ readMobileAgentNetDirectory: fake.readDirectory, writeMobileAgentNetDirectory: vi.fn() }));
+vi.mock('@/device-link/agentNetDirectoryCache', () => ({ readMobileAgentNetDirectory: fake.readDirectory, writeMobileAgentNetDirectory: vi.fn(async () => undefined) }));
 vi.mock('@/device-link/agentNetMode', () => ({ verifyMobileAgentNetModeProof: vi.fn() }));
 vi.mock('@/device-link/agentNetSharing', () => ({ mobileAgentNetSharingMediaTarget: fake.target, setMobileAgentNetPrivateSharingSupport: vi.fn() }));
 
-import { openMobileAgentNetSocket, mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer } from '@/device-link/agentNetRuntime';
-import { uploadMobileAttachment } from '@/session/mobileAttachmentUpload';
+import type { PortableSocketOptions } from '@cindy/agent-net/portable';
+import * as Network from 'expo-network';
+import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
+  mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
+  isMobileAgentNetDirectoryPending, mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged,
+  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory, verifyMobileAgentNetTransportProof } from '@/device-link/agentNetRuntime';
+import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
+import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 beforeEach(() => {
-  fake.target.mockReset(); fake.open.mockReset(); fake.identity.mockReset(); fake.enabled = false; fake.agentNetOnly = false;
+  for (const key of Object.keys(fake.presentation)) delete fake.presentation[key];
+  fake.routeGeneration = 0; fake.preferencesGeneration = 0; fake.preferencesReady = true;
+  fake.modeIdentity = null;
+  fake.nativeLocalIps = null;
+  fake.nativeResolveHost = null;
+  fake.target.mockReset(); fake.open.mockReset(); fake.identity.mockReset(); fake.enabled = false; fake.agentNetOnly = false; fake.onlyEncrypted = false;
   fake.readDirectory.mockReset().mockResolvedValue(null);
   fake.rawFetch.mockReset().mockResolvedValue({ devices: [] });
   fake.createTransport.mockReset(); fake.verifyCertificate.mockReset().mockImplementation(verifyCertificate);
+  fake.setPreferences.mockClear();
   setMobileAuthOwner('unit-media-owner');
 });
 afterEach(() => setMobileAuthOwner(null));
 const deviceId = sharedTaskHostPeer('unit-shared-task', 'host');
 const candidate = { name: 'note.txt', size: 1, mimeType: 'text/plain' };
+
+it.each([false, true])('publishes only a live directory, including when it arrives during socket open (%s)', async duringOpen => {
+  fake.enabled = true;
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn() });
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  let publishDirectory: PortableSocketOptions['onDirectory'];
+  fake.open.mockImplementation(async (options: PortableSocketOptions) => {
+    publishDirectory = options.onDirectory;
+    if (duringOpen) publishDirectory?.([]);
+    return socket;
+  });
+  const listener = vi.fn(() => isMobileAgentNetDirectoryPending());
+  const unsubscribe = subscribeMobileAgentNetDirectory(listener);
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    if (!duringOpen) {
+      expect(isMobileAgentNetDirectoryPending()).toBe(true);
+      expect(listener).not.toHaveBeenCalled();
+      publishDirectory?.([]);
+    }
+    expect(listener.mock.results.map(result => result.value)).toEqual([false]);
+    expect(isMobileAgentNetDirectoryPending()).toBe(false);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it.each(['ready', 'abort', 'account', 'route', 'disabled', 'refused', 'offline', 'timeout', 'preferences'] as const)('prepares a cold encrypted attachment through %s', async mode => {
+  vi.useFakeTimers();
+  fake.enabled = true;
+  fake.onlyEncrypted = mode === 'timeout';
+  let finishOpen!: () => void, failOpen!: () => void, finishHello!: () => void, finishPreferences!: () => void;
+  const hello = new Promise<void>(resolve => { finishHello = resolve; });
+  let liveDirectory = false;
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers() {}, close(this: EventEmitter) { this.emit('close', 1000); },
+    certificateFor: (peer: string) => (peer === 'cached' || liveDirectory) ? {} : undefined,
+    knowsPeer: (peer: string) => peer === 'cached' || liveDirectory,
+    whenInitialRelaySettled: () => hello,
+  });
+  fake.open.mockImplementation(() => new Promise((resolve, reject) => {
+    finishOpen = () => resolve(socket); failOpen = () => reject(new Error('OFFLINE'));
+  }));
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  const open = () => openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null }).catch(error => error);
+  fake.preferencesReady = mode !== 'preferences';
+  if (!fake.preferencesReady) fake.readPreferences.mockImplementationOnce(() => new Promise(resolve => { finishPreferences = resolve; }));
+  let opening = fake.preferencesReady ? open() : Promise.resolve();
+  const controller = new AbortController(), legacy = vi.fn();
+  let settled = false;
+  const waiting = prepareMobileAgentNetMedia({ deviceId: 'fresh', signal: controller.signal }).then(
+    () => { settled = true; return canUploadEncryptedMobileMedia('fresh'); },
+    error => { settled = true; return error; });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    if (mode === 'preferences') {
+      fake.preferencesReady = true; fake.preferencesGeneration++;
+      for (const notify of fake.preferenceListeners) notify();
+      opening = open();
+      finishPreferences();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+    }
+    if (mode === 'ready' || mode === 'preferences') {
+      finishOpen(); await opening;
+      await prepareMobileAgentNetMedia({ deviceId: 'cached' });
+      expect(canUploadEncryptedMobileMedia('cached')).toBe(true);
+      expect(settled).toBe(false);
+      liveDirectory = true; finishHello();
+      expect(await waiting).toBe(true);
+    } else if (mode === 'timeout') {
+      const upload = uploadMobileAttachment(candidate, Uint8Array.of(1).buffer,
+        { token: 'unit', deviceId: 'fresh', deps: { apiFetch: legacy, fetch: legacy } }).catch(error => error);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(await waiting).toBe(false);
+      expect(await upload).toMatchObject({ message: 'AGENT_NET_ENCRYPTED_MEDIA_REQUIRED' });
+      expect(legacy).not.toHaveBeenCalled();
+    } else if (mode === 'offline') {
+      const presign = vi.fn(async () => ({ putUrl: 'https://oss.example.test/put', key: 'legacy-note' }));
+      const put = vi.fn(async () => new Response(null, { status: 200 }));
+      const upload = uploadMobileAttachment(candidate, Uint8Array.of(1).buffer,
+        { token: 'unit', deviceId: 'fresh', deps: { apiFetch: presign as any, fetch: put } });
+      failOpen();
+      expect(await waiting).toBe(false);
+      expect(parseAttachmentOssRef((await upload).path)?.ossKey).toBe('legacy-note');
+      expect(presign).toHaveBeenCalledOnce(); expect(put).toHaveBeenCalledOnce();
+    } else {
+      if (mode === 'abort') controller.abort();
+      if (mode === 'account') setMobileAuthOwner('different-owner');
+      if (mode === 'route') { fake.routeGeneration++; for (const notify of fake.routeListeners) notify(); }
+      if (mode === 'disabled') { fake.enabled = false; fake.preferencesGeneration++; for (const notify of fake.preferenceListeners) notify(); }
+      if (mode === 'refused') fake.open.mock.calls[0][0].onIdentityRefused('AGENT_NET_UPGRADE_403');
+      const reason = mode === 'abort' ? 'MEDIA_CANCELLED' : mode === 'refused' ? 'AGENT_NET_IDENTITY_REFUSED' : 'AGENT_NET_OWNER_CHANGED';
+      expect(await waiting).toMatchObject({ message: reason });
+    }
+  } finally {
+    finishOpen?.(); finishHello(); await opening; vi.useRealTimers();
+  }
+});
+
+it('uses a cached peer during foreground refresh and keeps a replacement open independent of the old socket', async () => {
+  vi.useFakeTimers();
+  fake.enabled = true;
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  const known = new Set(['cached']);
+  let finishRefresh!: () => void;
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers() {}, close(this: EventEmitter) { this.emit('close', 1000); },
+    certificateFor: (peer: string) => known.has(peer) ? {} : undefined,
+    refreshDirectory: vi.fn(() => new Promise<void>(resolve => { finishRefresh = resolve; })),
+  });
+  const options = { deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null };
+  fake.open.mockResolvedValueOnce(socket);
+  try {
+    await openMobileAgentNetSocket(options);
+    const foreground = vi.mocked(AppState.addEventListener).mock.lastCall![1];
+    foreground('active');
+    const first = prepareMobileAgentNetMedia({ deviceId: 'fresh' });
+    await prepareMobileAgentNetMedia({ deviceId: 'cached' });
+    expect(canUploadEncryptedMobileMedia('cached')).toBe(true);
+    expect(socket.refreshDirectory).toHaveBeenCalledOnce();
+    known.add('fresh'); finishRefresh(); await first;
+    expect(canUploadEncryptedMobileMedia('fresh')).toBe(true);
+
+    let finishOpen!: () => void;
+    const replacement = Object.assign(new EventEmitter(), { close(this: EventEmitter) { this.emit('close', 1000); },
+      restrictPeers() {}, certificateFor: (id: string) => id === 'replacement-peer' ? {} : undefined });
+    fake.open.mockImplementationOnce(() => new Promise(resolve => { finishOpen = () => resolve(replacement); }));
+    const oldPathChanged = fake.open.mock.lastCall![0].onPathChanged;
+    oldPathChanged('cached', 'relay');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeTypeOf('number');
+    const opening = openMobileAgentNetSocket(options);
+    oldPathChanged('cached', 'direct');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeNull();
+    let available: boolean | undefined;
+    const waiting = prepareMobileAgentNetMedia({ deviceId: 'replacement-peer' }).then(() => { available = canUploadEncryptedMobileMedia('replacement-peer'); });
+    socket.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(available).toBeUndefined();
+    finishOpen(); await opening; await waiting;
+    expect(available).toBe(true);
+  } finally { stopMobileAgentNetRuntime(); vi.useRealTimers(); }
+});
+
+it.each(['body', 'file'] as const)('discards a legacy grant received after a scope change for a %s attachment', async entry => {
+  const apiFetch = vi.fn(async () => {
+    if (entry === 'body') { fake.onlyEncrypted = true; fake.preferencesGeneration++; for (const notify of fake.preferenceListeners) notify(); }
+    else { fake.routeGeneration++; for (const notify of fake.routeListeners) notify(); }
+    return { putUrl: 'https://oss.example.test/old', key: 'old-object' };
+  });
+  const put = vi.fn(), options = { token: 'unit', deviceId: 'legacy',
+    deps: { apiFetch: apiFetch as any, fetch: put, uploadFile: put, readFileChunk: async () => 'AQ==' } };
+  const sending = entry === 'body' ? uploadMobileAttachment(candidate, Uint8Array.of(1).buffer, options)
+    : uploadMobileAttachmentFromFile(candidate, 'file:///upload', options);
+  await expect(sending).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
+  expect(apiFetch).toHaveBeenCalledOnce();
+  expect(put).not.toHaveBeenCalled();
+});
 
 it('keeps the installed backend from presigning or PUTing plaintext when a known V2 peer is unavailable', async () => {
   fake.target.mockImplementation(() => { throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE'); });
@@ -70,8 +260,6 @@ it('keeps the actual legacy upload path for a scoped peer with no V2 route', asy
   expect(apiFetch).toHaveBeenCalledOnce(); expect(put).toHaveBeenCalledOnce();
 });
 
-// A retained V2 identity survives directory removal. Absence of its current
-// certificate is not evidence that this ordinary peer can safely use plaintext.
 it.each([false, true])('handles an ordinary peer missing a certificate without downgrading known V2 (known=%s)', async known => {
   fake.enabled = true;
   const socket = new EventEmitter() as any;
@@ -94,13 +282,6 @@ it.each([false, true])('handles an ordinary peer missing a certificate without d
   }
 });
 
-/** Production Mobile startup + real PortableSocket/RoutedDeviceLinkClient.
- * Agent-Net's V1 parity rule: a relay outage with no directory must not disable
- * a healthy legacy link. Earlier media tests stubbed socket startup; Portable
- * recovery tests supplied a cached remote peer. Minimal input: our valid local
- * certificate, no cache, and one failed V2 connection. Unit: signed certificates
- * and real routing, only native transport and WebSocket I/O are in-memory fakes.
- */
 it('opens a legacy link with no cached directory while the V2 relay is offline, without admitting unknown V2 peers', async () => {
   fake.enabled = true;
   const identity = generateIdentity('phone'), { bootstrap } = createPrivateNetwork('Offline mobile', identity);
@@ -156,9 +337,6 @@ it('fences the original account while the selected media module loads asynchrono
   expect(upload).not.toHaveBeenCalled(); expect(legacy).not.toHaveBeenCalled();
 });
 
-// Production socket startup must use the original V2 transport with the toggle
-// off. With opt-in, even a never-answering UDP lookup cannot delay startup.
-// Unit tier: one forced route, in-memory relay and native boundaries.
 it.each([false, true])('keeps forced V2 startup independent of UDP discovery (enabled=%s)', async enabled => {
   fake.agentNetOnly = true;
   fake.enabled = enabled;
@@ -184,7 +362,7 @@ it.each([false, true])('keeps forced V2 startup independent of UDP discovery (en
     expect(configureUdpServer).not.toHaveBeenCalled();
     expect(fake.rawFetch).not.toHaveBeenCalled();
     expect(createEngine).toHaveBeenCalledWith(expect.any(Function), enabled);
-    expect(fake.createTransport).toHaveBeenCalledWith(engine, {}, expect.any(Function), enabled);
+    expect(fake.createTransport).toHaveBeenCalledWith(engine, { onLog: expect.any(Function) }, expect.any(Function), enabled);
   } finally {
     finishLookup?.(new Response(null, { status: 503 }));
     socket.close();
@@ -192,9 +370,6 @@ it.each([false, true])('keeps forced V2 startup independent of UDP discovery (en
   }
 });
 
-// The admission rule must exclude a still-certified peer missing from the
-// official Device Link response, even on the first socket open. V2 directory
-// display tests cannot exercise this startup boundary. Unit with raw HTTP fake.
 it('applies the raw official Device Link list before opening the Agent-Net socket', async () => {
   fake.enabled = true;
   const events = new EventEmitter();
@@ -210,4 +385,552 @@ it('applies the raw official Device Link list before opening the Agent-Net socke
       expect.objectContaining({ baseUrl: 'https://relay.example.test' }));
     expect(fake.open).toHaveBeenCalledWith(expect.objectContaining({ peerRule: { allowed: ['phone'], refused: [] } }));
   } finally { socket.close(); }
+});
+
+it('turns Agent-Net off as removed when the account list no longer has this phone or its identity was revoked', async () => {
+  fake.enabled = true;
+  const events = new EventEmitter();
+  const socket = Object.assign(events, { restrictPeers: vi.fn(), close: () => events.emit('close', 1000) });
+  fake.open.mockResolvedValue(socket);
+  const destroy = vi.fn(async () => undefined);
+  const identity = { api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 48 * 60 * 60_000 } },
+    signer: {}, newTransportEngine: async () => ({ destroy }) };
+  const open = () => openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' });
+  const revoked = Object.assign(new Error('DEVICE_REVOKED'), { status: 403, code: 'DEVICE_REVOKED' });
+  for (const [name, list, identityAnswer, removed] of [
+    ['not on the account list', { devices: [{ deviceId: 'desktop' }] }, identity, true],
+    ['identity revoked', { devices: [{ deviceId: 'phone' }] }, revoked, true],
+    ['list unreadable', new Error('AGENT_NET_NETWORK_ERROR'), identity, false],
+    ['on the list', { devices: [{ deviceId: 'phone' }, { deviceId: 'desktop' }] }, identity, false],
+  ] as const) {
+    stopMobileAgentNetRuntime(); fake.setPreferences.mockClear(); fake.open.mockClear();
+    if (list instanceof Error) fake.rawFetch.mockRejectedValue(list); else fake.rawFetch.mockResolvedValue(list);
+    if (identityAnswer instanceof Error) fake.identity.mockRejectedValue(identityAnswer); else fake.identity.mockResolvedValue(identityAnswer);
+    if (removed) {
+      await expect(open(), name).rejects.toThrow('AGENT_NET_IDENTITY_REFUSED');
+      expect(fake.open, name).not.toHaveBeenCalled();
+      expect(fake.setPreferences, name).toHaveBeenCalledExactlyOnceWith({ enabled: false, removed: true });
+      expect(mobileAgentNetIdentityRefused(), name).toBe(true);
+    } else {
+      await expect(open(), name).resolves.toBe(socket);
+      expect(fake.setPreferences, name).not.toHaveBeenCalled();
+      socket.close();
+    }
+  }
+  stopMobileAgentNetRuntime(); fake.onlyEncrypted = false; fake.setPreferences.mockClear(); fake.open.mockClear();
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }] }); fake.identity.mockResolvedValue(identity);
+  await expect(open()).resolves.toBe(socket);
+  const liveOptions = fake.open.mock.calls.at(-1)?.[0] as PortableSocketOptions;
+  expect(liveOptions.onIdentityRefused?.('AGENT_NET_CLOSED_4410')).toBe(true);
+  expect(fake.setPreferences).toHaveBeenCalledExactlyOnceWith({ enabled: false, removed: true });
+  socket.close();
+
+  stopMobileAgentNetRuntime(); fake.onlyEncrypted = true; fake.setPreferences.mockClear(); fake.open.mockClear();
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'desktop' }] }); fake.identity.mockResolvedValue(identity);
+  await expect(open()).rejects.toBeInstanceOf(DeviceLinkRegistrationRemovedError);
+  expect(fake.open).not.toHaveBeenCalled();
+  expect(fake.setPreferences).not.toHaveBeenCalled();
+  clearMobileAgentNetIdentityRefusal();
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'desktop' }, { deviceId: 'phone' }] });
+  await expect(open()).resolves.toBe(socket);
+  const encryptedOptions = fake.open.mock.calls.at(-1)?.[0] as PortableSocketOptions;
+  expect(encryptedOptions.onIdentityRefused?.('AGENT_NET_CLOSED_4410')).toBe(false);
+  expect(fake.setPreferences).not.toHaveBeenCalled();
+  socket.close();
+  stopMobileAgentNetRuntime();
+});
+
+it('starts the official device-list check in parallel with identity setup and scopes remembered direct addresses to the same local route', async () => {
+  fake.enabled = true;
+  const phone = generateIdentity('phone'), desktop = generateIdentity('desktop-lan');
+  const { root, bootstrap } = createPrivateNetwork('Fast resume', phone);
+  const desktopCert = { ...bootstrap.ownerCertificate, deviceId: desktop.deviceId, signingKey: desktop.signingKey, transportKey: desktop.transportKey };
+  void root;
+  vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.1.50');
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }, { deviceId: 'desktop-lan' }] });
+  fake.readDirectory.mockResolvedValue({
+    devices: [{ certificate: desktopCert, name: 'Desktop', online: false, remoteControlEnabled: true, capabilities: [] }],
+    expiresAt: Date.now() + 60_000,
+  });
+  let sawParallelDeviceFetch = false;
+  fake.identity.mockImplementation(async () => {
+    await Promise.resolve();
+    sawParallelDeviceFetch = fake.rawFetch.mock.calls.length === 1;
+    return {
+      api: { identity: phone, certificate: bootstrap.ownerCertificate },
+      signer: {},
+      newTransportEngine: async () => ({ destroy: vi.fn() }),
+    };
+  });
+  const makeSocket = () => {
+    const events = new EventEmitter();
+    return Object.assign(events, { restrictPeers: vi.fn(), close: () => events.emit('close', 1000) });
+  };
+  const openedOptions: PortableSocketOptions[] = [];
+  fake.open.mockImplementation(async (options) => {
+    openedOptions.push(options);
+    return makeSocket();
+  });
+  try {
+    const first = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
+    expect(sawParallelDeviceFetch).toBe(true);
+    expect(openedOptions[0]?.deferRelay).toBeUndefined();
+    expect(openedOptions[0]?.peerRule).toEqual({ allowed: ['phone', 'desktop-lan'], refused: [] });
+    openedOptions[0]?.onDirectAddress?.('desktop-lan', { address: '192.168.1.10', port: 41000 });
+    first?.close();
+
+    const second = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
+    expect(openedOptions[1]?.deferRelay).toBe(true);
+    expect(openedOptions[1]?.initialCandidates?.get('desktop-lan')).toEqual({ address: '192.168.1.10', port: 41000 });
+    openedOptions[1]?.onDirectAddress?.('desktop-lan', { address: '203.0.113.10', port: 41000 });
+    second?.close();
+
+    vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.2.88');
+    const third = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
+    expect(openedOptions[2]?.deferRelay).toBeUndefined();
+    expect(openedOptions[2]?.initialCandidates).toBeUndefined();
+    openedOptions[2]?.onDirectAddress?.('desktop-lan', { address: '192.168.2.10', port: 41000 });
+    third?.close();
+
+    notifyMobileAgentNetNetworkChanged({ routeChanged: true });
+    const fourth = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
+    expect(openedOptions[3]?.deferRelay).toBeUndefined();
+    expect(openedOptions[3]?.initialCandidates).toBeUndefined();
+    fourth?.close();
+  } finally {
+    stopMobileAgentNetRuntime();
+  }
+});
+
+it.each([
+  ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false, null],
+  ['keeps the official route after an opaque socket error and a bare directory 401', 'directory-401', false, null],
+  ['keeps the official route after an opaque socket error and a bare directory 403', 'directory-403', false, null],
+  ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true, 'DEVICE_REVOKED'],
+  ['shows removal when the encrypted-only phone cold starts with a revoked credential', 'encrypted-revoked', true, null],
+  ['keeps Agent-Net enabled after a deferred 403 and an unavailable directory', 'deferred-403', false, null],
+] as const)('verifies a failed initial relay handshake once via directory: %s', async (_label, mode, shouldRefuse, loggedReason) => {
+  fake.enabled = true;
+  const logged: { level: string; args: unknown[] }[] = [];
+  setMobileDebugSink((level, _scope, args) => { logged.push({ level, args }); });
+  fake.modeIdentity = { seed: Buffer.alloc(32, 7).toString('base64url'), context: 'unit-slot', deviceId: 'phone' };
+  const { mobileAgentNetTransportProof } = await vi.importActual<typeof import('@/device-link/agentNetMode')>('@/device-link/agentNetMode');
+  const saysOn = () => (mobileAgentNetTransportProof('desktop-lan', 'unit-request') as { enabled?: unknown } | undefined)?.enabled;
+  fake.onlyEncrypted = mode === 'encrypted-revoked';
+  const identity = generateIdentity('phone'), desktop = generateIdentity('desktop-lan');
+  const { bootstrap } = createPrivateNetwork('Revoked mobile', identity);
+  const desktopCert = { ...bootstrap.ownerCertificate, deviceId: desktop.deviceId, signingKey: desktop.signingKey, transportKey: desktop.transportKey };
+  const { AgentNetSocket: RealSocket } = await vi.importActual<typeof import('@cindy/agent-net/portable')>('@cindy/agent-net/portable');
+  fake.open.mockImplementation(RealSocket.openWithBindings.bind(RealSocket));
+  fake.createTransport.mockResolvedValue({ id: 'phone', dial: {}, connect: vi.fn(async () => new Promise(() => {})), supports: () => false, close: async () => undefined });
+  vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.1.50');
+  if (mode === 'deferred-403') {
+    fake.readDirectory.mockResolvedValue({
+      devices: [{ certificate: desktopCert, name: 'Desktop', online: false, remoteControlEnabled: true, capabilities: [] }],
+      expiresAt: Date.now() + 60_000,
+    });
+  }
+  let rejectDeferred!: (error: Error) => void;
+  let useDeferred = false;
+  const directory = vi.fn(async () => {
+    if (mode === 'directory-401' || mode === 'directory-403') {
+      throw Object.assign(new Error('AGENT_NET_REQUEST_FAILED'), { status: mode === 'directory-401' ? 401 : 403 });
+    }
+    const status = mode === 'socket-error-403' || mode === 'encrypted-revoked' ? 403 : 0;
+    const code = status === 403 ? 'DEVICE_REVOKED' : 'AGENT_NET_NETWORK_ERROR';
+    throw Object.assign(new Error(code), { status, code });
+  });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.example.test', rootPublicKey: bootstrap.rootPublicKey,
+      identity, certificate: bootstrap.ownerCertificate,
+      connect: async () => {
+        if (useDeferred) return new Promise((_resolve, reject) => { rejectDeferred = reject; });
+        throw new Error('AGENT_NET_SOCKET_ERROR');
+      },
+      directory,
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+  try {
+    if (mode === 'deferred-403') {
+      const seed = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+      fake.open.mock.calls.at(-1)![0].onDirectAddress?.('desktop-lan', { address: '192.168.1.10', port: 41000 });
+      seed?.close();
+      directory.mockClear();
+      useDeferred = true;
+    }
+    const socket = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    expect(socket).not.toBeNull();
+    if (mode === 'deferred-403') expect(fake.open.mock.calls.at(-1)![0].deferRelay).toBe(true);
+    const closedCode = new Promise<number>(resolve => socket!.once('close', code => resolve(code)));
+    if (mode === 'deferred-403') {
+      rejectDeferred(new Error('AGENT_NET_UPGRADE_403'));
+      await expect(closedCode).resolves.toBe(1006);
+      expect(directory).toHaveBeenCalledOnce();
+      expect(fake.setPreferences).not.toHaveBeenCalled();
+    }
+    if (shouldRefuse) {
+      await expect(closedCode).resolves.toBe(fake.onlyEncrypted ? 4410 : 1006);
+      expect(mobileAgentNetIdentityRefused()).toBe(!fake.onlyEncrypted);
+      expect(isMobileAgentNetActive()).toBe(fake.onlyEncrypted);
+    } else {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mobileAgentNetIdentityRefused()).toBe(false);
+      expect(isMobileAgentNetActive()).toBe(true);
+      if (mode === 'directory-401' || mode === 'directory-403') {
+        expect(directory).toHaveBeenCalledOnce();
+        expect(fake.setPreferences).not.toHaveBeenCalled();
+      }
+      socket?.close();
+    }
+    expect(saysOn()).toBe(!(shouldRefuse && !fake.onlyEncrypted));
+    const refusals = logged.filter(entry => entry.args[0] === 'agent-net refused this phone; running on Device Link');
+    expect(refusals).toEqual(loggedReason ? [{ level: 'warn', args: [expect.any(String), { reason: loggedReason }] }] : []);
+  } finally {
+    setMobileDebugSink(undefined);
+    stopMobileAgentNetRuntime();
+  }
+});
+
+it('supplements peer official region STUN on mobile official network without changing relayUdpServer', async () => {
+  fake.enabled = true;
+  fake.agentNetOnly = false;
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn(), replaceRelayConnection: vi.fn() });
+  const suspend = vi.fn();
+  Object.assign(fake.presentation, { rtcOffer: vi.fn(), rtcAnswer: vi.fn(), rtcSend: vi.fn(), rtcClose: vi.fn(),
+    rtcSuspend: suspend, addListener: () => ({ remove() {} }) });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  const configureUdpServer = vi.fn(async () => undefined);
+  const configureStunServers = vi.fn(async () => undefined);
+  fake.createTransport.mockResolvedValue({ supports: () => true, configureUdpServer, configureStunServers });
+  fake.open.mockImplementation(async options => {
+    await options.bindings.createTransport({});
+    return socket;
+  });
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }] });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.cindy.com.cn',
+      identity: { deviceId: 'phone' },
+      certificate: { networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url === 'https://agent-net.cindy.com.cn/api/agent-net/info') {
+      return Response.json({ protocolVersion: 2, mode: 'official', udpPort: 3479, stunHost: 'agent-net-stun.cindy.com.cn', features: [] });
+    }
+    if (url === 'https://agent-net.cindy.app/api/agent-net/info') {
+      return Response.json({ protocolVersion: 2, mode: 'official', udpPort: 3479, stunHost: 'agent-net-stun.cindy.app', features: [] });
+    }
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await expect(openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' })).resolves.toBe(socket);
+    await vi.waitFor(() => {
+      expect(configureUdpServer).toHaveBeenCalledWith('agent-net-stun.cindy.com.cn:3479');
+      expect(configureStunServers).toHaveBeenCalledWith([
+        'agent-net-stun.cindy.com.cn:3479',
+        'agent-net-stun.cindy.app:3479',
+      ]);
+    });
+    const transportOptions = fake.createTransport.mock.calls[0][1];
+    expect(transportOptions.webrtcRole).toBe('initiator');
+    const closed = vi.fn();
+    transportOptions.webrtcRuntime.create('old-route', { closed });
+    notifyMobileAgentNetNetworkChanged({ routeChanged: true });
+    expect(closed).toHaveBeenCalledOnce();
+    expect(socket.replaceRelayConnection).toHaveBeenCalledOnce();
+    transportOptions.webrtcRuntime.create('new-route', { closed });
+    stopMobileAgentNetRuntime();
+    expect(closed).toHaveBeenCalledTimes(2);
+    expect(suspend).toHaveBeenCalledTimes(2);
+  } finally {
+    stopMobileAgentNetRuntime();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('enumerates multi-interface local candidates with OTA fallback and wires Fake-IP DoH bypass into NativeTransport', async () => {
+  fake.enabled = true;
+  fake.agentNetOnly = false;
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn() });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  let captured: { options?: Record<string, unknown>; readAddresses?: () => Promise<string[]> } = {};
+  fake.createTransport.mockImplementation(async (_engine, options, readAddresses) => {
+    captured = { options, readAddresses };
+    return { supports: () => false };
+  });
+  fake.open.mockImplementation(async options => {
+    await options.bindings.createTransport({});
+    return socket;
+  });
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }] });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+
+  fake.nativeLocalIps = async () => [
+    '192.168.68.59',
+    '100.64.0.12',
+    '2406:e000:1234::5',
+    'fe80::1%en0',
+    '127.0.0.1',
+    '169.254.1.1',
+    '0.0.0.0',
+    '100.64.0.12',
+  ];
+  fake.nativeResolveHost = async (host) => (host === 'fake.example.test' ? '198.18.0.42' : '203.0.113.55');
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.startsWith('https://1.1.1.1/')) {
+      return new Response(JSON.stringify({
+        Status: 0,
+        Answer: [
+          { type: 1, data: '198.51.100.88' },
+          { type: 1, data: '203.0.113.99' },
+        ],
+      }), { status: 200 });
+    }
+    return new Response('err', { status: 500 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await expect(openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' })).resolves.toBe(socket);
+    expect(await captured.readAddresses?.()).toEqual(['192.168.68.59', '100.64.0.12', '2406:e000:1234::5']);
+    const resolveUdpServer = captured.options?.resolveUdpServer as ((server: string) => Promise<string>) | undefined;
+    const resolveUdpServerCandidates = captured.options?.resolveUdpServerCandidates as ((server: string) => Promise<readonly string[]>) | undefined;
+    expect(typeof resolveUdpServer).toBe('function');
+    expect(typeof resolveUdpServerCandidates).toBe('function');
+    expect(await resolveUdpServer?.('normal.example.test:3478')).toBe('203.0.113.55:3478');
+    expect(await resolveUdpServerCandidates?.('normal.example.test:3478')).toEqual(['203.0.113.55:3478']);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await resolveUdpServer?.('fake.example.test:3478')).toBe('198.51.100.88:3478');
+    expect(await resolveUdpServerCandidates?.('fake.example.test:3478')).toEqual(['198.51.100.88:3478', '203.0.113.99:3478']);
+    expect(fetchMock).toHaveBeenCalled();
+  } finally {
+    stopMobileAgentNetRuntime();
+    vi.unstubAllGlobals();
+  }
+
+  fake.nativeLocalIps = null;
+  fake.nativeResolveHost = null;
+  vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.1.77');
+  captured = {};
+  try {
+    await expect(openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' })).resolves.toBe(socket);
+    expect(await captured.readAddresses?.()).toEqual(['192.168.1.77']);
+    expect(captured.options?.resolveUdpServer).toBeUndefined();
+    expect(captured.options?.resolveUdpServerCandidates).toBeUndefined();
+    expect(captured.options?.webrtcRuntime).toBeUndefined();
+  } finally {
+    stopMobileAgentNetRuntime();
+  }
+});
+
+it('bounds pre-open device-list wait to 1s while still enforcing a late removal response', async () => {
+  vi.useFakeTimers();
+  fake.enabled = true;
+  fake.onlyEncrypted = true;
+  const mockIdentity = {
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { deviceId: 'phone', networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  };
+  fake.identity.mockResolvedValue(mockIdentity);
+
+  let resolveDevices!: (value: { devices: { deviceId: string }[] }) => void;
+  fake.rawFetch.mockImplementationOnce(() => new Promise<{ devices: { deviceId: string }[] }>((resolve) => {
+    resolveDevices = resolve;
+  }));
+  const socket1 = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+  });
+  fake.open.mockResolvedValueOnce(socket1);
+  try {
+    const opening = openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fake.open).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(opening).resolves.toBe(socket1);
+    expect(fake.open).toHaveBeenCalledTimes(1);
+
+    resolveDevices({ devices: [{ deviceId: 'phone' }, { deviceId: 'mac-studio' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket1.restrictPeers).toHaveBeenLastCalledWith(expect.objectContaining({
+      allowed: ['phone', 'mac-studio'],
+    }));
+  } finally {
+    stopMobileAgentNetRuntime();
+  }
+
+  let resolveDevices2!: (value: { devices: { deviceId: string }[] }) => void;
+  let resolveOpen2!: (value: unknown) => void;
+  fake.rawFetch.mockImplementationOnce(() => new Promise<{ devices: { deviceId: string }[] }>((resolve) => {
+    resolveDevices2 = resolve;
+  }));
+  const socket2 = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+  });
+  fake.open.mockImplementationOnce(() => new Promise((resolve) => { resolveOpen2 = resolve; }));
+  try {
+    const opening2 = openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    const outcome2 = opening2.catch((error) => error);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.open).toHaveBeenCalledTimes(2);
+    resolveDevices2({ devices: [{ deviceId: 'mac-studio' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    resolveOpen2(socket2);
+    expect(await outcome2).toBeInstanceOf(DeviceLinkRegistrationRemovedError);
+    expect(socket2.close).toHaveBeenCalledWith(4410);
+  } finally {
+    stopMobileAgentNetRuntime();
+    vi.useRealTimers();
+  }
+});
+
+it('logs throttled agent-net relay connect failures and recovery via mobileDebugLog', async () => {
+  fake.enabled = true;
+  fake.rawFetch.mockResolvedValueOnce({ devices: [{ deviceId: 'phone' }] });
+  const mockIdentity = {
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { deviceId: 'phone', networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn(async () => undefined) }),
+  };
+  fake.identity.mockResolvedValue(mockIdentity);
+  let capturedOptions: PortableSocketOptions | undefined;
+  const socket = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+    relayRoute: () => ({ via: 'websocket' as const, rttMs: null }),
+  });
+  fake.open.mockImplementationOnce(async (opts: PortableSocketOptions) => {
+    capturedOptions = opts;
+    return socket;
+  });
+  const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => {
+    logs.push({ level, scope, args });
+  });
+  try {
+    await expect(openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    })).resolves.toBe(socket);
+
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      capturedOptions?.onRelayConnectFailed?.('AGENT_NET_HANDSHAKE_TIMEOUT', attempt, attempt * 500);
+    }
+    capturedOptions?.onRelayConnected?.(11);
+
+    const failureLogs = logs.filter((entry) => entry.args[0] === 'agent-net relay connect failed');
+    expect(failureLogs.map((entry) => entry.args[1])).toEqual([
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 3, retryMs: 1_500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 10, retryMs: 5_000 },
+    ]);
+    const connectedLogs = logs.filter((entry) => entry.args[0] === 'agent-net relay connected');
+    expect(connectedLogs).toEqual([
+      {
+        level: 'info',
+        scope: 'device-link',
+        args: ['agent-net relay connected', { attempt: 11, via: 'websocket' }],
+      },
+    ]);
+  } finally {
+    setMobileDebugSink(undefined);
+    stopMobileAgentNetRuntime();
+  }
+});
+
+it('logs structured rate-limited warnings when verifyMobileAgentNetTransportProof rejects a known peer', async () => {
+  fake.enabled = true;
+  fake.agentNetOnly = false;
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers: vi.fn(),
+    close: vi.fn(),
+    knowsPeer: (peer: string) => peer === 'mac-peer',
+    certificateFor: () => ({
+      deviceId: 'mac-peer',
+      identity: { signingKey: 'invalid-signing-key', transportKey: 'invalid-transport-key' },
+    }),
+  });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  fake.open.mockResolvedValue(socket);
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }, { deviceId: 'mac-peer' }] });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+
+  const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => {
+    logs.push({ level, scope, args });
+  });
+  try {
+    await openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    expect(verifyMobileAgentNetTransportProof('mac-peer', 'req-1', undefined)).toBe(false);
+    expect(verifyMobileAgentNetTransportProof('mac-peer', 'req-2', undefined)).toBe(false);
+    const warns = logs.filter((entry) => entry.args[0] === 'agent-net transport attestation rejected');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toMatchObject({
+      level: 'warn',
+      scope: 'device-link',
+      args: ['agent-net transport attestation rejected', expect.objectContaining({
+        reason: 'missing-proof',
+        hasCert: true,
+        hasProof: false,
+      })],
+    });
+  } finally {
+    setMobileDebugSink(undefined);
+    stopMobileAgentNetRuntime();
+  }
 });

@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Issue #8954: real FileBodyView geometry in Chromium; jsdom selection tests do
-// not exercise wrapping or scrolling. A continuous path in a 180px pane used
-// to overflow horizontally. Short height also protects access to both ends.
-// Tier: opt-in UI integration, outside the unit suite.
 export default {
   name: 'file-body-error',
   entry: './fixture.tsx',
@@ -11,8 +7,6 @@ export default {
   real: 'useFileContent reloads, FileBodyView load/save error branches, product typography, themes and translations',
   notCovered: 'Filesystem/IPC, full sidebar interaction and OS clipboard; these require full mock-client acceptance',
   cases: {
-    // #10882: the save error used to suggest an overwrite that the host rejects.
-    // Real editor/save flow; verify localized advice wraps in a narrow pane.
     'target-changed': {
       about: 'Retargeting to a large remote file retains the dirty editor; rejected save explains how to reopen safely',
       viewport: { width: 360, height: 320 },
@@ -89,8 +83,6 @@ export default {
       await ui.capture('scrolled-to-end');
       await error.evaluate(el => { el.scrollTop = 0; });
     }
-    // Use a real pointer gesture, not Range.addRange(), to catch inherited
-    // user-select:none. Triple click selects the whole error paragraph.
     const point = await error.evaluate(el => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       const node = walker.nextNode();

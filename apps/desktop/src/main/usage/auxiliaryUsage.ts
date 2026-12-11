@@ -16,7 +16,6 @@ export function setAuxiliaryUsageChangedListener(listener: () => void): void {
   notifyUsageChanged = listener;
 }
 
-/** Capture the owner and client before dispatch; a late response must never use the new account. */
 export function createAuxiliaryUsageRecorder(
   attribution: AuxiliaryAttribution = {},
 ): AuxiliaryUsageRecorder {
@@ -47,9 +46,9 @@ export function createAuxiliaryUsageRecorder(
           providerId: metadata.providerId ?? 'unknown',
           model: metadata.model ?? 'unknown',
           source: metadata.source ?? 'auxiliary',
+          harness: 'auxiliary',
           sessionId: metadata.sessionId ?? null,
           transport: metadata.transport ?? 'unknown',
-          // Match the normal usage ledger: each received usage fact belongs to its settlement day.
           day: localDayKey(now),
           recordedAt: now,
           ...facts,

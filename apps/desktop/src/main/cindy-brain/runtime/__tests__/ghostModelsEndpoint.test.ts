@@ -16,8 +16,6 @@ function setup(needs: { types: string[] } | undefined | null) {
   return { store, onChanged, call, stored: () => stored };
 }
 
-// Rule: /models is how a plugin changes what the picker shows, so only a declared capability and a
-// valid list may change it, and republishing the same list must not refresh every open picker.
 describe('handleGhostModelsRequest', () => {
   it('stores a valid list, reads it back, and notifies only when it changes', async () => {
     const { call, onChanged, store } = setup(declared);

@@ -88,9 +88,6 @@ function hold(
 }
 
 describe('schema migration lease', () => {
-  // #7135 / unit: real acquisition APIs and files. Existing coverage only exercised
-  // valid owners. Empty/corrupt records, interrupted publication and competing
-  // recovery must preserve exclusion and the account DB, without time-based takeover.
   it.each(['', '{', '{}'])(
     'preserves malformed lock %j until an observed reboot, then backs it up',
     async (bytes) => {
@@ -103,7 +100,6 @@ describe('schema migration lease', () => {
         acquired: false,
         reason: 'lock-corrupt',
       });
-      // A second application start within the same OS boot is not recovery authority.
       expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
         acquired: false,
         reason: 'lock-corrupt',
@@ -301,8 +297,6 @@ describe('schema migration lease', () => {
     let replaced = false;
     vi.spyOn(fs, 'rmdirSync').mockImplementation((directory) => {
       if (directory === gate && !replaced) {
-        // Pause releaser after its marker is gone. A successor publishes a full
-        // gate before the releaser's final rmdir resumes.
         replaced = true;
         rmdir(gate);
         fs.mkdirSync(gate);
@@ -319,8 +313,6 @@ describe('schema migration lease', () => {
     });
   });
 
-  // PR #7146 / unit: crash leftovers were tested only with dead PIDs. A reboot
-  // can reuse the PID; compare boot generations without weakening live-owner exclusion.
   it.each([
     { name: 'same boot', published: 'boot-a', current: 'boot-a', acquired: false },
     {
@@ -341,7 +333,6 @@ describe('schema migration lease', () => {
     const gate = `${filePath}.schema-transition`;
     boot.id = published;
     const rename = fs.renameSync;
-    // Leave the real published gate behind, before acquiring any schema lease.
     const interrupted = vi.spyOn(fs, 'renameSync').mockImplementationOnce((from, to) => {
       rename(from, to);
       throw Object.assign(new Error('interrupted after gate publication'), { code: 'EIO' });
@@ -352,7 +343,6 @@ describe('schema migration lease', () => {
     });
     interrupted.mockRestore();
     const originalMarker = fs.readdirSync(gate);
-    // process.pid remains alive: only evidence of another boot may reclaim it.
     boot.id = current;
     const result = await acquireSchemaMigrationWriterLease(filePath);
     if (acquired) {

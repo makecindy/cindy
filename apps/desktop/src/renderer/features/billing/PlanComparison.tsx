@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 import type { BillingCatalogOffer, BillingCatalogProduct } from '../../../shared/billing';
 import { formatBillingAmount } from './money';
+import { Badge } from '@/components/ui/badge';
 
 export type ComparisonOffer = {
   offer: BillingCatalogOffer;
@@ -21,7 +22,6 @@ export type ComparisonPlan = {
   action?: Pick<ComparisonOffer, 'action' | 'disabled' | 'onSelect'>;
 };
 
-/** Catalog amounts and availability come from the server; this component only presents them. */
 export function PlanComparison({
   plans,
   freeAction,
@@ -40,8 +40,6 @@ export function PlanComparison({
   const selected = plans.map((plan) => {
     const entry =
       plan.offers.find((entry) => entry.offer.code === plan.defaultOfferCode) ?? plan.offers[0];
-    // Each displayed price and its terms must describe the same available offer.
-    // Keep currencies and billing periods separate; current contracts use their snapshot.
     const groups = new Map<string, BillingCatalogOffer[]>();
     for (const offer of plan.purchasableOffers?.length
       ? plan.purchasableOffers
@@ -147,9 +145,9 @@ export function PlanComparison({
               <div className="flex min-h-7 flex-wrap items-center gap-2">
                 <h3 className="break-words text-14 font-medium">{product.name}</h3>
                 {offers.some((option) => option.current) && (
-                  <span className="rounded-full bg-[var(--surface-chip)] px-2 py-1 text-10 text-[var(--text-secondary)]">
+                  <Badge size="xs">
                     {t('billing.catalog.currentPlan')}
-                  </span>
+                  </Badge>
                 )}
               </div>
               <div className="mt-5 text-28 font-medium tabular-nums">

@@ -1,9 +1,3 @@
-/**
- * libraryMigrate 单测:全链路(文件+sqlite 复制对账、binding 切换、grace
- * 改名)、目标已存在拒、空间不足拒、复制校验失败中止且 binding 未切。
- * sqlite 的复制/校验经注入(真实 better-sqlite3 backup/quick_check 由
- * libraryDbCore 层单测覆盖)。
- */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -64,7 +58,6 @@ describe('migrateGhostLibrary', () => {
     });
 
   it('全链路:文件与 sqlite 各走各的复制路径,binding 切换,旧目录进 grace', async () => {
-    // 4420466789: host sibling staging left after a crash is not a migratable user file.
     const staging = '.cindy-library-publish-11111111-2222-3333-4444-555555555555.tmp';
     await fs.promises.writeFile(path.join(fromRoot, 'canvases', 'c1', staging), 'unpublished');
     const res = await run();
@@ -72,11 +65,8 @@ describe('migrateGhostLibrary', () => {
     expect(res.files).toBe(2);
     expect(fs.existsSync(path.join(candidate, GHOST_ID, 'canvases', 'c1', staging))).toBe(false);
     expect(appliedBindings).toEqual([candidate]);
-    // 新位置数据完整。
     expect(await fs.promises.readFile(path.join(candidate, GHOST_ID, 'canvases', 'c1', 'a.png'), 'utf8')).toBe('asset-bytes');
-    // sqlite 走注入的备份式复制。
     expect(copySqliteCalls).toHaveLength(1);
-    // 旧目录改名进 grace(保留回滚窗)。
     const entries = await fs.promises.readdir(path.join(fromRoot, '..'));
     expect(entries.some((e) => e.startsWith(`${GHOST_ID}.migrated-`))).toBe(true);
     expect(fs.existsSync(fromRoot)).toBe(false);
@@ -94,7 +84,7 @@ describe('migrateGhostLibrary', () => {
   });
 
   it('空间不足 → precheck 拒', async () => {
-    diskFree = 1024; // 远小于用量×1.2
+    diskFree = 1024;
     const res = await run();
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.phase).toBe('precheck');

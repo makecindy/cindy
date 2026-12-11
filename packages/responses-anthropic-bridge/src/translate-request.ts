@@ -136,16 +136,40 @@ function agentMessageText(item: JsonObject, itemIndex: number): string {
       : `[collab message from ${author}; empty content]`;
 }
 
+function isStrictBase64Chars(value: string): boolean {
+  const pad = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  const end = value.length - pad;
+  for (let index = 0; index < end; index += 1) {
+    const code = value.charCodeAt(index);
+    if (
+      (code >= 0x41 && code <= 0x5a)
+      || (code >= 0x61 && code <= 0x7a)
+      || (code >= 0x30 && code <= 0x39)
+      || code === 0x2b
+      || code === 0x2f
+    ) continue;
+    return false;
+  }
+  return true;
+}
+
 function parseDataUrl(value: string): { mediaType: string; data: string } | null {
-  const match = /^data:([^;,]+)(?:;[^,]*)*;base64,([\s\S]+)$/i.exec(value);
-  if (!match) return null;
-  const data = match[2].replace(/\s/g, '');
+  if (value.length < 13 || value.slice(0, 5).toLowerCase() !== 'data:') return null;
+  const comma = value.indexOf(',');
+  if (comma < 12) return null;
+  const header = value.slice(5, comma);
+  if (header.length < 8 || header.slice(-7).toLowerCase() !== ';base64') return null;
+  const beforeBase64 = header.slice(0, -7);
+  const firstSemi = beforeBase64.indexOf(';');
+  const mediaType = (firstSemi >= 0 ? beforeBase64.slice(0, firstSemi) : beforeBase64).toLowerCase();
+  if (!mediaType) return null;
+  const data = value.slice(comma + 1).replace(/\s/g, '');
   if (
     data.length === 0
     || data.length % 4 === 1
-    || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)
+    || !isStrictBase64Chars(data)
   ) return null;
-  return { mediaType: match[1].toLowerCase(), data };
+  return { mediaType, data };
 }
 
 function validatedHttpUrl(value: string): string | null {
@@ -333,9 +357,6 @@ function toolOutputBlocks(output: unknown, depth = 0): unknown {
     }
   }
   if (typeof output === 'string') {
-    // MCP servers commonly serialize an Anthropic/OpenAI content array into the
-    // function output string. Parse only bounded, JSON-looking strings and keep the
-    // original text when no media was found, preserving the legacy wire payload.
     if (
       depth < MAX_TOOL_OUTPUT_JSON_DEPTH
       && output.length <= MAX_TOOL_OUTPUT_JSON_CHARS
@@ -346,7 +367,6 @@ function toolOutputBlocks(output: unknown, depth = 0): unknown {
         const parsedBlocks = toolOutputBlocks(parsed, depth + 1);
         if (hasMediaBlocks(parsedBlocks)) return parsedBlocks;
       } catch {
-        // Not JSON (or too deeply nested): keep it as ordinary tool text.
       }
     }
     return isMeaningfulText(output) ? output : '(empty tool output)';
@@ -452,9 +472,6 @@ function stripEncryptedSchemaMarker(
 function schemaForAnthropic(value: unknown): JsonObject {
   const stripped = stripEncryptedSchemaMarker(value);
   const source = isObject(stripped) ? stripped : {};
-  // Anthropic requires a root object schema, but oneOf/anyOf/allOf remain valid
-  // constraints on that object. Preserve them verbatim instead of merging variants,
-  // which would weaken mutually exclusive required-property contracts.
   return {
     ...source,
     type: 'object',
@@ -636,8 +653,6 @@ function flattenTools(
       add('tool_search', stringValue(raw.description), raw.parameters, 'tool_search');
       continue;
     }
-    // Hosted tools such as web_search are not executable by Cindy's local tool loop. They
-    // must not make the whole bridge fail; the model can still use regular function tools.
   }
   return {
     tools: converted.length > 0 ? converted : undefined,
@@ -741,8 +756,6 @@ function inputContentToAnthropic(
     }
     throw new UnsupportedResponsesFeatureError(`message.content.${type ?? 'unknown'}`);
   }
-  // Anthropic assistant messages cannot contain input_image blocks. Avoid a silent
-  // role change: fail clearly so a caller can remove the invalid history item.
   if (
     role === 'assistant'
     && blocks.some((block) => block.type === 'image' || block.type === 'document')
@@ -849,9 +862,6 @@ function normalizeMessages(
   if (compacted.length === 0) {
     compacted.push({ role: 'user', content: [textPart(CONTINUE_TEXT)] });
   } else if (compacted[0].role !== 'user') {
-    // Anthropic history must begin with user, but dropping an assistant/tool turn would
-    // lose the exact call ids Codex replays. Keep the history and add a deterministic
-    // resume marker before it.
     compacted.unshift({ role: 'user', content: [textPart(CONTINUE_TEXT)] });
   }
   repairToolHistory(compacted);
@@ -860,10 +870,6 @@ function normalizeMessages(
   return compacted;
 }
 
-/**
- * Anthropic requires a tool-result continuation to replay the signed thinking block
- * from the immediately preceding assistant tool turn. A fresh user turn is always safe.
- */
 function trailingTurnSupportsThinking(
   messages: Array<{ role: 'user' | 'assistant'; content: JsonObject[] }>,
 ): boolean {
@@ -1080,9 +1086,6 @@ function applyPromptCaching(
   const userIndexes = body.messages
     .map((message, index) => message.role === 'user' ? index : -1)
     .filter((index) => index >= 0);
-  // Native automatic caching already follows the moving final block. Explicitly
-  // marking that same last user block wastes a breakpoint; retain only the stable
-  // penultimate user turn in automatic mode.
   const cacheableUserIndexes = automatic
     ? userIndexes.slice(-2, -1)
     : userIndexes.slice(-2);
@@ -1218,7 +1221,6 @@ export function translateResponsesRequest(
           const parsed = JSON.parse(rawItem.arguments) as unknown;
           if (isObject(parsed)) inputValue = parsed;
         } catch {
-          // A poisoned historical call must not invent a provider-specific input field.
         }
       }
       assistant.content.push({
@@ -1239,8 +1241,6 @@ export function translateResponsesRequest(
       appendMessage(messages, 'user', inputContentToAnthropic([rawItem], 'user'));
       continue;
     }
-    // A tool_search_output carrying discovered definitions is a control/history item,
-    // not a tool result. Only the call-correlated form becomes tool_result content.
     if (
       type === 'tool_search_output'
       && !stringValue(rawItem.call_id)
@@ -1371,9 +1371,6 @@ export function translateResponsesRequest(
       || forcedToolChoice(anth.tool_choice)
     )
   ) {
-    // Forced tool choice is incompatible with extended thinking. An unsigned
-    // tool-result continuation is also rejected because its previous thinking block
-    // cannot be replayed. Preserve tool/history correctness and disable thinking.
     if (cannotDisableThinking) {
       throw new InvalidResponsesRequestError(
         'This Anthropic model requires signed thinking history for tool continuation or forced tool choice',

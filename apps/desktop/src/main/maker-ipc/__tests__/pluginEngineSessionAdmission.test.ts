@@ -1,23 +1,16 @@
-/**
- * Opening a task on a plugin engine (docs/plans/acp-plugin-bridge.md).
- *
- * 测试价值
- * - 生产入口与可观察结果：Desktop 的任务开启准入(register.ts 的 setSessionOpeningModelAdmission)对
- *   `agent_kind = 'acp'` 调用的 admitPluginEngineSession；看准入后写进任务行的字段与拒绝原因。
- * - 规则依据：设计「任务记录」「第一期明确不支持」与「第三期：自己的其他电脑使用」：引擎是本机此刻提供的，
- *   或自己账号另一台电脑上的；SSH 与别人分享的供应商不行；不回落到内置引擎。
- * - 现有覆盖缺口：2026-11-18 实机新建插件引擎任务被内置模型目录拒绝(「Agent acp 当前不可用」)，
- *   此前没有任何测试走到这一步。
- * - 最小失败输入：可用引擎 + model 'default' 被拒；不可用 / 已卸载 / 指向另一台电脑的引擎被放行。
- * - tier：unit(纯函数，引擎列表由调用方传入)。
- */
 import { describe, expect, it } from 'vitest';
+import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
-import { admitPluginEngineSession as admitWith, admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
+import {
+  admitDispatchedPluginEngineTarget,
+  admitPluginEngineSession as admitWith,
+  admitPluginEngineSwitchTarget,
+  admitRemotePluginEngineSwitchTarget,
+} from '../pluginEngineSessionAdmission.js';
+import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker.js';
 import type { PluginEngineModel, PluginEngineView } from '../../../shared/pluginEngines.js';
 
-// DSH 的 reasoning_effort 是 off / low / high / max(2026-11-19 实测)；Cindy 只认 low / high / max。
 const models: PluginEngineModel[] = [
   { id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
   { id: 'no-levels', displayName: 'No levels' },
@@ -34,7 +27,6 @@ const harness = (availability: PluginHarness['availability']): PluginHarness => 
   availability,
 });
 const body = (extra: Partial<SessionOpenBody> = {}): SessionOpenBody => ({
-  // 与 createUserSession 一样：渲染端的 'acp' 经类型断言进入只列内置引擎的存储 body。
   agentKind: 'acp' as unknown as SessionOpenBody['agentKind'],
   providerId: 'acp-plugin:_ns__local__dsh-acp:dsh',
   model: 'default',
@@ -63,7 +55,15 @@ describe('opening a task on a plugin engine', () => {
     expect(admitPluginEngineSession(body({ model: ' deepseek-v4 ' }), [harness(availability)]).model).toBe(' deepseek-v4 ');
   });
 
-  // 2026-11-19 用户要求插件引擎可选思考深度：只保留该模型列出的档位，其余交给引擎自己的默认。
+  it('uses the saved offered level when a task does not choose a level', () => {
+    const available = [harness({ state: 'available' })];
+    const config = () => ({ modelEfforts: { 'deepseek-v4': 'low' as const, 'no-levels': 'max' as const } });
+    const admit = (model: string, effort: string) => admitWith(body({ model, effort }), available, () => models, config).effort;
+    expect(admit('deepseek-v4', '')).toBe('low');
+    expect(admit('deepseek-v4', 'max')).toBe('max');
+    expect(admit('no-levels', '')).toBe('');
+  });
+
   it('keeps a reasoning level only when the engine lists it for the chosen model', () => {
     const available = [harness({ state: 'available' })];
     expect(admitPluginEngineSession(body({ model: 'deepseek-v4', effort: 'max' }), available).effort).toBe('max');
@@ -77,30 +77,126 @@ describe('opening a task on a plugin engine', () => {
       'DeepSeek Harness 当前不可用：Run npm i -g @deepseek-ai/dsh'],
     ['the plugin was turned off or removed', body(), [], '提供这个引擎的插件已停用或卸载'],
     ['no engine id', body({ providerId: 'anthropic' }), [harness({ state: 'available' })], '缺少引擎标识'],
-    ['a provider someone shared', body({ agentDeviceId: 'share:6f1c' }), [harness({ state: 'available' })], '不提供插件引擎'],
+    ['a raw provider-share wire peer', body({ agentDeviceId: providerShareGuestPeer('s1', 'm1', 'd1') }), [harness({ state: 'available' })], '无效的插件引擎运行位置'],
+    ['a shared-task peer', body({ agentDeviceId: sharedTaskGuestPeer('t1', 'm1', 'd1') }), [harness({ state: 'available' })], '无效的插件引擎运行位置'],
     ['an SSH host', body({ remoteHostId: 'host-1' }), [harness({ state: 'available' })], '不能在 SSH 工作区里运行'],
   ] as const)('refuses with a reason when %s', (_label, input, harnesses, message) => {
     expect(() => admitPluginEngineSession(input, harnesses)).toThrow(message);
   });
 
-  // 第三期(2026-11-20)：引擎可以是自己账号另一台电脑上的。这台不必装这个插件，所以不按本机的引擎列表拒绝
-  // (那台是否开放它，由那台在任务启动时核对)；分享来的供应商不是自己的电脑，上面的用例仍然拒绝。
-  // 最小失败输入：本机没有任何插件引擎、agentDeviceId 指向自己的另一台电脑。
-  it('admits an engine of another computer of the same account without needing the plugin here', () => {
-    expect(admitPluginEngineSession(body({ agentDeviceId: 'mac-mini', model: '', effort: 'high', fastMode: true }), [])).toMatchObject({
+  it('refuses an engine the user turned off and a model they turned off, and nothing else', () => {
+    const available = [harness({ state: 'available' })];
+    expect(() => admitWith(body(), available, () => models, () => ({ suspended: true })))
+      .toThrow('DeepSeek Harness 已在「设置 → 模型供应商」中停用');
+    const oneModelOff = () => ({ disabledModels: ['deepseek-v4'] });
+    expect(() => admitWith(body({ model: 'deepseek-v4' }), available, () => models, oneModelOff))
+      .toThrow('DeepSeek Harness 的这个模型已在「设置 → 模型供应商」中关闭');
+    expect(() => admitWith(body({ model: 'default' }), available, () => models, oneModelOff)).toThrow('关闭');
+    expect(admitWith(body({ model: 'no-levels' }), available, () => models, oneModelOff).model).toBe('no-levels');
+    expect(() => admitWith(body(), available, () => models, oneModelOff)).toThrow('关闭');
+    expect(admitWith(body({ model: 'deepseek-v4', effort: 'max' }), available, () => models, () => ({})))
+      .toEqual(admitPluginEngineSession(body({ model: 'deepseek-v4', effort: 'max' }), available));
+  });
+
+  it('checks a provider taken out of an engine against its own settings', () => {
+    const available = [harness({ state: 'available' })];
+    const taken = 'acp-plugin:_ns__local__dsh-acp:dsh~ab12cd34';
+    const own = (patch: { suspended?: boolean; disabledModels?: string[] }) =>
+      (provider: { key: string }) => provider.key.endsWith('~ab12cd34') ? patch : {};
+    expect(() => admitWith(body({ providerId: taken }), available, () => models, own({ suspended: true }))).toThrow('停用');
+    expect(admitWith(body(), available, () => models, own({ suspended: true })).providerId).toBe('acp-plugin:_ns__local__dsh-acp:dsh');
+    const modelOff = own({ disabledModels: ['deepseek-v4'] });
+    expect(() => admitWith(body({ providerId: taken, model: 'deepseek-v4' }), available, () => models, modelOff)).toThrow('关闭');
+    expect(admitWith(body({ model: 'deepseek-v4' }), available, () => models, modelOff).model).toBe('deepseek-v4');
+  });
+
+  it.each(['mac-mini', 'share:6f1c'])('admits an engine of %s without needing the plugin installed here', (agentDeviceId) => {
+    expect(admitPluginEngineSession(body({ agentDeviceId, model: '', effort: 'high', fastMode: true }), [])).toMatchObject({
       agentKind: 'acp',
       providerId: 'acp-plugin:_ns__local__dsh-acp:dsh',
-      agentDeviceId: 'mac-mini',
+      agentDeviceId,
       model: 'default',
       effort: 'high',
       fastMode: false,
     });
-    expect(admitPluginEngineSession(body({ agentDeviceId: 'mac-mini', effort: 'turbo' }), []).effort).toBe('');
+    expect(admitPluginEngineSession(body({ agentDeviceId, effort: 'turbo' }), []).effort).toBe('');
+  });
+
+  it('admits a local BYOK relay engine and refuses execution on another computer', () => {
+    const approved = { ...harness({ state: 'available' }), byokModelRelay: true as const };
+    const routing = { protocols: ['anthropic-messages' as const] };
+    const local = { ...approved, hostModelRouting: routing };
+    const providerId = 'byok-00000000-0000-4000-8000-000000000001';
+    const input = body({ providerId: `acp-plugin:${local.key}@${providerId}`, model: `${providerId}/sonnet` });
+    expect(() => admitPluginEngineSession(input, [approved])).toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...harness({ state: 'available' }), hostModelRouting: routing }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...approved, hostModelRouting: { protocols: ['openai-responses'] } }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['xai'] } }]))
+      .toThrow('不支持绑定');
+    const byokOnly = { ...local, hostModelRouting: { ...routing, providers: ['byok'] } };
+    expect(admitPluginEngineSession(input, [byokOnly])).toMatchObject({ providerId: input.providerId });
+    for (const other of ['personal-messages', 'xai']) {
+      expect(() => admitPluginEngineSession({ ...input, providerId: `acp-plugin:${local.key}@${other}` }, [byokOnly]))
+        .toThrow('不支持绑定');
+    }
+    const union = { ...local, hostModelRouting: { ...routing, providers: ['byok', 'xai'] } };
+    const xaiInput = { ...input, providerId: `acp-plugin:${local.key}@xai` };
+    expect(admitPluginEngineSession(xaiInput, [union])).toMatchObject({ providerId: xaiInput.providerId });
+    expect(admitPluginEngineSession(input, [local])).toMatchObject({
+      providerId: input.providerId, model: input.model,
+    });
+    expect(() => admitPluginEngineSession({ ...input, agentDeviceId: 'other-computer' }, [local]))
+      .toThrow('仅能在本机使用');
+  });
+
+  it('refuses a same-account remote plugin engine disabled locally while leaving received shares untouched', () => {
+    const disabled = (deviceId: string, providerId: string) =>
+      deviceId === 'mac-mini' && providerId === 'acp-plugin:_ns__local__dsh-acp:dsh';
+    expect(() => admitWith(body({ agentDeviceId: 'mac-mini' }), [], () => models, undefined, disabled)).toThrow('停用');
+    expect(admitWith(body({ agentDeviceId: 'share:6f1c' }), [], () => models, undefined, () => true).agentDeviceId).toBe('share:6f1c');
+  });
+
+  it('admits host-routed plugin harnesses with concrete models and rejects undeclared or default-model requests', () => {
+    const routedHarness: PluginHarness = {
+      key: '_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const standaloneHarness: PluginHarness = {
+      key: '_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      protocol: 'acp',
+      availability: { state: 'available' },
+    };
+    const admitted = admitPluginEngineSession(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6', effort: 'high' }),
+      [routedHarness],
+    );
+    expect(admitted).toMatchObject({
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      model: 'grok-4.6',
+      effort: 'high',
+      fastMode: false,
+    });
+    expect(() => admitPluginEngineSession(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'default' }),
+      [routedHarness],
+    )).toThrow('需要指定具体模型');
+    expect(() => admitPluginEngineSession(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6' }),
+      [standaloneHarness],
+    )).toThrow('不支持绑定 Cindy 模型供应商');
   });
 });
 
-// Phase 2 (2026-11-19): an existing task switching onto the engine follows the same rules, and its
-// permission mode is narrowed to what the engine offers (Full access only if the task had it).
 describe('switching an existing task onto a plugin engine', () => {
   const view = (availability: PluginEngineView['availability']): PluginEngineView => ({
     key: '_ns__local__dsh-acp:dsh', providerId: 'acp-plugin:_ns__local__dsh-acp:dsh',
@@ -138,5 +234,127 @@ describe('switching an existing task onto a plugin engine', () => {
       'DeepSeek Harness 当前不可用：Run npm i -g @deepseek-ai/dsh'],
   ] as const)('refuses an engine that is %s', (_label, engines, message) => {
     expect(() => admitPluginEngineSwitchTarget(target(), engines)).toThrow(message);
+  });
+
+  it('refuses an engine the user turned off and a model they turned off, and nothing else', () => {
+    const suspended: PluginEngineView = {
+      ...view({ state: 'unavailable', reason: 'suspended' }), suspended: true,
+    };
+    expect(() => admitPluginEngineSwitchTarget(target(), [suspended]))
+      .toThrow('DeepSeek Harness 已在「设置 → 模型供应商」中停用');
+    const oneModelOff: PluginEngineView = {
+      ...view({ state: 'available' }), models: [models[1]!], disabledModels: [models[0]!],
+    };
+    expect(() => admitPluginEngineSwitchTarget(target(), [oneModelOff]))
+      .toThrow('DeepSeek Harness 的这个模型已在「设置 → 模型供应商」中关闭');
+    expect(admitPluginEngineSwitchTarget(target({ model: 'no-levels' }), [oneModelOff]).model).toBe('no-levels');
+    expect(admitPluginEngineSwitchTarget(target({ model: 'default' }), [oneModelOff]).model).toBe('default');
+  });
+
+  it('admits host-routed plugin harness switch and dispatch targets only with concrete models', () => {
+    const routedEngine: PluginEngineView = {
+      ...view({ state: 'available' }),
+      key: '_root__grok-acp:grok',
+      providerId: 'acp-plugin:_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      models: [],
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const standaloneEngine = view({ state: 'available' });
+
+    expect(admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6', effort: 'high', permissionMode: 'plan' },
+      [routedEngine],
+    )).toEqual({
+      model: 'grok-4.6',
+      effort: 'high',
+      permissionMode: 'plan',
+      engineName: 'Grok',
+    });
+    expect(admitDispatchedPluginEngineTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6', permissionMode: 'default' },
+      [routedEngine],
+    )).toMatchObject({ model: 'grok-4.6', engineName: 'Grok' });
+
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'default' },
+      [routedEngine],
+    )).toThrow('必须指定具体模型');
+    expect(() => admitDispatchedPluginEngineTarget(
+      { providerId: 'acp-plugin:_ns__local__dsh-acp:dsh@xai', model: 'grok-4.6' },
+      [standaloneEngine],
+    )).toThrow('does not support host model routing');
+
+    const routedHarness: PluginHarness = {
+      ...harness({ state: 'available' }),
+      key: '_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    expect(() => admitWith(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6' }),
+      [routedHarness],
+      () => [],
+      undefined,
+      undefined,
+      { disabledProviders: { xai: true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    expect(() => admitWith(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6' }),
+      [routedHarness],
+      () => [],
+      undefined,
+      undefined,
+      { disabledModels: { 'xai:xai/grok-4.6': true } },
+    )).toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@my-relay', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { 'my-relay': true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@custom:xai', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { 'custom:xai': true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    expect(admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@custom:xai', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { xai: true } },
+    ).model).toBe('grok-4');
+    expect(() => admitDispatchedPluginEngineTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'xai/grok-4.6' },
+      [routedEngine],
+      { disabledModels: { 'xai:grok-4.6': true } },
+    )).toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+  });
+
+  const offered = { ...view({ state: 'available' }), remoteUse: { supported: true, enabled: true } };
+  it.each([
+    ['the circuit to that computer is open', () => Promise.reject(createDeviceUnresponsiveError('remote-device'))],
+    ['that computer does not answer', () => Promise.resolve({ ok: false })],
+  ])('treats %s as unreachable, not as an unavailable model', async (_label, listEngines) => {
+    for (const unreachableCode of ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'PRECONDITION_FAILED'] as const) {
+      await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode }, 'remote-device', target()))
+        .rejects.toMatchObject({ code: unreachableCode });
+    }
+  });
+  it('admits an offered remote engine and refuses one the user turned off here', async () => {
+    const listEngines = async () => ({ ok: true, result: [offered] });
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE' },
+      'remote-device', target())).resolves.toMatchObject({ model: 'deepseek-v4' });
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      readSuspended: () => () => true }, 'remote-device', target())).rejects.toThrow('已在「设置 → 模型供应商」中停用');
+  });
+  it('applies a turn-off saved while waiting for the other computer', async () => {
+    let turnedOff = false;
+    const listEngines = async () => { turnedOff = true; return { ok: true, result: [offered] }; };
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      readSuspended: () => { const off = turnedOff; return () => off; } }, 'remote-device', target()))
+      .rejects.toThrow('已在「设置 → 模型供应商」中停用');
   });
 });
