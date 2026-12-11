@@ -29,8 +29,8 @@ export function bindAccountLifecycleDocument(ports: AccountLifecyclePorts) {
   const check = (localSessionCleared = false) => {
     checkDocument();
     const now = ports.owner();
-    if (localSessionCleared && owner.id !== null && now.id === null && now.epoch === owner.epoch + 1) return;
-    if (now.id !== owner.id || now.epoch !== owner.epoch || now.realm !== owner.realm) {
+    const confirmedSignOut = localSessionCleared && owner.id !== null && now.id === null && now.epoch === owner.epoch + 1;
+    if (now.realm !== owner.realm || (!confirmedSignOut && (now.id !== owner.id || now.epoch !== owner.epoch))) {
       throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Account changed');
     }
   };
