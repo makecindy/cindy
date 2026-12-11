@@ -701,6 +701,8 @@
       "taskCost": "Biaya tugas ini",
       "actualCost": "Biaya sebenarnya",
       "estimatedValue": "Perkiraan nilai",
+      "partialEstimate": "Sebagian pemakaian tanpa perkiraan",
+      "estimateUnavailable": "Tidak ada perkiraan",
       "tokenUnit": "token",
       "totalTokens": "Total token",
       "seeDetails": "Lihat rincian",
@@ -803,6 +805,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
     "modelAccessDenied": "Akun penyedia modelmu saat ini tidak punya akses ke model ini. Ganti model atau verifikasi akses ke penyedia.",
     "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
+    "requestBudgetExceeded": "Permintaan ini melebihi anggaran yang tersedia. Persingkat permintaan atau pilih model dengan anggaran lebih besar, lalu coba lagi.",
     "providerQuotaExhausted": "Kuota atau saldo akun penyedia modelmu tidak cukup. Periksa akun penyedia.",
     "providerQuotaExhaustedWithProvider": "Akun {{provider}}-mu kekurangan kuota atau saldo. Periksa akunmu.",
     "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian"

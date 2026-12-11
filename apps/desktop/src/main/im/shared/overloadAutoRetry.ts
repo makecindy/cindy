@@ -3,7 +3,7 @@ import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { extractNonSecretErrorSignals, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
-import { isBillingDepletionError, isClaudeUsageLimitMessage } from '../../../shared/usageLimitRecovery.js';
+import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -398,6 +398,10 @@ export function isPreDispatchFallbackCandidateError(
   return scope !== null && scope !== 'transient';
 }
 
+function isChannelAccountLimit(signals: InterruptedTurnErrorSignals): boolean {
+  return isProviderSpendLimitError(signals) || (classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals));
+}
+
 export function isPreDispatchAccountSwitchError(
   errorData: unknown,
   errorReason?: string | null,
@@ -410,7 +414,7 @@ export function isPreDispatchAccountSwitchError(
   }
   const code = parseAgentErrorCode(message)?.code;
   if (code && PRE_DISPATCH_ACCOUNT_SWITCH_CODES.has(code)) return true;
-  return (classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals)) || isBillingDepletionError(signals);
+  return isChannelAccountLimit(signals);
 }
 
 function acpTransientRebuildMaxAttempts(signals: InterruptedTurnErrorSignals): number | undefined {
@@ -590,7 +594,7 @@ export function decideChannelFallbackRecovery(input: {
     input.canSwitchAccount === true &&
     !groupExhausted &&
     modelGroupFailureScope(signals) !== null &&
-    ((classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals)) || isBillingDepletionError(signals))
+    isChannelAccountLimit(signals)
   ) {
     const maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
     if (input.sameSourceAttempt < maxSameSource) {
