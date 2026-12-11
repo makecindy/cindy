@@ -2,43 +2,54 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AccountOperationScope } from '../localDb/ipc/accountRecordActionsCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+type ShareImportOutcome<Receipt> =
+  | { outcome: 'committed'; receipt: Receipt }
+  | { outcome: 'not-applied'; error: unknown };
+
 export interface ShareDraftAuthorityPorts<Options, Preview, Receipt> {
   prepareUnlock(id: string, password: string, check: () => void): Promise<() => Preview>;
   cancel(id: string): void;
-  commit(id: string, options: Options, beforeEffect: () => void): Promise<Receipt>;
+  commit(id: string, options: Options, beforeEffect: () => void): Promise<ShareImportOutcome<Receipt>>;
   observeCommitted(id: string, options: Options, check: () => void): Promise<Receipt | null>;
 }
 
 type Settlement<Options, Receipt> =
-  | { phase: 'dispatching' | 'unknown'; options: Options }
-  | { phase: 'committed'; options: Options; receipt: Receipt };
+  | { phase: 'dispatching'; options: Options }
+  | { phase: 'unknown'; options: Options; expires: number }
+  | { phase: 'committed'; options: Options; expires: number; receipt: Receipt };
 
 export function createShareDraftAuthority<Options, Preview, Receipt>(
   ports: ShareDraftAuthorityPorts<Options, Preview, Receipt>, now: () => number = Date.now,
 ) {
   type Entry = {
     issuer: AccountOperationScope;
-    expires: number;
+    draftExpires: number;
     unlocking: boolean;
     settlement?: Settlement<Options, Receipt>;
   };
   const entries = new Map<string, Entry>();
-  const ttl = 10 * 60_000;
+  const draftTtl = 10 * 60_000;
+  const settlementTtl = 10 * 60_000;
+
+  function isExpired(entry: Entry) {
+    if (entry.settlement?.phase === 'dispatching') return false;
+    return (entry.settlement?.expires ?? entry.draftExpires) <= now();
+  }
 
   function bindInspected(id: string, issuer: AccountOperationScope) {
     issuer.read();
     if (issuer.origin !== 'document' || !id) throwIpcError('PERMISSION_DENIED', 'Invalid draft issuer');
     for (const [key, entry] of entries) {
-      if (entry.expires <= now() && !entry.unlocking && entry.settlement?.phase !== 'dispatching') entries.delete(key);
+      if (!entry.unlocking && isExpired(entry)) entries.delete(key);
     }
     if (entries.has(id) || entries.size >= 512) throwIpcError('PRECONDITION_FAILED', 'Draft registry unavailable');
-    entries.set(id, { issuer, expires: now() + ttl, unlocking: false });
+    entries.set(id, { issuer, draftExpires: now() + draftTtl, unlocking: false });
   }
 
   function lookup(id: string, scope: AccountOperationScope) {
     scope.read();
     const entry = entries.get(id);
-    if (!entry || entry.expires <= now() || scope.origin !== 'document' || entry.issuer.document !== scope.document)
+    if (!entry || isExpired(entry) || scope.origin !== 'document' || entry.issuer.document !== scope.document)
       throwIpcError('NOT_FOUND', 'Share draft unavailable');
     entry.issuer.read();
     return entry;
@@ -59,7 +70,7 @@ export function createShareDraftAuthority<Options, Preview, Receipt>(
         const apply = await ports.prepareUnlock(id, password, check);
         check();
         const preview = apply();
-        entry.expires = now() + ttl;
+        entry.draftExpires = now() + draftTtl;
         return preview;
       } finally {
         entry.unlocking = false;
@@ -84,11 +95,14 @@ export function createShareDraftAuthority<Options, Preview, Receipt>(
         if (!isDeepStrictEqual(prior.options, options)) throwIpcError('PRECONDITION_FAILED', 'Import intent changed');
         if (prior.phase === 'committed') return structuredClone(prior.receipt);
         if (prior.phase === 'dispatching') throwIpcError('PRECONDITION_FAILED', 'Import in progress');
-        const check = () => { lookup(id, scope); };
+        const check = () => {
+          if (lookup(id, scope) !== entry) throwIpcError('NOT_FOUND', 'Draft retired');
+        };
         const receipt = await ports.observeCommitted(id, prior.options, check);
         check();
+        if (entry.settlement?.phase === 'committed') return structuredClone(entry.settlement.receipt);
         if (receipt === null) throwIpcError('PRECONDITION_FAILED', 'Import outcome unknown');
-        entry.settlement = { phase: 'committed', options: prior.options, receipt: structuredClone(receipt) };
+        entry.settlement = { phase: 'committed', options: prior.options, expires: now() + settlementTtl, receipt: structuredClone(receipt) };
         return receipt;
       }
       scope.write();
@@ -103,17 +117,21 @@ export function createShareDraftAuthority<Options, Preview, Receipt>(
         submitted = true;
       };
       try {
-        const receipt = await ports.commit(id, structuredClone(intent), beforeEffect);
+        const result = await ports.commit(id, structuredClone(intent), beforeEffect);
+        if (result.outcome === 'not-applied') {
+          delete entry.settlement;
+          throw result.error;
+        }
         if (!submitted) {
-          entry.settlement = { phase: 'unknown', options: intent };
+          entry.settlement = { phase: 'unknown', options: intent, expires: now() + settlementTtl };
           throwIpcError('PRECONDITION_FAILED', 'Import writer did not confirm admission');
         }
-        entry.settlement = { phase: 'committed', options: intent, receipt: structuredClone(receipt) };
+        entry.settlement = { phase: 'committed', options: intent, expires: now() + settlementTtl, receipt: structuredClone(result.receipt) };
         lookup(id, scope);
-        return receipt;
+        return result.receipt;
       } catch (error) {
-        if (entry.settlement.phase === 'dispatching') {
-          if (submitted) entry.settlement = { phase: 'unknown', options: intent };
+        if (entry.settlement?.phase === 'dispatching') {
+          if (submitted) entry.settlement = { phase: 'unknown', options: intent, expires: now() + settlementTtl };
           else delete entry.settlement;
         }
         scope.read();
