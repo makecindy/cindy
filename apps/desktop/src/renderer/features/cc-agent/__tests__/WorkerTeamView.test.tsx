@@ -730,6 +730,28 @@ describe('team favorites', () => {
     });
   });
 
+  it.each([false, true])('keeps edits before favorites capabilities load (member removed: %s)', async (removeMember) => {
+    setUpFavoriteStorage();
+    await makeFavorite('Next setup', undefined, { role: 'tester' });
+    const { result, submit } = openFavorites({ ...localFavoriteContext, capabilities: null });
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+      target: { value: 'Keep what I wrote before the computer was ready.' },
+    });
+    if (removeMember) {
+      const developer = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+      fireEvent.click(within(developer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
+    }
+    result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext} />);
+
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Next setup' })));
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.new' }));
+    fireEvent.click(screen.getByRole('button', { name: `orca.teamView.start ${removeMember ? 1 : 2}` }));
+    expect(submit.mock.calls[0][0].find(({ id }) => id === 'second')?.values.initialTask)
+      .toBe('Keep what I wrote before the computer was ready.');
+  });
+
   it.each([
     { branch: 'release', valid: true },
     { branch: 'gone', valid: false },

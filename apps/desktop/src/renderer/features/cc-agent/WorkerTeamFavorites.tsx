@@ -82,15 +82,18 @@ export function useWorkerTeamFavorites({
   }, [draftScope, memoryScope, setScratch]);
 
   useEffect(() => {
+    if (open && enabled && draftScope) {
+      setBaseline((previous) => previous?.scope === draftScope
+        ? previous : { scope: draftScope, signature: draftSignature(latest.current.members) });
+    } else if (!memoryScope) setBaseline(undefined);
+  }, [draftScope, enabled, memoryScope, open]);
+
+  useEffect(() => {
     operation.current = null;
     if (!memoryScope) setSelection(undefined);
     setMarked(new Set());
     setFailure(undefined);
     setPending(false);
-    if (scope) {
-      setBaseline((previous) => memoryScope && previous?.scope === scope
-        ? previous : { scope, signature: teamSignature(latest.current.members) });
-    } else if (!memoryScope) setBaseline(undefined);
     if (!scope) return;
     const read = () => setList({ scope, entries: listOrcaTeamFavorites(owner.dataOwnerId) });
     const unsubscribe = subscribeOrcaTeamFavorites(owner.dataOwnerId, read);
@@ -99,7 +102,7 @@ export function useWorkerTeamFavorites({
       operation.current = null;
       unsubscribe();
     };
-  }, [scope, owner.dataOwnerId, memoryScope, setBaseline, setSelection]);
+  }, [scope, owner.dataOwnerId, memoryScope, setSelection]);
 
   const matchesSelection = selection?.signature === signature;
   const matched = !scope ? undefined : matchesSelection
@@ -108,7 +111,7 @@ export function useWorkerTeamFavorites({
       id: String(index), values: restoreWorkerTeamFavoriteMember(item),
     }))) === signature);
   const changed = !!scope && baseline?.scope === scope && members.length > 0 && !matched && !matchesSelection
-    && (scratch?.editing === true || signature !== baseline.signature);
+    && (scratch?.editing === true || draftSignature(members) !== baseline.signature);
   const preserveRemovedFavorite = useCallback((members: Members, signature: string) => {
     if (scratch && !scratch.editing) {
       setSelection({ favoriteId: null, signature });
