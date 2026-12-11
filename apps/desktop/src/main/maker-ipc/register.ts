@@ -8936,9 +8936,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   registerWorkerCreationPrefsIpc();
 
-  const applyWorkerPermissionModePreference = (workerPermissionMode: OrcaWorkerPermissionMode): void => {
+  const applyWorkerPermissionModePreference = (workerPermissionMode: OrcaWorkerPermissionMode, confirmedUpgrade?: boolean): void => {
     const ownerStamp = getActiveDataOwnerPushStamp();
     if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Account is changing');
+    if (confirmedUpgrade !== undefined) {
+      if (getWorkerPermissionModeFromCreationPrefs() === workerPermissionMode) return;
+      if (workerPermissionMode === 'bypassPermissions' && !confirmedUpgrade)
+        throwIpcError('PERMISSION_DENIED', 'Worker permission preference changed during the request');
+    }
     setWorkerCreationPrefsCache({ workerPermissionMode });
     broadcastToAllWindows(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode, ownerStamp });
   };
@@ -18475,7 +18480,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (!savedTeam) return orcaLifecycleService.startTeam({ ...params, admittedLeadAgentKind }, assertCurrent ? () => assertCurrent(true) : undefined);
             if (!await savedTeam.checkRevision())
               return { ok: false as const, errorCode: 'CONFLICT' as const, message: '常用团队在确认期间发生变化，请重新读取并确认。' };
-            return orcaLifecycleService.startTeam({ ...params, admittedLeadAgentKind, requireNewTeam: true }, async () => {
+            return orcaLifecycleService.startTeam({
+              ...params, admittedLeadAgentKind, requireNewTeam: true, confirmedWorkerPermissionUpgrade: savedTeam.confirmedUpgrade,
+            }, async () => {
               savedTeam.assertCurrent();
               await assertCurrent?.(true);
             });

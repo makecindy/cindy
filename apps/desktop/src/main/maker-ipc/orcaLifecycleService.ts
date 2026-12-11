@@ -58,6 +58,7 @@ export interface OrcaStartTeamParams {
   admittedLeadAgentKind?: EngineKind;
   workerPermissionMode?: OrcaWorkerPermissionMode;
   persistWorkerPermissionMode?: boolean;
+  confirmedWorkerPermissionUpgrade?: boolean;
   requireNewTeam?: true;
 }
 
@@ -106,7 +107,7 @@ export interface OrcaLifecycleDeps {
     permissionMode?: OrcaWorkerPermissionMode;
     assertCurrent: () => Promise<void>;
   }>;
-  setWorkerPermissionMode(workerPermissionMode: OrcaWorkerPermissionMode): void | Promise<void>;
+  setWorkerPermissionMode(workerPermissionMode: OrcaWorkerPermissionMode, confirmedUpgrade?: boolean): void | Promise<void>;
   createWorkerInTeam(params: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>,
     onCreated?: OrcaWorkerCreatedCallback): Promise<OrcaWorkerCreationResult>;
   notifyBotJoinedCollab?(params: { botId: string; leadSessionId: string; workerSessionId: string }, check?: () => void): Promise<void>;
@@ -237,6 +238,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       teamId?: string;
       teamWorkerPermissionMode?: OrcaWorkerPermissionMode | null;
       persistPreference?: boolean;
+      confirmedUpgrade?: boolean;
     },
   ): Promise<{ workerPermissionMode: OrcaWorkerPermissionMode; assertCurrent?: () => Promise<void> }> {
     if (override?.permissionMode !== undefined) return { workerPermissionMode: override.permissionMode, assertCurrent: override.assertCurrent };
@@ -257,7 +259,8 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     const resolved = resolveOrcaWorkerPermissionMode(explicitMode);
     await override?.assertCurrent();
     if (options?.persistPreference !== false) {
-      await deps.setWorkerPermissionMode(resolved);
+      if (options?.confirmedUpgrade === undefined) await deps.setWorkerPermissionMode(resolved);
+      else await deps.setWorkerPermissionMode(resolved, options.confirmedUpgrade);
     }
     return { workerPermissionMode: resolved, assertCurrent: override?.assertCurrent };
   }
@@ -500,6 +503,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         teamId: existing?.id,
         teamWorkerPermissionMode: existing?.workerPermissionMode ?? null,
         persistPreference: params.persistWorkerPermissionMode,
+        confirmedUpgrade: params.confirmedWorkerPermissionUpgrade,
       },
     );
     const { workerPermissionMode } = admission;
