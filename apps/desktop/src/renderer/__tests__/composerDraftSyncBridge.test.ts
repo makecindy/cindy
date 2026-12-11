@@ -148,6 +148,7 @@ describe('composerDraftSyncBridge', () => {
   });
 
   it('reconciles missed Host tombstones on reconnect and retains identical local retyping and new attachments', async () => {
+    setDataOwnerGeneration(ownerId, 1);
     const bridge = createBridge();
     let notify!: (state: { status: string; connection: number }) => void;
     Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
@@ -200,6 +201,49 @@ describe('composerDraftSyncBridge', () => {
     expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({
       op: 'setText', text: 'hello again', baseRevision: 7,
     }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
+  });
+
+  it('waits for the draft owner to match the Host account before writing', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const bridge = createBridge();
+    setDataOwnerGeneration('user-2', 2);
+    await bridge.pushText('shared-key', plainTextToComposerDocument('previous draft'));
+    expect(localMutate).not.toHaveBeenCalled();
+
+    ownerId = 'user-2';
+    bridge.resetOwnerState();
+    await bridge.pushText('shared-key', plainTextToComposerDocument('current draft'));
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: 'setText', text: 'current draft' }),
+      { dataOwnerId: 'user-2', ownerGeneration: 2 },
+    );
+  });
+
+  it('ignores a text response that was pending when a Host clear retained the local draft', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    let finishWrite!: (result: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishWrite = resolve; }));
+    const text = plainTextToComposerDocument('keep this edit');
+    activeText.set('kept', text);
+    const pendingWrite = bridge.pushText('kept', text);
+    localPushCb?.({
+      sessionKey: 'kept', op: 'clear', draft: null, revision: 7, updatedAt: 3000, clearedAt: 3000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    finishWrite({ applied: false, revision: 8, draft: {
+      sessionKey: 'kept', text: 'other Host draft', revision: 8, attachments: [], updatedAt: 4000,
+    } });
+    await pendingWrite;
+    expect(activeText.get('kept')).toEqual(text);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+    await bridge.pushText('kept', plainTextToComposerDocument('next edit'));
+    expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ op: 'setText', text: 'next edit', baseRevision: 7 }),
+      { dataOwnerId: ownerId, ownerGeneration: 1 },
+    );
   });
 
   it('migrates legacy localStorage drafts to Host and removes legacy keys after confirmation', async () => {

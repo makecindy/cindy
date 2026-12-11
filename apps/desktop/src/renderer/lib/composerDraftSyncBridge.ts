@@ -41,16 +41,26 @@ import {
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
 import { isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
-import { getDataOwnerGeneration, isDataOwnerPushStampCurrent } from '../contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
 
 const log = createLogger('composerDraftSyncBridge');
 
-function invokeLocalDraftMutation(api: NonNullable<NonNullable<Window['electronAPI']>['composerDraft']>, mutation: ComposerDraftMutation) {
+function captureLocalDraftMutationOwner(ownerId: string): DataOwnerGeneration | undefined {
+  if (!window.electronAPI?.hostClientMode) return undefined;
+  const owner = getDataOwnerGeneration();
+  return owner.dataOwnerId === ownerId ? owner : undefined;
+}
+
+function invokeLocalDraftMutation(
+  api: NonNullable<NonNullable<Window['electronAPI']>['composerDraft']>,
+  mutation: ComposerDraftMutation,
+  owner: DataOwnerGeneration | undefined,
+) {
   if (!window.electronAPI?.hostClientMode) return api.mutate(mutation);
-  const { dataOwnerId, generation } = getDataOwnerGeneration();
-  return api.mutate(mutation, { dataOwnerId, ownerGeneration: generation });
+  if (!owner || !isDataOwnerGenerationCurrent(owner)) return null;
+  return api.mutate(mutation, { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
 }
 
 export const IME_COMMIT_SETTLE_MS = 50;
@@ -710,6 +720,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const key = scopedKey(fromHostDraftSessionKey(sessionKey));
     const revKey = hostRevisionKey(key);
     if (!isDraftSnapshotCurrent(revKey, revision)) return;
+    if (lastRevisionByKey.get(revKey) !== revision) bumpClearEpoch(key);
     lastRevisionByKey.set(revKey, revision);
     rememberSyncedText(revKey, revision, '', 'null');
     syncedAttachmentIdsByKey.delete(key);
@@ -760,11 +771,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   async function invokeMutate(
     target: DraftSyncTarget,
     mutation: ComposerDraftMutation,
+    localOwner?: DataOwnerGeneration,
   ) {
     if (target.kind === 'local') {
       const api = window.electronAPI?.composerDraft;
       if (!api) return null;
-      return invokeLocalDraftMutation(api, mutation);
+      return invokeLocalDraftMutation(api, mutation, localOwner);
     }
     if (isRemoteDeviceUnsupported(target.deviceId)) return null;
     const invoke = window.electronAPI?.deviceLink?.invoke;
@@ -1004,6 +1016,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     hydratedOwners.add(prefix);
     ensureSubscriptions();
     const generation = ownerGeneration;
+    const localOwner = captureLocalDraftMutationOwner(ownerId);
 
     const remoteSnapshots = readPersistedRemoteComposerDrafts(prefix);
     for (const { localKey, snapshot } of remoteSnapshots) {
@@ -1128,8 +1141,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             updatedAt: item.updatedAt,
           }));
           if (!isOwnerGenerationCurrent(ownerId, generation)) return;
-          await invokeLocalDraftMutation(api, { op: 'importLegacy', entries });
-          if (isOwnerGenerationCurrent(ownerId, generation)) {
+          const result = await invokeLocalDraftMutation(api, { op: 'importLegacy', entries }, localOwner);
+          if (result && isOwnerGenerationCurrent(ownerId, generation) &&
+            (!localOwner || isDataOwnerGenerationCurrent(localOwner))) {
             clearMigratedPersistedComposerDrafts(
               prefix,
               localLegacy.map((item) => item.sessionId),
@@ -1282,6 +1296,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const ownerAtStart = adapter.getActiveOwnerId();
     if (!target || !ownerAtStart) return;
     const generation = ownerGeneration;
+    const localOwner = target.kind === 'local' ? captureLocalDraftMutationOwner(ownerAtStart) : undefined;
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     const syncedText = syncedTextByHostKey.get(revKey);
@@ -1329,7 +1344,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
 
-    await writeDraftText(localKey, target, edit, ownerAtStart, generation);
+    await writeDraftText(localKey, target, edit, ownerAtStart, generation, localOwner);
   }
 
   async function writeDraftText(
@@ -1338,6 +1353,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     edit: DraftTextWrite,
     ownerAtStart: string,
     generation: number,
+    localOwner?: DataOwnerGeneration,
   ): Promise<void> {
     const key = scopedKey(localKey);
     if (inFlightTextByKey.has(key) || (target.kind === 'remote' && isRemoteDeviceUnsupported(target.deviceId))) return;
@@ -1367,8 +1383,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         richDoc: textDoc ? (textDoc as Record<string, unknown>) : null,
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt,
-      });
+      }, localOwner);
       if (!isOwnerGenerationCurrent(ownerAtStart, generation) || inFlightTextByKey.get(key) !== edit) return;
+      if (localOwner && !isDataOwnerGenerationCurrent(localOwner)) return;
       if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
       if (!res) return;
       if (target.kind === 'remote') {
@@ -1421,6 +1438,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const ownerAtStart = adapter.getActiveOwnerId();
     if (!target || !ownerAtStart) return;
     const generation = ownerGeneration;
+    const localOwner = target.kind === 'local' ? captureLocalDraftMutationOwner(ownerAtStart) : undefined;
     const key = scopedKey(localKey);
     const prevMap = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
     const currentIds = new Set(attachments.map((file) => file.id));
@@ -1468,7 +1486,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         attachmentId,
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: Date.now(),
-      })
+      }, localOwner)
         .then((res) => {
           if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
           if (!isClearEpochCurrent(key, clearEpochAtRequest)) return;
@@ -1543,7 +1561,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         attachment: upload.input,
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: Date.now(),
-      })
+      }, localOwner)
         .then((res) => {
           if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
           if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
@@ -1615,6 +1633,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const ownerAtStart = adapter.getActiveOwnerId();
     if (!target || !ownerAtStart) return;
     const generation = ownerGeneration;
+    const localOwner = target.kind === 'local' ? captureLocalDraftMutationOwner(ownerAtStart) : undefined;
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     const baseRevision = lastRevisionByKey.get(revKey);
@@ -1660,7 +1679,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         reason,
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: clearedAt,
-      });
+      }, localOwner);
       if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
       if (res) {
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));

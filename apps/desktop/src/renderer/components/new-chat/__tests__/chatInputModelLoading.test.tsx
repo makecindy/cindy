@@ -193,6 +193,7 @@ const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI
   if (key === 'getDataSnapshot') return () => { throw new Error('test bridge unavailable'); };
   if (key === 'setGlobalShortcut') return () => Promise.resolve({ ok: true });
   if (key === 'platform') return h.platform;
+  if (key === 'hostClientMode') return false;
   if (key === 'then') return undefined;
   if (String(key).startsWith('on')) return () => noOp;
   return new Proxy(() => Promise.resolve(undefined), { get: (_fn, nested) => Reflect.get(api, nested) });

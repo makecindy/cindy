@@ -105,10 +105,10 @@ export function applyPermissionChange(explicitEnabled?: boolean): void {
 const writeAnalyticsSettings = createAnalyticsSettingsWriter({
   persist: writeOrThrowIpcError,
   revoke: () => productTokens?.revokeAll(),
-  set: setAnalyticsEnabled,
-  reset: clearAnalyticsEnabledOverride,
-  acceptPrivacy: acceptPrivacyConsent,
-  acceptTerms: acceptCurrentLegalTerms,
+  set: enabled => setAnalyticsEnabled(enabled),
+  reset: () => clearAnalyticsEnabledOverride(),
+  acceptPrivacy: () => acceptPrivacyConsent(),
+  acceptTerms: () => acceptCurrentLegalTerms(),
   apply: applyPermissionChange,
   read: analyticsSettingsPayload,
 });
