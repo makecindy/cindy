@@ -24120,6 +24120,38 @@
       "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favorit",
+        "navigation": "Favorit dan templat",
+        "new": "Favorit baru",
+        "empty": "Belum ada favorit.",
+        "unavailable": "Komputer ini belum dapat menyimpan favorit tim.",
+        "customized": "Disesuaikan",
+        "save": "Simpan tim sebagai favorit",
+        "saved": "Tersimpan di favorit",
+        "remove": "Hapus tim dari favorit",
+        "removeNamed": "Hapus {{name}} dari favorit",
+        "rename": "Ubah nama",
+        "renameNamed": "Ubah nama {{name}}",
+        "name": "Nama favorit",
+        "limit": "Anda dapat menyimpan hingga 50 favorit. Hapus satu untuk menyimpan yang baru.",
+        "invalid": "Beberapa pengaturan perlu diperiksa.",
+        "writeFailed": "Perubahan favorit tidak dapat disimpan.",
+        "fix": {
+          "executionDevice": "Periksa komputer yang menjalankan anggota ini.",
+          "companion": "Periksa rekan yang dipilih.",
+          "model": "Periksa model dan izin.",
+          "project": "Pilih direktori proyek yang tersedia.",
+          "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi favorit saat komputer online.",
+          "worktree": "Pilih cabang worktree yang tersedia."
+        },
+        "blank": "Susunan kosong",
+        "modified": "Diubah",
+        "saveChanges": "Simpan perubahan",
+        "restore": "Pulihkan versi tersimpan",
+        "removeModifiedWarning": "Favorit ini memiliki perubahan yang belum disimpan. Menghapus favorit ini juga akan membuang perubahannya.",
+        "keepFavorite": "Pertahankan"
+      },
       "templates": "Templat tim",
       "developmentReview": "Pengembangan + tinjauan",
       "developmentTest": "Pengembangan + pengujian",

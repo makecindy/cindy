@@ -24157,6 +24157,38 @@
       "retryFailed": "Retry failed members"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favorites",
+        "navigation": "Favorites and templates",
+        "new": "New favorite",
+        "empty": "No favorites yet.",
+        "unavailable": "This computer can’t save team favorites.",
+        "customized": "Customized",
+        "save": "Save team as a favorite",
+        "saved": "Saved to favorites",
+        "remove": "Remove team from favorites",
+        "removeNamed": "Remove {{name}} from favorites",
+        "rename": "Rename",
+        "renameNamed": "Rename {{name}}",
+        "name": "Favorite name",
+        "limit": "You can save up to 50 favorites. Remove one to save another.",
+        "invalid": "Some settings need attention.",
+        "writeFailed": "Could not save favorite changes.",
+        "fix": {
+          "executionDevice": "Check the computer that runs this member.",
+          "companion": "Check this member’s buddy.",
+          "model": "Check the model and permissions.",
+          "project": "Choose an available project directory.",
+          "directoryUnchecked": "This folder still needs to be checked. Apply the favorite again when the computer is online.",
+          "worktree": "Choose an available worktree branch."
+        },
+        "blank": "Blank setup",
+        "modified": "Modified",
+        "saveChanges": "Save changes",
+        "restore": "Restore saved version",
+        "removeModifiedWarning": "This favorite has unsaved changes. Removing it will discard those changes.",
+        "keepFavorite": "Keep it"
+      },
       "templates": "Templates",
       "developmentReview": "Develop + review",
       "developmentTest": "Develop + test",
