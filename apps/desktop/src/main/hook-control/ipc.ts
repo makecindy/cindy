@@ -1183,15 +1183,6 @@ export function registerHookControlIpc(): void {
     };
   });
 
-  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.BIND_START, () => {
-    requireHookControl();
-    const { manager: m } = ensureInstances();
-    if (!m.bindStart()) {
-      throwIpcError('HOOK_NOT_CONNECTED', 'slack hook is not connected');
-    }
-    return { ok: true as const };
-  });
-
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.BIND_REVOKE, () => {
     requireHookControl();
     if (!ensureInstances().manager.bindRevoke()) {

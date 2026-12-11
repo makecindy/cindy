@@ -335,12 +335,11 @@ export async function evaluateModelGroupBeforeSend(
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
       return eligible ? fact : { ...fact, available: false };
     });
-    const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) =>
-      !route.candidates[idx].off
-      && fact.available
-      && fact.acceptsImage === true
-      && (fact.credits === true || !isLimitedInTrace(fullPick.trace[idx])),
-    );
+    const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) => {
+      const candidate = route.candidates[idx];
+      return !candidate.off && fact.available && fact.acceptsImage === true
+        && (!isLimitedInTrace(fullPick.trace[idx]) || (fact.credits === true && candidate.allowCredits === true));
+    });
     const pickInput: ModelGroupStatefulPickInput = {
       selection,
       groupName: target.groupName,

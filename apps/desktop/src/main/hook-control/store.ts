@@ -51,6 +51,7 @@ export const DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT = false;
 
 export interface SlackHookStoreDeps {
   filePath: string;
+  assertWritable?: () => void;
   legacyFilePath?: string;
   cleanupLegacySecrets?: (legacyIds: string[]) => void;
   defaultUrl: () => string;
@@ -215,6 +216,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     Object.create(null) as Record<string, AccountState>;
 
   function writeDocument(state: StoredDocument): void {
+    deps.assertWritable?.();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
