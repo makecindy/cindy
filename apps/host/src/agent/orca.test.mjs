@@ -58,6 +58,7 @@ import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { normalizeRecentWorkdirPath, removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts';
 import { createHostSessionClose } from './session-close.ts';
 import { createHostService } from '../service.mjs';
+import { orcaMembersAssembly } from '../assembly/orca-members.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -1685,6 +1686,25 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }
     });
     assert.ok((await call(phone, ORCA_EXECUTION_DEVICES_CHANNEL)).devices.some(item => item.deviceId === 'desktop' && item.supported));
+    await t.test('the native window directory rechecks the execution target before HTTP delivery', async () => {
+      const entry = HOST_IPC_FAMILIES['orca-members'].find(item => item.channel === ORCA_EXECUTION_DEVICES_CHANNEL);
+      const owner = { dataOwnerId: ownerId, ownerGeneration: 1 };
+      let allowed = true;
+      const bindings = orcaMembersAssembly.bind({
+        memberOrca: () => runtime.orca,
+        memberCatalogAccess: () => peer => () => peer === 'desktop' && allowed,
+        localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false },
+      });
+      const route = createHostIpcRoute({ entries: [entry], instanceId: 'test-host', readOwnerStamp: () => owner,
+        bindings: { [entry.channel]: bindings[entry.channel] } });
+      const reply = await route.handle({ channel: entry.channel, caller: 'local-api:test', trustedNativeClient: true,
+        body: { args: [], owner }, headers: { 'x-cindy-host-instance': 'test-host', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) } });
+      assert.equal(reply.body.ok, true, JSON.stringify(reply.body));
+      assert.deepEqual(reply.body.result.devices.map(device => device.deviceId), ['desktop']);
+      const deliver = await reply.prepareReply();
+      allowed = false;
+      assert.equal(deliver().status, 409);
+    });
     const createOptions = {
       leadSessionId: 'lead', executionDeviceId: 'desktop', agent: 'codex', model: model.id,
       providerId: provider.id, role: 'tester',

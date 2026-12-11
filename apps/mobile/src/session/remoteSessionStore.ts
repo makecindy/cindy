@@ -3237,11 +3237,7 @@ function mergeRemoteTextEvent(
       : data?.isFullText === true
         ? text
         : existing && currentText
-        ? (text.startsWith(currentText)
-          ? text
-          : currentText.startsWith(text)
-            ? currentText
-            : `${currentText}${text}`)
+        ? (text.startsWith(currentText) ? text : currentText)
         : text)
     : reconcileRemoteText(currentText, text, { snapshot: isFullText, durable: matchedExistingIsPersisted,
       truncated: hasDeviceLinkTruncationMarker(event) || hasDeviceLinkTruncationMarker(data) });

@@ -688,6 +688,10 @@ function whyText(result: Extract<HostModelGroupResult, { outcome: 'routed' }>, t
       return result.limitedUntilMs
         ? t('models.modelGroups.why.soonestUntil', { reset: formatReset(result.limitedUntilMs, locale) })
         : t('models.modelGroups.why.soonest');
+    case 'creditsFallback':
+      return result.sourceName
+        ? t('models.modelGroups.why.creditsFallbackSource', { source: result.sourceName })
+        : t('models.modelGroups.why.creditsFallback');
     case 'headroom':
       return left !== null ? t('models.modelGroups.why.headroomQuota', { left }) : t('models.modelGroups.why.headroom');
     case 'order': case 'rotate': case 'only': case 'cheapest': case 'cheapestFree': case 'drain': case 'drainNext': case 'weighted': case 'lessBusy': case 'secondaryFallback': case 'paygFallback': case 'tierFallback':
