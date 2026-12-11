@@ -32,16 +32,27 @@ function captureRoomWriter(source: GroupRoomAuthoritySource) {
   if (!owner?.ownerId || !lease || lease.profile !== owner.physicalProfile)
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Group writer handover is required');
   const { db, ownerId, ownerGeneration, holdGeneration, physicalProfile } = owner;
-  const check = () => {
+  const readCurrent = () => {
     const next = source.current();
     if (!next || next.db !== db || next.lease !== lease || next.ownerId !== ownerId ||
-        next.ownerGeneration !== ownerGeneration || next.holdGeneration !== holdGeneration ||
+        next.ownerGeneration !== ownerGeneration ||
         next.physicalProfile !== physicalProfile) throwIpcError('PRECONDITION_FAILED', 'Group writer changed');
+    return next;
+  };
+  const check = () => {
+    if (readCurrent().holdGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Group writer changed');
     source.assertWritable();
     lease.assertCurrent();
   };
+  const canFinalize = () => {
+    const { holdGeneration: currentHoldGeneration } = readCurrent();
+    lease.assertCurrent();
+    if (currentHoldGeneration !== holdGeneration) return false;
+    source.assertWritable();
+    return true;
+  };
   check();
-  return { db, check };
+  return { db, check, canFinalize };
 }
 
 export type LocalRoomRuntime = Omit<LocalGroupRoomPorts, 'db' | 'readGroup' | 'readMembers' | 'latestMessages'>;
@@ -85,18 +96,18 @@ function admittedRequest(request: ChatRequest, check: () => void): ChatRequest {
 
 export function assembleCloudGroupRooms(source: GroupRoomAuthoritySource,
   makePorts: (check: () => void) => CloudRoomInputs) {
-  const { check } = captureRoomWriter(source);
+  const { check, canFinalize } = captureRoomWriter(source);
   const ports = makePorts(check);
   const api = admittedRequest(ports.management.request, check);
   const groupManagement = createChatGroupManagement({ ...ports.management, request: api });
-  return createCloudGroupRooms({ ...ports, api, groupManagement }, check);
+  return createCloudGroupRooms({ ...ports, api, groupManagement }, { assertCurrent: check, canFinalize });
 }
 
 export function assembleGroupThreads(source: GroupRoomAuthoritySource,
   makePorts: (check: () => void) => GroupThreadWritePorts) {
-  const { check } = captureRoomWriter(source);
+  const { check, canFinalize } = captureRoomWriter(source);
   const ports = makePorts(check);
-  return createGroupThreadWrites({ ...ports, api: admittedRequest(ports.api, check) }, check);
+  return createGroupThreadWrites({ ...ports, api: admittedRequest(ports.api, check) }, { assertCurrent: check, canFinalize });
 }
 
 type RoundInputs = {

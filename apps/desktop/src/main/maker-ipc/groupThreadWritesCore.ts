@@ -10,6 +10,7 @@ import { ChatResponseError } from './chatServerErrors.js';
 import { isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import type { createChatGroupSend } from './chatGroupSend.js';
 import type { createChatMedia } from './chatServerMedia.js';
+import type { GroupWriteAdmission } from './cloudGroupRoomsCore.js';
 
 export interface GroupThreadWritePorts {
   self(): string;
@@ -33,9 +34,10 @@ export interface GroupThreadWritePorts {
   upload: ReturnType<typeof createChatMedia>['upload'];
 }
 
-export function createGroupThreadWrites(deps: GroupThreadWritePorts, assertCurrent?: () => void) {
+export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?: GroupWriteAdmission) {
   const { groupRoom, resolveGroup, recentSnapshot, history, readMessage, publicMemberName, attachmentName,
     publishMessages, api, changed, mentionIds, namedBroadcastMentions } = deps;
+  const { assertCurrent, canFinalize } = admission ?? {};
   interface ThreadPost {
     body: { operationId: string; threadRootId: string; content: ChatContentBlock[]; mentions: string[]; mentionAudience?: Message['mentionAudience'] };
     prepared?: BotGroupPreparedAttachments;
@@ -60,7 +62,7 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, assertCurre
       operationId: randomUUID(), threadRootId: i.rootId, readSeq: read?.read_seq ?? '0', following: i.following,
     });
     if (following === undefined) throw new Error('CHAT_UNAVAILABLE');
-    assertCurrent?.();
+    canFinalize?.();
     return { following };
   }
 
@@ -88,16 +90,20 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, assertCurre
         operationId: botGroupThreadShareOperationId(source.id), content: [card],
         mentions: [deps.self()],
       });
-      assertCurrent?.();
-      const generation = history()?.generation(room);
-      void readMessage(room, posted.id).then(message => {
-        assertCurrent?.();
-        if (message && generation && history()?.generation(room) === generation) return publishMessages(room, [message], [source]);
-      }).catch(() => undefined);
-      assertCurrent?.();
-      changed(room); return { messageId: posted.id, alreadyShared: false };
+      if (canFinalize?.() !== false) {
+        const generation = history()?.generation(room);
+        void readMessage(room, posted.id).then(message => {
+          assertCurrent?.();
+          if (message && generation && history()?.generation(room) === generation) return publishMessages(room, [message], [source]);
+        }).catch(() => undefined);
+        if (canFinalize?.() !== false) changed(room);
+      }
+      return { messageId: posted.id, alreadyShared: false };
     } catch (error) {
-      if (error instanceof ChatResponseError && error.message === 'OPERATION_CONFLICT') { assertCurrent?.(); changed(room); return { messageId: null, alreadyShared: true }; }
+      if (error instanceof ChatResponseError && error.message === 'OPERATION_CONFLICT') {
+        if (canFinalize?.() !== false) changed(room);
+        return { messageId: null, alreadyShared: true };
+      }
       throw error;
     }
   }
@@ -160,9 +166,11 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, assertCurre
       }
       throw error;
     }
-    assertCurrent?.();
-    commitThreadPost(post);
-    changed(i.groupId); return { messageId: posted.id };
+    if (canFinalize?.() !== false) {
+      commitThreadPost(post);
+      changed(i.groupId);
+    }
+    return { messageId: posted.id };
   }
 
   function dispose() {

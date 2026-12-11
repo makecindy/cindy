@@ -28,9 +28,15 @@ export interface CloudGroupRoomPorts {
   log?: BotGroupChatServiceDeps['log'];
 }
 
-export function createCloudGroupRooms(deps: CloudGroupRoomPorts, assertCurrent?: () => void) {
+export interface GroupWriteAdmission {
+  assertCurrent(): void;
+  canFinalize(): boolean;
+}
+
+export function createCloudGroupRooms(deps: CloudGroupRoomPorts, admission?: GroupWriteAdmission) {
   const { register, beginUpgrade, keptLocal, groupManagement, current, subscribe, changed,
     workspaces, resolveGroup, groupSnapshot, managementActor, api, autoContinuePlans } = deps;
+  const { assertCurrent, canFinalize } = admission ?? {};
   const createWaits = new Set<() => void>();
 
   async function createGroup(input: unknown) {
@@ -54,8 +60,11 @@ export function createCloudGroupRooms(deps: CloudGroupRoomPorts, assertCurrent?:
       assertCurrent?.();
       return create();
     });
-    assertCurrent?.();
-    subscribe(room.id); changed(room.id); return { ok: true as const, groupId: room.id };
+    if (canFinalize?.() !== false) {
+      subscribe(room.id);
+      changed(room.id);
+    }
+    return { ok: true as const, groupId: room.id };
   }
 
   async function updateGroup(input: unknown) {
@@ -84,16 +93,17 @@ export function createCloudGroupRooms(deps: CloudGroupRoomPorts, assertCurrent?:
     if (project?.kind === 'git' && !deps.supportsGroupProjectGit()) throw new Error('REPOSITORY_HOST_UNSUPPORTED');
     assertCurrent?.();
     await updateSettings(s, project);
-    assertCurrent?.();
-    if (projectDir !== undefined) workspaces().save(i.groupId, { ...workspaces().read(i.groupId) ?? { plans: {} }, projectDir });
+    if (projectDir !== undefined) {
+      assertCurrent?.();
+      workspaces().save(i.groupId, { ...workspaces().read(i.groupId) ?? { plans: {} }, projectDir });
+    }
     let folderRepository: { repo: string; filled: boolean } | undefined;
-    if (projectDir && project === undefined && deps.supportsGroupProject()) {
+    if (projectDir && project === undefined && canFinalize?.() !== false && deps.supportsGroupProject()) {
       const repos = (await deps.repositoriesOfFolder?.(projectDir).catch(() => []) ?? [])
         .filter(repo => repo.kind === 'github' || deps.supportsGroupProjectGit());
       const current = readGroupRepository(s.room.project);
       const manager = managementActor(s);
-      if (repos[0] && !current && manager) {
-        assertCurrent?.();
+      if (repos[0] && !current && manager && canFinalize?.() !== false) {
         const filled = await api(`/conversations/${i.groupId}`, 'PATCH', { operationId: randomUUID(), expectedRevision: s.room.revision,
           project: repos[0] }, manager).then(() => true, error => {
           deps.log?.warn('Group repository was not filled in from the chosen folder', { groupId: i.groupId, ...chatErrorDiagnostic(error) });
@@ -104,9 +114,10 @@ export function createCloudGroupRooms(deps: CloudGroupRoomPorts, assertCurrent?:
         folderRepository = { repo: groupRepositoryLabel(repos[0]), filled: false };
       }
     }
-    assertCurrent?.();
-    changed(i.groupId);
-    if (i.autoContinue) autoContinuePlans(i.groupId);
+    if (canFinalize?.() !== false) {
+      changed(i.groupId);
+      if (i.autoContinue) autoContinuePlans(i.groupId);
+    }
     return { ok: true as const, ...(folderRepository ? { folderRepository } : {}) };
   }
 
@@ -121,8 +132,8 @@ export function createCloudGroupRooms(deps: CloudGroupRoomPorts, assertCurrent?:
     const s = await groupSnapshot(room);
     assertCurrent?.();
     await groupManagement.setMembers(room, s, i);
-    assertCurrent?.();
-    changed(room); return { ok: true as const };
+    if (canFinalize?.() !== false) changed(room);
+    return { ok: true as const };
   }
 
   async function deleteGroup(groupId: unknown) {
@@ -132,10 +143,11 @@ export function createCloudGroupRooms(deps: CloudGroupRoomPorts, assertCurrent?:
     const s = await groupSnapshot(room);
     assertCurrent?.();
     await groupManagement.delete(room, s);
-    assertCurrent?.();
-    deps.forget(room, chatId.parse(groupId));
-    assertCurrent?.();
-    changed(room); return { ok: true as const };
+    if (canFinalize?.() !== false) {
+      deps.forget(room, chatId.parse(groupId));
+      if (canFinalize?.() !== false) changed(room);
+    }
+    return { ok: true as const };
   }
   function dispose() {
     for (const finish of createWaits) finish();

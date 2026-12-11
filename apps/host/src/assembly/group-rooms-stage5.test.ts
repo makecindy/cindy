@@ -24,11 +24,14 @@ async function fixture(t: TestContext) {
   const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
   t.after(() => opened.db.close());
   let active = true;
+  let held = false;
   const lease = { profile: root, assertCurrent() { if (!active) throw new Error('lease retired'); } };
   let authority = { physicalProfile: root, ownerId, db, lease, ownerGeneration: 1, holdGeneration: 1 };
-  const source = { current: () => authority, assertWritable() {} };
+  const source = { current: () => authority, assertWritable() { if (held) throw new Error('profile held'); } };
   return { root, db, source, retire() { active = false; }, nextOwnerGeneration() {
     active = true; authority = { ...authority, ownerGeneration: authority.ownerGeneration + 1 };
+  }, setHeld(value: boolean) {
+    held = value; authority = { ...authority, holdGeneration: authority.holdGeneration + 1 };
   } };
 }
 
@@ -155,6 +158,82 @@ test('cloud membership rechecks its lease between individual invites; thread wri
   await assert.rejects(threads.reply({ ...attachmentReply, clientId: 'interrupted-upload' }));
   threads.dispose();
   assert.deepEqual(cleanups, []);
+});
+
+test('accepted cloud group writes retain their result across hold but not owner or lease changes', async t => {
+  const { source, setHeld, nextOwnerGeneration, retire } = await fixture(t);
+  const room = randomUUID(), root = randomUUID();
+  const snapshot: Snapshot = { room: { id: room, name: 'A', topic: '', description: '', response_mode: 'all', speaking_mode: 'auto',
+    created_at: '', updated_at: '', archived: false, revision: 7 }, reads: [{ thread_key: root, read_seq: '23' }],
+    members: [], messages: [], cursor: '23' };
+  const read = async () => snapshot;
+  const effects: string[] = [];
+  const requests: string[] = [];
+  let entered = Promise.withResolvers<void>();
+  let release = Promise.withResolvers<void>();
+  let blockRegistration = false;
+  const wait = () => { entered.resolve(); return release.promise; };
+  const request: ChatRequest = async <T>(route: string) => {
+    requests.push(route);
+    await wait();
+    return { id: room, following: true } as T;
+  };
+  const unexpected = () => { throw new Error('unused fixture port'); };
+  const changed = () => { effects.push('changed'); };
+  const rooms = () => assembleCloudGroupRooms(source, () => ({
+    register: async () => { if (blockRegistration) await wait(); },
+    beginUpgrade() {}, keptLocal: () => false, current: () => true,
+    subscribe() { effects.push('subscribe'); }, changed, workspaces: unexpected,
+    resolveGroup: async id => id, groupSnapshot: read, managementActor: () => undefined,
+    autoContinuePlans: unexpected, forget() { effects.push('forget'); },
+    supportsGroupProject: () => false, supportsGroupProjectGit: () => false,
+    management: { request, snapshot: read, recentSnapshot: read, cachedSnapshot: () => snapshot, writeReadState: unexpected,
+      selfId: () => 'me', selfDeviceId: () => null, assistantActorId: () => null,
+      actors: () => [{ id: root, externalId: 'alice', name: 'Alice', kind: 'bot' }],
+      localStatus: () => undefined, capabilities: unexpected },
+  }));
+  const threads = () => assembleGroupThreads(source, () => ({
+    self: () => 'me', groupRoom: async id => id, resolveGroup: async id => id, recentSnapshot: read,
+    replySnapshot: read, cachedSnapshot: () => snapshot, history: () => undefined, readMessage: unexpected,
+    publishMessages: unexpected, api: request, writeReadState: id => request(id), publicMemberName: unexpected,
+    attachmentName: unexpected, changed, mentionIds: async () => [], namedBroadcastMentions: () => ({}),
+    caps: () => ({ supportsMemberMentionAll: false, supportsMentionAudiences: false, independentReplies: false }),
+    prepareAttachments: async () => ({ ok: true, attachments: [],
+      commit() { effects.push('commit'); }, async discard() { effects.push('discard'); },
+    }), upload: async () => [],
+  }));
+  const create = () => rooms().createGroup({ name: 'Group', botIds: ['alice'] });
+  const reply = () => threads().reply({ groupId: room, rootId: root, text: 'file', clientId: 'thread-with-attachment',
+    mentions: { all: false, botIds: [] }, attachments: [{}] });
+  const runWhile = async <T>(start: () => Promise<T>, change: () => void) => {
+    const result = start();
+    await Promise.race([entered.promise, result.then(() => assert.fail('operation did not reach the latch'))]);
+    change();
+    release.resolve();
+    try { return await result; } finally {
+      entered = Promise.withResolvers<void>();
+      release = Promise.withResolvers<void>();
+    }
+  };
+
+  blockRegistration = true;
+  await assert.rejects(runWhile(create, () => setHeld(true)), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(requests, []);
+  blockRegistration = false;
+  setHeld(false);
+  assert.deepEqual(await runWhile(create, () => setHeld(true)), { ok: true, groupId: room });
+  setHeld(false);
+  assert.deepEqual(await runWhile(() => rooms().deleteGroup(room), () => setHeld(true)), { ok: true });
+  setHeld(false);
+  assert.deepEqual(await runWhile(reply, () => setHeld(true)), { messageId: room });
+  setHeld(false);
+  assert.deepEqual(await runWhile(() => threads().followThread({ groupId: room, rootId: root, following: true }),
+    () => { setHeld(true); setHeld(false); }), { following: true });
+  await assert.rejects(runWhile(create, nextOwnerGeneration), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(runWhile(reply, retire), /lease retired/);
+  const route = '/conversations/' + room;
+  assert.deepEqual(requests, ['/conversations', route + '/members', route + '/messages', room, '/conversations', route + '/messages']);
+  assert.deepEqual(effects, []);
 });
 
 test('lifecycle commits and publishes for the original writer and refuses a resume after its lease ends', async t => {
