@@ -7,6 +7,22 @@ import { sessions } from './schema.js';
 import { queryFollowingSessionIds } from './taskInboxViewCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+export async function markHandledInboxRunsRead<T>(sessionId: string, assertCommit: () => void, deps: {
+  list(): Promise<readonly { sessionId?: string | null; runId: string; readAt?: unknown; status: string }[]>;
+  mark(runId: string): Promise<T>;
+}): Promise<Set<NonNullable<T>>> {
+  assertCommit();
+  const touched = new Set<NonNullable<T>>();
+  for (const run of await deps.list()) {
+    if (run.sessionId !== sessionId || run.readAt != null ||
+        !['success', 'failed', 'aborted', 'interrupted'].includes(run.status)) continue;
+    assertCommit();
+    const scheduleId = await deps.mark(run.runId);
+    if (scheduleId != null) touched.add(scheduleId);
+  }
+  return touched;
+}
+
 export interface CompleteSessionChangeRow {
   sessionId: string;
   title: string | null;
@@ -36,7 +52,7 @@ const msToIso = (ms: number | null | undefined): string | null =>
 export async function completeSessionsInCore(
   sessionIds: readonly string[],
   deps: CompleteSessionsCoreDeps,
-): Promise<{ changed: CompleteSessionChangeRow[]; error?: { sessionId: string; cause: unknown } }> {
+): Promise<{ changed: CompleteSessionChangeRow[]; error?: { sessionId: string; cause: unknown; beforeWrites?: true } }> {
   const rows =
     sessionIds.length === 0
       ? []
@@ -57,17 +73,21 @@ export async function completeSessionsInCore(
   const followingIds = await queryFollowingSessionIds(deps.db);
 
   for (const id of sessionIds) {
-    const row = byId.get(id);
-    if (!row) throwIpcError('NOT_FOUND', `Session 不存在: ${id}`);
-    if (row.status === 'deleted') {
-      throwIpcError('PRECONDITION_FAILED', `已删除的任务不能标记完成: ${id}`);
-    }
-    if (row.source === 'bot') {
-      await assertGenericSessionLifecycleAllowed(deps.db, id);
-    }
-    const keepActive = row.pinnedAt != null || followingIds.has(id);
-    if (!keepActive && row.status === 'active' && deps.callerSessionId && id === deps.callerSessionId) {
-      throwIpcError('PRECONDITION_FAILED', '不能通过完成操作归档当前正在运行的任务本身。');
+    try {
+      const row = byId.get(id);
+      if (!row) throwIpcError('NOT_FOUND', `Session 不存在: ${id}`);
+      if (row.status === 'deleted') {
+        throwIpcError('PRECONDITION_FAILED', `已删除的任务不能标记完成: ${id}`);
+      }
+      if (row.source === 'bot') {
+        await assertGenericSessionLifecycleAllowed(deps.db, id);
+      }
+      const keepActive = row.pinnedAt != null || followingIds.has(id);
+      if (!keepActive && row.status === 'active' && deps.callerSessionId && id === deps.callerSessionId) {
+        throwIpcError('PRECONDITION_FAILED', '不能通过完成操作归档当前正在运行的任务本身。');
+      }
+    } catch (cause) {
+      return { changed: [], error: { sessionId: id, cause, beforeWrites: true } };
     }
   }
 

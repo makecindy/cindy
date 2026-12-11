@@ -9,7 +9,7 @@ import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionRevocati
 import { whenTurnErrorPersisted } from '../messagePersistBroadcaster.desktop.js';
 import { getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 import { getCurrentDbClientSnapshot, isDbClientNotReadyError } from './client/current.js';
-import { completeSessionsInCore } from './completeSessionsCore.js';
+import { completeSessionsInCore, markHandledInboxRunsRead } from './completeSessionsCore.js';
 import { broadcastMessageRow } from './ipc/messages.js';
 import { broadcastSessionPatched, patchSessionMetaInDb, setSessionsStatusInDb } from './ipc/sessions.js';
 import { dismissSessionAlerts } from './sessionAlertActions.js';
@@ -106,22 +106,10 @@ export async function completeSessionsOnDesktop(
         try {
           const storage = getScheduleStorageIfInitialized();
           if (storage) {
-            const runs = await storage.listSidebarIndexRuns({ compact: true });
-            const touchedSchedules = new Set<string>();
-            for (const run of runs) {
-              if (
-                run.sessionId === sessionId &&
-                run.readAt == null &&
-                (run.status === 'success' ||
-                  run.status === 'failed' ||
-                  run.status === 'aborted' ||
-                  run.status === 'interrupted')
-              ) {
-                beforeWrite();
-                const scheduleId = await storage.markRunRead(run.runId);
-                if (scheduleId) touchedSchedules.add(scheduleId);
-              }
-            }
+            const touchedSchedules = await markHandledInboxRunsRead(sessionId, beforeWrite, {
+              list: () => storage.listSidebarIndexRuns({ compact: true }),
+              mark: runId => storage.markRunRead(runId),
+            });
             if (isDataOwnerBroadcastScopeCurrent(broadcastOwner)) {
               for (const scheduleId of touchedSchedules) {
                 broadcastSchedulerChanged(scheduleId);
@@ -151,7 +139,9 @@ export async function completeSessionsOnDesktop(
       message: error.cause instanceof Error ? error.cause.message : String(error.cause),
       changed,
       failedSessionId: error.sessionId,
-      remainingSessionIds: index >= 0 ? sessionIds.slice(index + 1) : [],
+      remainingSessionIds: error.beforeWrites
+        ? sessionIds.filter(id => id !== error.sessionId)
+        : sessionIds.slice(index + 1),
     };
   } catch (error) {
     return fail(0, inboxControlErrorCode(error), error instanceof Error ? error.message : String(error));

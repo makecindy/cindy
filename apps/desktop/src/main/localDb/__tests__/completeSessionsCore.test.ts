@@ -193,7 +193,9 @@ describe('completeSessionsInCore + taskInboxViewCore DB queries', () => {
 
     await expect(
       completeSessionsInCore(['ok-1', 'deleted-1'], { db, patchInboxHandled, archiveSession }),
-    ).rejects.toThrow('已删除的任务不能标记完成');
+    ).resolves.toMatchObject({ changed: [], error: {
+      sessionId: 'deleted-1', beforeWrites: true, cause: { code: 'PRECONDITION_FAILED' },
+    } });
 
     await expect(
       completeSessionsInCore(['ok-1', 'caller-ordinary'], {
@@ -202,11 +204,15 @@ describe('completeSessionsInCore + taskInboxViewCore DB queries', () => {
         patchInboxHandled,
         archiveSession,
       }),
-    ).rejects.toThrow('不能通过完成操作归档当前正在运行的任务本身');
+    ).resolves.toMatchObject({ changed: [], error: {
+      sessionId: 'caller-ordinary', beforeWrites: true, cause: { code: 'PRECONDITION_FAILED' },
+    } });
 
     await expect(
       completeSessionsInCore(['ok-1', 'canonical-bot'], { db, patchInboxHandled, archiveSession }),
-    ).rejects.toThrow('Bot task lifecycle');
+    ).resolves.toMatchObject({ changed: [], error: {
+      sessionId: 'canonical-bot', beforeWrites: true, cause: { code: 'PRECONDITION_FAILED' },
+    } });
 
     expect(patchInboxHandled).not.toHaveBeenCalled();
     expect(archiveSession).not.toHaveBeenCalled();

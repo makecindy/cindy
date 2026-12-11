@@ -1998,6 +1998,19 @@ describe('local-db:sessions:update handler wiring', () => {
       .toEqual({ dismissed: 1 });
   });
 
+  it('reports the exact rejected task and all unexecuted tasks after batch preflight fails', async () => {
+    h.sqlite!.exec('CREATE TABLE schedules (status TEXT, target_session_id TEXT)');
+    expect(await completeSessionsOnDesktop(['codex-local', 'missing-task', 'cc-local'], () => false)).toMatchObject({
+      ok: false,
+      errorCode: 'NOT_FOUND',
+      failedSessionId: 'missing-task',
+      remainingSessionIds: ['codex-local', 'cc-local'],
+      changed: [],
+    });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id IN (?, ?) ORDER BY id').all('cc-local', 'codex-local'))
+      .toEqual([{ status: 'active' }, { status: 'active' }]);
+  });
+
   it('reports an unknown remote result when the receipt query overloads after the status write', async () => {
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('codex-local');
     const receiptQuery = vi.spyOn(sessionQueries, 'selectSessionWithCount')

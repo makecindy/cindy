@@ -661,6 +661,19 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.fail(`unexpected group route ${route}`);
   };
   const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+    inboxCompletion: {
+      waitForError: async () => {},
+      async patch(id, patch, assertCommit) {
+        assertCommit();
+        if ('inboxHandled' in patch) {
+          const now = Date.now();
+          sqlite.prepare('UPDATE sessions SET inbox_handled_at = ? WHERE id = ?').run(now, id);
+          return { id, status: 'active', inboxHandledAt: new Date(now).toISOString() };
+        }
+        sqlite.prepare('UPDATE sessions SET status = ? WHERE id = ?').run(patch.status, id);
+        return { id, status: patch.status };
+      },
+    },
     readMachineStatus: () => assert.fail('Session status must not query machine status'),
     sessionInTurn: (id, options) => activeTurns.has(id) && !(options?.excludeSettling && settlingTurns.has(id)),
     hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
@@ -1779,6 +1792,32 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
   const badField = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { workingDir: '/tmp' }] });
   assert.equal(badField.ok, false);
+  await t.test('routes inbox completion to the owning Node Host and dismisses persisted alerts', async t => {
+    const sessionId = 'inbox-completion-fixture';
+    sqlite.prepare("INSERT INTO sessions (id, title, status, source, pinned_at, created_at, updated_at) VALUES (?, ?, 'active', 'desktop', 1, 1, 1)")
+      .run(sessionId, 'Inbox task');
+    sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'error', ?, ?)")
+      .run('inbox-error', 'inbox-error-client', sessionId, JSON.stringify({ message: 'Fixture failure' }), Date.now());
+    t.after(() => {
+      sqlite.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+      sqlite.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+    });
+    const invoke = patch => clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: [sessionId, patch] });
+    assert.equal((await invoke({ completeInbox: true, status: 'archived' })).ok, false);
+    held = projectHold;
+    try {
+      assert.equal((await invoke({ completeInbox: true })).ok, false);
+      assert.deepEqual(sqlite.prepare('SELECT inbox_handled_at FROM sessions WHERE id = ?').get(sessionId), { inbox_handled_at: null });
+    } finally {
+      held = null;
+    }
+    const reply = await invoke({ completeInbox: true });
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.equal(reply.result.ok, true, JSON.stringify(reply));
+    assert.equal(reply.result.changed[0].mode, 'handled');
+    assert.equal(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId).status, 'active');
+    assert.equal(sqlite.prepare("SELECT json_extract(content, '$.dismissed') AS dismissed FROM messages WHERE id = 'inbox-error'").get().dismissed, 1);
+  });
   const badDiscard = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'archived', discardWorktreeChanges: true }] });
   assert.equal(badDiscard.ok, false);
   const genTitle = await clients[0].invoke('host', { channel: 'maker:generate-title', args: [{ message: 'hello', agentKind: 'claude-code', sessionId: 'task' }] });

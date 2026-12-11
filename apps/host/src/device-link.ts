@@ -4,6 +4,7 @@ import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_
 import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
+import { completeHostInboxSession, type HostInboxCompletionPorts } from './agent/inbox-completion.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import type { AccountDeviceDirectory, DeviceDirectoryReadGuard } from './server-api.js';
 import { randomUUID } from 'node:crypto';
@@ -276,6 +277,7 @@ export interface HostDeviceLinkPorts {
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
   invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
+  inboxCompletion?: HostInboxCompletionPorts;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
   isBusyForProjectArchive(sessionId: string): boolean;
@@ -1374,6 +1376,31 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     const sessionId = requireString(id, 'id');
     const raw = requireObject(rawPatch, 'patch');
+    if ('completeInbox' in raw) {
+      const source = getDeviceLinkInvokeContext();
+      if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
+        throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+      }
+      if (raw.completeInbox !== true || Object.keys(raw).length !== 1) {
+        throwIpcError('INVALID_PARAMS', 'Invalid inbox completion intent');
+      }
+      const completion = deps.inboxCompletion;
+      if (!completion) throwIpcError('INVALID_PARAMS', 'field not allowed in patch-meta: completeInbox');
+      const assertController = captureControllerAccess(source.controllerDeviceId, true);
+      const holdGeneration = deps.profileHoldGeneration?.();
+      return completeHostInboxSession(sessionId, {
+        ...completion,
+        assertAccess: () => {
+          assertCurrent();
+          assertController();
+          if (deps.profileHoldGeneration?.() !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed');
+        },
+        isBusyForArchive: deps.isBusyForProjectArchive,
+        acknowledgeAttention: taskId => activityTracker.acknowledgeRead(taskId, 'explicit'),
+        publish: event => deps.publish?.(event),
+        schedules: deps.schedules,
+      });
+    }
     for (const key of Object.keys(raw)) {
       if (!REMOTE_EDITABLE_META.has(key)) throwIpcError('INVALID_PARAMS', `field not allowed in patch-meta: ${key}`);
     }
