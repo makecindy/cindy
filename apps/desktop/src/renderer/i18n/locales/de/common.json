@@ -16359,6 +16359,7 @@
           "awaitingPlan": "Wartet auf Prüfung · du musst den Plan bestätigen",
           "awaitingFallback": "Wartet auf deine Bestätigung",
           "cancelledBeforeRun": "Die Aufgabe wurde vom Benutzer gestoppt, daher wurde diese Nachricht nicht ausgeführt.",
+          "sessionBusyUndelivered": "Die Aufgabe war weiterhin mit anderer Arbeit beschäftigt, daher wurde diese Nachricht nicht gesendet. Bitte sende sie gleich noch einmal.",
           "liveSessionDirUnmapped": "Diese Aufgabe läuft in einem Verzeichnis, das zu keinem Projekt mehr gehört, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu oder schließe diese Aufgabe in der Desktop-App und sende die Nachricht erneut.",
           "interactionExpired": "Die Aufgabe ist beendet, diese Interaktion ist nicht mehr gültig.",
           "telegramOfficialBot": "offizieller Telegram-Bot"
