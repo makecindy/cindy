@@ -2468,6 +2468,8 @@ const inputQueue = createInputQueue({
   onQuietSilentTurnArchive: (
     sessionId: string,
     policy: { startedAtMs: number; priorArchivedAt?: number | null },
+    _turnToken: string,
+    excludeRunId?: string,
   ) => {
     const owner = getCurrentDbClientSnapshot();
     const ownerScope = activeOwnerScopeKey();
@@ -2481,6 +2483,7 @@ const inputQueue = createInputQueue({
       lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
       hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+      hasInflightScheduledRun: (id, excludeRunId) => hostScheduler.hasInflightRunForSession(id, excludeRunId),
       flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
       shouldKeepOpen: async (row) => {
         if (!row.worktreePath) return false;
@@ -2496,7 +2499,7 @@ const inputQueue = createInputQueue({
           snoozedAt: null, snoozedUntil: null },
       }),
     });
-    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null)
+    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId)
       .catch((error: unknown) => {
         hostLog.warn('host quiet silent-turn archive failed', {
           sessionId,

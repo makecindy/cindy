@@ -20450,7 +20450,6 @@
         "dirtyWorktreeWarning": "此差事有文件改动尚未提交。封存时照例存之，日后可于差事中复原。",
         "unmergedWorktreeWarning": "此差事尚有未解之 Git 合并冲突。封存时将留存该 worktree 目录以待处治，亦可勾选下项弃去未提交之改动。",
         "gitOperationWorktreeWarning": "此差事尚有行中之 Git 事或未解之冲突。封存时照例存其状态，日后可于差事中复原。",
-        "timedOutWorktreeWarning": "未能及时核定此差事之 worktree 状态。封存时照例保全其内容，日后可于差事中复原。",
         "unknownWorktreeWarning": "无由核定此差事之 worktree 状态。封存时照例保全其内容，日后可于差事中复原。",
         "discardChanges": "弃未提交之改动",
         "discardWarning": "未提交之改动及新档，将不可复原。",
