@@ -536,6 +536,17 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
+  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+    const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
+    const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);
+    expect(isPreDispatchAccountSwitchError({ message: errorData.message })).toBe(false);
+    expect(decideChannelFallbackRecovery(input)).toMatchObject({ action: 'retry-same-source', requireAccountSwitch: true, forceContinuation: false });
+    expect(decideChannelFallbackRecovery({ ...input, hasOutput: true })).toMatchObject({ action: 'retry-same-source', requireAccountSwitch: true, forceContinuation: true });
+    expect(decideChannelFallbackRecovery({ ...input, canSwitchAccount: false })).toEqual({ action: 'stop' });
+    expect(decideChannelFallbackRecovery({ ...input, errorData: { ...errorData, providerGroupUsageLimit: true } })).toEqual({ action: 'stop' });
+  });
+
   it('switches Smart Routing off an offline remote computer with locationUnavailable while blocking unconfirmed/local startup errors', async () => {
     const offlineErr = new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline');
     const timeoutErr = new Error('[REMOTE_AGENT_TIMEOUT] peer did not reply in time');
