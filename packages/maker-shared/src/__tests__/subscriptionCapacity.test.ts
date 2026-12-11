@@ -5,10 +5,12 @@ import {
   CAPACITY_SAMPLE_RETENTION_MS,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
+  capacityPlanLabel,
   compactCapacityPoolLabel,
   computeCapacityEstimate,
   formatCapacityMoney,
   formatCapacityTokens,
+  normalizeCapacityPlanTier,
   normalizeCapacityPoolSlug,
   observeCapacityQuota,
   parseSubscriptionCapacityFile,
@@ -78,7 +80,7 @@ describe('subscriptionCapacity', () => {
     const settledFirst = recordCapacityTurn(start, { ...pool, usd: 10, tokens: 3_000, atMs: BASE_MS + 10 });
     const midNextTurn = observeCapacityQuota(settledFirst, {
       ...quota,
-      usedPercent: 6,
+      usedPercent: 5,
       atMs: BASE_MS + 20,
       localTurnInFlight: true,
     });
@@ -89,6 +91,83 @@ describe('subscriptionCapacity', () => {
     const settledSecond = recordCapacityTurn(midNextTurn.record, { ...pool, usd: 40, tokens: 3_000, atMs: BASE_MS + 30 });
     const closing = observeCapacityQuota(settledSecond, { ...quota, usedPercent: 10, atMs: BASE_MS + 40 });
     expect(closing.record.samples).toMatchObject([{ deltaPercent: 10, usd: 50, fullUsd: 500 }]);
+  });
+
+  it('freezes a reading taken during overlapping turns and settles it with their pre-reading share of spend', () => {
+    const pool = { accountScopeKey: 'anthropic:a', poolKey: CAPACITY_WEEKLY_POOL_KEY };
+    const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES, percentPrecision: 'integer' as const };
+    const at = (seconds: number) => BASE_MS + seconds * 1_000;
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 12, atMs: at(0) }).record;
+    const firstTurn = recordCapacityTurn(start, { ...pool, usd: 100, tokens: 3_000, atMs: at(100), spanStartMs: at(0) });
+    const belowDouble = observeCapacityQuota(firstTurn, {
+      ...quota, usedPercent: 21, atMs: at(190), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+    });
+    expect(belowDouble.record.active).toMatchObject({ baselineUsedPercent: 12, segmentUsd: 100 });
+    expect(belowDouble.record.active?.pendingCut).toBeUndefined();
+
+    const frozen = observeCapacityQuota(belowDouble.record, {
+      ...quota, usedPercent: 22, atMs: at(200), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+    });
+    expect(frozen.sampleEmitted).toBe(false);
+    expect(frozen.record.active).toMatchObject({
+      baselineUsedPercent: 22,
+      segmentUsd: 0,
+      pendingCut: { baselineUsedPercent: 12, usedPercent: 22, atMs: at(200), segmentUsd: 100 },
+    });
+    const restored = parseSubscriptionCapacityFile({ version: 1, pools: { weekly: frozen.record } }).pools.weekly;
+    expect(restored?.active?.pendingCut).toEqual(frozen.record.active?.pendingCut);
+
+    const secondTurn = recordCapacityTurn(restored, { ...pool, usd: 160, tokens: 3_000, atMs: at(300), spanStartMs: at(100) });
+    const stillRunning = observeCapacityQuota(secondTurn, {
+      ...quota, usedPercent: 27, atMs: at(320), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(150),
+    });
+    expect(stillRunning.sampleEmitted).toBe(false);
+    const thirdTurn = recordCapacityTurn(stillRunning.record, { ...pool, usd: 80, tokens: 3_000, atMs: at(350), spanStartMs: at(150) });
+    const settled = observeCapacityQuota(thirdTurn, {
+      ...quota, usedPercent: 29, atMs: at(360), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(355),
+    });
+    expect(settled.record.samples).toMatchObject([{ deltaPercent: 10, usd: 200, fullUsd: 2_000, observedAtMs: at(200) }]);
+    expect(settled.record.active).toMatchObject({ baselineUsedPercent: 22, segmentUsd: 140 });
+    expect(settled.record.active?.pendingCut).toBeUndefined();
+
+    const idle = observeCapacityQuota(settled.record, { ...quota, usedPercent: 29, atMs: at(400) });
+    expect(idle.record.samples).toHaveLength(2);
+    expect(idle.record.samples[1]).toMatchObject({ deltaPercent: 7, usd: 140 });
+    expect(idle.record.samples[1]?.fullUsd).toBeCloseTo(2_000, 6);
+    expect(computeCapacityEstimate(idle.record, { nowMs: at(400) }).fullUsd).toBeCloseTo(2_000, 6);
+
+    const reset = observeCapacityQuota(frozen.record, {
+      ...quota, usedPercent: 2, resetsAtMs: RESET_MS + 7 * 86_400_000, atMs: at(500), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+    });
+    expect(reset.record.samples).toEqual([]);
+    expect(reset.record.active?.pendingCut).toBeUndefined();
+    expect(reset.discardedSegment).toMatchObject({ reason: 'window-reset', turns: 1, usd: 100 });
+  });
+
+  it('reports the local spend it throws away when the quota window restarts', () => {
+    const pool = { accountScopeKey: 'anthropic:a', poolKey: CAPACITY_WEEKLY_POOL_KEY };
+    const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES, percentPrecision: 'integer' as const };
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 12, atMs: BASE_MS });
+    expect(start.discardedSegment).toBeUndefined();
+    const booked = recordCapacityTurn(start.record, { ...pool, usd: 30, tokens: 3_000, atMs: BASE_MS + 10 });
+    const shifted = observeCapacityQuota(booked, {
+      ...quota, usedPercent: 14, resetsAtMs: RESET_MS + 86_400_000, atMs: BASE_MS + 20,
+    });
+    expect(shifted.discardedSegment).toEqual({
+      reason: 'window-reset', turns: 1, droppedSamples: 0, usd: 30, baselineUsedPercent: 12, lastUsedPercent: 12, usedPercent: 14, resetShiftMinutes: 1_440,
+    });
+    expect(observeCapacityQuota(shifted.record, { ...quota, usedPercent: 3, resetsAtMs: RESET_MS + 2 * 86_400_000, atMs: BASE_MS + 30 }).discardedSegment)
+      .toBeUndefined();
+  });
+
+  it.each([
+    { account: { plan: 'max', planTier: 'max_5x', planDisplayName: 'Ultra' }, label: 'Ultra', tierKey: 'max-20x' },
+    { account: { plan: 'max', planTier: 'max_20x', planDisplayName: 'Max' }, label: 'max_20x', tierKey: 'max-20x' },
+    { account: { plan: 'max', planTier: 'max_5x', planDisplayName: 'Max' }, label: 'max_5x', tierKey: 'max-5x' },
+    { account: { plan: 'max', planTier: 'max_20x', planDisplayName: 'Max 5x' }, label: 'Max 5x', tierKey: 'max-5x' },
+  ])('reads the Claude tier from $account.planDisplayName before a stale $account.planTier', ({ account, label, tierKey }) => {
+    expect(capacityPlanLabel('claude', account)).toBe(label);
+    expect(normalizeCapacityPlanTier('claude', capacityPlanLabel('claude', account))?.tierKey).toBe(tierKey);
   });
 
   it('does not pair late-settled spend with a later percentage segment', () => {

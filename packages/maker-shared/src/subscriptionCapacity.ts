@@ -18,7 +18,22 @@ export interface SubscriptionCapacitySample {
 
 export type CodexCapacitySource = 'codex-app-server' | 'openai-web';
 
-export interface SubscriptionCapacityActiveWindow {
+export interface SubscriptionCapacitySegmentTotals {
+  segmentUsd: number;
+  segmentTokens: number;
+  segmentCacheReadTokens: number;
+  segmentWeightedTokens?: number;
+  segmentUnpricedTurns?: number;
+  segmentTurns: number;
+}
+
+export interface SubscriptionCapacityPendingCut extends SubscriptionCapacitySegmentTotals {
+  baselineUsedPercent: number;
+  usedPercent: number;
+  atMs: number;
+}
+
+export interface SubscriptionCapacityActiveWindow extends SubscriptionCapacitySegmentTotals {
   quotaSource?: CodexCapacitySource;
   resetsAtMs: number | null;
   windowMinutes: number;
@@ -26,12 +41,7 @@ export interface SubscriptionCapacityActiveWindow {
   baselineAtMs: number;
   lastUsedPercent: number;
   lastObservedAtMs: number;
-  segmentUsd: number;
-  segmentTokens: number;
-  segmentCacheReadTokens: number;
-  segmentWeightedTokens?: number;
-  segmentUnpricedTurns?: number;
-  segmentTurns: number;
+  pendingCut?: SubscriptionCapacityPendingCut;
   windowUsd: number;
   windowTokens: number;
   lastTurnAtMs: number | null;
@@ -90,6 +100,7 @@ export interface RecordCapacityTurnInput {
   cacheReadTokens?: number;
   weightedTokens?: number;
   atMs: number;
+  spanStartMs?: number;
 }
 
 export interface ObserveCapacityQuotaInput {
@@ -102,6 +113,7 @@ export interface ObserveCapacityQuotaInput {
   windowMinutes: number;
   atMs: number;
   localTurnInFlight?: boolean;
+  localTurnsUnbookedSinceMs?: number;
   percentPrecision?: 'integer' | 'decimal';
 }
 
@@ -174,6 +186,7 @@ export const CAPACITY_REQUIRED_DELTA_PERCENT = 10;
 export const CAPACITY_MIN_SAMPLES_FOR_READY = 2;
 export const CAPACITY_SINGLE_SAMPLE_READY_DELTA_PERCENT = 20;
 export const CAPACITY_MAX_SAMPLES_PER_POOL = 24;
+export const CAPACITY_IN_FLIGHT_CUT_DELTA_MULTIPLIER = 2;
 export const CAPACITY_SAMPLE_RETENTION_MS = 45 * 86_400_000;
 export const CAPACITY_RESET_TOLERANCE_MS = 10 * 60_000;
 export const CAPACITY_DROP_RESET_TOLERANCE_PERCENT = 0.5;
@@ -244,6 +257,36 @@ export function capacityIsOnePool(windowGroupNames: readonly (string | null | un
   return namedCapacityPools(windowGroupNames).pools.size <= 1;
 }
 
+interface CapacityTurnShare {
+  usd: number;
+  tokens: number;
+  cacheReadTokens: number;
+  weightedTokens: number;
+  unpriced: boolean;
+}
+
+function addTurnToSegment<T extends SubscriptionCapacitySegmentTotals>(segment: T, share: CapacityTurnShare): T {
+  return {
+    ...segment,
+    segmentUsd: segment.segmentUsd + share.usd,
+    segmentTokens: segment.segmentTokens + share.tokens,
+    segmentCacheReadTokens: segment.segmentCacheReadTokens + share.cacheReadTokens,
+    ...(share.weightedTokens > 0 || (segment.segmentWeightedTokens ?? 0) > 0
+      ? { segmentWeightedTokens: (segment.segmentWeightedTokens ?? 0) + share.weightedTokens }
+      : {}),
+    ...(share.unpriced || (segment.segmentUnpricedTurns ?? 0) > 0
+      ? { segmentUnpricedTurns: (segment.segmentUnpricedTurns ?? 0) + (share.unpriced ? 1 : 0) }
+      : {}),
+    segmentTurns: segment.segmentTurns + 1,
+  };
+}
+
+function pendingCutShare(pending: SubscriptionCapacityPendingCut | undefined, input: RecordCapacityTurnInput): number {
+  if (!pending || typeof input.spanStartMs !== 'number' || !Number.isFinite(input.spanStartMs)) return 0;
+  if (input.spanStartMs >= pending.atMs || input.atMs <= input.spanStartMs) return 0;
+  return clamp((pending.atMs - input.spanStartMs) / (input.atMs - input.spanStartMs), 0, 1);
+}
+
 export function recordCapacityTurn(
   record: SubscriptionCapacityPoolRecord | undefined,
   input: RecordCapacityTurnInput,
@@ -262,21 +305,23 @@ export function recordCapacityTurn(
     return record;
   }
 
+  const portion = (share: number): CapacityTurnShare => ({
+    usd: usd * share,
+    tokens: tokens * share,
+    cacheReadTokens: cacheReadTokens * share,
+    weightedTokens: weightedTokens * share,
+    unpriced: usd <= 0,
+  });
+  const pendingShare = pendingCutShare(active.pendingCut, input);
+  const segment = addTurnToSegment(active, portion(1 - pendingShare));
   return {
     ...record,
     ...(input.poolLabel && !record.poolLabel ? { poolLabel: input.poolLabel } : {}),
     active: {
-      ...active,
-      segmentUsd: active.segmentUsd + usd,
-      segmentTokens: active.segmentTokens + tokens,
-      segmentCacheReadTokens: active.segmentCacheReadTokens + cacheReadTokens,
-      ...(weightedTokens > 0 || (active.segmentWeightedTokens ?? 0) > 0
-        ? { segmentWeightedTokens: (active.segmentWeightedTokens ?? 0) + weightedTokens }
+      ...segment,
+      ...(active.pendingCut && pendingShare > 0
+        ? { pendingCut: addTurnToSegment(active.pendingCut, portion(pendingShare)) }
         : {}),
-      ...(usd <= 0 || (active.segmentUnpricedTurns ?? 0) > 0
-        ? { segmentUnpricedTurns: (active.segmentUnpricedTurns ?? 0) + (usd <= 0 ? 1 : 0) }
-        : {}),
-      segmentTurns: active.segmentTurns + 1,
       windowUsd: active.windowUsd + usd,
       windowTokens: active.windowTokens + tokens,
       lastTurnAtMs: active.lastTurnAtMs === null ? input.atMs : Math.max(active.lastTurnAtMs, input.atMs),
@@ -351,10 +396,78 @@ function pruneSamples(
     .slice(-CAPACITY_MAX_SAMPLES_PER_POOL);
 }
 
+const EMPTY_CAPACITY_SEGMENT = {
+  segmentUsd: 0,
+  segmentTokens: 0,
+  segmentCacheReadTokens: 0,
+  segmentWeightedTokens: 0,
+  segmentUnpricedTurns: 0,
+  segmentTurns: 0,
+} as const satisfies Required<SubscriptionCapacitySegmentTotals>;
+
+function capacitySegmentTotals(segment: SubscriptionCapacitySegmentTotals): SubscriptionCapacitySegmentTotals {
+  return {
+    segmentUsd: segment.segmentUsd,
+    segmentTokens: segment.segmentTokens,
+    segmentCacheReadTokens: segment.segmentCacheReadTokens,
+    ...(segment.segmentWeightedTokens !== undefined ? { segmentWeightedTokens: segment.segmentWeightedTokens } : {}),
+    ...(segment.segmentUnpricedTurns !== undefined ? { segmentUnpricedTurns: segment.segmentUnpricedTurns } : {}),
+    segmentTurns: segment.segmentTurns,
+  };
+}
+
+function capacitySegmentHasLocalSpend(segment: SubscriptionCapacitySegmentTotals): boolean {
+  return segment.segmentTurns > 0 && (segment.segmentUsd > 0 || finitePositive(segment.segmentWeightedTokens) > 0);
+}
+
+function capacitySegmentSample(
+  segment: SubscriptionCapacitySegmentTotals,
+  deltaPercent: number,
+  resetsAtMs: number | null,
+  observedAtMs: number,
+): SubscriptionCapacitySample | null {
+  if (!capacitySegmentHasLocalSpend(segment) || !(deltaPercent > 0)) return null;
+  const segWeighted = finitePositive(segment.segmentWeightedTokens);
+  const cleanUsd = (segment.segmentUnpricedTurns ?? 0) <= 0 && segment.segmentUsd > 0;
+  const fullUsd = cleanUsd ? segment.segmentUsd / (deltaPercent / 100) : 0;
+  const validUsd =
+    cleanUsd &&
+    Number.isFinite(fullUsd) &&
+    fullUsd >= CAPACITY_MIN_FULL_USD &&
+    fullUsd <= CAPACITY_MAX_FULL_USD;
+  const fullWeightedTokens = segWeighted > 0 ? segWeighted / (deltaPercent / 100) : 0;
+  const validWeighted = Number.isFinite(fullWeightedTokens) && fullWeightedTokens > 0;
+  if (!validUsd && !validWeighted) return null;
+  const fullTokens = segment.segmentTokens / (deltaPercent / 100);
+  return {
+    resetsAtMs,
+    deltaPercent: Number(deltaPercent.toFixed(2)),
+    usd: validUsd ? segment.segmentUsd : 0,
+    tokens: segment.segmentTokens,
+    cacheReadTokens: segment.segmentCacheReadTokens,
+    ...(validWeighted ? { weightedTokens: segWeighted, fullWeightedTokens } : {}),
+    fullUsd: validUsd ? fullUsd : 0,
+    fullTokens: Number.isFinite(fullTokens) && fullTokens > 0 ? fullTokens : 0,
+    turnCount: segment.segmentTurns,
+    observedAtMs,
+  };
+}
+
+export interface DiscardedCapacitySegment {
+  reason: 'window-length' | 'quota-source' | 'window-reset';
+  turns: number;
+  droppedSamples: number;
+  usd: number;
+  baselineUsedPercent: number;
+  lastUsedPercent: number;
+  usedPercent: number;
+  resetShiftMinutes: number | null;
+}
+
 export function observeCapacityQuota(
   record: SubscriptionCapacityPoolRecord | undefined,
   input: ObserveCapacityQuotaInput,
-): { record: SubscriptionCapacityPoolRecord; sampleEmitted: boolean } {
+): { record: SubscriptionCapacityPoolRecord; sampleEmitted: boolean; discardedSegment?: DiscardedCapacitySegment } {
   const windowMinutes =
     typeof input.windowMinutes === 'number' && Number.isFinite(input.windowMinutes) && input.windowMinutes > 0
       ? input.windowMinutes
@@ -422,9 +535,28 @@ export function observeCapacityQuota(
     lastTurnAtMs: null,
   });
 
+  const droppedSamples = windowLengthChanged ? record?.samples.length ?? 0 : 0;
+  const discardedTurns = (prior?.segmentTurns ?? 0) + (prior?.pendingCut?.segmentTurns ?? 0);
+  const discarded = (reason: DiscardedCapacitySegment['reason']): { discardedSegment?: DiscardedCapacitySegment } =>
+    prior && (discardedTurns > 0 || droppedSamples > 0)
+      ? { discardedSegment: {
+          reason,
+          turns: discardedTurns,
+          droppedSamples,
+          usd: prior.segmentUsd + (prior.pendingCut?.segmentUsd ?? 0),
+          baselineUsedPercent: prior.baselineUsedPercent,
+          lastUsedPercent: prior.lastUsedPercent,
+          usedPercent,
+          resetShiftMinutes: prior.resetsAtMs !== null && resetsAtMs !== null
+            ? Math.round((resetsAtMs - prior.resetsAtMs) / MINUTE_MS)
+            : null,
+        } }
+      : {};
+
   if (!record || !record.active || windowLengthChanged || sourceChanged || (input.quotaSource && !record.active.quotaSource)) {
     return {
       sampleEmitted: false,
+      ...discarded(windowLengthChanged ? 'window-length' : 'quota-source'),
       record: {
         accountScopeKey: input.accountScopeKey,
         poolKey: input.poolKey,
@@ -442,6 +574,7 @@ export function observeCapacityQuota(
   if (!isSameResetWindow(active, usedPercent, resetsAtMs, windowMinutes, atMs)) {
     return {
       sampleEmitted: false,
+      ...discarded('window-reset'),
       record: {
         accountScopeKey: input.accountScopeKey,
         poolKey: input.poolKey,
@@ -457,64 +590,64 @@ export function observeCapacityQuota(
 
   const nextResetsAtMs = resetsAtMs ?? active.resetsAtMs;
   const deltaPercent = usedPercent - active.baselineUsedPercent;
+  const turnsInFlight = input.localTurnInFlight === true;
+  const { pendingCut, ...activeWithoutPending } = active;
+  const pendingSettles = pendingCut !== undefined && (
+    !turnsInFlight
+    || (typeof input.localTurnsUnbookedSinceMs === 'number' && input.localTurnsUnbookedSinceMs >= pendingCut.atMs)
+  );
   let sampleEmitted = false;
   let nextSamples = existingSamples;
   let nextActive: SubscriptionCapacityActiveWindow = {
-    ...active,
+    ...(pendingSettles ? activeWithoutPending : active),
     ...(input.quotaSource && { quotaSource: input.quotaSource }),
     resetsAtMs: nextResetsAtMs,
     windowMinutes,
     lastUsedPercent: Math.max(active.lastUsedPercent, usedPercent),
     lastObservedAtMs: Math.max(active.lastObservedAtMs, atMs),
   };
+  const keepSample = (sample: SubscriptionCapacitySample | null) => {
+    if (!sample) return;
+    nextSamples = pruneSamples([...nextSamples, sample], atMs, percentPrecision);
+    sampleEmitted = true;
+  };
 
-  const hasLocalSpend =
-    active.segmentTurns > 0 &&
-    (active.segmentUsd > 0 || finitePositive(active.segmentWeightedTokens) > 0);
+  if (pendingCut && pendingSettles) {
+    keepSample(capacitySegmentSample(
+      pendingCut,
+      pendingCut.usedPercent - pendingCut.baselineUsedPercent,
+      nextResetsAtMs,
+      pendingCut.atMs,
+    ));
+  }
+
+  const hasLocalSpend = capacitySegmentHasLocalSpend(active);
   const minDelta = hasLocalSpend
     ? minSampleDeltaPercent(percentPrecision)
     : CAPACITY_MIN_SAMPLE_DELTA_PERCENT;
-  if (deltaPercent >= minDelta && input.localTurnInFlight !== true) {
-    const segWeighted = finitePositive(active.segmentWeightedTokens);
-    const hasUnpriced = (active.segmentUnpricedTurns ?? 0) > 0;
-    if (hasLocalSpend) {
-      const cleanUsd = !hasUnpriced && active.segmentUsd > 0;
-      const fullUsd = cleanUsd ? active.segmentUsd / (deltaPercent / 100) : 0;
-      const validUsd =
-        cleanUsd &&
-        Number.isFinite(fullUsd) &&
-        fullUsd >= CAPACITY_MIN_FULL_USD &&
-        fullUsd <= CAPACITY_MAX_FULL_USD;
-      const fullWeightedTokens = segWeighted > 0 ? segWeighted / (deltaPercent / 100) : 0;
-      const validWeighted = Number.isFinite(fullWeightedTokens) && fullWeightedTokens > 0;
-      const fullTokens = active.segmentTokens / (deltaPercent / 100);
-      if (validUsd || validWeighted) {
-        const sample: SubscriptionCapacitySample = {
-          resetsAtMs: nextResetsAtMs,
-          deltaPercent: Number(deltaPercent.toFixed(2)),
-          usd: validUsd ? active.segmentUsd : 0,
-          tokens: active.segmentTokens,
-          cacheReadTokens: active.segmentCacheReadTokens,
-          ...(validWeighted ? { weightedTokens: segWeighted, fullWeightedTokens } : {}),
-          fullUsd: validUsd ? fullUsd : 0,
-          fullTokens: Number.isFinite(fullTokens) && fullTokens > 0 ? fullTokens : 0,
-          turnCount: active.segmentTurns,
-          observedAtMs: atMs,
-        };
-        nextSamples = pruneSamples([...existingSamples, sample], atMs, percentPrecision);
-        sampleEmitted = true;
-      }
+  const freezeWhileTurnsRun = turnsInFlight
+    && hasLocalSpend
+    && nextActive.pendingCut === undefined
+    && deltaPercent >= minDelta * CAPACITY_IN_FLIGHT_CUT_DELTA_MULTIPLIER;
+  if (deltaPercent >= minDelta && (!turnsInFlight || freezeWhileTurnsRun)) {
+    if (freezeWhileTurnsRun) {
+      nextActive = {
+        ...nextActive,
+        pendingCut: {
+          baselineUsedPercent: active.baselineUsedPercent,
+          usedPercent,
+          atMs,
+          ...capacitySegmentTotals(active),
+        },
+      };
+    } else {
+      keepSample(capacitySegmentSample(active, deltaPercent, nextResetsAtMs, atMs));
     }
     nextActive = {
       ...nextActive,
       baselineUsedPercent: usedPercent,
       baselineAtMs: atMs,
-      segmentUsd: 0,
-      segmentTokens: 0,
-      segmentCacheReadTokens: 0,
-      segmentWeightedTokens: 0,
-      segmentUnpricedTurns: 0,
-      segmentTurns: 0,
+      ...EMPTY_CAPACITY_SEGMENT,
     };
   }
 
@@ -772,6 +905,44 @@ export function formatCapacityTokens(tokens: number): string {
   return b >= 100 ? `${Math.round(b)}B` : `${Number(b.toFixed(1))}B`;
 }
 
+function parseCapacitySegmentTotals(a: Record<string, unknown>): SubscriptionCapacitySegmentTotals {
+  return {
+    segmentUsd: finitePositive(a.segmentUsd),
+    segmentTokens: finitePositive(a.segmentTokens),
+    segmentCacheReadTokens: finitePositive(a.segmentCacheReadTokens),
+    ...(finitePositive(a.segmentWeightedTokens) > 0
+      ? { segmentWeightedTokens: finitePositive(a.segmentWeightedTokens) }
+      : {}),
+    ...(typeof a.segmentUnpricedTurns === 'number' && Number.isSafeInteger(a.segmentUnpricedTurns) && a.segmentUnpricedTurns > 0
+      ? { segmentUnpricedTurns: a.segmentUnpricedTurns }
+      : {}),
+    segmentTurns:
+      typeof a.segmentTurns === 'number' && Number.isSafeInteger(a.segmentTurns) && a.segmentTurns > 0
+        ? a.segmentTurns
+        : 0,
+  };
+}
+
+function parsePendingCut(raw: unknown): { pendingCut?: SubscriptionCapacityPendingCut } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const p = raw as Record<string, unknown>;
+  if (
+    typeof p.baselineUsedPercent !== 'number' || !Number.isFinite(p.baselineUsedPercent) ||
+    typeof p.usedPercent !== 'number' || !Number.isFinite(p.usedPercent) ||
+    typeof p.atMs !== 'number' || !Number.isFinite(p.atMs)
+  ) {
+    return {};
+  }
+  return {
+    pendingCut: {
+      baselineUsedPercent: clamp(p.baselineUsedPercent, 0, 100),
+      usedPercent: clamp(p.usedPercent, 0, 100),
+      atMs: p.atMs,
+      ...parseCapacitySegmentTotals(p),
+    },
+  };
+}
+
 export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacityFile {
   const empty: SubscriptionCapacityFile = { version: 1, pools: {} };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return empty;
@@ -824,19 +995,8 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
             typeof a.lastObservedAtMs === 'number' && Number.isFinite(a.lastObservedAtMs)
               ? a.lastObservedAtMs
               : a.baselineAtMs,
-          segmentUsd: finitePositive(a.segmentUsd),
-          segmentTokens: finitePositive(a.segmentTokens),
-          segmentCacheReadTokens: finitePositive(a.segmentCacheReadTokens),
-          ...(finitePositive(a.segmentWeightedTokens) > 0
-            ? { segmentWeightedTokens: finitePositive(a.segmentWeightedTokens) }
-            : {}),
-          ...(typeof a.segmentUnpricedTurns === 'number' && Number.isSafeInteger(a.segmentUnpricedTurns) && a.segmentUnpricedTurns > 0
-            ? { segmentUnpricedTurns: a.segmentUnpricedTurns }
-            : {}),
-          segmentTurns:
-            typeof a.segmentTurns === 'number' && Number.isSafeInteger(a.segmentTurns) && a.segmentTurns > 0
-              ? a.segmentTurns
-              : 0,
+          ...parseCapacitySegmentTotals(a),
+          ...parsePendingCut(a.pendingCut),
           windowUsd: finitePositive(a.windowUsd),
           windowTokens: finitePositive(a.windowTokens),
           lastTurnAtMs:
@@ -995,7 +1155,7 @@ export function normalizeCapacityPlanTier(
   if (!plan) return null;
 
   if (family === 'claude') {
-    if (/\b20x\b|max[_\s-]*20/i.test(plan)) {
+    if (/\b20x\b|max[_\s-]*20|\bultra\b/i.test(plan)) {
       return { family, tierKey: 'max-20x', multiplier: 10, defaultWeeklyUsd: 2000 };
     }
     if (/\b5x\b|max[_\s-]*5/i.test(plan)) {
@@ -1086,7 +1246,12 @@ export function capacityPlanLabel(family: string | null | undefined, account: {
   planDisplayName?: unknown;
   plan?: unknown;
 } | null | undefined): string | null {
-  const labels = [account?.planTier, account?.planType, account?.planDisplayName, account?.plan];
+  const displayName = typeof account?.planDisplayName === 'string' ? account.planDisplayName.trim() : '';
+  const tierNamedByDisplay = normalizeFamilyKey(family) === 'claude' && displayName !== '' && displayName.toLowerCase() !== 'max';
+  const labels = [
+    ...(tierNamedByDisplay ? [account?.planDisplayName] : []),
+    account?.planTier, account?.planType, account?.planDisplayName, account?.plan,
+  ];
   return labels.find((label): label is string =>
     typeof label === 'string' && normalizeCapacityPlanTier(family, label) !== null,
   )?.trim() ?? null;

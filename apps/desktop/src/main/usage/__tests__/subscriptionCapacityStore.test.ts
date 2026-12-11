@@ -426,6 +426,57 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(active('work')?.active?.baselineUsedPercent).toBe(30);
   });
 
+  it('settles a reading taken while overlapping Claude turns run with the spend each turn made before it', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'overlapping-turns.json'), 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    const at = (seconds: number) => now + seconds * 1_000;
+    vi.useFakeTimers({ now });
+    const resetSec = Math.floor((now + 5 * 86_400_000) / 1000);
+    const claudeAt = (utilization: number, seconds: number) =>
+      observeClaudeCapacityQuota('work', { sevenDay: { utilization, resetsAt: resetSec } }, at(seconds), store);
+    const pool = () => store.readPoolRecords('anthropic:work')[0];
+    const runTurn = (sessionId: string, startSeconds: number) => {
+      vi.setSystemTime(at(startSeconds));
+      markLocalCapacityTurnInFlight(sessionId, 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
+    };
+    const finishTurn = (sessionId: string, endSeconds: number, usd: number) => {
+      vi.setSystemTime(at(endSeconds));
+      settleLocalCapacityTurn(sessionId, 1);
+      const finishBooking = beginLocalCapacityBooking(sessionId, true, 1);
+      recordSubscriptionCapacityTurn({
+        sessionId, agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+        billingRoute: 'subscription', atMs: at(endSeconds),
+        money: { amount: usd, currency: 'USD', kind: 'actual-cost', approximate: false },
+        tokens: { inputTokens: 200_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+      }, store);
+      finishBooking?.();
+    };
+    for (const sessionId of ['first', 'second', 'third']) accounts.bindings.set(`anthropic|task:${sessionId}`, 'work');
+    claudeAt(12, 0);
+
+    runTurn('first', 0);
+    finishTurn('first', 100, 100);
+    runTurn('second', 100);
+    runTurn('third', 150);
+    vi.setSystemTime(at(200));
+    claudeAt(22, 200);
+    expect(pool()?.active?.pendingCut).toMatchObject({ baselineUsedPercent: 12, usedPercent: 22, segmentUsd: 100 });
+
+    finishTurn('second', 300, 160);
+    vi.setSystemTime(at(320));
+    claudeAt(27, 320);
+    expect(pool()?.samples).toEqual([]);
+
+    finishTurn('third', 350, 80);
+    vi.setSystemTime(at(360));
+    claudeAt(29, 360);
+    expect(pool()?.samples).toMatchObject([
+      { deltaPercent: 10, usd: 200, fullUsd: 2_000, observedAtMs: at(200) },
+      { deltaPercent: 7, usd: 140, fullUsd: expect.closeTo(2_000, 6), observedAtMs: at(360) },
+    ]);
+    expect(pool()?.active).toMatchObject({ baselineUsedPercent: 29, segmentUsd: 0 });
+  });
+
   it('books a Codex turn to an account placed in another provider while the built-in route is off', () => {
     const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'placed-codex.json'), 0);
     const now = Date.UTC(2026, 11, 4, 12);
