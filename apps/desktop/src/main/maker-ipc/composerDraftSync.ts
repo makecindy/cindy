@@ -33,8 +33,9 @@ import {
 } from '../device-link/remoteAttachment.js';
 import { createLogger } from '../logger.js';
 import { createComposerDraftStore } from '../maker-host/composerDraftsCore.js';
-import { createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreCore.js';
+import { cleanupDraftStagedFile, createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreCore.js';
 import { withOutboxMediaLock, assertOutboxMediaAvailable } from '../cindy-media/outboxProtection.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -67,15 +68,6 @@ function isOwnerChatAttachmentsPath(candidate: string): boolean {
   }
 }
 
-function isOwnerDraftAttachmentsPath(candidate: string): boolean {
-  try {
-    const root = path.resolve(path.join(ownerScopedPath('chat-attachments'), 'drafts'));
-    const resolved = path.resolve(candidate);
-    return resolved.startsWith(`${root}${path.sep}`);
-  } catch {
-    return false;
-  }
-}
 
 let composerDraftStoreInstance: ReturnType<typeof createComposerDraftStore> | null = null;
 let desktopRemoteOutboxStoreInstance: ReturnType<typeof createDesktopRemoteOutboxStore> | null = null;
@@ -83,7 +75,10 @@ let desktopRemoteOutboxStoreInstance: ReturnType<typeof createDesktopRemoteOutbo
 function getComposerDraftStore() {
   if (!composerDraftStoreInstance) {
     composerDraftStoreInstance = createComposerDraftStore({
+      withMediaLock: withOutboxMediaLock,
+      assertMediaAvailable: assertOutboxMediaAvailable,
       resolveOwnerScope: activeOwnerScopeKey,
+      resolveProfileRoot: () => activeDataOwnerId() ? getUserDataDir() : os.tmpdir(),
       resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
       isBoundaryPending: isAppSessionBoundaryPending,
       isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
@@ -144,9 +139,7 @@ function getComposerDraftStore() {
         }
       },
       cleanupMaterializedAttachment: async (attachment) => {
-        if (attachment.stagedPath && isOwnerDraftAttachmentsPath(attachment.stagedPath)) {
-          await fs.unlink(attachment.stagedPath).catch(() => undefined);
-        }
+        cleanupDraftStagedFile(attachment.stagedPath, path.dirname(ownerScopedPath('composer-drafts.json')));
       },
       onChanged: (event, ownerScopeKey) => {
         if (isAppSessionBoundaryPending()) return;

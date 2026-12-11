@@ -1,3 +1,4 @@
+import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
 import { requestWindowReview, consumeWindowReview, releaseWindowReview } from '../reviewer/windowReviewStart.js';
 import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
 import { registeredDesktopClientId } from '../devStartupStatus.js';
@@ -20,7 +21,7 @@ import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maint
 import type { createWindowImTaskDefaults } from '../../shared/imTaskDefaultsCore.js';
 
 export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null,
-  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>) {
+  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>, applyPreference?: ReturnType<typeof createSessionPreferenceWindow>) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
   let ownerId: string | null = null;
@@ -103,6 +104,15 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'preference.prepareSessionModel':
+        case 'preference.applySessionModel': {
+          if (!applyPreference || op.owner?.dataOwnerId !== ownerId) throw Error('PLATFORM_OWNER_CHANGED');
+          const receipt = await applyPreference(op.method === 'preference.prepareSessionModel'
+            ? { method: op.method, owner: op.owner, pref: op.pref }
+            : { method: op.method, owner: op.owner, ticket: op.ticket }, signal);
+          check();
+          return receipt;
+        }
         case 'im.readTaskDefaults': return imTaskDefaults?.read() ?? null;
         case 'ssh.window-confirmation': {
           if (!isSshWindowConfirmation(value) || value.ownerId !== ownerId

@@ -222,6 +222,7 @@ test('completed companion and draft device invokes require a bound provider and 
     ['main.ts', 'companionControl: {', 'removedControl: {', companion],
     ['device-link.ts', 'handler(undefined, ...args)', 'handler(undefined)', companion],
     ['agent/companion-runtime.ts', 'active.transfer(botId, target, options)', 'active.transfer(botId, target)', ['maker:companion-cloud:hand-over']],
+    ['agent/composer-drafts.ts', 'store.get(sessionKey, true)', 'store.get(sessionKey)', [draft]],
     ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
   ]) {
     const issues = verifyDeviceInvokes(rows, source => {

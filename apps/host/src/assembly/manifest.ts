@@ -5,6 +5,7 @@ import { MAKER_SCHEDULE_READ_REPLY_SCOPE } from '../ipc-bindings/maker-schedule.
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
 import { billingFamily } from './billing.js';
 import { botResourcesFamily } from './bot-resources.js';
+import { cindyMediaFamily } from './cindy-media.js';
 import { companionCloudAssembly } from './companion-cloud.js';
 import { companionProfileFamily } from './companion-profile.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
@@ -42,6 +43,7 @@ import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
 import { sessionActionsFamily } from './session-actions.js';
+import { sessionModelPreferenceAssembly } from './session-model-preference.js';
 import { sessionReadsAssembly } from './session-reads.js';
 import { sessionTaskSummaryFamily } from './session-task-summary.js';
 import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
@@ -49,6 +51,7 @@ import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 const families = [
   billingFamily,
   botResourcesFamily,
+  cindyMediaFamily,
   companionCloudAssembly,
   companionProfileFamily,
   ghostsFamily,
@@ -85,6 +88,7 @@ const families = [
   providerCustomFamily,
   remoteSshAssembly,
   sessionActionsFamily,
+  sessionModelPreferenceAssembly,
   sessionReadsAssembly,
   sessionTaskSummaryFamily,
   worktreeLifecycleFamily,

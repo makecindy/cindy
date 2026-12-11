@@ -297,6 +297,8 @@ import {
   setRemoteProviderInvocationEnabled,
 } from '../maker-host/remote-provider-access-store.js';
 import { readProviderRunLocation, setProviderRunLocation } from '../maker-host/provider-run-location-store.js';
+import { createSessionPreferenceWriter } from './sessionModelPreferenceCore.js';
+import { createSessionPreferenceWindow } from '../host-platform/session-model-preference.desktop.js';
 import { registerModelFavoritesSync } from './modelFavoritesSync.js';
 import { advanceRuntimeRecoveryNotice } from '../im/shared/runtimeRecoveryNotice.js';
 import { removeBotImConnectionsForBot } from '../im/shared/botImConnectionRuntime.js';
@@ -8735,72 +8737,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcast: broadcastToAllWindows,
   });
 
-  ipcMain.handle(MAKER_INVOKE.SET_SESSION_MODEL_PREF, (_e, pref: unknown) => {
-    if (!pref || typeof pref !== 'object') throwIpcError('INVALID_PARAMS', 'pref required');
-    const p = pref as {
-      sessionId?: unknown;
-      agent?: unknown;
-      providerId?: unknown;
-      model?: unknown;
-      effort?: unknown;
-      fast?: unknown;
-    };
-    if (typeof p.sessionId !== 'string' || !p.sessionId) {
-      throwIpcError('INVALID_PARAMS', 'sessionId required');
-    }
-    if (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi') {
-      throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi');
-    }
-    if (typeof p.providerId !== 'string' || !p.providerId) {
-      throwIpcError('INVALID_PARAMS', 'providerId required');
-    }
-    if (typeof p.model !== 'string' || !p.model) {
-      throwIpcError('INVALID_PARAMS', 'model required');
-    }
-    if (p.effort !== undefined && typeof p.effort !== 'string') {
-      throwIpcError('INVALID_PARAMS', 'effort must be string');
-    }
-    if (p.fast !== undefined && (typeof p.fast !== 'boolean' && p.fast !== 'ultrafast')) {
-      throwIpcError('INVALID_PARAMS', 'fast must be boolean or ultrafast');
-    }
-    broadcastToAllWindows(MAKER_PUSH.SESSION_PREF_APPLY, {
-      sessionId: p.sessionId,
-      agent: p.agent,
-      providerId: p.providerId,
-      model: p.model,
-      ...(p.effort !== undefined ? { effort: p.effort } : {}),
-      ...(p.fast !== undefined ? { fast: p.fast } : {}),
-    });
-  });
-
-  ipcMain.on(MAKER_SEND.SYNC_SESSION_MODEL_PREF, (_e, pref: unknown) => {
-    if (!pref || typeof pref !== 'object') return;
-    const p = pref as {
-      sessionId?: unknown;
-      agent?: unknown;
-      providerId?: unknown;
-      model?: unknown;
-      effort?: unknown;
-      fast?: unknown;
-    };
-    if (
-      typeof p.sessionId !== 'string' ||
-      !p.sessionId ||
-      (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi') ||
-      typeof p.providerId !== 'string' ||
-      !p.providerId ||
-      typeof p.model !== 'string' ||
-      !p.model
-    )
-      return;
-    tapWindowBroadcast(MAKER_PUSH.SESSION_MODEL_PREF_CHANGED, {
-      sessionId: p.sessionId,
-      agent: p.agent,
-      providerId: p.providerId,
-      model: p.model,
-      ...(typeof p.effort === 'string' ? { effort: p.effort } : {}),
-      ...((typeof p.fast === 'boolean' || p.fast === 'ultrafast') ? { fast: p.fast } : {}),
-    });
+  const preferenceWindow = createSessionPreferenceWindow(ipcMain, getDeepLinkMainWindow, () =>
+    isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp());
+  const writeSessionPreference = createSessionPreferenceWriter(
+    ({ owner }) => () => {
+      const current = getActiveDataOwnerPushStamp();
+      if (isAppSessionBoundaryPending() || current.ownerGeneration !== owner.ownerGeneration || current.dataOwnerId !== owner.dataOwnerId)
+        throwIpcError('OWNER_CHANGED', 'Session account changed');
+    },
+    preferenceWindow,
+    (pref, owner) => tapWindowBroadcast(MAKER_PUSH.SESSION_MODEL_PREF_CHANGED, pref, owner),
+  );
+  ipcMain.handle(MAKER_INVOKE.SET_SESSION_MODEL_PREF, (event, pref: unknown) => {
+    const caller = getDeviceLinkInvokeContext();
+    if (caller && (caller.sharedTask || !caller.controllerDeviceId || isScopedPeer(caller.controllerDeviceId)))
+      throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    if (!caller) assertTrustedAppRendererEvent(event);
+    const peer = caller?.controllerDeviceId;
+    const control = peer && remoteControlAccessGeneration();
+    const device = peer && deviceAccessGeneration(peer);
+    return writeSessionPreference(pref, { owner: getActiveDataOwnerPushStamp(), signal: AbortSignal.timeout(10_000),
+      assertAccess: peer ? () => {
+        if (!readDeviceLinkSettings().remoteControlEnabled || !isControllerAccessAllowed(peer)
+          || control !== remoteControlAccessGeneration() || device !== deviceAccessGeneration(peer))
+          throwIpcError('PERMISSION_DENIED', 'Controller authorization changed');
+      } : undefined });
   });
 
   configureProviderModelAutoRefresh({

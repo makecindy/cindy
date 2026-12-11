@@ -25,6 +25,7 @@ import { MAKER_BACKGROUND_TASK_CONTROL_IPC } from './hostIpcEntries/makerBackgro
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
+import { SESSION_MODEL_PREFERENCE_IPC } from './hostIpcEntries/sessionModelPreference.js';
 import { MAKER_CHAT_EMBEDDING_IPC } from './hostIpcEntries/makerChatEmbedding.js';
 import { MAKER_COLLABORATION_SETTINGS_IPC } from './hostIpcEntries/makerCollaborationSettings.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
@@ -284,6 +285,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
   'session-actions': SESSION_ACTIONS_IPC,
+  'session-model-preference': SESSION_MODEL_PREFERENCE_IPC,
   'session-reads': SESSION_READS_IPC,
   'session-task-summary': SESSION_TASK_SUMMARY_IPC,
   'skillhub': SKILLHUB_IPC,

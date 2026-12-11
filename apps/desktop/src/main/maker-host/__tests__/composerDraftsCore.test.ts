@@ -10,6 +10,7 @@ import {
   buildAttachmentOssRef,
   type ComposerDraftChangedEvent,
 } from '@cindy/device-link';
+import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
 import { createComposerDraftStore } from '../composerDraftsCore.js';
 
 const BLOB_A = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -37,12 +38,74 @@ describe('composerDraftsCore', () => {
   function makeStore(overrides?: Partial<Parameters<typeof createComposerDraftStore>[0]>) {
     return createComposerDraftStore({
       resolveOwnerScope: () => owner,
+      resolveProfileRoot: () => tmpDir,
       resolveFilePath: () => path.join(tmpDir, owner, 'composer-drafts.json'),
       now: () => clock,
       onChanged: (event) => events.push(event),
       ...overrides,
     });
   }
+
+  it.each(['file', 'directory'] as const)('rejects a %s link into another owner before reading or publishing', async kind => {
+    owner = 'owner-b';
+    await makeStore().mutate({ op: 'setText', sessionKey: 'private', text: 'second account' }, { caller: 'local' });
+    const destination = path.join(tmpDir, owner);
+    const filename = 'composer-drafts.json';
+    const before = await fs.readFile(path.join(destination, filename));
+    owner = 'owner-a';
+    const directory = path.join(tmpDir, owner);
+    if (kind === 'file') await fs.symlink(path.join(destination, filename), path.join(directory, filename));
+    else {
+      await fs.rmdir(directory);
+      await fs.symlink(destination, directory, 'junction');
+    }
+    const store = makeStore();
+    await expect(store.listSnapshot()).rejects.toThrow();
+    await expect(store.mutate({ op: 'setText', sessionKey: 'private', text: 'changed' }, { caller: 'local' })).rejects.toThrow();
+    expect(await fs.readFile(path.join(destination, filename))).toEqual(before);
+  });
+
+  it('keeps temporary draft files in the pinned owner directory during creation', async () => {
+    const dir = path.join(tmpDir, owner);
+    const moved = path.join(tmpDir, 'original');
+    const replacement = path.join(tmpDir, 'owner-b');
+    const store = makeStore();
+    await store.list();
+    const open = fs.open.bind(fs);
+    const spy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      await fs.rename(dir, moved);
+      await fs.symlink(replacement, dir, 'junction');
+      return open(...args);
+    });
+    try {
+      await expect(store.mutate({ op: 'setText', sessionKey: 'one', text: 'updated' }, { caller: 'local' })).rejects.toThrow();
+      expect(await fs.readdir(replacement)).toEqual([]);
+      const original = await fs.stat(moved).then(() => moved, () => dir);
+      expect(await fs.readdir(original)).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('publishes only in the pinned directory if its name changes before rename', async () => {
+    const dir = path.join(tmpDir, owner);
+    const moved = path.join(tmpDir, 'original');
+    const replacement = path.join(tmpDir, 'owner-b');
+    const identity = await fs.stat(dir, { bigint: true });
+    const rename = fs.rename.bind(fs);
+    const publish = pinnedDirectory.replacePinnedSibling;
+    const spy = vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementationOnce(async (src, dest, ...rest) => {
+      await rename(dir, moved);
+      await fs.symlink(replacement, dir, 'junction');
+      const parent = await fs.stat(path.dirname(String(dest)), { bigint: true });
+      expect([parent.dev, parent.ino]).toEqual([identity.dev, identity.ino]);
+      return publish(src, dest, ...rest);
+    });
+    try {
+      await expect(makeStore().mutate({ op: 'setText', sessionKey: 'one', text: 'updated' }, { caller: 'local' })).rejects.toThrow();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await fs.readdir(replacement)).toEqual([]);
+      if (process.platform !== 'win32') expect(await fs.readdir(moved)).toEqual(['composer-drafts.json']);
+    } finally { spy.mockRestore(); }
+  });
 
   it('preserves the cold file on a read failure and retries before the next edit', async () => {
     const writer = makeStore();
@@ -358,14 +421,16 @@ describe('composerDraftsCore', () => {
       }
       return created;
     });
+    const windowsDeniesRename = process.platform === 'win32' && change === 'its parent is replaced';
     try {
       await expect(store.mutate({ op: 'setText', sessionKey: 'task', text: 'refused' }, { caller: 'local' }))
-        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        .rejects.toMatchObject({ code: windowsDeniesRename ? expect.stringMatching(/^(EBUSY|EPERM|EACCES)$/) : 'PRECONDITION_FAILED' });
     } finally {
       mkdir.mockRestore();
     }
     expect(await fs.readdir(path.join(ancestor, 'nested'))).toEqual([]);
-    if (change === 'its parent is replaced') expect(await fs.readdir(path.join(moved, 'nested'))).toEqual([]);
+    if (windowsDeniesRename) await expect(fs.stat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
+    else if (change === 'its parent is replaced') expect(await fs.readdir(path.join(moved, 'nested'))).toEqual([]);
   });
 
   it('refuses the first write when an ancestor is replaced while creating the owner directory', async () => {
@@ -386,7 +451,8 @@ describe('composerDraftsCore', () => {
     });
     try {
       await expect(store.mutate({ op: 'setText', sessionKey: 'task', text: 'refused' }, local))
-        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        .rejects.toMatchObject({ code: process.platform === 'win32' ? expect.stringMatching(/^(EBUSY|EPERM|EACCES)$/) : 'PRECONDITION_FAILED' });
+      if (process.platform === 'win32') await expect(fs.stat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       mkdir.mockRestore();
     }
@@ -1206,7 +1272,7 @@ describe('composerDraftsCore', () => {
         if (att.stagedPath) cleaned.push(att.stagedPath);
       },
     });
-    const realRename = fs.rename.bind(fs);
+    const publish = pinnedDirectory.replacePinnedSibling;
     let releaseRenameStarted!: () => void;
     const renameStarted = new Promise<void>((resolve) => {
       releaseRenameStarted = resolve;
@@ -1215,10 +1281,10 @@ describe('composerDraftsCore', () => {
     const renameGate = new Promise<void>((resolve) => {
       allowRenameFinish = resolve;
     });
-    const renameSpy = vi.spyOn(fs, 'rename').mockImplementationOnce(async (oldPath, newPath) => {
+    const renameSpy = vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementationOnce(async (...args) => {
       releaseRenameStarted();
       await renameGate;
-      return realRename(oldPath, newPath);
+      return publish(...args);
     });
 
     try {

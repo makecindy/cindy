@@ -61,7 +61,7 @@
     "install:ripgrep": "node scripts/ensure-agent-binaries.mjs --kinds=ripgrep",
     "install:pi": "node scripts/ensure-agent-binaries.mjs --kinds=pi",
     "install:agent-binaries": "node scripts/ensure-agent-binaries.mjs",
-    "postinstall": "node scripts/ensure-agent-binaries.mjs --best-effort && node scripts/fix-node-pty-perms.mjs && node scripts/ensure-deps.mjs --electron-binary",
+    "postinstall": "node scripts/ensure-agent-binaries.mjs --best-effort && node scripts/fix-node-pty-perms.mjs && node scripts/ensure-deps.mjs --electron-binary && node apps/desktop/native/windows-directory-pin/build.cjs",
     "ui:check": "node apps/desktop/scripts/ui-page/cli.mjs",
     "ui:preview": "node apps/desktop/scripts/ui-page/cli.mjs --preview",
     "ui:check:selftest": "node --test apps/desktop/scripts/ui-page/runner.selftest.mjs",
@@ -141,6 +141,7 @@
   "devDependencies": {
     "@types/ws": "^8.18.1",
     "js-yaml": "^4.3.3",
+    "node-gyp": "12.4.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "spdx-expression-parse": "3.0.1",

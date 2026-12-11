@@ -9,6 +9,8 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -24,7 +26,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createWebAuth } from '../web-auth.mjs';
 import { acquireHostRuntimeLease, acquireHostServiceLease } from '../runtime-lock.ts';
 import { ownerDatabasePath } from '../profile-path.mjs';
-import { cindyMediaIpcBindings } from './cindy-media.ts';
+import { cindyMediaFamily } from '../assembly/cindy-media.ts';
 
 const ownerId = 'fixture-owner-a';
 const diskOnlyHash = 'ab'.repeat(32);
@@ -83,14 +85,20 @@ async function fixture(context: TestContext) {
   let owner = { dataOwnerId: ownerId, ownerGeneration: 1 };
   let windowOwner = owner;
   const instanceId = 'fixture-media';
+  const assembly = testAssemblyContext({
+    profileDir: profile,
+    localDbAdmission: {
+      readOwnerStamp: () => owner,
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 1,
+      assertWritable: () => { throw holdError('Fixture profile is held'); },
+    },
+  });
   const route = createHostIpcRoute({
     instanceId,
     entries: HOST_IPC_FAMILIES['cindy-media'],
-    bindings: cindyMediaIpcBindings({
-      getUserDataDir: () => profile,
-      isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
-      isOwnerBoundaryPending: () => false,
-    }),
+    captureReplyScope: createHostReplyScopes(assembly, [cindyMediaFamily], []),
+    bindings: cindyMediaFamily.bind(assembly),
     readOwnerStamp: () => owner,
     assertWritable: () => { throw holdError('Fixture profile is held'); },
   });
@@ -110,7 +118,7 @@ async function fixture(context: TestContext) {
     applyAuthState: state => { windowOwner = state as typeof windowOwner; },
     fetch: async (url, options) => {
       const result = await fetch(url, options);
-      if (['cindy-media:storage-reconcile', 'cindy-media:storage-stats'].some(channel =>
+      if (['cindy-media:storage-reconcile', 'cindy-media:storage-stats', 'image-cache:read-base64'].some(channel =>
         url === baseUrl + hostIpcPath(channel))) {
         replies.push({ status: result.status, body: await result.clone().json() });
       }
@@ -121,6 +129,10 @@ async function fixture(context: TestContext) {
     root, profile, client, db, read, filename, replies, openLedger, cleanup: t,
     call: <Channel extends keyof MediaResults>(channel: Channel) =>
       proxy.invoke(findHostIpcEntry(channel)!, [], { id: 'doc', signal: new AbortController().signal }) as Promise<MediaResults[Channel]>,
+    route,
+    readImage: (url: string) => proxy.invoke(findHostIpcEntry('image-cache:read-base64')!, [{ url }], {
+      id: 'doc', signal: new AbortController().signal,
+    }),
     switchOwner: () => { owner = { dataOwnerId: 'fixture-owner-b', ownerGeneration: 2 }; },
     attachOwner(userId: string, nextClient: typeof client) {
       owner = { dataOwnerId: userId, ownerGeneration: owner.ownerGeneration + 1 };
@@ -186,6 +198,79 @@ test('held profile returns owner media stats and path-safe reconciliation withou
     missingSamples: [ledgerOnlyHash + '.png'],
   });
   assert.deepEqual(fingerprint(root, { ignoreShm: true }), before);
+});
+
+test('held image reads use the current ledger or the precise historical task attachment', async t => {
+  const f = await fixture(t);
+  const peer = f.openLedger('fixture-owner-b');
+  const session = 'old-local-task';
+  const legacy = 'xdt-image://' + session + '/before-ledger.png';
+  const generated = 'xdt-image://' + session + '/tool-result.png';
+  for (const db of [f.db, peer.db]) {
+    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, remote_host_id TEXT, agent_device_id TEXT);
+      CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT)`);
+    db.prepare('INSERT INTO sessions(id) VALUES (?)').run(session);
+  }
+  const add = f.db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?)');
+  add.run('old-attachment', session, 'user', JSON.stringify({ images: [{ url: legacy }] }));
+  add.run('old-result', session, 'tool_result', JSON.stringify(JSON.stringify({ xdt_image_url: generated })));
+  peer.db.prepare("INSERT INTO messages VALUES ('copied', ?, 'user', ?)").run(session, JSON.stringify({ text: legacy }));
+  const cacheDir = path.join(f.profile, 'cc-agent', 'images', session);
+  put(path.join(cacheDir, 'before-ledger.png'), 'legacy');
+  put(path.join(cacheDir, 'tool-result.png'), 'result');
+  const hash = createHash('sha256').update('bytes').digest('hex');
+  const managed = 'cindy-media://blobs/' + hash + '.png';
+  const shared = 'xdt-image://feishu-media-images/saved.png';
+  putBlob(f.profile, hash, 'bytes');
+  put(path.join(f.profile, 'cc-agent', 'feishu-media', 'images', 'saved.png'), 'bytes');
+  f.db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', 5, 1, 1, 1)").run(hash);
+  const before = fingerprint(f.root, { ignoreShm: true });
+  for (const [url, data] of [[managed, 'bytes'], [shared, 'bytes'], [legacy, 'legacy'], [generated, 'result']] as const) {
+    assert.deepEqual(await f.readImage(url), { base64: Buffer.from(data).toString('base64'), mimeType: 'image/png' });
+  }
+  f.attachOwner('fixture-owner-b', peer.client);
+  for (const url of [managed, shared, legacy, generated, f.filename]) {
+    await assert.rejects(f.readImage(url), { code: 'NOT_FOUND' });
+    assert.deepEqual(f.replies.at(-1)?.body.error, { code: 'NOT_FOUND', message: 'Image is unavailable for this account' });
+  }
+  assert.deepEqual(fingerprint(f.root, { ignoreShm: true }), before);
+});
+
+test('image read rejects changed blob contents and a linked historical image', async t => {
+  const f = await fixture(t);
+  const hash = createHash('sha256').update('bytes').digest('hex');
+  f.db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', 5, 0, 1, 1)").run(hash);
+  putBlob(f.profile, hash, 'other');
+  await assert.rejects(f.readImage('cindy-media://blobs/' + hash + '.png'), { code: 'NOT_FOUND' });
+
+  const root = path.join(f.profile, 'cc-agent', 'images');
+  const outside = path.join(f.profile, 'unrelated');
+  put(path.join(outside, 'image.png'), 'bytes');
+  fs.mkdirSync(root, { recursive: true });
+  if (!tryLink(t, outside, path.join(root, 'task'), true)) return;
+  const before = fingerprint(f.root, { ignoreShm: true });
+  await assert.rejects(f.readImage('xdt-image://task/image.png'), { code: 'NOT_FOUND' });
+  assert.deepEqual(fingerprint(f.root, { ignoreShm: true }), before);
+});
+
+test('image bytes are withheld if the same owner replaces the database before HTTP delivery', async t => {
+  const f = await fixture(t);
+  const hash = createHash('sha256').update('bytes').digest('hex');
+  f.db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', 5, 0, 1, 1)").run(hash);
+  putBlob(f.profile, hash, 'bytes');
+  const handle = f.route.handle;
+  let prepared = 0;
+  t.mock.method(f.route, 'handle', async (request: Parameters<typeof handle>[0]) => {
+    const result = await handle(request);
+    if (request.channel === 'image-cache:read-base64' && result.body.ok) {
+      prepared++;
+      setCurrentDbClient(f.client, ownerId);
+    }
+    return result;
+  });
+  await assert.rejects(f.readImage('cindy-media://blobs/' + hash + '.png'), { code: 'OWNER_CHANGED' });
+  assert.ok(prepared > 0);
+  assert.ok(f.replies.length > 0 && f.replies.every(reply => reply.status === 409 && !('result' in reply.body)));
 });
 
 test('a missing fixed cache stays absent and a linked ancestor is never counted', async t => {

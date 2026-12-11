@@ -146,6 +146,36 @@ describe('composerDraftSyncBridge', () => {
     localStorage.clear();
   });
 
+  it('reconciles missed Host tombstones on reconnect and retains identical local retyping and new attachments', async () => {
+    const bridge = createBridge();
+    let notify!: (state: { status: string; connection: number }) => void;
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
+    } });
+    const keys = ['clean', 'edited', 'attached'];
+    localList.mockResolvedValueOnce({ revision: 3, clearedBySessionKey: {}, drafts: keys.map((sessionKey, index) => ({
+      sessionKey, text: 'hello', revision: index + 1, attachments: [], updatedAt: Date.now(),
+    })) }).mockResolvedValue({ revision: 6, drafts: [], clearedBySessionKey: { clean: 4, edited: 5, attached: 6 } });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    notify({ status: 'connected', connection: 1 });
+    notify({ status: 'disconnected', connection: 1 });
+    const original = activeText.get('edited')!;
+    bridge.stageLocalTextEdit('edited', plainTextToComposerDocument('replacement'));
+    bridge.stageLocalTextEdit('edited', original);
+    activeAttachments.set('attached', [{ id: 'new', name: 'fresh.pdf' } as AttachedFile]);
+    notify({ status: 'connected', connection: 2 });
+    notify({ status: 'connected', connection: 2 });
+    await vi.waitFor(() => expect(activeText.get('clean')).toBeNull());
+    expect(activeText.get('edited')).toEqual(original);
+    expect(activeAttachments.get('attached')?.[0]?.id).toBe('new');
+    expect(localList).toHaveBeenCalledTimes(2);
+    expect(localMutate).not.toHaveBeenCalled();
+    await bridge.pushText('clean', plainTextToComposerDocument('first edit after reconnect'));
+    expect(localMutate).toHaveBeenCalledWith(expect.objectContaining({
+      op: 'setText', text: 'first edit after reconnect', baseRevision: 6,
+    }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
+  });
+
   it('migrates legacy localStorage drafts to Host and removes legacy keys after confirmation', async () => {
     writePersistedComposerDraft(
       `${ownerPrefix}${NEW_MAKER_DRAFT_KEY}`,
