@@ -2,7 +2,8 @@ import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core'
 import type { DingTalkIM } from '@cindy/im';
 
 import { autoReviewUnavailablePromptLine, permissionOperationPreview, permissionPromptDescription } from '../shared/autoReviewUnavailablePrompt';
-import type { SharedPermission } from '../../maker-ipc/sharedPermission';
+import type { TextInteractionOptions } from '../shared/textInteractionSettlement';
+import { attributeImQuestion } from '../shared/interactionCardModel';
 import { imText } from '../shared/imText.desktop';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import { permissionOutcomeText } from '../shared/permissionPresentation';
@@ -13,7 +14,8 @@ export function handleDingTalkTextInteraction(
   im: Pick<DingTalkIM, 'requestTextReply' | 'sendText'>,
   userId: string,
   request: InteractionRequest,
-  options?: { timeoutMs?: number; sharedPermission?: SharedPermission },
+  options?: TextInteractionOptions,
+  isVerifiedPlanReply?: () => boolean,
 ): Promise<InteractionDecision> {
   const shared = options?.sharedPermission;
   if (shared?.decision) return shared.result;
@@ -21,8 +23,11 @@ export function handleDingTalkTextInteraction(
     return answerQuestions(im, userId, request);
   }
   const words = localizedReplyWords();
-  const result = im.requestTextReply(userId, formatInteractionPrompt(request, words), (text) =>
-    parseInteractionReply(request, text, words),
+  const result = im.requestTextReply(userId, formatInteractionPrompt(request, words), (text) => {
+    const decision = parseInteractionReply(request, text, words);
+    if (decision?.kind === 'plan_review') options?.recordPlanSource?.(decision, isVerifiedPlanReply?.() ? 'user' : 'unverified');
+    return decision;
+  },
     options?.timeoutMs,
     shared,
   ).catch((error) => {
@@ -42,14 +47,20 @@ async function answerQuestions(
   request: Extract<InteractionRequest, { kind: 'ask_user_question' }>,
 ): Promise<InteractionDecision> {
   const answers: Record<string, string> = {};
+  const respondents: (boolean | undefined)[] = [];
   for (const [index, question] of request.questions.entries()) {
     answers[question.question] = await im.requestTextReply(
       userId,
       formatQuestionPrompt(question, index, request.questions.length),
-      (text) => parseQuestionAnswer(question, text),
+      (text, isOwner) => {
+        const answer = parseQuestionAnswer(question, text);
+        if (answer !== null) respondents.push(isOwner);
+        return answer;
+      },
     );
   }
-  return { kind: 'ask_user_question', answers };
+  return attributeImQuestion({ kind: 'ask_user_question', answers }, respondents.includes(false) ? false
+    : respondents.length === request.questions.length && respondents.every(value => value === true) ? true : undefined);
 }
 
 function formatInteractionPrompt(request: InteractionRequest, words = localizedReplyWords()): string {

@@ -106,6 +106,11 @@ export function buildAskAnswerDecision(
   return { kind: 'ask_user_question', answers: { [questionText]: answerText } };
 }
 
+export function attributeImQuestion(decision: InteractionDecision, isOwner?: boolean): InteractionDecision {
+  return decision.kind === 'ask_user_question' && isOwner !== undefined && Object.keys(decision.answers).length
+    ? { ...decision, answeredBy: { kind: isOwner ? 'owner' : 'im_guest' } } : decision;
+}
+
 export function buildAskNoAnswerDecision(): InteractionDecision {
   return { kind: 'ask_user_question', answers: {} };
 }

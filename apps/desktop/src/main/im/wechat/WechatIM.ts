@@ -1,4 +1,5 @@
 import { findImQuestionReply } from '../shared/questionPresentation';
+import { attributeImQuestion } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -26,7 +27,8 @@ import {
   type WechatTransport,
 } from '@cindy/wechat-ilink';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
-import type { SharedPermission } from '../../maker-ipc/sharedPermission';
+import type { TextInteractionOptions } from '../shared/textInteractionSettlement';
+import type { MigratedDecisionResolver, PlanDecisionSource } from '../../maker-ipc/sessionExecutionActions';
 import { interactionChoiceReceivedText, permissionOutcomeText } from '../shared/permissionPresentation';
 
 import { autoReviewUnavailablePromptLine, permissionOperationPreview, permissionPromptDescription } from '../shared/autoReviewUnavailablePrompt';
@@ -127,7 +129,7 @@ function activePeerIdForSession<
 interface PendingWechatInteraction {
   request: InteractionRequest;
   words: ReplyWords;
-  resolve: (decision: InteractionDecision) => void;
+  resolve: MigratedDecisionResolver;
   timer: NodeJS.Timeout;
 }
 
@@ -580,7 +582,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   async handleTextInteraction(
     userId: string,
     request: InteractionRequest,
-    options?: { timeoutMs?: number; sharedPermission?: SharedPermission },
+    options?: TextInteractionOptions,
   ): Promise<InteractionDecision> {
     const shared = options?.sharedPermission;
     if (shared?.decision) return shared.result;
@@ -600,7 +602,11 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const result = new Promise<InteractionDecision>((resolve) => {
       resolvePending = resolve;
     });
-    const settle = (decision: InteractionDecision) => shared ? shared.decide(decision) : resolvePending(decision);
+    const settle = (decision: InteractionDecision, source: PlanDecisionSource = 'system') => {
+      if (decision.kind === 'plan_review') options?.recordPlanSource?.(decision, source);
+      if (shared) shared.decide(decision);
+      else resolvePending(decision);
+    };
     const timer = setTimeout(() => {
       this.#pendingInteractions.delete(userId);
       settle(defaultWechatInteractionDecision(request, 'wechat_interaction_timeout'));
@@ -625,7 +631,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         clearTimeout(pending.timer);
         this.#pendingInteractions.delete(userId);
       }
-      return shared ? shared.result : defaultWechatInteractionDecision(request, 'wechat_interaction_send_failed');
+      if (shared) return shared.result;
+      settle(defaultWechatInteractionDecision(request, 'wechat_interaction_send_failed'));
     }
     return result;
   }
@@ -1201,6 +1208,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         groupHistoryAccess,
         userId: task.peerId,
         questionRespondentId: task.peerId,
+        questionRespondentIsOwner: requesterIsOwner,
         userMessageId: task.id,
         channelNoteSource: {
           chatKind: 'direct', chatId: task.peerId,
@@ -1302,7 +1310,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     clearTimeout(pending.timer);
     this.#pendingInteractions.delete(task.peerId);
-    pending.resolve(decision);
+    const respondentIsOwner = this.isOwner(task.peerId);
+    pending.resolve(attributeImQuestion(decision, respondentIsOwner), respondentIsOwner ? 'user' : 'unverified');
     await this.#commitAcceptedReply(task, interactionChoiceReceivedText());
     await this.#flushCurrentOutbox(task.bindingEpoch);
   }
@@ -1318,7 +1327,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     if (decision) {
       clearTimeout(pending.timer);
       this.#pendingInteractions.delete(message.senderId);
-      pending.resolve(decision);
+      const respondentIsOwner = this.isOwner(message.senderId);
+      pending.resolve(attributeImQuestion(decision, respondentIsOwner), respondentIsOwner ? 'user' : 'unverified');
     }
     try {
       await transport.sendMessage(

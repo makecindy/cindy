@@ -158,8 +158,8 @@ async function readHistoryPage(
   }
   const page = orderedRows
     .map((r) => {
-      let agentMeta: Record<string, unknown> | null = null;
-      if (r.agentMeta) {
+      let agentMeta: Record<string, unknown> | null = r.agentMeta === null ? null : { invalidHandoffMetadata: true };
+      if (r.agentMeta !== null) {
         try {
           const parsed: unknown = JSON.parse(r.agentMeta);
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {

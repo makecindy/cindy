@@ -464,6 +464,7 @@ describe('TelegramIM', () => {
       contextId: String(BOT.id),
       text: 'hi',
       messageId: '111|2',
+      verifiedOwnerRespondentId: OWNER_ID,
     });
   });
 

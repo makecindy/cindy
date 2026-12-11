@@ -2258,7 +2258,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         this.queueReplyTarget(String(m.from.id), String(m.message_id));
       }
       this.startTypingLoop(String(m.chat.id));
-      this.emitMessage(event);
+      this.emitMessage({ ...event, verifiedOwnerRespondentId: String(m.from.id) });
       return;
     }
 
@@ -2383,6 +2383,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
     answer();
     if (question) event.actorId = String(q.from.id);
+    event.actorIsOwner = String(q.from.id) === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);

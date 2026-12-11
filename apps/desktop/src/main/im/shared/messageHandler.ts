@@ -1,4 +1,4 @@
-import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
+import { findImQuestionReply, imQuestionRespondent, imQuestionRespondentIsOwner } from './questionPresentation';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
 import { buildInboundMessageFacts } from '@cindy/im';
@@ -452,6 +452,7 @@ export function createMessageHandler(
         sourceDescription: describeInteractionSource(event),
         requesterIsOwner,
         questionRespondentId: imQuestionRespondent(event),
+        questionRespondentIsOwner: imQuestionRespondentIsOwner(event, turnPermissionPolicy?.autoReviewContext?.requesterAuthority),
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
         text: event.text,

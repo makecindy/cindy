@@ -258,5 +258,6 @@ function normalizeSearchText(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
 }
 
+export { decodeForwardedRequest } from './forwardedRequestDisplay.js';
 export { isOwnQuestion, isOwnImSender, isFeishuIm, paragraphsAsText, parseOrcaCommunicationContent, resolveUserDisplayText, promptPreviewLine, NAV_RAIL_PROMPT_MAX_CHARS } from './questionPreview.js';
 export type { OrcaCommunicationContent, UserDisplayTextSource } from './questionPreview.js';

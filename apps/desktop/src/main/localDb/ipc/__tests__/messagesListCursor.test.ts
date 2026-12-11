@@ -3,7 +3,23 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
-import { buildHandoffText } from '../../../maker-ipc/agentHandoff';
+import { buildHandoff, buildHandoffText, estimateHandoffTokens } from '../../../maker-ipc/agentHandoff';
+import { defaultDecisionForPending, handleInteractionDismissedEvent } from '../../../maker-ipc/sessionEventPreparationSteps';
+import { attributeSubmittedCard } from '../../../maker-ipc/interactionResolveOrigin';
+import { buildPlanDenyDecision } from '../../../im/shared/interactionCardModel';
+import { publishMigratedCard } from '../../../im/shared/migratedInteractionCard';
+import { findImQuestionReply, presentImQuestion } from '../../../im/shared/questionPresentation';
+import { TelegramIM, type IMHost, type IMMessageEvent, type ImOutputDriver, type TextChannelIM } from '@cindy/im';
+import { createMessageHandler } from '../../../im/shared/messageHandler';
+import type { ImRunAgentTurnArgs } from '../../../im/shared/turnRunner';
+import type { InteractionDecision } from '@cindy/maker-core';
+import { resolvePending } from '../../../im/shared/pendingInteractions';
+import { resolveMigratedTextInteraction } from '../../../im/shared/textInteractionSettlement';
+import { buildWechatAdapter } from '../../../im/wechat/adapter';
+import { encryptWechatContextToken } from '../../../im/wechat/contextCrypto';
+import { restoredConnection } from '../../../im/wechat/__tests__/wechatFixtures';
+import { applySessionExecutionPause, migratedDecisionResolver, type MigratedDecisionResolver, type SessionExecutionPauseInteractions } from '../../../maker-ipc/sessionExecutionActions';
+import { drainPersistQueue, onInteractionResolved } from '../../../messagePersistBroadcaster.desktop';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
@@ -120,6 +136,29 @@ import {
   registerMessageIpc,
   updateMessageContent,
 } from '../messages';
+
+function seedHandoffRows(sqlite: Database.Database) {
+  const previous = 'Earlier decision: ' + 'do not send '.repeat(90) + 'CANCEL X';
+  const latest = 'Later decision: ' + 'review only '.repeat(90) + 'END';
+  const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', 'user', ?, ?, ?)");
+  add.run('early', 'early', previous, 1, null);
+  for (let index = 0; index < 20; index++) {
+    const id = 'r-' + index;
+    add.run(id, id, index === 19 ? 'Latest report' : '任务回报 abc '.repeat(90), Date.now() + 10000 + index,
+      JSON.stringify({ origin: { kind: 'session', senderSessionId: id } }));
+  }
+  return { previous, latest };
+}
+
+function boundedReplay(rows: Awaited<ReturnType<typeof readAgentHandoffHistoryPage>>['messages'], window: number) {
+  const { handoff, handoffCoverage } = buildHandoff(rows, { fromLabel: 'Pi', toLabel: 'Codex', sessionId: 's1',
+    companion: true, targetContextWindow: window, maxUtf8Bytes: window * 0.75 });
+  expect(handoffCoverage).toBe('condensed');
+  expect(handoff).toContain('session_id: r-19) 发送]\nLatest report');
+  expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(window * 0.3);
+  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(window * 0.75);
+  return handoff;
+}
 
 function createDb(): Database.Database {
   const sqlite = new Database(':memory:');
@@ -368,6 +407,253 @@ describe('local-db:messages:list cursor', () => {
       expect(JSON.parse(row.agent_meta)).toEqual({ botStarterOptions: ['Start'] });
     }
     sqlite.close();
+  });
+
+  it.each([8000, 16000])('keeps invalid stored metadata distinct from SQL NULL under a %i window', async window => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest } = seedHandoffRows(sqlite);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES ('later', 'later', 's1', 'user', ?, 2, ?)");
+      for (const metadata of [null, '{bad', '[]', 'null', 'false', '42', '"text"', '']) {
+        add.run(latest, metadata);
+        const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+        const row = messages.find(message => message.clientId === 'later')!;
+        if (metadata === null) expect(row.agentMeta).toBeNull();
+        else expect(row.agentMeta).not.toBeNull();
+        const text = boundedReplay(messages, window);
+        expect(text).toContain(metadata === null ? latest : previous);
+        expect(text).not.toContain(metadata === null ? previous : latest);
+        expect(text.indexOf(metadata === null ? latest : previous)).toBeLessThan(text.indexOf('Latest report'));
+        sqlite.prepare("DELETE FROM messages WHERE id='later'").run();
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['local-answer', 'guest-answer', 'local-cancel', 'guest-cancel', 'local-revision', 'guest-revision', 'local-approval', 'guest-approval', 'unknown-revision', 'paired-answer'] as const)('attributes %s before storing and compacting card replies', async scenario => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest } = seedHandoffRows(sqlite);
+      const guest = scenario.startsWith('guest');
+      const owner = scenario.startsWith('local');
+      const answer = scenario.endsWith('answer');
+      const cancel = scenario.endsWith('cancel');
+      const approve = scenario.endsWith('approval');
+      const role = answer ? 'ask_user' : 'plan_review';
+      const reply = 'Cancel X; do not send the quote. ' + latest;
+      const request = { requestId: scenario, questions: [{ question: 'Next?', options: [] }], plan: approve ? reply : '', planFilePath: '' };
+      insertCostMessage(sqlite, { id: scenario, role, createdAt: 2 });
+      const decision: InteractionDecision = answer ? { kind: 'ask_user_question', answers: { 'Next?': reply }, answeredBy: { kind: 'owner' } }
+        : approve ? { kind: 'plan_review', behavior: 'allow' } : cancel ? buildPlanDenyDecision('cancel') : { kind: 'plan_review', behavior: 'deny', reason: reply };
+      const submit = () => attributeSubmittedCard(decision, () => scenario.startsWith('local'));
+      const submitted = guest || scenario.startsWith('paired') ? runDeviceLinkInvokeContext({ controllerDeviceId: 'paired', channel: 'maker:resolve-interaction',
+        ...(guest ? { sharedTask: { author: { sharedTaskId: 'shared', sessionId: 's1', memberId: 'guest', accountId: 'guest', displayName: 'Guest' },
+          isCurrent: () => true, authorize: () => true } } : {}) }, submit) : submit();
+      onInteractionResolved('s1', scenario, answer ? 'ask_user_question' : 'plan_review', request, submitted.decision, undefined, submitted.planSource);
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(entry => entry.clientId === scenario)!;
+      if (answer && !owner && !guest) expect(row.content).not.toHaveProperty('answeredBy');
+      else if (answer) expect(row.content).toMatchObject({ answeredBy: { kind: owner ? 'owner' : 'shared_member' } });
+      else expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource: owner ? 'user' : guest ? 'shared_member' : 'unverified' });
+      const displayed = cancel ? '[Plan review: cancelled;' : reply;
+      expect(buildHandoffText([row], { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(displayed);
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = owner ? displayed : previous;
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(!owner);
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['system', 'user', 'legacy'] as const)('replays a %s plan cancellation after persistence', async source => {
+    const sqlite = createDb();
+    try {
+      const { previous } = seedHandoffRows(sqlite);
+      const id = 'plan-' + source;
+      insertCostMessage(sqlite, { id, role: 'plan_review', createdAt: 2 });
+      const request = { kind: 'plan_review' as const, requestId: id, plan: 'Plan body', planFilePath: '' };
+      if (source === 'system') {
+        handleInteractionDismissedEvent({ handleAgentIslandInteractionDismissed: vi.fn(),
+          clearPendingInteraction: () => ({ kind: request.kind, request, persistId: id, resolve: vi.fn() }),
+          defaultDecisionForPending, broadcastToAllWindows: vi.fn(),
+          persistInteractionDecision: (sessionId, persistId, _kind, _request, decision, replyId, cancellationSource) =>
+            onInteractionResolved(sessionId, persistId, request.kind, request, decision, replyId, cancellationSource),
+        }, { id: 's1' }, { type: 'interaction_dismissed', source: 'codex', data: { requestId: id } });
+      } else if (source === 'user') {
+        const decision = buildPlanDenyDecision('cancel');
+        const submitted = attributeSubmittedCard(decision, () => true);
+        onInteractionResolved('s1', id, request.kind, request, submitted.decision, undefined, submitted.planSource);
+      } else {
+        await updateMessageContent('s1', id, { status: 'cancelled' }, { text: '', acceptedAt: 2 });
+      }
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      expect(row.content).toMatchObject({ status: 'cancelled' });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ text: '', acceptedAt: expect.any(Number),
+        ...(source === 'legacy' ? {} : { planCancellationSource: source }) });
+      const text = boundedReplay(messages, 8000);
+      const label = '[Plan review: cancelled; historical decision only, no permission to execute]';
+      expect(buildHandoffText([row], { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(label);
+      if (source === 'user') expect(text.indexOf(label)).toBeGreaterThanOrEqual(0);
+      expect(text.indexOf(source === 'user' ? label : previous)).toBeLessThan(text.indexOf('Latest report'));
+      expect(text.includes(previous)).toBe(source !== 'user');
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['telegram-dm', 'feishu-dm', 'guest', 'unknown', 'mismatched-id'] as const)('retains only verified IM question answers after persistence (%s)', async source => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest: longAnswer } = seedHandoffRows(sqlite);
+      const latest = source === 'feishu-dm' ? 'Cancel X; do not send the quote.' : longAnswer;
+      const confirmed = source === 'telegram-dm' || source === 'feishu-dm';
+      const channel = source === 'telegram-dm' ? 'telegram' : 'feishu';
+      const id = 'question-' + source;
+      const request = { kind: 'ask_user_question' as const, requestId: id, questions: [{ id: 'choice', question: 'Which?' }] };
+      insertCostMessage(sqlite, { id, role: 'ask_user', createdAt: 2 });
+      const onMessage = vi.fn<TextChannelIM['onMessage']>(() => () => {});
+      const im = { onMessage, sendText: async () => ({ messageId: 'card' }) } as unknown as TextChannelIM;
+      const output = { kind: 'chunked-text', im } as ImOutputDriver;
+      const { promise: settled, resolve } = Promise.withResolvers<InteractionDecision>();
+      const runAgentTurn = vi.fn((turn: ImRunAgentTurnArgs) => presentImQuestion({ request, output, lane: turn.userId,
+        respondent: turn.questionRespondentId!, respondentIsOwner: turn.questionRespondentIsOwner,
+        current: () => true, warn: vi.fn(), controls: { settled, answer: resolve } }));
+      const adapter = { channel, output, ui: {}, turnPermissionPolicyFor: () => source === 'unknown'
+        ? { autoReviewContext: { requesterAuthority: 'unknown' } } : undefined };
+      createMessageHandler(adapter as unknown as Parameters<typeof createMessageHandler>[0], {} as Parameters<typeof createMessageHandler>[1],
+        { runAgentTurn } as unknown as Parameters<typeof createMessageHandler>[2])(im);
+      const deliver = onMessage.mock.calls[0]![0];
+      let event: IMMessageEvent = { channelName: channel, senderId: '111', chatId: '111', contextId: '999',
+        messageId: 'input', text: 'Question please', attachments: [], unsupported: [],
+        ...(source === 'feishu-dm' ? { verifiedOwnerRespondentId: '111' } : {}),
+        ...(source === 'mismatched-id' ? { verifiedOwnerRespondentId: '222' } : {}),
+        ...(source === 'guest' ? { speaker: { id: '111', name: 'Guest', isOwner: false } } : {}) };
+      if (source === 'telegram-dm') {
+        const telegram = new TelegramIM({} as IMHost);
+        Object.assign(telegram, { ownerUserId: '111', botId: 999, api: { call: vi.fn(async () => true) } });
+        const received = vi.fn<(event: IMMessageEvent) => void>();
+        telegram.onMessage(received);
+        try {
+          await telegram['processInboundMessage']({ message_id: 7, chat: { id: 111, type: 'private' },
+            from: { id: 111, is_bot: false, first_name: 'User' }, text: event.text, date: Math.floor(Date.now() / 1000) });
+          event = received.mock.calls[0]![0];
+          expect(event.speaker).toBeUndefined();
+        } finally { telegram['clearAllTypingLoops'](); }
+      }
+      await deliver(event);
+      expect(runAgentTurn).toHaveBeenCalledTimes(1);
+      const reply = findImQuestionReply(im, { ...event, text: latest, replyContext: { messageId: 'card', author: 'Cindy', text: '', isBot: true } });
+      expect(await reply?.()).toBe(true);
+      onInteractionResolved('s1', id, request.kind, request, await settled);
+      await drainPersistQueue();
+      const { messages: rows } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const card = rows.find(row => row.clientId === id)?.content;
+      expect(card).toMatchObject({ status: 'answered', answers: { choice: latest } });
+      if (source === 'unknown' || source === 'mismatched-id') expect(card).not.toHaveProperty('answeredBy');
+      else expect(card).toHaveProperty('answeredBy.kind', confirmed ? 'owner' : 'im_guest');
+      const replay = boundedReplay(rows, 8000);
+      expect(replay).toContain(confirmed ? latest : previous);
+      expect(replay).not.toContain(confirmed ? previous : latest);
+      expect(replay.indexOf(confirmed ? latest : previous)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(buildHandoffText(rows.filter(row => row.clientId === id), { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(latest);
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['clicked', 'paused-click', 'send-failed'] as const)('replays a migrated IM plan after %s', async arm => {
+    const sqlite = createDb();
+    try {
+      const { previous } = seedHandoffRows(sqlite);
+      const id = 'migrated-plan-' + arm;
+      const request = { kind: 'plan_review' as const, requestId: id, plan: 'Plan body', planFilePath: '' };
+      insertCostMessage(sqlite, { id, role: request.kind, createdAt: 2 });
+      const entry = { sessionId: 's1', deferredDecision: undefined };
+      let paused = false;
+      const coordinator = { setExecutionPaused: (_id: string, value: boolean) => { paused = value; }, isExecutionPaused: () => paused };
+      const persist: MigratedDecisionResolver = (decision, source) =>
+        onInteractionResolved('s1', id, request.kind, request, decision, undefined, source);
+      const interactions: SessionExecutionPauseInteractions = { pending: new Map([[id, entry]]),
+        resolve: (_id, decision, source) => persist(decision, source), resumeTimeout: vi.fn() };
+      const resolve = migratedDecisionResolver(entry, () => true, () => paused, persist);
+      await publishMigratedCard(id, request.kind, resolve, async () => {
+        if (arm === 'send-failed') throw new Error('delivery unavailable');
+        return { messageId: 'im-card' };
+      }, {}, vi.fn());
+      if (arm !== 'send-failed') {
+        if (arm === 'paused-click') applySessionExecutionPause('s1', true, { coordinator, interactions });
+        expect(resolvePending(id, buildPlanDenyDecision('user_rejected'), { actorIsOwner: true })).toMatchObject({ messageId: 'im-card' });
+        if (paused) {
+          await drainPersistQueue();
+          expect(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').get(id)).toMatchObject({ agent_meta: null });
+          applySessionExecutionPause('s1', false, { coordinator, interactions });
+        }
+      }
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      const system = arm === 'send-failed';
+      expect(row.content).toMatchObject({ status: system ? 'revised' : 'cancelled' });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource: system ? 'system' : 'user' });
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = system ? previous : '[Plan review: cancelled; historical decision only, no permission to execute]';
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(system);
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['reply', 'guest-reply', 'send-failed', 'timeout', 'replaced'] as const)('replays migrated WeChat text after %s', async arm => {
+    const sqlite = createDb();
+    const { im, transport, db } = restoredConnection(() => 0);
+    const peer = arm === 'guest-reply' ? 'guest' : 'owner';
+    const id = 'wechat-plan-' + arm;
+    const request = { kind: 'plan_review' as const, requestId: id, plan: 'Publish the reviewed index.', planFilePath: '' };
+    const config = { agentKind: 'codex', defaultModel: '', defaultPermissionMode: 'auto' } as const;
+    const adapter = buildWechatAdapter(im, config);
+    const context = encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', 'prompt');
+    const query = vi.mocked(db.queryOne).getMockImplementation()!;
+    vi.mocked(db.queryOne).mockImplementation((async (sql, params) => sql.includes('context_nonce AS contextNonce')
+      ? { taskId: 'prompt', contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag }
+      : query(sql, params)) as DbClient['queryOne']);
+    const incoming = Promise.withResolvers<Awaited<ReturnType<typeof transport.poll>>>();
+    vi.mocked(transport.poll).mockImplementationOnce(() => incoming.promise);
+    const sent = Promise.withResolvers<void>();
+    transport.sendMessage = vi.fn(async ({ clientId }) => {
+      sent.resolve();
+      if (arm === 'send-failed') throw new Error('transport unavailable');
+      return { clientId };
+    });
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'bot', resolveRouteTarget: async () => ({ row: { id: 's1' } }) },
+      repo: {}, config, resetSessionToDefaults: vi.fn() } as never);
+    try {
+      await im.init();
+      const { previous } = seedHandoffRows(sqlite);
+      insertCostMessage(sqlite, { id, role: request.kind, createdAt: 2 });
+      const settled = resolveMigratedTextInteraction((user, plan, options) => adapter.handleTextInteraction!(user, plan,
+        { ...options, timeoutMs: arm === 'timeout' ? 10 : 10000 }), peer, request,
+        (decision, source) => onInteractionResolved('s1', id, request.kind, request, decision, undefined, source));
+      await sent.promise;
+      const answered = arm === 'reply' || arm === 'guest-reply';
+      incoming.resolve({ cursor: 'next', messages: answered
+        ? [{ senderId: peer, messageId: 'answer', text: 'approve', contextToken: 'context', media: [] }] : [] });
+      if (arm === 'replaced') {
+        const replacement = adapter.handleTextInteraction!(peer, { ...request, requestId: 'replacement' });
+        expect(im.cancelTextInteraction(peer, 'replacement', { kind: 'plan_review', behavior: 'deny' })).toBe(true);
+        await replacement;
+      }
+      await settled;
+      await drainPersistQueue();
+      const { messages } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const row = messages.find(message => message.clientId === id)!;
+      expect(row.content).toMatchObject({ status: answered ? 'approved' : 'revised', feedback: answered ? null
+        : { 'send-failed': 'wechat_interaction_send_failed', timeout: 'wechat_interaction_timeout', replaced: 'replaced_by_new_request' }[arm] });
+      expect(row.agentMeta?.autoReviewUserText).toMatchObject({ planCancellationSource:
+        arm === 'reply' ? 'user' : answered ? 'unverified' : 'system' });
+      const replay = boundedReplay(messages, 8000);
+      const protectedText = arm === 'reply' ? request.plan : previous;
+      expect(replay).toContain(protectedText);
+      expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(replay.includes(previous)).toBe(arm !== 'reply');
+    } finally { incoming.resolve({ cursor: 'done', messages: [] }); await im.dispose(); sqlite.close(); }
   });
 
   it('atomically stores a Host answer and retains it across old renderer card PATCHes', async () => {
