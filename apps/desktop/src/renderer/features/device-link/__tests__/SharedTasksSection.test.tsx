@@ -1,10 +1,12 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 // @vitest-environment jsdom
 import { render, screen, fireEvent, createEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { useRef } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SharedTasksSection } from '../SharedTasksSection';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import { useSidebarScrollAnchor } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
   devices: null as DeviceLinkDeviceView[] | null,
@@ -16,11 +18,12 @@ vi.mock('@/lib/sessionService', () => ({ get: state.getSession }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({ useSidebarMainViewMode: () => ({ mode: state.mode }) }));
 vi.mock('../useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => state.devices }));
 vi.mock('@/features/cc-agent/sidebar/SessionCard', () => ({
-  SessionCard: (props: { session: Session; onClick(id: string, modifiers?: unknown): void; sharedTaskRole?: 'owned' | 'joined' }) => {
+  SessionCard: (props: { session: Session; onClick(id: string, modifiers?: unknown): void; scrollAnchorKey?: string }) => {
     state.row(props);
     return (
       <button
         data-testid="ordinary-list-row"
+        data-scroll-key={props.scrollAnchorKey}
         onClick={(e) => props.onClick(props.session.id, { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, button: e.button })}
       >
         {props.session.title}<span>{props.session.preview}</span>
@@ -29,11 +32,12 @@ vi.mock('@/features/cc-agent/sidebar/SessionCard', () => ({
   },
 }));
 vi.mock('@/features/cc-agent/sidebar/SessionItem', () => ({
-  SessionItem: (props: { session: Session; onClick(id: string, modifiers?: unknown): void; sharedTaskRole?: 'owned' | 'joined' }) => {
+  SessionItem: (props: { session: Session; onClick(id: string, modifiers?: unknown): void; scrollAnchorKey?: string }) => {
     state.row(props);
     return (
       <button
         data-testid="ordinary-text-row"
+        data-scroll-key={props.scrollAnchorKey}
         onClick={(e) => props.onClick(props.session.id, { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, button: e.button })}
       >
         {props.session.title}
@@ -102,6 +106,46 @@ it('uses the ordinary list row with the joined session preview and live status p
     session, navigationOnly: true, sharedTaskRole: 'joined', variant: 'list', isRunning: true, isAttached: true, hasAttentionNotification: true,
   }));
   expect(screen.getByRole('button', { name: 'sharedTask.title' })).toBeTruthy();
+});
+it.each(['list', 'text'] as const)('keeps joined tasks in view when new activity reorders the %s sidebar', async (mode) => {
+  function Sidebar() {
+    const listRef = useRef<HTMLDivElement>(null);
+    const tracker = useSidebarScrollAnchor(listRef, { disabled: false });
+    return <div ref={listRef} data-testid="scroll-list"><SharedTasksSection scrollAnchor={tracker} onSelect={vi.fn()} /></div>;
+  }
+  state.mode = mode;
+  state.sessions = Array.from({ length: 4 }, (_, index) => ({
+    ...guestTask,
+    id: `joined-${index}`,
+    title: `Joined task ${index}`,
+    userSendAt: `2026-09-22T0${4 - index}:00:00.000Z`,
+  }));
+  const page = render(<Sidebar />);
+  const list = screen.getByTestId('scroll-list');
+  const readingRow = await screen.findByText('Joined task 0');
+  const rowHeight = 40;
+  Object.defineProperties(list, {
+    clientHeight: { value: 2 * rowHeight },
+    scrollHeight: { value: 5 * rowHeight },
+  });
+  list.scrollTop = rowHeight;
+  const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: HTMLElement) {
+    if (this === list) return new DOMRect(0, 0, 300, list.clientHeight);
+    const index = Array.from(list.querySelectorAll('[data-scroll-key]')).indexOf(this);
+    return index < 0 ? new DOMRect() : new DOMRect(0, index * rowHeight - list.scrollTop, 300, rowHeight);
+  });
+  try {
+    expect(readingRow.getBoundingClientRect().top).toBe(0);
+    state.sessions = state.sessions.map(session => session.id === 'joined-3'
+      ? { ...session, userSendAt: '2026-09-22T05:00:00.000Z' }
+      : session);
+    page.rerender(<Sidebar />);
+
+    expect(list.scrollTop).toBe(2 * rowHeight);
+    expect(readingRow.getBoundingClientRect().top).toBe(0);
+  } finally {
+    layout.mockRestore();
+  }
 });
 it('uses the local session title and preview instead of device labels and follows the ordinary text mode', async () => {
   state.sessions = [];
