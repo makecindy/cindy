@@ -81,7 +81,7 @@ async function readLocalSubscriptionQuota(
   const ref = resolveSubscriptionPoolProvider(view.id);
   if (ref?.kind !== 'openai' || ref.apiKey) return null;
   const pool = await readDefaultSubscriptionPoolView(view.id, { localView: true });
-  if (!accountId && pool.accounts.length > 1) return null;
+  const wholePool = !accountId && pool.accounts.length > 1;
   const soleAccount = pool.accounts.length === 1 || (!accountId && !pool.configured);
   const members = pool.accounts.filter(account => !accountId || account.id === accountId);
   const eligible = members.filter(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
@@ -111,10 +111,11 @@ async function readLocalSubscriptionQuota(
     };
     return { quota, state: quotaWindowsScheduleState(quota.windows ?? [], now) };
   }));
-  return (choices.find(choice => !choice.state.limited)
+  const quota = (choices.find(choice => !choice.state.limited)
     ?? choices.find(choice => choice.quota.credits)
     ?? choices.reduce((earliest, choice) =>
       (choice.state.resetAtMs ?? Infinity) < (earliest.state.resetAtMs ?? Infinity) ? choice : earliest)).quota;
+  return wholePool ? { ...quota, credits: false } : quota;
 }
 
 export interface HostModelGroupsPorts {

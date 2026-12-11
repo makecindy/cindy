@@ -24,6 +24,8 @@ export default {
     'credits-pool-narrow': { about: 'A local account pool on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsPool: true }, viewport: { width: 560, height: 1080 } },
     'credits-disabled': { about: 'Exhausted subscription account whose smart routes have not enabled its credits', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true }, viewport: { width: 1024, height: 1080 } },
     'credits-disabled-narrow': { about: 'The full disabled credits balance on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true }, viewport: { width: 560, height: 1080 } },
+    'credits-single-disabled': { about: 'A single implicit account shows that credits are not enabled', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsSingle: true, creditsDisabled: true }, viewport: { width: 1024, height: 1080 } },
+    'credits-single-enabled': { about: 'Opting in still works when the single account ID is implicit', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsSingle: true }, viewport: { width: 1024, height: 1080 } },
     'credits-quota-ready': { about: 'Credits do not change the map when subscription quota is available', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true, creditsQuotaReady: true }, viewport: { width: 1024, height: 1080 } },
     exhausted: { about: 'Combined subscription route with a spent weekly window and a ready account', data: { sourceStatus: true, exhausted: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-billing': { about: 'Billing hold on a local key with no pool membership', data: { sourceStatus: true, standalone: true }, viewport: { width: 1024, height: 1080 } },
@@ -48,6 +50,23 @@ export default {
       await panel.getByRole('status').filter({ hasText: billing }).first().waitFor();
       assert.equal(await panel.getByRole('status').filter({ hasText: billing }).count(), 2);
       await ui.capture('connection-detail');
+      return;
+    }
+    if (ui.data.creditsSingle) {
+      const balance = page.locator('[data-model-group-node^="source:"] [data-model-group-node-credits]').first();
+      await balance.waitFor();
+      const disabled = ui.data.creditsDisabled && ui.role !== 'before';
+      const credits = new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31);
+      const key = disabled ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft';
+      assert.equal(await balance.textContent(), await ui.t(key, { left: 0, credits }));
+      assert.match(await balance.getAttribute('class'), disabled ? /quota-bar-crit/ : /quota-bar-warn/);
+      await balance.hover();
+      const card = page.locator('[data-smart-routing-quota-tooltip]:visible').getByTestId('quota-hover-card').first();
+      await card.waitFor();
+      const hint = card.getByText(await ui.t('modelGroups.overview.balance.creditsDisabledHint'), { exact: true });
+      if (disabled) await hint.waitFor();
+      else assert.equal(await hint.count(), 0);
+      await ui.capture('single-account');
       return;
     }
     if (ui.data.exhausted) {

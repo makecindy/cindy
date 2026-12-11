@@ -91,7 +91,20 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function unapprovedCreditsAccounts(routes: readonly ModelGroupRoute[], providerGroups: Readonly<Record<string, ProviderGroupConfig>>) {
+function creditsAccountNodeId(
+  source: { providerId: string; accountId?: string },
+  pools: ReadonlyMap<string, SubscriptionPoolView>,
+): string | null {
+  const accounts = pools.get(source.providerId)?.accounts;
+  const accountId = source.accountId ?? (accounts?.length === 1 ? accounts[0].id : undefined);
+  return accountId ? nodeId('account', `${source.providerId}\u0000${accountId}`) : null;
+}
+
+function unapprovedCreditsAccounts(
+  routes: readonly ModelGroupRoute[],
+  providerGroups: Readonly<Record<string, ProviderGroupConfig>>,
+  pools: ReadonlyMap<string, SubscriptionPoolView>,
+) {
   const explicitAccounts = new Map<string, string>();
   const accountsWithOptIn = new Set<string>();
   const pooledProviders = new Set<string>();
@@ -99,14 +112,14 @@ function unapprovedCreditsAccounts(routes: readonly ModelGroupRoute[], providerG
     for (const candidate of route.candidates) {
       if (candidate.off || candidate.agentDeviceId || candidate.agentKind !== 'codex') continue;
       const group = providerGroups[candidate.providerId];
-      if (!candidate.accountId || candidate.merged || candidate.via || group) {
+      const account = creditsAccountNodeId(candidate, pools);
+      if (!account || candidate.merged || candidate.via || group) {
         pooledProviders.add(candidate.providerId);
         for (const member of group?.members ?? []) {
           if (!member.paused && member.kind === 'local') pooledProviders.add(member.providerId);
         }
         continue;
       }
-      const account = nodeId('account', `${candidate.providerId}\u0000${candidate.accountId}`);
       explicitAccounts.set(account, candidate.providerId);
       if (candidate.allowCredits === true) accountsWithOptIn.add(account);
     }
@@ -436,8 +449,8 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
             credits={creditsAt(node.id)}
             creditsManagedByPool={poolCreditAccounts.has(node.id)}
             creditsUnapproved={node.kind === 'account' ? !!node.credits && creditsUnapproved.has(node.id)
-              : node.kind === 'source' && !node.candidate?.agentDeviceId && !!node.candidate?.accountId
-                && creditsUnapproved.has(nodeId('account', `${node.candidate.providerId}\u0000${node.candidate.accountId}`))}
+              : node.kind === 'source' && !!node.candidate && !node.candidate.agentDeviceId
+                && creditsUnapproved.has(creditsAccountNodeId(node.candidate, pools) ?? '')}
             active={!!related?.nodes.has(node.id)}
             off={!enabledNodes.has(node.id)} reason={reasons.get(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}
@@ -598,7 +611,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, shareQuota, standalone, standaloneShown,
   } = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive });
-  const creditsUnapproved = useMemo(() => unapprovedCreditsAccounts(config.routes, providerGroups), [config.routes, providerGroups]);
+  const creditsUnapproved = useMemo(() => unapprovedCreditsAccounts(config.routes, providerGroups, pools), [config.routes, providerGroups, pools]);
   const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
     if (iconDataUrl || pluginEngineKeyFromProviderId(id)) {
       const engine = engines.find((item) => item.providerId === id);

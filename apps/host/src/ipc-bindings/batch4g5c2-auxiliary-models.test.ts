@@ -522,6 +522,53 @@ test('Host smart routing always reads subscription quota and uses credits fallba
   }
 });
 
+test('Host keeps quota and availability for a multi-account source without offering credits fallback', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const providers = subscriptionThenManaged('fixture/pool', 'Fixture Pool');
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  const second = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
+  await updatePool('openai', pool => ({
+    ...pool, accounts: [...pool.accounts, { ...pool.accounts[0]!, id: second }],
+  }));
+  const updatedAt = Date.now();
+  const primary = { usedPercent: 100, windowMinutes: 10080, resetsAt: Math.ceil(updatedAt / 1000) + 3600 };
+  for (const id of ['default', second]) {
+    await writeStoredAccountUsage('openai', id, {
+      appServerBuckets: { codex: { limitId: 'codex', primary, secondary: null, updatedAt } },
+      credits: { hasCredits: true, unlimited: false, balance: '100' },
+      updatedAt,
+    });
+  }
+  const pool = await readDefaultSubscriptionPoolView('openai', { localView: true });
+  assert.equal(pool.accounts.length, 2);
+  assert.ok(pool.accounts.every(account => account.status === 'ready'));
+  const route = {
+    id: ROUTE_ID, name: 'Fixture pool route', strategy: 'order',
+    candidates: providers.map(provider => ({ agentKind: 'codex', providerId: provider.id, model: 'fixture/pool' })),
+  };
+  const req = { selection: { type: 'route', id: ROUTE_ID }, dryRun: true } as const;
+  for (const allowCredits of [undefined, true] as const) {
+    const candidates = [{ ...route.candidates[0], allowCredits }, route.candidates[1]];
+    h.groups.handlers.set({ routes: [{ ...route, candidates }] });
+    const result = await h.groups.handlers.resolve(req);
+    assert.equal(result.outcome, 'routed');
+    assert.equal(result.route.providerId, 'xd');
+    assert.equal(result.trace[0]?.why, 'limited');
+    assert.equal(result.trace[0]?.limitedUntilMs, primary.resetsAt * 1000);
+    h.groups.handlers.set({ routes: [{ ...route, candidates: candidates.slice(0, 1) }] });
+    const poolOnly = await h.groups.handlers.resolve(req);
+    assert.equal(poolOnly.outcome, 'routed');
+    assert.equal(poolOnly.why, 'only');
+  }
+  await updatePool('openai', settings => ({
+    ...settings, accounts: settings.accounts.map(account => ({ ...account, paused: true })),
+  }));
+  const paused = await h.groups.handlers.resolve(req);
+  assert.equal(paused.outcome, 'unavailable');
+  assert.equal(paused.trace[0]?.why, 'unavailable');
+});
+
 test('Host smart routing reads the quota of the model it would run, not the general Codex quota', { timeout: TEST_TIMEOUT_MS }, async t => {
   const providers = subscriptionThenManaged('fixture/spark', 'Fixture Spark');
   const h = await createHarness(t, { realRoutes: true, providers });

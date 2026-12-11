@@ -275,7 +275,7 @@ export function createImSessionRepo(
         workingDir,
         !routeOverride && laneProject
           ? await laneProject.resolve(providerSnapshot)
-          : await resolveImSessionDefaults(config, providerSnapshot, ns.source, routeOverride),
+          : await resolveImSessionDefaults(config, providerSnapshot, ns.source, routeOverride, { newTask: true }),
       );
       if (laneWorkingDir !== undefined) {
         row.workspaceKind = laneWorkingDir === null ? 'dialogue' : 'project';

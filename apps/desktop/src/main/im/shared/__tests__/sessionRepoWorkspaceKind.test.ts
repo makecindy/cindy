@@ -269,6 +269,7 @@ describe('workspaceKind 在复活 / upsert 冲突时的归属', () => {
       undefined,
       'telegram',
       route,
+      { newTask: true },
     );
 
     laneDir = PROJECT_DIR;
