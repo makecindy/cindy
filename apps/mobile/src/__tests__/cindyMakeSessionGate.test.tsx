@@ -24,6 +24,8 @@ const state = vi.hoisted(() => ({
   maker: { getSession: vi.fn() },
   invoke: vi.fn(),
   getRemoteResource: vi.fn(),
+  refreshCloudHome: vi.fn(),
+  cloudHomeEnabled: [] as boolean[],
   openLink: vi.fn(),
   unsubscribe: vi.fn(),
   connectionEpoch: 0,
@@ -53,6 +55,12 @@ vi.mock('@/device-link/remoteResourceCache', () => ({
 }));
 vi.mock('@/device-link/remoteResources', () => ({
   getRemoteResource: (...args: unknown[]) => state.getRemoteResource(...args),
+}));
+vi.mock('@/chat/useCloudCompanion', () => ({
+  useCloudCompanionHome: (enabled: boolean) => {
+    state.cloudHomeEnabled.push(enabled);
+    return { refresh: state.refreshCloudHome };
+  },
 }));
 vi.mock('@/session/newSessionCreation', () => ({
   useNewSessionCreationTask: () => state.task,
@@ -145,6 +153,8 @@ beforeEach(async () => {
   state.maker.getSession.mockReset().mockResolvedValue(null);
   state.invoke.mockReset().mockResolvedValue(null);
   state.getRemoteResource.mockReset().mockResolvedValue(null);
+  state.refreshCloudHome.mockReset().mockResolvedValue(undefined);
+  state.cloudHomeEnabled = [];
   state.openLink.mockReset().mockResolvedValue(undefined);
   state.unsubscribe.mockReset().mockResolvedValue(undefined);
   clearRememberedCompanionSessions();
@@ -950,12 +960,14 @@ it('keeps an unverified old session id out of the gate on CHANNEL_NOT_ALLOWED an
   }
 
   await act(async () => root.render(createElement(EntryFlow)));
+  expect(state.cloudHomeEnabled).toContain(true);
   expect(container.textContent).toContain('session.entry.failed');
   expect(state.maker.getSession).not.toHaveBeenCalled();
 
   const firstRetry = container.querySelector('[data-testid="session.entryRetry"]') as HTMLButtonElement | null;
   expect(firstRetry).not.toBeNull();
   await act(async () => firstRetry!.click());
+  expect(state.refreshCloudHome).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain('session.entry.missing');
   expect(state.maker.getSession).not.toHaveBeenCalled();
 

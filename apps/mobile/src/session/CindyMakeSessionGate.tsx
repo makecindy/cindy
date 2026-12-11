@@ -6,6 +6,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getRemoteResource } from '@/device-link/remoteResources';
 import { retryRemoteSyncRead } from '@/device-link/remoteSyncTask';
@@ -177,6 +178,7 @@ export function CompanionHomeEntryResolver({
     const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
     return () => subscription.remove();
   }, []);
+  const cloudHome = useCloudCompanionHome(focused && foreground);
   const onResolvedRef = useRef(onResolved);
   onResolvedRef.current = onResolved;
   const presence = getPresenceAvailability(deviceId);
@@ -272,7 +274,10 @@ export function CompanionHomeEntryResolver({
           action={{
             label: t('session.entry.retry'),
             testID: 'session.entryRetry',
-            onPress: () => setAttempt((value) => value + 1),
+            onPress: () => {
+              void cloudHome.refresh();
+              setAttempt((value) => value + 1);
+            },
           }}
           numberOfLines={0}
         />

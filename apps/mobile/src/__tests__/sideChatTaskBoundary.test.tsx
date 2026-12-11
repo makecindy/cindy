@@ -808,4 +808,24 @@ describe('side chat task lifecycle', () => {
     expect(state.resolverCalls).toEqual([]);
     expect(state.setParams).not.toHaveBeenCalled();
   });
+
+  it('skips router.setParams while unfocused and syncs once the screen regains focus', () => {
+    state.source = 'bot';
+    state.focused = false;
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main' };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="BackgroundCompanion" />}</SessionTaskLayout>));
+    expect(state.setParams).not.toHaveBeenCalled();
+
+    state.focused = true;
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="BackgroundCompanion" />}</SessionTaskLayout>));
+    expect(state.setParams).toHaveBeenCalledWith({
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      sessionId: 'new-main',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    });
+  });
 });

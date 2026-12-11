@@ -2456,7 +2456,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   useEffect(() => {
     if (
-      !sessionId
+      !pluginScreenFocused
+      || !sessionId
       || isSharedTaskPeer(deviceId)
       || routeDeviceIdSource === 'mcp-app'
       || companionEntry.readOnly
@@ -2506,6 +2507,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId,
     getPresenceAvailability,
     linkedDeviceId,
+    pluginScreenFocused,
     resourceCacheRevision,
     routeDeviceIdSource,
     routeResourceCollectionId,

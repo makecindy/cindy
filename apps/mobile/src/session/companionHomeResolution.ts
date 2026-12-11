@@ -2,7 +2,7 @@ import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { getActiveMobileSessionRealm } from '@/config/env';
-import { peekRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+import { peekRemoteCollectionCache, peekRemoteCollectionCacheForAccount } from '@/device-link/remoteResourceAvailability';
 import { peekCachedCloudHome, peekRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
@@ -198,7 +198,9 @@ export function readCachedCompanionHomeTarget(
   const realm = getActiveMobileSessionRealm();
   const cloud = peekCachedCloudHome(owner.accountId, realm);
   const diskRows = peekRemoteResourceSnapshot(owner.accountId)?.items[TEAMMATES_COLLECTION_ID] ?? [];
-  const memoryRows = collectionOwner ? peekRemoteCollectionCache(collectionOwner, TEAMMATES_COLLECTION_ID) : [];
+  const memoryRows = collectionOwner
+    ? peekRemoteCollectionCache(collectionOwner, TEAMMATES_COLLECTION_ID)
+    : peekRemoteCollectionCacheForAccount(owner.accountId, TEAMMATES_COLLECTION_ID);
   const teammateRows = memoryRows.length
     ? [...memoryRows, ...diskRows.filter((row) => !memoryRows.some((cached) => cached.key === row.key))]
     : diskRows;

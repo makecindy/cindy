@@ -8195,11 +8195,25 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       sessionId: 'bot-main-1',
     });
     expect(remoteSessionStore.getCompanionHomeDeviceId('bot-main-1', undefined, collectionOwner)).toBe('canonical-mac');
+    readRemoteCollectionCache(`${owner.accountId}:0`, 'teammates');
+    writeRemoteCollectionCache(`${owner.accountId}:0`, 'teammates', [
+      {
+        key: 'retired-mac-id:bot-1',
+        host: { deviceId: 'retired-mac-id', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-2',
+          display: { title: 'Design Bot', timestamp: 2_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-1' } }],
+        },
+      },
+    ]);
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')?.deviceId).toBe('canonical-mac');
 
     remoteSessionStore.pinLegacyHistorySession('bot-main-1', 'retired-mac-id');
-    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', undefined, collectionOwner)).toBeNull();
-    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', 'bot-1', collectionOwner)?.deviceId).toBe('canonical-mac');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')).toBeNull();
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', 'bot-1')?.deviceId).toBe('canonical-mac');
     remoteSessionStore.unpinLegacyHistorySession('bot-main-1', 'retired-mac-id');
-    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', undefined, collectionOwner)?.deviceId).toBe('canonical-mac');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')?.deviceId).toBe('canonical-mac');
   });
 });

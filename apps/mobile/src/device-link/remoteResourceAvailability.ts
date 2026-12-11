@@ -23,6 +23,14 @@ export function peekRemoteCollectionCache(owner: string, collectionId: string): 
   return owner === cacheOwner ? collections.get(collectionId) ?? [] : [];
 }
 
+export function peekRemoteCollectionCacheForAccount(
+  accountId: string,
+  collectionId: string,
+): HostedRemoteCollectionItem[] {
+  if (!accountId || !cacheOwner.startsWith(`${accountId}:`)) return [];
+  return collections.get(collectionId) ?? [];
+}
+
 export function hasRemoteCollectionCache(owner: string, collectionId: string): boolean {
   return owner === cacheOwner && collections.has(collectionId);
 }

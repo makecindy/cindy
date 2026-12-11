@@ -104,6 +104,7 @@ export function SessionTaskLayout({ children }: {
   const session = useRemoteSessionDetail(deviceId, sessionId);
   const navigation = useNavigation<SessionRouteParamsNavigation>();
   const router = useRouter();
+  const focused = useIsFocused();
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
   const normalizedLegacyHistoryRef = useRef<{ sessionId: string; deviceId: string } | null>(null);
   if (legacyHistory && deviceId) {
@@ -154,7 +155,6 @@ export function SessionTaskLayout({ children }: {
     ? (remoteSessionStore.getCompanionHomeTarget?.(
         sessionId,
         routeResourceKind === 'bot' ? routeResourceId : undefined,
-        authOwner.accountId ? `${authOwner.accountId}:${authOwner.generation}` : undefined,
       ) ?? null)
     : null;
   const companionLookupScope = companionHomeTarget
@@ -205,7 +205,7 @@ export function SessionTaskLayout({ children }: {
       ) ?? '')
     : '';
   useEffect(() => {
-    if (!companionHomeTarget || needsCompanionCanonicalLookup) return;
+    if (!focused || !companionHomeTarget || needsCompanionCanonicalLookup) return;
     const needsDeviceUpdate = activeDeviceId !== linkedDeviceId;
     const needsSessionUpdate = activeSessionId !== sessionId;
     const needsResourceParams = routeResourceKind !== 'bot'
@@ -225,6 +225,7 @@ export function SessionTaskLayout({ children }: {
     activeSessionId,
     companionHomeTarget,
     companionTargetDeviceName,
+    focused,
     linkedDeviceId,
     needsCompanionCanonicalLookup,
     routeResourceCollectionId,
@@ -254,7 +255,6 @@ export function SessionTaskLayout({ children }: {
     dimensions.width, dimensions.height, dimensions.fontScale,
     adaptiveWindow.insets.top, adaptiveWindow.insets.bottom, adaptiveWindow.insets.left, adaptiveWindow.insets.right, adaptiveWindow.barEdge,
   ]));
-  const focused = useIsFocused();
   const sidebarWidthPreference = useSessionSidebarWidthPreference();
   const floatingWidth = buildWideSessionNavLayout({ windowWidth: adaptiveWindow.width,
     preferredWidth: sidebarWidthPreference.width, trailingReserve: sharedStatusRowTrailingReserve(adaptiveWindow, nativeHeaderHeight) }).drawerWidth;
