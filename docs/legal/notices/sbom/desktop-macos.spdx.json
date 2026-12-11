@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/fc502cfc46113116ca1402883d380af869b1cb5f8413f93d7702f3edee00ba9d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/67b312ae728da0fa8c83bbd17ec61837ddc406ebb104e068cdc25199bebe59da",
   "creationInfo": {
-    "created": "2026-12-10T23:15:23Z",
+    "created": "2026-12-11T00:09:25Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -13410,8 +13410,8 @@
     },
     {
       "name": "protobufjs",
-      "SPDXID": "SPDXRef-Package-1e336c3f5264317b",
-      "versionInfo": "7.6.5",
+      "SPDXID": "SPDXRef-Package-00a7bdba5b8fac23",
+      "versionInfo": "7.6.6",
       "downloadLocation": "https://github.com/protobufjs/protobuf.js",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -13421,7 +13421,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/protobufjs@7.6.5"
+          "referenceLocator": "pkg:npm/protobufjs@7.6.6"
         }
       ]
     },
@@ -20337,7 +20337,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-1e336c3f5264317b"
+      "relatedSpdxElement": "SPDXRef-Package-00a7bdba5b8fac23"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

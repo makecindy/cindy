@@ -6609,7 +6609,7 @@ SECTION 2: npm packages (1733 packages)
 - balanced-match@4.0.4 — MIT — https://github.com/juliangruber/balanced-match
 - barcode-detector@3.2.5 — MIT — https://github.com/Sec-ant/barcode-detector
 - base64-js@1.5.1 — MIT — https://github.com/beatgammit/base64-js
-- baseline-browser-mapping@2.10.43 — Apache-2.0 — https://github.com/web-platform-dx/baseline-browser-mapping
+- baseline-browser-mapping@2.11.43 — Apache-2.0 — https://github.com/web-platform-dx/baseline-browser-mapping
 - bcp-47@2.1.2 — MIT — https://github.com/wooorm/bcp-47
 - bcp-47-match@2.0.3 — MIT — https://github.com/wooorm/bcp-47-match
 - bcrypt-pbkdf@1.0.2 — BSD-3-Clause — https://github.com/joyent/node-bcrypt-pbkdf
@@ -7443,7 +7443,7 @@ SECTION 2: npm packages (1733 packages)
 - prosemirror-tables@1.8.5 — MIT — https://github.com/ProseMirror/prosemirror-tables
 - prosemirror-transform@1.12.0 — MIT — https://github.com/prosemirror/prosemirror-transform
 - prosemirror-view@1.42.9 — MIT — https://code.haverbeke.berlin/prosemirror/prosemirror-view
-- protobufjs@7.6.5 — BSD-3-Clause — https://github.com/protobufjs/protobuf.js
+- protobufjs@7.6.6 — BSD-3-Clause — https://github.com/protobufjs/protobuf.js
 - proxy-addr@2.0.8 — MIT — https://github.com/jshttp/proxy-addr
 - pump@3.0.4 — MIT — https://github.com/mafintosh/pump
 - punycode@2.3.1 — MIT — https://github.com/mathiasbynens/punycode.js
@@ -29123,7 +29123,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[129] Applies to: npm:@aws-crypto/sha256-browser@5.2.0, npm:@aws-crypto/supports-web-crypto@5.2.0, npm:@chevrotain/types@11.1.2, npm:@google/genai@1.52.0, npm:@google/model-viewer@4.3.1, npm:@pkgjs/parseargs@0.11.0, npm:baseline-browser-mapping@2.10.43, npm:gaxios@7.1.3, npm:gaxios@7.2.0, npm:gcp-metadata@8.1.2, npm:gcp-metadata@8.1.3, npm:google-auth-library@10.5.0, npm:google-auth-library@10.9.0, npm:google-logging-utils@1.1.3, npm:googleapis-common@8.0.2, npm:long@5.3.2, npm:xcode@4.0.0
+[129] Applies to: npm:@aws-crypto/sha256-browser@5.2.0, npm:@aws-crypto/supports-web-crypto@5.2.0, npm:@chevrotain/types@11.1.2, npm:@google/genai@1.52.0, npm:@google/model-viewer@4.3.1, npm:@pkgjs/parseargs@0.11.0, npm:baseline-browser-mapping@2.11.43, npm:gaxios@7.1.3, npm:gaxios@7.2.0, npm:gcp-metadata@8.1.2, npm:gcp-metadata@8.1.3, npm:google-auth-library@10.5.0, npm:google-auth-library@10.9.0, npm:google-logging-utils@1.1.3, npm:googleapis-common@8.0.2, npm:long@5.3.2, npm:xcode@4.0.0
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -49153,7 +49153,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[628] Applies to: npm:protobufjs@7.6.5
+[628] Applies to: npm:protobufjs@7.6.6
 ------------------------------------------------------------------------------
 This license applies to all parts of protobuf.js except those files
 either explicitly including or referencing a different license or
