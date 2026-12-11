@@ -8417,7 +8417,6 @@ async function updateLocalGhostPackageLocked(
   isCurrent?: () => boolean,
   expectedSourceChanged?: boolean,
   manifestSource?: 'stored-release',
-  /** Runs after the update is committed and before a resident plugin restarts. */
   beforeStart?: (ghost: InstalledGhost) => void,
 ): Promise<InstalledGhost> {
   if (isCurrent?.() === false) {
@@ -8771,7 +8770,6 @@ export async function installOrUpdateLocalGhostPackageFromForge(
         throwIpcError('PRECONDITION_FAILED', '目标插件在确认后已变化，请重新选择');
       }
       const debugConfirmed = oidcConfirm === 'debug-confirmed';
-      // Record the debug identity confirmation before a resident copy starts, so it can request the identity right away.
       const recordDebugConfirmation = (ghost: InstalledGhost) =>
         syncForgeDebugIdentityConfirmation(ghost, forgeNamespace, debugConfirmed);
       if (!installed) {

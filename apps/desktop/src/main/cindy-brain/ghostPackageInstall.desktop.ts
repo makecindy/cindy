@@ -13,7 +13,6 @@ export function createDesktopGhostPackageInstaller(ports: {
 }) {
   return (manager: GhostManager, file: string, options: GhostPackageInstallOptions & {
     deferUsageBinding?: boolean;
-    /** Runs after the package is committed and before a resident plugin starts. */
     beforeStart?(ghost: InstalledGhost): void;
   }) => {
     const notifyCommitted = ports.captureCommitNotification?.();

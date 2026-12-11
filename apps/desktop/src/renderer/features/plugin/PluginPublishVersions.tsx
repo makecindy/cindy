@@ -323,7 +323,6 @@ function VersionTechnicalFields({ release }: { release: ContributionReleaseView 
 function VersionSubmittedContent({ release, loading }: { release?: ContributionReleaseView; loading: boolean }) {
   const { t } = useTranslation();
   const content = release?.content;
-  // 我的插件发布到公共插件市场，身份权限用公共插件的文案。
   const permissions = usePluginPermissionFacts(content?.permissions ?? [], 'public');
   const notes = content?.manifestView.releaseNotes;
   if (loading) return <p role="status">{t(`${copy}.loading`)}</p>;

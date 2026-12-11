@@ -43,7 +43,9 @@ describe('Forge OIDC install entry wiring', () => {
     const body = forgeInstallBody();
     expect(body).toContain("const debugConfirmed = oidcConfirm === 'debug-confirmed';");
     expect(body).not.toMatch(/debug-declined'\)\s*\{\s*throwIpcError/);
-    expect(body.match(/syncForgeDebugIdentityConfirmation\(ghost, forgeNamespace, debugConfirmed\)/g)).toHaveLength(2);
+    expect(body.match(/syncForgeDebugIdentityConfirmation\(ghost, forgeNamespace, debugConfirmed\)/g)).toHaveLength(1);
+    expect(body).toContain('beforeStart: recordDebugConfirmation,');
+    expect(body).toMatch(/updateSource\?\.sourceChanged,\s*undefined,\s*recordDebugConfirmation,\s*\)/);
   });
 
   it('Agent 安装先在锁外求得插件确认，再在锁内交给装入事务复核', () => {
