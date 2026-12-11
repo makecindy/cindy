@@ -1503,11 +1503,12 @@ interface ElectronAPI {
     bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest) => Promise<import('../shared/modelGroups').ModelGroupBindSessionResult>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
-    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
     applySwitchOffer: (request: {
       sessionId: string;
       offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
       providerGroupExhausted?: boolean;
+      excludeCurrentModel?: boolean;
     }) => Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult>;
   },
 

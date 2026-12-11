@@ -104,18 +104,25 @@ const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large
 const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
 const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i;
 
+export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals): boolean {
+  const reason = signals.reason ?? '';
+  const tag = signals.sdkError ?? '';
+  const message = signals.message ?? '';
+  return (
+    signals.codexErrorInfo === 'cyberPolicy' ||
+    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
+    tag === 'content_filter' ||
+    isProviderSafetyRefusalError(message, reason)
+  );
+}
+
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
   const message = signals.message ?? '';
-  if (
-    signals.codexErrorInfo === 'cyberPolicy' ||
-    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
-    tag === 'content_filter' ||
-    isProviderSafetyRefusalError(message, reason)
-  ) {
+  if (isSafetyRefusalErrorSignals(signals)) {
     return false;
   }
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
@@ -162,7 +169,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
     || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(message);
 }
 
-export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'connection';
+export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'connection' | 'safety-refusal';
 
 export const MODEL_GROUP_SAME_SOURCE_RETRIES = 2;
 
@@ -214,9 +221,9 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
-    ['sessionBudgetExceeded', 'contextWindowExceeded', 'cyberPolicy', 'misalignmentPolicyViolation'].includes(input.codexErrorInfo ?? '') ||
-    ['invalid_request', 'invalid_request_error', 'context_length_exceeded', 'content_filter'].includes(tag) ||
-    isProviderSafetyRefusalError(input.message ?? '', reason)) return null;
+    ['sessionBudgetExceeded', 'contextWindowExceeded'].includes(input.codexErrorInfo ?? '') ||
+    ['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag)) return null;
+  if (isSafetyRefusalErrorSignals(input)) return 'safety-refusal';
   if (reason === 'acp-usage-limit' || reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
@@ -272,9 +279,11 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
+  excludeCurrentModel?: true;
   locationUnavailable?: true;
   botOnly?: true;
   retryClientId?: string;
+  refusedTurnClientId?: string;
 }
 
 export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';

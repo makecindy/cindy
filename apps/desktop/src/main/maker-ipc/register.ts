@@ -1525,6 +1525,7 @@ import {
   createPendingAgentSwitchRegistry,
   isUserPendingAgentSwitchIntent,
   performSessionAgentSwitch,
+  prepareCleanSafetyRebuildForSession,
   projectPendingModelGroupTarget,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
@@ -1798,6 +1799,7 @@ import {
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
+import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
   bindModelGroupSession,
@@ -13123,6 +13125,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     peekPendingHandoff: sessionId => agentHandoffPending.peek(sessionId),
+    hasCleanSafetyRebuild: sessionId => agentHandoffPending.hasCleanSafetyRebuild(sessionId),
     relocateNativeHistory: createNativeHistoryRelocator(app.getPath('userData'), remoteBackgroundInvoke),
     resolveProviderGroupTarget: (sessionId, target) =>
       providerGroupService ? providerGroupService.resolveSwitchTarget(sessionId, target) : Promise.resolve(null),
@@ -13149,11 +13152,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return !getSchedulerIfInitialized()?.resolveInflightRunForSession(sessionId)
         && !hasPendingSchedulerTargetInput(sessionId);
     },
-    assertModelRouteUsable: async (agent, model, providerId, sessionId, targetAgentDeviceId) => {
+    assertModelRouteUsable: async (agent, model, providerId, sessionId, targetAgentDeviceId, remoteHostId) => {
       const agentDeviceId = targetAgentDeviceId !== undefined
         ? targetAgentDeviceId
         : sessionId ? await readSessionAgentDeviceId(sessionId) : null;
-      return agentDeviceId ? undefined : assertModelRouteUsable(agent, model, providerId);
+      return agentDeviceId ? undefined : assertModelRouteUsable(agent, model, providerId, remoteHostId);
     },
     assertAgentDeviceRouteUsable,
     describeAgentDevice,
@@ -13199,8 +13202,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       projectDeferredCredentialSwitchIntent(getPendingCredentialSwitchTarget(sessionId)),
     insertBoundaryMessage: createAgentSwitchBoundaryInsert((id, body) => createDbMessage(id, body)),
     applyResumeFallbackAtomically: applyAgentSwitchResumeFallbackAtomically,
-    setPendingHandoff: (sessionId, handoff, expectedGeneration, replay) =>
-      agentHandoffPending.set(sessionId, handoff, expectedGeneration, replay),
+    setPendingHandoff: (sessionId, handoff, expectedGeneration, replay, opts) =>
+      agentHandoffPending.set(sessionId, handoff, expectedGeneration, replay, opts),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     rememberThinkingIntent: createRememberThinkingIntent({ broadcastToAllWindows }),
     bootstrapSwitchedSession: createSwitchedSessionBootstrap({
@@ -21116,31 +21119,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   });
 
-  registerModelGroupSwitchOfferApplier(async (sessionId, expected, hint) => {
-    const latest = await readModelGroupRecoveryOffer(sessionId, undefined, hint).catch(() => null);
-    const sameOffer = (offer: typeof latest) => !!offer && offer.agentKind === expected.agentKind
-      && offer.providerId === expected.providerId && offer.model === expected.model
-      && (offer.agentDeviceId ?? null) === (expected.agentDeviceId ?? null)
-      && (offer.accountId ?? null) === (expected.accountId ?? null)
-      && offer.selection.type === expected.selection.type && offer.selection.id === expected.selection.id;
-    if (!sameOffer(latest)) return 'stale';
-    const fallback = await maybeApplySessionRuntimeFallback(sessionId, 1, Date.now(), true, () => true, {
-      retrySameSource: false,
-      accountUnavailable: true,
-      hasImages: false,
-      manual: true,
-      manualOffer: latest!,
-      ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
-    }).catch((error: unknown) => {
-      log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
-      return null;
-    });
-    if (fallback?.outcome !== 'switched') {
-      log.warn('model group switch offer not applied', { sessionId, outcome: fallback?.outcome ?? 'error' });
-      return 'failed';
-    }
-    return 'switched';
-  });
+  registerModelGroupSwitchOfferApplier((sessionId, expected, hint) => applyModelGroupSwitchOfferCore({
+    readOffer: (id, offerHint) => readModelGroupRecoveryOffer(id, undefined, offerHint),
+    readRecovery: (id) => agentInputCoordinatorHolder?.getProjection(id).recovery,
+    applyFallback: (id, plan) => maybeApplySessionRuntimeFallback(
+      id, 1, Date.now(), true, () => true, plan.recovery, plan.fallbackReason,
+    ),
+    logWarn: (message, details) => log.warn(message, details),
+  }, sessionId, expected, hint));
 
   tryGoalModelGroupRecoveryHolder = async (sessionId, signals) => {
     const row = await getSessionRowSnapshot(sessionId);
@@ -21163,7 +21149,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       signals.usageLimit === true ||
       signals.errorKind === 'usage_limit' ||
       signals.errorKind === 'auth';
-    const cause = modelGroupSwitchCause(normalizedSignals, scope);
+    const cause = scope === 'safety-refusal' ? 'provider_safety_refusal' : modelGroupSwitchCause(normalizedSignals, scope);
     const fallback = await maybeApplySessionRuntimeFallback(
       sessionId,
       1,
@@ -21174,6 +21160,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         retrySameSource: false,
         accountUnavailable,
         hasImages: false,
+        ...(scope === 'safety-refusal' ? { excludeCurrentModel: true as const } : {}),
         ...(normalizedSignals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
         ...(isRemoteLocationUnavailableError(normalizedSignals) ? { locationUnavailable: true as const } : {}),
       },
@@ -23027,6 +23014,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const expectedSwitch = agentInputCoordinatorHolder?.takeRetrySwitchRevision(sessionId, options?.clientId);
       await applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, {
         signal: options?.signal, expectedRevision: expectedSwitch, nextInputChars: options?.nextInputChars, scheduled,
+        ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
       const pending = scheduled ? readScheduledPendingSwitch(sessionId) : agentSwitchPending.get(sessionId);
       if (pending?.targetAgentDeviceId !== undefined) {
@@ -23064,6 +23052,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         agentInputCoordinatorHolder?.setProviderGroupSendReconnect(sessionId, null);
       });
     },
+    prepareCleanSafetyRebuild: (sessionId, options) =>
+      prepareCleanSafetyRebuildForSession(agentSwitchDeps, sessionId, options),
     prepareUnhealthySession: prepareUnhealthySessionForSend,
     workdirDiagnostics: workdirLog,
     log,
