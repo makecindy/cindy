@@ -4086,6 +4086,7 @@
         "imported": "Ya importadas",
         "sourceError": "No se pudo leer el historial de {{name}}"
       },
+      "directoryUnconfirmed": "Estado de la carpeta sin confirmar",
       "missingDir": "Falta la carpeta",
       "groupTasks_one": "{{count}} tarea",
       "groupTasks_other": "{{count}} tareas",
@@ -15086,6 +15087,7 @@
         "description": "Cuando este amigo llegue a un inicio de sesión, una contraseña o un código que no pueda ingresar por sí mismo, puede pedirte que lo ingreses en cualquiera de tus dispositivos. Los datos que ingreses nunca se comparten con él."
       },
       "intro": "Elige qué habilidades, herramientas y servidores MCP puede usar este amigo. Los cambios se aplican desde el siguiente mensaje.",
+      "projectIntro": "Este amigo hereda de su proyecto las habilidades de los complementos locales.",
       "alwaysOn": "Siempre activa",
       "core": {
         "group": "Habilidad principal",

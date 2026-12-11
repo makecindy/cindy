@@ -3999,6 +3999,7 @@
         "imported": "已经导入过的任务",
         "sourceError": "{{name}} 的记录读不出来"
       },
+      "directoryUnconfirmed": "目录状态尚未确认",
       "missingDir": "原文件夹已不存在",
       "groupTasks_other": "{{count}} 个任务",
       "dialogue": "对话",
@@ -14883,6 +14884,7 @@
         "description": "遇到需要你本人输入的登录信息、密码或验证码时，允许这位伙伴请你在任意设备上填写。你填写的内容不会交给它。"
       },
       "intro": "选择这位伙伴能用的技能、工具和 MCP，从下一条消息开始生效。",
+      "projectIntro": "这位伙伴从所在项目继承本机插件技能。",
       "alwaysOn": "始终开启",
       "core": {
         "group": "核心技能",

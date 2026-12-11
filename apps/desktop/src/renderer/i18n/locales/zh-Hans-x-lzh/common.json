@@ -3999,6 +3999,7 @@
         "imported": "已纳之差事",
         "sourceError": "{{name}} 之记录读之未成"
       },
+      "directoryUnconfirmed": "目录存否未明",
       "missingDir": "原卷匣已不存",
       "groupTasks_other": "差事 {{count}}",
       "dialogue": "言谈",
@@ -14883,6 +14884,7 @@
         "description": "遇须君亲书之登录信息、密码或验证码，许此同伴请君于任一设备填之。君所填者不交予它。"
       },
       "intro": "择此同伴可用之技艺、器具与 MCP，自下一讯始行。",
+      "projectIntro": "此同伴之本机法器技艺，承自所属之案。",
       "alwaysOn": "常开",
       "core": {
         "group": "本技",

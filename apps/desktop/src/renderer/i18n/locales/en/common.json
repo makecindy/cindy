@@ -4038,6 +4038,7 @@
         "imported": "Already imported",
         "sourceError": "Couldn’t read {{name}} history"
       },
+      "directoryUnconfirmed": "Folder status unconfirmed",
       "missingDir": "Folder missing",
       "groupTasks_one": "1 session",
       "groupTasks_other": "{{count}} sessions",
@@ -14951,6 +14952,7 @@
         "description": "When this buddy reaches a sign-in, password or code it can't type itself, it may ask you to type it on any of your devices. Your values are never shared with it."
       },
       "intro": "Choose which skills, tools and MCP servers this buddy can use. Changes apply from the next message.",
+      "projectIntro": "This buddy inherits local plugin skills from its project.",
       "alwaysOn": "Always on",
       "core": {
         "group": "Core skill",

@@ -4086,6 +4086,7 @@
         "imported": "Déjà importées",
         "sourceError": "Impossible de lire l’historique de {{name}}"
       },
+      "directoryUnconfirmed": "État du dossier à confirmer",
       "missingDir": "Dossier introuvable",
       "groupTasks_one": "{{count}} tâche",
       "groupTasks_other": "{{count}} tâches",
@@ -15086,6 +15087,7 @@
         "description": "Lorsque cet ami rencontre une connexion, un mot de passe ou un code qu'il ne peut pas saisir lui-même, il peut vous demander de le saisir sur l'un de vos appareils. Les valeurs saisies ne lui sont jamais communiquées."
       },
       "intro": "Choisissez les skills, outils et serveurs MCP que cet ami peut utiliser. Les changements s’appliquent dès le prochain message.",
+      "projectIntro": "Cet ami hérite des skills des plugins locaux de son projet.",
       "alwaysOn": "Toujours actif",
       "core": {
         "group": "Skill de base",
