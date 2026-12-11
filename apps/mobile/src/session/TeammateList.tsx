@@ -190,10 +190,9 @@ export function useTeammateRowRenderer({
       : undefined;
     const groupUnread = groupUnreadCount !== undefined ? groupUnreadCount > 0 : groupMainUnread;
     const groupActivity =
-      entry.row.item.display.teammateActivity?.phase === 'running'
-      || entry.row.item.display.teammateActivity?.phase === 'error'
-        ? undefined
-        : entry.row.item.display.teammateActivity;
+      entry.row.item.display.teammateActivity?.phase === 'needs-interaction'
+        ? entry.row.item.display.teammateActivity
+        : undefined;
     const groupBaseStatus = resolveTeammateStatus({
       online: groupOnline,
       unread: groupUnread,

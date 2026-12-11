@@ -1245,7 +1245,7 @@
     "switchFailed": "Belum bisa mengganti komputer utama. Coba lagi nanti.",
     "skillTargetOutdated": "Skill di {{name}} punya isi lebih dari 64 KB, yang tidak bisa diterima Cindy versi lama di “{{device}}”. Perbarui Cindy di komputer itu sebelum memindahkan buddy-mu. Buddy-mu tetap di komputer asal",
     "skillTargetOutdated_skill": "Cindy versi lama di “{{device}}” tidak bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer tujuan lalu coba lagi.",
-    "unknownDevice": "komputer lain",
+    "unknownDevice": "Komputer tanpa nama",
     "runsOn": "Berjalan di “{{device}}”",
     "homeTitle": "Komputer utama",
     "moveTo": "Pindah ke “{{device}}”",

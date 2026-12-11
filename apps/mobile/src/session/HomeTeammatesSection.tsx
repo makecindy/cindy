@@ -224,17 +224,32 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
   const summaryOnHeader = collapsed || showStrip;
   const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
-  const { unread, waiting, errorLabel } = useAttentionSummary(
+  const { unread, mentioned, hasNonGroupUnread, groupDone, waiting, errorLabel } = useAttentionSummary(
     visible ? summaryEntries : null,
     activities,
     roster.isOnline,
     groups.isOnline,
     activeTasksByTeammate,
+    activeTasksByGroup,
     teammateKeyForRow,
   );
-  const attentionLabel = [unread ? t('devices.companions.unread') : '', waiting ? t('devices.companions.awaiting') : errorLabel]
-    .filter(Boolean).join(', ');
-  const attentionStyle = [styles.unreadDot, waiting ? styles.attentionDot : errorLabel ? styles.errorDot : null];
+  const showGroupDone = groupDone && !waiting && !errorLabel && !mentioned && !hasNonGroupUnread;
+  const attentionLabel = [
+    unread ? t('devices.companions.unread') : '',
+    mentioned ? t('groupChat.thread.mentioned') : '',
+    showGroupDone ? t('devices.companions.avatarStatus.done') : '',
+    waiting ? t('devices.companions.awaiting') : errorLabel,
+  ].filter(Boolean).join(', ');
+  const attentionStyle = [
+    styles.unreadDot,
+    waiting
+      ? styles.attentionDot
+      : errorLabel
+        ? styles.errorDot
+        : mentioned || hasNonGroupUnread
+          ? null
+          : groupDone ? styles.doneDot : styles.neutralUnreadDot,
+  ];
   const setTeammatesCollapsed = navigation.setTeammatesCollapsed;
   const toggleCollapsed = useCallback(() => {
     if (swipeRegistry?.closeOpenRow()) return;
@@ -608,36 +623,66 @@ function useAttentionSummary(
   isOnline: (host: RemoteResourceHostTarget) => boolean,
   isGroupOnline: (host: RemoteResourceHostTarget) => boolean,
   activeTasksByTeammate?: ReadonlyMap<string, MobileTeammateTasksSummary>,
+  activeTasksByGroup?: ReadonlyMap<string, MobileTeammateTasksSummary>,
   teammateKeyForRow?: (row: HostedRemoteCollectionItem) => string,
 ) {
   const { user } = useAuth();
   const { t, i18n } = useTranslation();
-  const readUnread = useCallback(() => entries?.some(entry => {
-    const { row } = entry;
-    const mainUnread = isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id,
-      row.item.display.lastReplyAt, entry.kind === 'group' ? row.lastReplySequence : undefined);
-    if (entry.kind === 'bot' && activeTasksByTeammate && teammateKeyForRow) {
-      const summary = activeTasksByTeammate.get(teammateKeyForRow(row));
-      if (summary && summary.unreadDoneCount > 0) return true;
+  const readUnreadKey = useCallback(() => {
+    let unread = false;
+    let mentioned = false;
+    let hasNonGroupUnread = false;
+    let groupDone = false;
+    for (const entry of entries ?? []) {
+      const { row } = entry;
+      const mainUnread = isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id,
+        row.item.display.lastReplyAt, entry.kind === 'group' ? row.lastReplySequence : undefined);
+      if (entry.kind === 'bot') {
+        const summary = activeTasksByTeammate && teammateKeyForRow ? activeTasksByTeammate.get(teammateKeyForRow(row)) : undefined;
+        if (mainUnread || (summary && summary.unreadDoneCount > 0)) {
+          unread = true;
+          hasNonGroupUnread = true;
+        }
+        continue;
+      }
+      const groupSummary = activeTasksByGroup?.get(row.item.ref.id);
+      if (groupSummary && groupSummary.unreadDoneCount > 0) groupDone = true;
+      const groupUnread = row.chatUnread
+        ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0
+        : mainUnread;
+      if (groupUnread) {
+        unread = true;
+        if (row.chatUnread && (mainUnread ? row.chatUnread.mentioned : row.chatUnread.threadMentioned)) {
+          mentioned = true;
+        }
+      }
     }
-    return entry.kind === 'group' && row.chatUnread
-      ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0 : mainUnread;
-  }) ?? false, [activeTasksByTeammate, entries, teammateKeyForRow, user?.id]);
-  const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
+    return `${Number(unread)}:${Number(mentioned)}:${Number(hasNonGroupUnread)}:${Number(groupDone)}`;
+  }, [activeTasksByGroup, activeTasksByTeammate, entries, teammateKeyForRow, user?.id]);
+  const unreadKey = useSyncExternalStore(subscribeRemoteResourceCache, readUnreadKey);
+  const unread = unreadKey[0] === '1';
+  const mentioned = unreadKey[2] === '1';
+  const hasNonGroupUnread = unreadKey[4] === '1';
+  const groupDone = unreadKey[6] === '1';
+  const unreadSummary = { unread, mentioned, hasNonGroupUnread, groupDone };
   let errorLabel = '';
   for (const { kind, row } of entries ?? []) {
     const online = (kind === 'group' ? isGroupOnline : isOnline)(row.host);
     const { waiting, attention } = teammateAttention(row, online, activities, i18n.language);
-    if (waiting) return { unread, waiting, errorLabel: '' };
-    const summary = kind === 'bot' && activeTasksByTeammate && teammateKeyForRow
-      ? activeTasksByTeammate.get(teammateKeyForRow(row))
-      : undefined;
-    if (summary && summary.awaitingCount > 0) return { unread, waiting: true, errorLabel: '' };
-    const hasError = (kind !== 'group' && online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
-      || Boolean(summary && summary.errorCount > 0);
-    errorLabel ||= attention || (hasError ? t('devices.companions.avatarStatus.error') : '');
+    if (waiting) return { ...unreadSummary, waiting, errorLabel: '' };
+    const summary = kind === 'group'
+      ? activeTasksByGroup?.get(row.item.ref.id)
+      : activeTasksByTeammate && teammateKeyForRow
+        ? activeTasksByTeammate.get(teammateKeyForRow(row))
+        : undefined;
+    if (summary && summary.awaitingCount > 0) return { ...unreadSummary, waiting: true, errorLabel: '' };
+    const hasError = kind !== 'group' && (
+      (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
+      || Boolean(summary && summary.errorCount > 0)
+    );
+    errorLabel ||= (kind !== 'group' ? attention : '') || (hasError ? t('devices.companions.avatarStatus.error') : '');
   }
-  return { unread, waiting: false, errorLabel };
+  return { ...unreadSummary, waiting: false, errorLabel };
 }
 
 interface StripCellProps {
@@ -651,7 +696,7 @@ function StripCell({ entry, selected, online, connected, quiet, taskSummary, onP
   const currentPress = useRef(onPress);
   useLayoutEffect(() => { currentPress.current = onPress; }, [onPress]);
   const press = useCallback(() => currentPress.current(), []);
-  if (entry.kind === 'group') return <GroupStripCell entry={entry} selected={selected} online={online} connected={connected} quiet={quiet} onPress={press} />;
+  if (entry.kind === 'group') return <GroupStripCell entry={entry} selected={selected} online={online} connected={connected} quiet={quiet} taskSummary={taskSummary} onPress={press} />;
   const { row } = entry;
   const { display } = row.item;
   return <BotStripCell deviceId={row.host.deviceId} botId={row.item.ref.id} selected={selected}
@@ -706,7 +751,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   </HomeReadingRow>;
 });
 
-function GroupStripCell({ entry, selected, online, connected, quiet, onPress }: StripCellProps) {
+function GroupStripCell({ entry, selected, online, connected, quiet, taskSummary, onPress }: StripCellProps) {
   const { t, i18n } = useTranslation();
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
@@ -723,15 +768,17 @@ function GroupStripCell({ entry, selected, online, connected, quiet, onPress }: 
   const unread = entry.kind === 'group' && row.chatUnread
     ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0 : mainUnread;
   const group = entry.kind === 'group';
+  const mentioned = Boolean(group && unread && row.chatUnread && (mainUnread ? row.chatUnread.mentioned : row.chatUnread.threadMentioned));
   const working = !group && online && !!display.generation;
-  const activity = group && (display.teammateActivity?.phase === 'running' || display.teammateActivity?.phase === 'error')
-    ? undefined
+  const activity = group
+    ? (display.teammateActivity?.phase === 'needs-interaction' ? display.teammateActivity : undefined)
     : display.teammateActivity;
-  const status = resolveTeammateStatus({ online, unread, working, activities: [activity] });
+  const baseStatus = resolveTeammateStatus({ online, unread, working, activities: [activity] });
+  const status = group ? mergeTeammateTaskStatus(baseStatus, taskSummary, 'group') : baseStatus;
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
   return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, ...(selected === undefined ? {} : { selected }) }}
-    accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
+    accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', mentioned ? t('groupChat.thread.mentioned') : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
     onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.${group ? 'group' : 'bot'}.${row.host.deviceId}.${row.item.ref.id}`}>
     <View style={styles.cellAvatar}>
@@ -742,7 +789,7 @@ function GroupStripCell({ entry, selected, online, connected, quiet, onPress }: 
               identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)))} />
           : <RemoteCompanionAvatar avatar={display.avatar} deviceId={row.host.deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />}
       </View>
-      <TeammateStatusDot status={status} cutoutColor={activeFill} />
+      <TeammateStatusDot status={status} group={group} mentioned={mentioned} cutoutColor={activeFill} />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
   </HomeReadingRow>;
@@ -764,6 +811,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: fontWeight.medium, textAlign: 'center' },
   cellNameSpace: { height: lineHeight.caption },
   unreadDot: { width: TEAMMATE_AVATAR.dot, height: TEAMMATE_AVATAR.dot, borderRadius: radius.pill, backgroundColor: colors.botUnread },
+  neutralUnreadDot: { backgroundColor: colors.textTertiary },
+  doneDot: { backgroundColor: colors.statusDone },
   attentionDot: { backgroundColor: colors.statusAwaiting },
   errorDot: { backgroundColor: colors.statusError },
   addCircle: { borderRadius: radius.pill, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center' },
