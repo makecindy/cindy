@@ -959,7 +959,7 @@ describe('a task running on a plugin engine', () => {
   });
 
   it('backs off transient maker:model-catalog:read failures per peer/route with force bypass and reset on success, reconnect and invalidation', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
     setMobileAuthOwner('acct-catalog-backoff');
     try {
@@ -1085,6 +1085,83 @@ describe('a task running on a plugin engine', () => {
         throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' });
       }) as unknown as RemoteInvoke;
       expect(await loadControlledPluginEngineLocations('host-loc-a', locPerm, true)).toEqual([]);
+    } finally {
+      setMobileAuthOwner(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['locations', false],
+    ['catalog', false],
+    ['locations', true],
+    ['catalog', true],
+  ] as const)('retries %s after suspension with cached data: %s', async (kind, cached) => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    setMobileAuthOwner('acct-suspended-catalog');
+    try {
+      const reply = kind === 'locations'
+        ? { locations: [{ agentDeviceId: 'studio', name: 'Studio' }] }
+        : [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const invoke = vi.fn();
+      if (cached) invoke.mockResolvedValueOnce(reply);
+      invoke.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'DEVICE_LINK_TIMEOUT' }))
+        .mockResolvedValueOnce(reply);
+      const read = async (force = false) => {
+        if (kind === 'locations') return loadControlledPluginEngineLocations('suspended-host', invoke as RemoteInvoke, force);
+        await loadControlledPluginEngines('suspended-host', 'studio', invoke as RemoteInvoke, { force });
+        return getCachedControlledPluginEngines('suspended-host', 'studio');
+      };
+
+      if (cached) expect(await read()).toHaveLength(1);
+      expect(await read(cached)).toHaveLength(cached ? 1 : 0);
+      const callsBeforeRetry = cached ? 2 : 1;
+      expect(invoke).toHaveBeenCalledTimes(callsBeforeRetry);
+
+      const wallAtFailure = Date.now();
+      const monoAtFailure = performance.now();
+      const retryAfterMs = cached ? 15_000 : CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0];
+      vi.setSystemTime(wallAtFailure + retryAfterMs - 1);
+      expect(await read()).toHaveLength(cached ? 1 : 0);
+      expect(invoke).toHaveBeenCalledTimes(callsBeforeRetry);
+
+      vi.setSystemTime(wallAtFailure + retryAfterMs);
+      expect(performance.now()).toBe(monoAtFailure);
+      expect(await read()).toHaveLength(1);
+      expect(invoke).toHaveBeenCalledTimes(callsBeforeRetry + 1);
+    } finally {
+      setMobileAuthOwner(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['locations', 'catalog'] as const)('expires %s backoff on elapsed time after the wall clock moves backwards', async (kind) => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    setMobileAuthOwner('acct-clock-backoff');
+    try {
+      const reply = kind === 'locations'
+        ? { locations: [{ agentDeviceId: 'studio', name: 'Studio' }] }
+        : [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'DEVICE_LINK_TIMEOUT' }))
+        .mockResolvedValueOnce(reply);
+      const read = async () => {
+        if (kind === 'locations') return loadControlledPluginEngineLocations('clock-host', invoke as RemoteInvoke);
+        await loadControlledPluginEngines('clock-host', 'studio', invoke as RemoteInvoke);
+        return getCachedControlledPluginEngines('clock-host', 'studio');
+      };
+
+      expect(await read()).toEqual([]);
+      vi.setSystemTime(Date.now() - 300_000);
+      await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0] - 1);
+      expect(await read()).toEqual([]);
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await read()).toHaveLength(1);
+      expect(invoke).toHaveBeenCalledTimes(2);
     } finally {
       setMobileAuthOwner(null);
       vi.useRealTimers();
