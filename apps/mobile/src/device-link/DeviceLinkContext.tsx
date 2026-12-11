@@ -2913,7 +2913,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
   }, [connectionEpochFor, getDevicePresenceEpoch]);
   useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
-    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]));
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]), openLink);
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
