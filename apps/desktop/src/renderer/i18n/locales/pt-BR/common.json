@@ -2524,6 +2524,8 @@
         "addFailed": "Falha ao adicionar máquina",
         "addConflict": "A configuração SSH mudou durante a adição desta máquina. Recarregue-a, revise a entrada do host e tente novamente.",
         "connectFailed": "Falha na conexão",
+        "connectTimeout": "Não foi possível conectar a {{target}} via TCP. Verifique o host e a porta, as regras de firewall ou grupo de segurança e se o servidor bloqueia o endereço deste computador.",
+        "handshakeTimeout": "O TCP para {{target}} está aberto, mas o handshake SSH não foi concluído. Verifique se o serviço SSH nessa porta está em execução e não está sobrecarregado.",
         "disconnectFailed": "Falha ao desconectar",
         "removeFailed": "Falha ao remover",
         "autoConnectFailed": "Falha ao salvar a configuração de conexão automática",

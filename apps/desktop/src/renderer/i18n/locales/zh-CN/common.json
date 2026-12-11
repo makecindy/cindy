@@ -2438,6 +2438,8 @@
         "addFailed": "添加机器失败",
         "addConflict": "添加期间 SSH 配置发生了变化。请重新加载配置，检查该主机条目后再试。",
         "connectFailed": "连接失败",
+        "connectTimeout": "无法建立到 {{target}} 的 TCP 连接。请检查主机与端口、防火墙或安全组规则，以及本机出口地址是否被服务器封禁。",
+        "handshakeTimeout": "已建立到 {{target}} 的 TCP 连接，但 SSH 握手没有完成。请检查该端口上的 SSH 服务是否在运行、是否过载。",
         "disconnectFailed": "断开失败",
         "removeFailed": "移除失败",
         "autoConnectFailed": "保存自动连接设置失败",

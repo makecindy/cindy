@@ -2473,6 +2473,8 @@
         "addFailed": "Gagal menambah komputer",
         "addConflict": "Konfigurasi SSH berubah ketika menambahkan komputer ini. Muat ulang konfigurasi, periksa entri host, lalu coba lagi.",
         "connectFailed": "Koneksi gagal",
+        "connectTimeout": "Tidak dapat terhubung ke {{target}} lewat TCP. Periksa host dan port, aturan firewall atau grup keamanan, serta apakah alamat komputer ini diblokir oleh server.",
+        "handshakeTimeout": "TCP ke {{target}} sudah terbuka, tetapi handshake SSH tidak selesai. Periksa apakah layanan SSH pada port itu berjalan dan tidak kelebihan beban.",
         "disconnectFailed": "Gagal memutuskan sambungan",
         "removeFailed": "Gagal menghapus",
         "autoConnectFailed": "Gagal menyimpan pengaturan sambung otomatis",

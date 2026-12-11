@@ -2438,6 +2438,8 @@
         "addFailed": "增机未成",
         "addConflict": "增机之际 SSH 设置有变。请重新加载设置，核该主机条目后再试。",
         "connectFailed": "连接未成",
+        "connectTimeout": "未能通 {{target}} 之 TCP。请查主机与端口、防火墙或安全组之限，及本机出口是否为服务器所禁。",
+        "handshakeTimeout": "至 {{target}} 之 TCP 已通，然 SSH 握手未成。请查其端口之 SSH 服务在否、是否过载。",
         "disconnectFailed": "断开未成",
         "removeFailed": "移除未成",
         "autoConnectFailed": "自动连接设置存之未成",

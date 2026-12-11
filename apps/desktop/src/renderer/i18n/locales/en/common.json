@@ -2476,6 +2476,8 @@
         "addFailed": "Failed to add machine",
         "addConflict": "The SSH configuration changed while adding this machine. Reload it, review the host entry, and try again.",
         "connectFailed": "Connection failed",
+        "connectTimeout": "Could not reach {{target}} over TCP. Check the host and port, firewall or security group rules, and whether this computer's address is blocked by the server.",
+        "handshakeTimeout": "TCP to {{target}} is open, but the SSH handshake did not complete. Check that the SSH service on that port is running and not overloaded.",
         "disconnectFailed": "Disconnect failed",
         "removeFailed": "Remove failed",
         "autoConnectFailed": "Failed to save auto-connect setting",

@@ -2524,6 +2524,8 @@
         "addFailed": "Impossible d'ajouter la machine",
         "addConflict": "La configuration SSH a été modifiée pendant l'ajout de cette machine. Rechargez-la, vérifiez l'entrée de l'hôte et réessayez.",
         "connectFailed": "Échec de la connexion",
+        "connectTimeout": "Connexion TCP vers {{target}} impossible. Vérifiez l’hôte et le port, les règles de pare-feu ou de groupe de sécurité, et si l’adresse de cet ordinateur est bloquée par le serveur.",
+        "handshakeTimeout": "Le TCP vers {{target}} est ouvert, mais la poignée de main SSH ne s’est pas terminée. Vérifiez que le service SSH sur ce port fonctionne et n’est pas surchargé.",
         "disconnectFailed": "Échec de la déconnexion",
         "removeFailed": "Échec du retrait",
         "autoConnectFailed": "Impossible d'enregistrer le paramètre de connexion automatique",

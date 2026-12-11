@@ -2438,6 +2438,8 @@
         "addFailed": "머신 추가 실패",
         "addConflict": "머신을 추가하는 동안 SSH 설정이 변경되었습니다. 설정을 다시 불러온 뒤 호스트 항목을 확인하고 다시 시도하세요.",
         "connectFailed": "연결 실패",
+        "connectTimeout": "{{target}} 로의 TCP 연결을 맺지 못했습니다. 호스트와 포트, 방화벽 또는 보안 그룹 규칙, 이 컴퓨터의 주소가 서버에서 차단되었는지 확인하세요.",
+        "handshakeTimeout": "{{target}} 로의 TCP 연결은 열렸지만 SSH 핸드셰이크가 끝나지 않았습니다. 해당 포트의 SSH 서비스가 실행 중인지, 과부하 상태가 아닌지 확인하세요.",
         "disconnectFailed": "끊기 실패",
         "removeFailed": "제거 실패",
         "autoConnectFailed": "자동 연결 설정 저장 실패",

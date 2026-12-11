@@ -2476,6 +2476,8 @@
         "addFailed": "Rechner konnte nicht hinzugefügt werden",
         "addConflict": "Die SSH-Konfiguration wurde beim Hinzufügen dieses Rechners geändert. Lade sie neu, prüfe den Host-Eintrag und versuche es erneut.",
         "connectFailed": "Verbindung fehlgeschlagen",
+        "connectTimeout": "TCP-Verbindung zu {{target}} nicht möglich. Prüfen Sie Host und Port, Firewall- oder Sicherheitsgruppen-Regeln und ob die Adresse dieses Rechners vom Server blockiert wird.",
+        "handshakeTimeout": "TCP zu {{target}} ist offen, aber der SSH-Handshake wurde nicht abgeschlossen. Prüfen Sie, ob der SSH-Dienst auf diesem Port läuft und nicht überlastet ist.",
         "disconnectFailed": "Trennen fehlgeschlagen",
         "removeFailed": "Entfernen fehlgeschlagen",
         "autoConnectFailed": "Einstellung für automatische Verbindung konnte nicht gespeichert werden",
