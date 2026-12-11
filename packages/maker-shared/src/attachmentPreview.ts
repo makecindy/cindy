@@ -59,6 +59,9 @@ export function attachmentPreviewKind(
     ].includes(ext)
   )
     return "image";
+  if (ext === ".webm" && mimeType?.trim().toLowerCase().startsWith("audio/")) {
+    return "audio";
+  }
   if ([".mp4", ".m4v", ".mov", ".webm", ".ogv", ".mkv"].includes(ext))
     return "video";
   if (

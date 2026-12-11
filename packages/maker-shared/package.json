@@ -99,6 +99,7 @@
     "./orca-queue": "./src/orcaQueue.ts",
     "./mobile-home": "./src/mobileHome.ts",
     "./tool-process-media": "./src/toolProcessMedia.ts",
+    "./webm-audio": "./src/webmAudio.ts",
     "./payload-summary": "./src/payloadSummary.ts",
     "./project-alias-sync": "./src/projectAliasSync.ts",
     "./project-symbol-icons": "./src/projectSymbolIcons.ts",

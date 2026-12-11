@@ -263,6 +263,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
+import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
@@ -540,6 +541,41 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
+const MAX_CODEX_AUDIO_INPUT_SCOPES = 64;
+const MAX_CODEX_AUDIO_INPUT_MODELS_PER_SCOPE = 2048;
+
+interface CodexAudioInputScopeEntry {
+  hostKey: string;
+  providerId?: string;
+  credentialMode?: AgentCredentialMode;
+  nativeSubscriptionAccountId?: string;
+  models: Map<string, boolean>;
+}
+
+function codexAudioInputScopeKey(input: {
+  nativeSubscriptionAccountId?: string | null;
+  providerId?: string | null;
+  credentialMode?: AgentCredentialMode;
+  hostKey?: string;
+}): string {
+  if (input.nativeSubscriptionAccountId) {
+    return `account:${input.nativeSubscriptionAccountId}`;
+  }
+  const trimmedProvider = input.providerId?.trim();
+  if (trimmedProvider) {
+    if (trimmedProvider === 'openai') {
+      return `credential:${input.credentialMode ?? 'oauth-bearer'}`;
+    }
+    if (trimmedProvider === 'openai-api' && input.credentialMode === 'provider-oauth') {
+      return 'credential:provider-oauth';
+    }
+    return `provider:${trimmedProvider}`;
+  }
+  if (input.credentialMode) {
+    return `credential:${input.credentialMode}`;
+  }
+  return `host:${input.hostKey ?? hostKey()}`;
+}
 
 function localControlPlaneHostKey(credentialMode: AgentCredentialMode): string {
   return `${LOCAL_CONTROL_PLANE_HOST_PREFIX}${credentialMode}`;
@@ -1193,6 +1229,36 @@ function isCodexNativeAudioFile(rawPath: string, mimeType?: string): boolean {
   return CODEX_NATIVE_AUDIO_EXTENSIONS.has(base.slice(dotIndex).toLowerCase());
 }
 
+async function resolveVerifiedLocalAudioPath(resolvedPath: string, mimeType?: string): Promise<string | null> {
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    const stat = await fs.stat(resolvedPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > CODEX_LOCAL_AUDIO_MAX_BYTES) return null;
+    const base = basenameForMention(resolvedPath);
+    const dotIndex = base.lastIndexOf('.');
+    const ext = dotIndex > 0 ? base.slice(dotIndex).toLowerCase() : '';
+    const normalizedMime = mimeType?.trim().toLowerCase();
+    if (ext === '.webm' && !normalizedMime?.startsWith('audio/')) {
+      const readLength = Math.min(stat.size, WEBM_HEADER_PEEK_BYTES);
+      const buffer = new Uint8Array(readLength);
+      handle = await fs.open(resolvedPath, 'r');
+      let totalRead = 0;
+      while (totalRead < readLength) {
+        const part = await handle.read(buffer, totalRead, readLength - totalRead, totalRead);
+        if (part.bytesRead === 0) break;
+        totalRead += part.bytesRead;
+      }
+      const bytes = totalRead === readLength ? buffer : buffer.subarray(0, totalRead);
+      if (!isAudioOnlyWebm(bytes, { allowPartialSegment: stat.size > readLength })) return null;
+    }
+    return resolvedPath;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
 export interface ToAppServerInputOptions {
   supportsLocalAudio?: boolean;
 }
@@ -1218,12 +1284,7 @@ export async function toAppServerInput(
     }
     if (block.type === 'file' && options?.supportsLocalAudio === true && isCodexNativeAudioFile(block.path, block.mimeType)) {
       const resolvedPath = resolveMentionPath(block.path, workingDir);
-      localAudioJobs.set(
-        idx,
-        fs.stat(resolvedPath)
-          .then((stat) => (stat.isFile() && stat.size > 0 && stat.size <= CODEX_LOCAL_AUDIO_MAX_BYTES ? resolvedPath : null))
-          .catch(() => null),
-      );
+      localAudioJobs.set(idx, resolveVerifiedLocalAudioPath(resolvedPath, block.mimeType));
     }
   });
   const resizedPaths = new Map<number, string>();
@@ -1860,19 +1921,51 @@ export class CodexAgent extends BaseAgent {
   private hostRetirementResults = new WeakMap<AppServerHost, Promise<void>>();
 
   private codexHome: string | null = null;
-  private audioInputByModel = new Map<string, boolean>();
+  private audioInputByScope = new Map<string, CodexAudioInputScopeEntry>();
 
-  private recordCodexModelInputModalities(models: readonly CodexModelListItem[]): void {
+  private recordCodexModelInputModalities(
+    models: readonly CodexModelListItem[],
+    scope: {
+      hostKey: string;
+      nativeSubscriptionAccountId?: string | null;
+      providerId?: string | null;
+      credentialMode?: AgentCredentialMode;
+    },
+  ): void {
+    const scopeKey = codexAudioInputScopeKey(scope);
+    const nextModels = new Map<string, boolean>();
     for (const item of models) {
       if (!Array.isArray(item.inputModalities) || !item.inputModalities.every((value) => typeof value === 'string')) {
         continue;
       }
       const supportsAudio = item.inputModalities.includes('audio');
-      if (typeof item.model === 'string' && item.model.length > 0) {
-        this.audioInputByModel.set(item.model, supportsAudio);
+      for (const candidate of [item.model, item.id]) {
+        if (typeof candidate !== 'string' || candidate.length === 0) continue;
+        if (!nextModels.has(candidate) && nextModels.size >= MAX_CODEX_AUDIO_INPUT_MODELS_PER_SCOPE) continue;
+        nextModels.set(candidate, supportsAudio);
       }
-      if (typeof item.id === 'string' && item.id.length > 0) {
-        this.audioInputByModel.set(item.id, supportsAudio);
+    }
+    this.audioInputByScope.delete(scopeKey);
+    if (nextModels.size === 0) return;
+    const providerId = scope.providerId?.trim() || undefined;
+    this.audioInputByScope.set(scopeKey, {
+      hostKey: scope.hostKey,
+      ...(providerId ? { providerId } : {}),
+      ...(scope.credentialMode ? { credentialMode: scope.credentialMode } : {}),
+      ...(scope.nativeSubscriptionAccountId ? { nativeSubscriptionAccountId: scope.nativeSubscriptionAccountId } : {}),
+      models: nextModels,
+    });
+    while (this.audioInputByScope.size > MAX_CODEX_AUDIO_INPUT_SCOPES) {
+      const oldestKey = this.audioInputByScope.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.audioInputByScope.delete(oldestKey);
+    }
+  }
+
+  private deleteAudioInputScopesForHostKey(key: string): void {
+    for (const [scopeKey, entry] of this.audioInputByScope) {
+      if (entry.hostKey === key) {
+        this.audioInputByScope.delete(scopeKey);
       }
     }
   }
@@ -2385,6 +2478,10 @@ export class CodexAgent extends BaseAgent {
     this.hostCredentialModes.delete(key);
     this.hostEffectiveCredentialModes.delete(key);
     this.memoryOverridePushedByHost.delete(key);
+    this.deleteAudioInputScopesForHostKey(key);
+    if (key === hostKey() && (currentEffective ?? fromMode)) {
+      this.audioInputByScope.delete(`credential:${currentEffective ?? fromMode}`);
+    }
     this.bumpHostGeneration(key);
     if (key === hostKey()) this.codexHome = null;
     this.createHostSeqByKey.delete(key);
@@ -2805,8 +2902,9 @@ assertRouteCurrent();
         ? localControlPlaneHostKey(credentialMode) : hostKey(),
       credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
     );
+    const activeKey = credentialMode ? key : hostKey();
     return this.withHostOperation(async () => ({
-      key: credentialMode ? key : hostKey(),
+      key: activeKey,
       host: credentialMode
         ? await this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
@@ -2855,8 +2953,16 @@ assertRouteCurrent();
         throw error;
       }
 
-      if (this.hosts.get(key) !== host) return false;
-      this.recordCodexModelInputModalities(models);
+      if (this.hosts.get(activeKey) !== host) return false;
+      const effectiveCredentialMode = credentialMode
+        ?? this.hostEffectiveCredentialModes.get(activeKey)
+        ?? this.hostCredentialModes.get(activeKey);
+      this.recordCodexModelInputModalities(models, {
+        hostKey: activeKey,
+        nativeSubscriptionAccountId: nativeSubscriptionAccount?.id,
+        providerId: options?.providerId,
+        credentialMode: effectiveCredentialMode,
+      });
       if (options?.onModelsListed) await options.onModelsListed(models);
       else if (!this.deps.onCodexLocalModelsListed) return false;
       else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
@@ -6532,12 +6638,19 @@ assertRouteCurrent();
     }
 
     const supportsLocalAudioInput = (): boolean => {
-      if (opts.remoteHostId) return false;
+      if (opts.remoteHostId || hostedGuest) return false;
       if (!supportsCodexLocalAudioInput(initResp.userAgent)) return false;
       const modelId = mutableCatalogModel ?? mutableModel;
       const resolved = this.deps.resolveCodexModelSupportsAudioInput?.(mutableProviderId, modelId);
       if (typeof resolved === 'boolean') return resolved;
-      return this.audioInputByModel.get(modelId) ?? this.audioInputByModel.get(mutableModel) ?? false;
+      const scopeKey = codexAudioInputScopeKey({
+        nativeSubscriptionAccountId: nativeSubscriptionAccount?.id,
+        providerId: mutableProviderId,
+        credentialMode: sessionCredentialMode,
+        hostKey: currentHostKey,
+      });
+      const scopedModels = this.audioInputByScope.get(scopeKey)?.models;
+      return scopedModels?.get(modelId) ?? scopedModels?.get(mutableModel) ?? false;
     };
 
     const toTurnInput = async (
@@ -14700,6 +14813,7 @@ assertRouteCurrent();
     this.hostSessionBindingLeases.clear();
     this.hostCredentialModeSwitches.clear();
     this.memoryOverridePushedByHost.clear();
+    this.audioInputByScope.clear();
     this.codexHome = null;
     await skillDiscoveryRetirement;
     await memoryPrepSettlement;
@@ -14721,24 +14835,35 @@ assertRouteCurrent();
       preserveSubscriptionAccounts?: boolean;
     } = {},
   ): Promise<void> {
-    const keys = new Set<string>([hostKey(), codexLocalAuthHostIdentity(hostKey(), 'isolated')]);
+    const defaultHostKey = hostKey();
+    const isolatedHostKey = codexLocalAuthHostIdentity(defaultHostKey, 'isolated');
+    const isAuthResetHostKey = (key: string): boolean =>
+      key === defaultHostKey ||
+      key === isolatedHostKey ||
+      key.startsWith('local-account:openai:') ||
+      isLocalControlPlaneHostKey(key) ||
+      isLocalForkHostKey(key) ||
+      isLocalReviewHostKey(key) ||
+      isLocalCustomContextHostKey(key) ||
+      key.startsWith(LOCAL_GUEST_HOST_PREFIX);
+    const keys = new Set<string>([defaultHostKey, isolatedHostKey]);
     for (const key of this.hosts.keys()) {
-      if (
-        key.startsWith('local-account:openai:') || isLocalControlPlaneHostKey(key) ||
-        isLocalForkHostKey(key) ||
-        isLocalReviewHostKey(key) ||
-        isLocalCustomContextHostKey(key) ||
-        key.startsWith(LOCAL_GUEST_HOST_PREFIX)
-      ) keys.add(key);
+      if (isAuthResetHostKey(key)) keys.add(key);
     }
     for (const key of this.hostPromises.keys()) {
+      if (isAuthResetHostKey(key)) keys.add(key);
+    }
+    for (const [scopeKey, entry] of this.audioInputByScope) {
+      if (options.preserveExternalAuth && entry.hostKey.endsWith(':external-auth')) continue;
       if (
-        key.startsWith('local-account:openai:') || isLocalControlPlaneHostKey(key) ||
-        isLocalForkHostKey(key) ||
-        isLocalReviewHostKey(key) ||
-        isLocalCustomContextHostKey(key) ||
-        key.startsWith(LOCAL_GUEST_HOST_PREFIX)
-      ) keys.add(key);
+        options.preserveSubscriptionAccounts
+        && (entry.nativeSubscriptionAccountId || entry.providerId?.startsWith('openai-account:'))
+      ) {
+        continue;
+      }
+      if (isAuthResetHostKey(entry.hostKey)) {
+        this.audioInputByScope.delete(scopeKey);
+      }
     }
     await Promise.all(Array.from(keys).filter((key) => {
       if (options.preserveExternalAuth && key.endsWith(':external-auth')) return false;
@@ -14757,6 +14882,15 @@ assertRouteCurrent();
 
   async disposeAccountHosts(providerId: string): Promise<void> {
     const prefix = `local-account:${providerId}:`;
+    for (const [scopeKey, entry] of this.audioInputByScope) {
+      if (
+        entry.hostKey.startsWith(prefix) ||
+        entry.providerId === providerId ||
+        scopeKey === `provider:${providerId}`
+      ) {
+        this.audioInputByScope.delete(scopeKey);
+      }
+    }
     const keys = new Set([...this.hosts.keys(), ...this.hostPromises.keys()]);
     await Promise.all([...keys].filter((key) => key.startsWith(prefix)).map((key) =>
       this.retireHostKey(key, 'Codex account credentials changed', { failIfActive: false, logPrefix: 'codex account', throwOnShutdownFailure: true })));
@@ -14900,6 +15034,7 @@ assertRouteCurrent();
     this.hostEffectiveCredentialModes.delete(key);
     this.hostSessionBindingLeases.delete(key);
     this.memoryOverridePushedByHost.delete(key);
+    this.deleteAudioInputScopesForHostKey(key);
     if (key === hostKey()) this.codexHome = null;
     this.createHostSeqByKey.delete(key);
     this.bumpHostGeneration(key);

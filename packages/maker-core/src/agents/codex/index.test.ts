@@ -38789,4 +38789,132 @@ describe('live review app-server transport', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('scopes, replaces, bounds, and clears model/list audio capabilities across providers, accounts, and host retirements', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-audio-scopes-'));
+    const audioPath = path.join(dir, 'voice.mp3');
+    await fs.writeFile(audioPath, Buffer.from('mp3-bytes'));
+
+    MockCodexTransport.userAgent = 'codex-rs/0.177.1';
+    const nextModelListData: Array<{ id: string; model: string; inputModalities?: string[] }>[] = [];
+    const starts: TurnStartParams['input'][] = [];
+
+    MockCodexTransport.onCreate = (transport) => {
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+        const request = JSON.parse(line);
+        if (request.method === Method.ModelList) {
+          const data = nextModelListData.shift() ?? [];
+          transport.emitMockLine({ id: request.id, result: { data, nextCursor: null } });
+          return;
+        }
+        if (request.method === Method.TurnStart) {
+          starts.push(request.params.input);
+          const { threadId } = request.params;
+          transport.emitMockLine({ id: request.id, result: { turn: { id: 'turn-scoped-audio' } } });
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: 'turn-scoped-audio', status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-scoped-audio', status: 'completed' } } });
+          return;
+        }
+        return write(line);
+      });
+    };
+
+    const profile = (id: string): NativeSubscriptionAccount => ({
+      id,
+      configDir: path.join(dir, `codex-${id}`),
+      assertCurrent() {},
+      readState: async () => ({ authenticated: true }),
+    });
+    const accountA = profile('acct-a');
+    const accountB = profile('acct-b');
+
+    const deps = createDeps({}, {
+      resolveCodexModelSupportsAudioInput: () => null,
+      resolveCodexLocalAuthPolicy: (providerId) => (providerId === 'openai-api' ? 'isolated' : 'legacy-shared'),
+      onCodexLocalModelsListed: async () => {},
+    });
+    deps.auth.getAuthEnv = async (options) => ({
+      CODEX_HOME: options?.nativeSubscriptionAccount?.configDir ?? dir,
+    });
+    const agent = new CodexAgent(deps);
+
+    const sendClip = async (sessionId: string, startOptions: Partial<Parameters<CodexAgent['startSession']>[0]>) => {
+      const before = starts.length;
+      const handle = await agent.startSession({
+        sessionId,
+        workingDir: dir,
+        model: 'shared-model',
+        ...startOptions,
+      });
+      await handle.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'Check audio support' },
+          { type: 'file', path: audioPath, mimeType: 'audio/mpeg' },
+        ],
+      });
+      await handle.close();
+      expect(starts).toHaveLength(before + 1);
+      return starts[before]!;
+    };
+
+    try {
+      nextModelListData.push([{ id: 'shared-model', model: 'shared-model', inputModalities: ['text', 'audio'] }]);
+      expect(await agent.refreshLocalModels({ providerId: 'provider-audio', credentialMode: 'gateway-key' })).toBe(true);
+
+      nextModelListData.push([{ id: 'shared-model', model: 'shared-model', inputModalities: ['text'] }]);
+      expect(await agent.refreshLocalModels({ providerId: 'provider-text', credentialMode: 'gateway-key' })).toBe(true);
+
+      expect(await sendClip('s-audio-provider', { providerId: 'provider-audio' })).toContainEqual({
+        type: 'localAudio',
+        path: audioPath,
+      });
+      expect((await sendClip('s-text-provider', { providerId: 'provider-text' })).some((item) => item.type === 'localAudio')).toBe(false);
+      expect((await sendClip('s-unknown-provider', { providerId: 'provider-unlisted' })).some((item) => item.type === 'localAudio')).toBe(false);
+
+      nextModelListData.push([{ id: 'shared-model', model: 'shared-model', inputModalities: ['text', 'audio'] }]);
+      expect(await agent.refreshLocalModels({ [NATIVE_SUBSCRIPTION_ACCOUNT]: accountA })).toBe(true);
+
+      expect(await sendClip('s-acct-a', { providerId: 'openai', [NATIVE_SUBSCRIPTION_ACCOUNT]: accountA })).toContainEqual({
+        type: 'localAudio',
+        path: audioPath,
+      });
+      expect((await sendClip('s-acct-b', { providerId: 'openai', [NATIVE_SUBSCRIPTION_ACCOUNT]: accountB })).some((item) => item.type === 'localAudio')).toBe(false);
+
+      nextModelListData.push([{ id: 'shared-model', model: 'shared-model', inputModalities: ['text', 'audio'] }]);
+      expect(await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' })).toBe(true);
+      expect(await sendClip('s-oauth', { providerId: 'openai' })).toContainEqual({
+        type: 'localAudio',
+        path: audioPath,
+      });
+      expect((await sendClip('s-api-isolated', { providerId: 'openai-api' })).some((item) => item.type === 'localAudio')).toBe(false);
+
+      await agent.forceDisposeLocalHostForAuthChange('auth reset');
+      expect((await sendClip('s-oauth-after-reset', { providerId: 'openai' })).some((item) => item.type === 'localAudio')).toBe(false);
+
+      nextModelListData.push([{ id: 'shared-model', model: 'shared-model' }]);
+      expect(await agent.refreshLocalModels({ providerId: 'provider-audio', credentialMode: 'gateway-key' })).toBe(true);
+      expect((await sendClip('s-audio-replaced', { providerId: 'provider-audio' })).some((item) => item.type === 'localAudio')).toBe(false);
+
+      nextModelListData.push([{ id: 'shared-model', model: 'shared-model', inputModalities: ['text', 'audio'] }]);
+      expect(await agent.refreshLocalModels({ providerId: 'provider-retire', credentialMode: 'gateway-key' })).toBe(true);
+      await agent.disposeAccountHosts('provider-retire');
+      expect((await sendClip('s-audio-retired', { providerId: 'provider-retire' })).some((item) => item.type === 'localAudio')).toBe(false);
+
+      for (let idx = 0; idx < 70; idx++) {
+        nextModelListData.push([{ id: 'shared-model', model: 'shared-model', inputModalities: ['text', 'audio'] }]);
+        await agent.refreshLocalModels({ providerId: `bounded-provider-${idx}`, credentialMode: 'gateway-key' });
+      }
+      const cache = (agent as unknown as { audioInputByScope: Map<string, unknown> }).audioInputByScope;
+      expect(cache.size).toBeLessThanOrEqual(64);
+      expect(cache.has('provider:bounded-provider-0')).toBe(false);
+      expect(cache.has('provider:bounded-provider-69')).toBe(true);
+    } finally {
+      await agent.dispose();
+      const cache = (agent as unknown as { audioInputByScope: Map<string, unknown> }).audioInputByScope;
+      expect(cache.size).toBe(0);
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -439,8 +439,9 @@ function overlayFields(model: ModelImageInputCatalogModel, f: ModelCatalogOverri
     ...(f.supportsStore !== undefined ? { supportsStore: f.supportsStore } : {}),
     ...(f.maxToolCallIdLength !== undefined ? { maxToolCallIdLength: f.maxToolCallIdLength } : {}),
     ...(keepDefault ? { imageInputDefault: {
-      supportsImageInput: !imageInputPatch && f.supportsImageInput !== undefined
-        ? f.supportsImageInput : source.supportsImageInput,
+      supportsImageInput: !imageInputPatch
+        ? (f.supportsImageInput ?? (f.modalities !== undefined ? f.modalities.input.includes('image') : source.supportsImageInput))
+        : source.supportsImageInput,
       modalities: !imageInputPatch && f.supportsImageInput !== undefined
         ? imageInputModalities(defaultModalities, f.supportsImageInput) : defaultModalities,
     } } : {}),
@@ -451,6 +452,11 @@ function overlayFields(model: ModelImageInputCatalogModel, f: ModelCatalogOverri
   };
   if (f.supportsImageInput !== undefined && next.modalities) {
     next = { ...next, modalities: imageInputModalities(next.modalities, f.supportsImageInput) };
+  } else if (f.modalities !== undefined && f.supportsImageInput === undefined) {
+    next = { ...next, supportsImageInput: f.modalities.input.includes('image') };
+  }
+  if (f.modalities !== undefined && next.supportsAudioInput !== undefined) {
+    next = { ...next, supportsAudioInput: f.modalities.input.includes('audio') };
   }
   if (next.efforts.length === 0) next = { ...next, defaultEffort: null };
   else if (next.defaultEffort !== null && !next.efforts.includes(next.defaultEffort)) {

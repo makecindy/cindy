@@ -9,6 +9,7 @@ import {
   type GhostDirectMediaResponse,
 } from '../../shared/ghost.js';
 import type { MediaAsyncPollGuide, ResolvedMediaInvocationGuide } from '../../shared/mediaInvocation.js';
+import { isAudioOnlyWebm } from '@cindy/maker-shared/webm-audio';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import type { GatewayMediaBillingRecorder } from '../usage/gatewayMediaBilling.js';
 
@@ -96,71 +97,6 @@ async function readResponse(response: Response, limit: number): Promise<Buffer |
   } finally {
     reader.releaseLock();
   }
-}
-
-function readEbmlElement(bytes: Uint8Array, start: number, limit: number) {
-  let offset = start;
-  function readVint(maxWidth: number, isSize: boolean) {
-    if (offset >= limit) return undefined;
-    const first = bytes[offset];
-    let marker = 0x80;
-    let width = 1;
-    while (marker && !(first & marker)) {
-      marker >>= 1;
-      width++;
-    }
-    if (width > maxWidth || offset + width > limit) return undefined;
-    let value = isSize ? first & (marker - 1) : first;
-    let unknown = isSize && value === marker - 1;
-    for (let i = 1; i < width; i++) {
-      const next = bytes[offset + i];
-      value = value * 256 + next;
-      unknown = unknown && next === 0xff;
-    }
-    offset += width;
-    return unknown ? Infinity : value;
-  }
-  const id = readVint(4, false);
-  const size = readVint(8, true);
-  if (id === undefined || size === undefined) return undefined;
-  if (size === Infinity) return id === 0x18538067 ? { id, data: offset, end: limit } : undefined;
-  if (size > limit - offset) return undefined;
-  return { id, data: offset, end: offset + size };
-}
-
-function isAudioOnlyWebm(bytes: Uint8Array): boolean {
-  const header = readEbmlElement(bytes, 0, bytes.length);
-  if (header?.id !== 0x1a45dfa3) return false;
-  let segment = readEbmlElement(bytes, header.end, bytes.length);
-  while (segment?.id === 0xec) segment = readEbmlElement(bytes, segment.end, bytes.length);
-  if (segment?.id !== 0x18538067) return false;
-
-  for (let offset = segment.data; offset < segment.end;) {
-    const child = readEbmlElement(bytes, offset, segment.end);
-    if (!child || child.id === 0x1f43b675) return false;
-    offset = child.end;
-    if (child.id !== 0x1654ae6b) continue;
-    let hasAudio = false;
-    for (let entryOffset = child.data; entryOffset < child.end;) {
-      const entry = readEbmlElement(bytes, entryOffset, child.end);
-      if (!entry) return false;
-      entryOffset = entry.end;
-      if (entry.id !== 0xae) continue;
-      let audioTrack = false;
-      for (let fieldOffset = entry.data; fieldOffset < entry.end;) {
-        const field = readEbmlElement(bytes, fieldOffset, entry.end);
-        if (!field) return false;
-        fieldOffset = field.end;
-        if (field.id !== 0x83) continue;
-        if (audioTrack || field.end - field.data !== 1 || bytes[field.data] !== 2) return false;
-        audioTrack = true;
-      }
-      if (!audioTrack) return false;
-      hasAudio = true;
-    }
-    return hasAudio;
-  }
-  return false;
 }
 
 async function audioForm(body: Record<string, unknown>, hash: unknown, context: PluginMediaRequestContext): Promise<FormData | undefined> {

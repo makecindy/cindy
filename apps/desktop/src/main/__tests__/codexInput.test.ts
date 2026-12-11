@@ -22,6 +22,11 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
+const WEBM_AUDIO_TRACK = 'ae8b8381028686415f4f505553';
+const WEBM_SEGMENT_HEADER = '1a45dfa3874282847765626d18538067ff1654ae6b';
+const AUDIO_ONLY_WEBM_BYTES = Buffer.from(`${WEBM_SEGMENT_HEADER}8d${WEBM_AUDIO_TRACK}`, 'hex');
+const VIDEO_WEBM_BYTES = Buffer.from(`${WEBM_SEGMENT_HEADER}92${WEBM_AUDIO_TRACK}ae83838101`, 'hex');
+
 describe('Codex app-server input', () => {
   it('formats file attachments with the same files-mentioned preamble shape as Codex Desktop', async () => {
     const content: UserMessage['content'] = [
@@ -154,13 +159,17 @@ describe('Codex app-server input', () => {
     const clips = await Promise.all(
       ['voice.wav', 'note.mp3', 'memo.m4a', 'clip.webm', 'podcast.ogg'].map(async (name) => {
         const filePath = path.join(dir, name);
-        await fs.writeFile(filePath, Buffer.from('audio-bytes'));
+        await fs.writeFile(filePath, name === 'clip.webm' ? AUDIO_ONLY_WEBM_BYTES : Buffer.from('audio-bytes'));
         return filePath;
       }),
     );
     const content: UserMessage['content'] = [
       { type: 'text', text: 'Transcribe these recordings' },
-      ...clips.map((filePath) => ({ type: 'file' as const, path: filePath })),
+      ...clips.map((filePath) => ({
+        type: 'file' as const,
+        path: filePath,
+        ...(filePath.endsWith('.webm') ? { mimeType: 'audio/webm' } : {}),
+      })),
     ];
 
     expect(await toAppServerInput(content, dir, { supportsLocalAudio: true })).toEqual([
@@ -178,15 +187,19 @@ describe('Codex app-server input', () => {
     ]);
   });
 
-  it('falls back to file references for unsupported audio formats, video/webm, empty, missing, and oversized files', async () => {
+  it('falls back to file references for unsupported audio formats, video/webm, untyped video webm, empty, missing, and oversized files', async () => {
     const dir = await makeTempDir();
     const flacPath = path.join(dir, 'lossless.flac');
     const videoWebmPath = path.join(dir, 'screencast.webm');
+    const untypedVideoWebmPath = path.join(dir, 'untyped-video.webm');
+    const untypedAudioWebmPath = path.join(dir, 'untyped-audio.webm');
     const emptyPath = path.join(dir, 'empty.mp3');
     const oversizedPath = path.join(dir, 'huge.wav');
     const missingPath = path.join(dir, 'missing.m4a');
     await fs.writeFile(flacPath, Buffer.from('flac'));
-    await fs.writeFile(videoWebmPath, Buffer.from('video'));
+    await fs.writeFile(videoWebmPath, VIDEO_WEBM_BYTES);
+    await fs.writeFile(untypedVideoWebmPath, VIDEO_WEBM_BYTES);
+    await fs.writeFile(untypedAudioWebmPath, AUDIO_ONLY_WEBM_BYTES);
     await fs.writeFile(emptyPath, Buffer.alloc(0));
     const oversizedHandle = await fs.open(oversizedPath, 'w');
     try {
@@ -199,6 +212,8 @@ describe('Codex app-server input', () => {
       [
         { type: 'file', path: flacPath, mimeType: 'audio/flac' },
         { type: 'file', path: videoWebmPath, mimeType: 'video/webm' },
+        { type: 'file', path: untypedVideoWebmPath },
+        { type: 'file', path: untypedAudioWebmPath },
         { type: 'file', path: emptyPath, mimeType: 'audio/mpeg' },
         { type: 'file', path: oversizedPath, mimeType: 'audio/wav' },
         { type: 'file', path: missingPath, mimeType: 'audio/mp4' },
@@ -208,16 +223,17 @@ describe('Codex app-server input', () => {
       { supportsLocalAudio: true },
     );
 
-    expect(inputs.some((item) => item.type === 'localAudio')).toBe(false);
-    expect(inputs).toHaveLength(1);
-    expect(inputs[0]).toEqual({
-      type: 'text',
-      text: expect.stringContaining('lossless.flac'),
-    });
-    expect(inputs[0]?.type === 'text' ? inputs[0].text : '').toContain('screencast.webm');
-    expect(inputs[0]?.type === 'text' ? inputs[0].text : '').toContain('empty.mp3');
-    expect(inputs[0]?.type === 'text' ? inputs[0].text : '').toContain('huge.wav');
-    expect(inputs[0]?.type === 'text' ? inputs[0].text : '').toContain('missing.m4a');
+    expect(inputs.filter((item) => item.type === 'localAudio')).toEqual([
+      { type: 'localAudio', path: untypedAudioWebmPath },
+    ]);
+    const textInput = inputs.find((item) => item.type === 'text');
+    expect(textInput?.type === 'text' ? textInput.text : '').toContain('lossless.flac');
+    expect(textInput?.type === 'text' ? textInput.text : '').toContain('screencast.webm');
+    expect(textInput?.type === 'text' ? textInput.text : '').toContain('untyped-video.webm');
+    expect(textInput?.type === 'text' ? textInput.text : '').not.toContain('untyped-audio.webm');
+    expect(textInput?.type === 'text' ? textInput.text : '').toContain('empty.mp3');
+    expect(textInput?.type === 'text' ? textInput.text : '').toContain('huge.wav');
+    expect(textInput?.type === 'text' ? textInput.text : '').toContain('missing.m4a');
   });
 
   it('gates Codex native localAudio support on Codex 0.177.0+', () => {

@@ -475,4 +475,18 @@ describe('useAttachments step-2 grouping (extension-first dispatch)', () => {
     expect(shouldPeekForUnknownType('Dockerfile')).toBe(false);
     expect(shouldPeekForUnknownType('Makefile')).toBe(false);
   });
+
+  it('infers audio/webm for extensionless audio-only WebM and does not infer video WebM as audio', () => {
+    const audioTrack = 'ae8b8381028686415f4f505553';
+    const header = '1a45dfa3874282847765626d18538067ff1654ae6b';
+    const audioWebm = new Uint8Array(Buffer.from(header + '8d' + audioTrack, 'hex'));
+    const videoWebm = new Uint8Array(Buffer.from(header + '92' + audioTrack + 'ae83838101', 'hex'));
+
+    expect(inferFileType(audioWebm)).toEqual({
+      ext: '.webm',
+      category: 'file',
+      mimeType: 'audio/webm',
+    });
+    expect(inferFileType(videoWebm)).toBeNull();
+  });
 });

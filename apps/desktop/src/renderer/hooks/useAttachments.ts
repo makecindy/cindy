@@ -19,6 +19,7 @@ import {
   type AttachedFile,
   type AttachedFileInput,
 } from '@/lib/fileTypes';
+import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { inferFileType, base64ToUint8Array, PEEK_BYTES } from '@/lib/fileTypeInference';
 import {
   captureDraftDiscardToken,
@@ -518,36 +519,69 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         }
       }
 
-      type EnrichResult =
-        { ok: true; raw: RawFile; ext: string } | { ok: false; raw: RawFile; reason: string };
-
-      const enrichmentResults: EnrichResult[] = await Promise.all(
-        unknownRaw.map(async (r): Promise<EnrichResult> => {
-          try {
-            const peek = await window.electronAPI.peekFileHeader({
-              filePath: r.path,
-              bytes: PEEK_BYTES,
-            });
-            if (!peek.success)
-              return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
-            if (peek.actualBytes === 0 || !peek.data) {
-              return { ok: false, raw: r, reason: t('logic.fileTypes.fileEmpty') };
-            }
-            const buffer = base64ToUint8Array(peek.data);
-            const inferred = inferFileType(buffer);
-            if (!inferred) return { ok: true, raw: r, ext: '' };
-            return { ok: true, raw: r, ext: inferred.ext };
-          } catch {
-            return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
-          }
-        }),
-      );
-      if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
-
       const knownResult = validateFiles(
         knownRaw.map((r) => ({ name: r.name, path: r.path, size: r.size })),
         attachmentCountAtStart,
       );
+
+      type EnrichResult =
+        { ok: true; raw: RawFile; ext: string; mimeType?: string }
+        | { ok: false; raw: RawFile; reason: string };
+
+      const webmCandidates = typeof window.electronAPI?.peekFileHeader === 'function'
+        ? knownResult.valid.filter((item) => item.ext === '.webm')
+        : [];
+
+      const [enrichmentResults, webmMimeEntries] = await Promise.all([
+        Promise.all(
+          unknownRaw.map(async (r): Promise<EnrichResult> => {
+            try {
+              const peek = await window.electronAPI.peekFileHeader({
+                filePath: r.path,
+                bytes: PEEK_BYTES,
+              });
+              if (!peek.success)
+                return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
+              if (peek.actualBytes === 0 || !peek.data) {
+                return { ok: false, raw: r, reason: t('logic.fileTypes.fileEmpty') };
+              }
+              const buffer = base64ToUint8Array(peek.data);
+              const inferred = inferFileType(buffer);
+              if (!inferred) return { ok: true, raw: r, ext: '' };
+              return { ok: true, raw: r, ext: inferred.ext, mimeType: inferred.mimeType };
+            } catch {
+              return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
+            }
+          }),
+        ),
+        Promise.all(
+          webmCandidates.map(async (item): Promise<readonly [string, string | null]> => {
+            const key = `${item.name}\0${item.path}`;
+            try {
+              const peek = await window.electronAPI.peekFileHeader({
+                filePath: item.path,
+                bytes: WEBM_HEADER_PEEK_BYTES,
+              });
+              if (!peek.success || !peek.data || peek.actualBytes === 0) {
+                return [key, null];
+              }
+              const buffer = base64ToUint8Array(peek.data);
+              const mime = isAudioOnlyWebm(buffer, { allowPartialSegment: item.size > buffer.length })
+                ? 'audio/webm'
+                : null;
+              return [key, mime];
+            } catch {
+              return [key, null];
+            }
+          }),
+        ),
+      ]);
+      if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
+
+      const webmMimeOverrides = new Map<string, string>();
+      for (const [key, mime] of webmMimeEntries) {
+        if (mime) webmMimeOverrides.set(key, mime);
+      }
 
       const enrichedOk = enrichmentResults.filter(
         (r): r is Extract<EnrichResult, { ok: true }> => r.ok,
@@ -555,7 +589,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const validInferred: AttachedFileInput[] = [];
       for (const r of enrichedOk) {
         const category = r.ext ? (categorizeFile(r.ext) ?? 'file') : 'file';
-        const mimeType = getMimeType(r.ext, category);
+        const mimeType = r.mimeType ?? getMimeType(r.ext, category);
         validInferred.push({
           name: r.raw.name,
           path: r.raw.path,
@@ -578,7 +612,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         ),
       );
 
-      const valid = [...knownResult.valid, ...validInferred];
+      const validKnown = knownResult.valid.map((item) => {
+        const overrideMime = webmMimeOverrides.get(`${item.name}\0${item.path}`);
+        return overrideMime ? { ...item, mimeType: overrideMime } : item;
+      });
+      const valid = [...validKnown, ...validInferred];
       if (valid.length === 0) return;
 
       const newAttachments: AttachedFile[] = [];
