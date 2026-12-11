@@ -10,6 +10,7 @@ import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload
 import { parseAttachmentOssRef } from '@/session/attachmentOssRef';
 import { createChatServerUpload } from '@/chat/chatServerUpload';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { i18n } from '@/i18n';
 
 function createMockNativeModule() {
   const progressListeners = new Set<(event: NativeBackgroundUploadProgressEvent) => void>();
@@ -70,6 +71,27 @@ afterEach(() => {
 });
 
 describe('nativeBackgroundUpload adapter', () => {
+  it('reads localized notification text for both file and encrypted chunk uploads', async () => {
+    const mock = createMockNativeModule();
+    const adapter = createNativeBackgroundUploadAdapter({
+      platform: 'android',
+      native: mock.module,
+      getNotificationText: () => i18n.t('session.new.slowSend.uploading'),
+      writeTempBytes: async () => ({ uri: 'file:///chunk', cleanup: async () => {} }),
+    });
+    const language = i18n.language;
+    try {
+      await i18n.changeLanguage('en');
+      await adapter.uploadFile('https://upload.example.invalid/put', 'file:///photo', {});
+      await i18n.changeLanguage('ja');
+      await adapter.uploadBytes('https://upload.example.invalid/put', new Uint8Array([1]), {});
+      expect(mock.startUpload).toHaveBeenNthCalledWith(1, expect.objectContaining({ notificationText: 'Uploading attachments…' }));
+      expect(mock.startUpload).toHaveBeenNthCalledWith(2, expect.objectContaining({ notificationText: '添付ファイルをアップロード中…' }));
+    } finally {
+      await i18n.changeLanguage(language);
+    }
+  });
+
   it.each(['ios', 'android'] as const)('detects capability on %s and degrades on old binary without startUpload', (platform) => {
     const mock = createMockNativeModule();
     expect(createNativeBackgroundUploadAdapter({ platform, native: mock.module }).isSupported()).toBe(true);

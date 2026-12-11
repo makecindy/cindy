@@ -68,6 +68,7 @@ export interface NativeBackgroundUploadDeps {
   platform: string;
   native: NativeBackgroundUploadModule | null;
   getAppState?: () => string;
+  getNotificationText?: () => string;
   addAppStateListener?: (listener: (state: string) => void) => { remove(): void };
   writeTempBytes?: (bytes: Uint8Array) => Promise<{ uri: string; cleanup(): Promise<void> }>;
   generateId?: () => string;
@@ -205,6 +206,7 @@ export function createNativeBackgroundUploadAdapter(deps: NativeBackgroundUpload
     };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     try {
+      const notificationText = opts.notificationText ?? deps.getNotificationText?.();
       const outcome = await native.startUpload({
         transferId,
         url,
@@ -213,7 +215,7 @@ export function createNativeBackgroundUploadAdapter(deps: NativeBackgroundUpload
         headers,
         disableRedirects: opts.disableRedirects === true,
         ...(opts.notificationTitle ? { notificationTitle: opts.notificationTitle } : {}),
-        ...(opts.notificationText ? { notificationText: opts.notificationText } : {}),
+        ...(notificationText ? { notificationText } : {}),
       });
       if (shouldAcknowledge) {
         void native.acknowledgeUpload?.(transferId).catch(() => undefined);

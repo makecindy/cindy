@@ -79,6 +79,7 @@ if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
     platform: Platform.OS,
     native: requireOptionalNativeModule<NativeBackgroundUploadModule>('CindyBackgroundWork'),
     getAppState: () => AppState?.currentState ?? 'active',
+    getNotificationText: () => i18n.t('session.new.slowSend.uploading'),
     addAppStateListener: (listener) => (
       typeof AppState?.addEventListener === 'function'
         ? AppState.addEventListener('change', listener)

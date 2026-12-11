@@ -21,10 +21,10 @@ class CindyBackgroundUploadService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: currentTitle
-    val text = intent?.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() } ?: currentText
-    currentTitle = title
-    currentText = text
+    val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+      ?: packageManager.getApplicationLabel(applicationInfo).toString()
+    val text = intent?.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+      ?: "Uploading attachments…"
     promoteToForeground(title, text)
     if (!CindyBackgroundUploadManager.hasActiveUploads()) {
       stopSelfCleanly()
@@ -89,12 +89,6 @@ class CindyBackgroundUploadService : Service() {
 
     @Volatile
     private var running: CindyBackgroundUploadService? = null
-
-    @Volatile
-    private var currentTitle: String = "Cindy"
-
-    @Volatile
-    private var currentText: String = "正在上传附件…"
 
     fun start(context: Context, title: String?, text: String?): Boolean {
       val appContext = context.applicationContext

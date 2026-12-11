@@ -257,8 +257,6 @@ async function uploadFileNative(
       onProgress: opts.onProgress,
       transferId: opts.transferId,
       persistResult: opts.persistResult,
-      notificationTitle: 'Cindy',
-      notificationText: i18n.t('composer.upload.uploadingInBackground', { defaultValue: '正在上传附件…' }),
     });
   }
   const FileSystem = await import('expo-file-system/legacy');
