@@ -193,7 +193,7 @@ function orcaDatabase(sql) {
 }
 
 test('controllers share the authoritative Orca team, permission decisions and persisted report delivery', async t => {
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-orca-'));
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-orca-')));
   configureAppDataDir(profile);
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', ownerId, true);
