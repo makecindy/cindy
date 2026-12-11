@@ -1887,9 +1887,10 @@ describe('enterprise BYOK engine support', () => {
     }
     const row = buildUnionRows(view).find(candidate => candidate.id === modelId)!;
     expect(row.avail).toEqual(kind === 'plugin-only' ? [] : ['claude-code']);
+    const onDisable = vi.fn();
     const mounted = render(<MemoryRouter>
       <ModelAdvancedDrawer provider={view} row={row} open onOpenChange={vi.fn()}
-        onDisable={vi.fn()} pricePresentationOf={() => null} disabled={false} paymentRequired={false} />
+        onDisable={onDisable} pricePresentationOf={() => null} disabled={false} paymentRequired={false} />
       <Location />
     </MemoryRouter>);
     try {
@@ -1909,6 +1910,12 @@ describe('enterprise BYOK engine support', () => {
         expect(drawer.getByRole('switch', { name: 'Acme Sonnet · Claude Code' })).toBeTruthy();
       } else {
         expect(drawer.queryAllByRole('switch')).toHaveLength(0);
+        for (const section of ['capability', 'pricing', 'identity']) {
+          expect(drawer.getByRole('heading', { name: `settings.providers.models.advanced.${section}` })).toBeTruthy();
+        }
+        expect(drawer.getByText(modelId)).toBeTruthy();
+        fireEvent.click(drawer.getByRole('button', { name: 'settings.providers.models.disableModel' }));
+        expect(onDisable).toHaveBeenCalledExactlyOnceWith(row);
         const reason = await plugin.findByText(message.slice(0, 200));
         expect(reason.querySelector('a')).toBeNull();
         fireEvent.click(plugin.getByRole('button', { name: 'pluginUi.settings' }));

@@ -1284,6 +1284,7 @@ export function registerProviderHandlers(
           for (const list of Object.values(provider.models)) {
             for (const m of list ?? []) known.add(m.id);
           }
+          for (const m of provider.byokPluginModels ?? []) known.add(m.id);
           for (const m of provider.imageModels ?? []) known.add(m.id);
           for (const m of provider.videoModels ?? []) known.add(m.id);
           for (const m of provider.audioModels ?? []) known.add(m.id);

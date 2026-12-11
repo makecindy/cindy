@@ -32,6 +32,10 @@ export function resolveModelPricePresentation({
     const effectiveCost = provider && agent ? getModel(provider, modelId, agent)?.cost : undefined;
     return modelPricePresentation(quote ?? null, effectiveCost);
   }
+  if (agent === null && isByokProviderId(providerId)) {
+    const cost = providers.find(item => item.id === providerId)?.byokPluginModels?.find(model => model.id === modelId)?.cost;
+    return modelPricePresentation(quote?.approximate ? { ...quote, approximate: false } : quote ?? null, cost);
+  }
   if (!quote) return null;
   const displayQuote = quote.approximate ? { ...quote, approximate: false } : quote;
   const provider =

@@ -22,10 +22,21 @@ export default {
   async check(page, ui) {
     if (ui.case.startsWith('byok-droid-')) {
       await page.locator('[data-rail-item="all"]').click();
+      const catalog = page.getByRole('group', { name: 'Acme BYOK', exact: true });
+      const modelRows = catalog.getByRole('option');
+      const first = modelRows.filter({ hasText: 'Sonnet 5.5 · Droid' });
+      const second = modelRows.filter({ hasText: 'Haiku · Droid' });
+      await first.getByText('claude-sonnet-droid').waitFor();
+      await second.getByText('claude-haiku-droid').waitFor();
+      await first.getByText(await ui.t('newChat.modelSelector.pricing.free')).waitFor();
+      if (await modelRows.count() !== 3) throw new Error('Expected one group of three Acme BYOK models');
+      await ui.capture('provider-group');
       if (ui.case === 'byok-droid-not-signed-in') {
-        const row = page.getByRole('option').filter({ hasText: 'Sonnet 5.5' });
+        const row = modelRows.filter({ has: page.getByText('Sonnet 5.5', { exact: true }) });
         await row.hover();
         await row.locator('[data-row-customize]').click();
+      } else {
+        await first.click();
       }
       const droid = page.getByRole('group', { name: 'Factory Droid', exact: true });
       const engine = droid.getByRole('button', { name: 'Factory Droid', exact: true });

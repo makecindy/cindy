@@ -2006,10 +2006,10 @@ function ModelSelectorContentView({
   const pricePresentationOf = (
     providerId: string | null,
     id: string,
-    agentOverride?: AgentKind,
+    agentOverride?: AgentKind | null,
   ) => {
     if (deviceId) return null;
-    const priceAgentKind = agentOverride ?? currentAgentKind;
+    const priceAgentKind = agentOverride === undefined ? currentAgentKind : agentOverride;
     const effectiveProviderId =
       providerId ??
       (priceAgentKind

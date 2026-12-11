@@ -24,7 +24,7 @@ export default {
   },
   async check(page,ui) {
     if (ui.case.startsWith('byok-')) {
-      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name: 'Sonnet 5.5' }) }).click();
+      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name: ui.case === 'byok-plugin-only' ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5' }) }).click();
       const dialog = page.getByRole('dialog');
       const row = dialog.getByRole('group', { name: 'Factory Droid', exact: true });
       await row.locator('img').waitFor();
@@ -39,6 +39,9 @@ export default {
         if (!box || box.height < 36 || box.width < 36 || box.x < 0 || box.x + box.width > width)
           throw new Error('Plugin settings is too small or clipped');
         if (await dialog.getByRole('switch').count()) throw new Error('Plugin-only models have no built-in engine switches');
+        for (const section of ['capability', 'pricing', 'identity'])
+          await dialog.getByRole('heading', { name: await ui.t(`settings.providers.models.advanced.${section}`) }).waitFor();
+        await dialog.getByRole('button', { name: await ui.t('settings.providers.models.disableModel') }).waitFor();
       } else {
         await dialog.getByRole('switch', { name: /Claude Code/ }).waitFor();
       }

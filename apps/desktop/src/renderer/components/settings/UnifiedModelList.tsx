@@ -312,11 +312,11 @@ function rowEnabled(
 }
 
 export function isRowDisabled(row: UnionModelRow): boolean {
-  return row.avail.some((a) => row.byAgent[a]?.disabled === true);
+  return row.byokOnlyModel?.disabled === true || row.avail.some((a) => row.byAgent[a]?.disabled === true);
 }
 
 export function isRowPaymentRequired(row: UnionModelRow): boolean {
-  return row.avail.some((agent) => row.byAgent[agent]?.availability === 'requires_payment');
+  return row.byokOnlyModel?.availability === 'requires_payment' || row.avail.some((agent) => row.byAgent[agent]?.availability === 'requires_payment');
 }
 
 function isRowUpstreamApplicationRequired(row: UnionModelRow): boolean {
@@ -392,6 +392,7 @@ function rowAnyEnabled(
 }
 
 function rowModelIds(row: UnionModelRow): string[] {
+  if (row.byokOnlyModel) return [row.byokOnlyModel.id];
   if (row.aliasRows) return [...new Set(row.aliasRows.flatMap(rowModelIds))];
   const ids = new Set<string>();
   for (const a of row.avail) {
@@ -402,7 +403,7 @@ function rowModelIds(row: UnionModelRow): string[] {
 }
 
 function rowCategory(row: UnionModelRow): ModelCategory {
-  const rep = row.byAgent[row.avail[0]];
+  const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]];
   return rep ? classifyModel(rep) : 'ungrouped';
 }
 
@@ -500,7 +501,7 @@ export function UnifiedModelList({
   const referencePricing = useReferenceModelPricing();
   const providersForPricing = useMemo(() => [provider], [provider]);
   const pricePresentationOf = useCallback(
-    (agent: AgentKind, model: CatalogModel) =>
+    (agent: AgentKind | null, model: CatalogModel) =>
       resolveModelPricePresentation({
         providerId: provider.id,
         modelId: model.id,
@@ -941,7 +942,7 @@ export function UnifiedModelList({
   );
 
   const renderModelName = (row: UnionModelRow, color: string) => {
-    const rep = row.byAgent[row.avail[0]]!;
+    const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]]!;
     const absentFromAllRoutes = provider.source === 'user' && provider.auth.method === 'apiKey' &&
       (row.aliasRows ?? [row]).every(member => member.avail.every(agent =>
         member.byAgent[agent]?.userModelConfig?.missingUpstream === true,
@@ -998,7 +999,7 @@ export function UnifiedModelList({
         {rowAdvancedButton(row)}
       </div>
     );
-    const rep = row.byAgent[row.avail[0]]!;
+    const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]]!;
     const capability = isCapabilityRow(row, provider.source === 'user');
     const state = rowState(row);
     const anyOn = state.selected;
@@ -1460,7 +1461,7 @@ export function UnifiedModelList({
                   </div>
                   {!collapsed &&
                     disabledRows.map((row) => {
-                      const rep = row.byAgent[row.avail[0]]!;
+                      const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]]!;
                       const paymentRequired = isRowPaymentRequired(row);
                       return (
                         <div

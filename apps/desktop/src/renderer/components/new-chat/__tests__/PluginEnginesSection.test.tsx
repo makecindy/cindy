@@ -1043,11 +1043,16 @@ describe('BYOK host-routed plugin engine trigger', () => {
   });
 
   it('selects a plugin-only BYOK model through the picker without an invented built-in engine', async () => {
-    const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId] } };
+    const secondId = 'droid-2';
+    const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId, secondId, 'disabled-droid'] } };
     const provider: ProviderView = {
-      ...byok, agents: [], routing: {}, models: {},
+      ...byok,
+      models: { 'claude-code': [row('normal', 'Built-in Sonnet')] },
       byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
-      byokPluginModels: [{ ...row(sonnetId, 'Bound Sonnet'), byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+      byokPluginModels: [
+        { ...row(sonnetId, 'Bound Sonnet'), sortOrder: 1 }, row(secondId, 'Second Droid'),
+        { ...row('disabled-droid', 'Disabled Droid'), disabled: true },
+      ].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
     };
     const onSelect = vi.fn();
     render(React.createElement(ModelSelectorContent, {
@@ -1057,9 +1062,18 @@ describe('BYOK host-routed plugin engine trigger', () => {
     }));
     showAllModels();
     const list = within(screen.getByRole('listbox', { name: 'Models' }));
-    expect(list.getByText('Bound Sonnet')).toBeTruthy();
-    expect(list.queryByRole('group', { name: 'Factory Droid' })).toBeNull();
-    await act(async () => { fireEvent.click(list.getByRole('option', { name: 'Factory Droid' })); });
+    const group = list.getByRole('group', { name: provider.name });
+    const options = within(group);
+    expect(options.getAllByRole('option')).toHaveLength(3);
+    expect(options.getByRole('option', { name: /Built-in Sonnet/ })).toBeTruthy();
+    expect(options.getByRole('option', { name: /Second Droid/ })).toBeTruthy();
+    expect(options.queryByRole('option', { name: /Disabled Droid/ })).toBeNull();
+    const bound = options.getByRole('option', { name: /Bound Sonnet/ });
+    expect(within(bound).getByText(sonnetId)).toBeTruthy();
+    fireEvent.keyDown(bound, { key: 'Enter' });
+    const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+    expect(flyout.queryByRole('button', { name: /Claude Code/ })).toBeNull();
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Factory Droid' })); });
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
       providerId: pluginEngineHostRoutedProviderId(view.key, byok.id), modelId: sonnetId,
     }));
@@ -1163,14 +1177,13 @@ describe('BYOK host-routed plugin engine trigger', () => {
       showAllModels();
       const list = within(screen.getByRole('listbox', { name: 'Models' }));
       expect(list.getByText('Bound Sonnet')).toBeTruthy();
-      const boundOption = builtIn && list.getByRole('option', { name: /Bound Sonnet/ });
-      if (boundOption) fireEvent.click(within(boundOption).getByRole('button', { name: 'Customize' }));
-      const flyout = builtIn ? await screen.findByRole('group', { name: 'Bound Sonnet Options' }) : null;
-      const scope = flyout ? within(flyout) : list;
+      const boundOption = list.getByRole('option', { name: /Bound Sonnet/ });
+      fireEvent.click(builtIn ? within(boundOption).getByRole('button', { name: 'Customize' }) : boundOption);
+      const scope = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
       if (failed) {
-        expect(list.getAllByText('Factory Droid · Plugin installation failed')).toHaveLength(2);
+        expect(scope.getByText('Factory Droid · Plugin installation failed')).toBeTruthy();
         expect(list.queryByText(message!, { exact: false })).toBeNull();
-        await act(async () => { fireEvent.click(list.getAllByRole('button', { name: 'Retry installation' })[0]!); });
+        await act(async () => { fireEvent.click(scope.getByRole('button', { name: 'Retry installation' })); });
         expect(retryByok).toHaveBeenCalledExactlyOnceWith('c' + 'a'.repeat(24));
       } else {
         const droidRow = scope.getByRole('group', { name: 'Factory Droid' });
@@ -1180,7 +1193,7 @@ describe('BYOK host-routed plugin engine trigger', () => {
         expect(reasonText.id).toBe(droidOption.getAttribute('aria-describedby'));
         expect(droidOption.querySelector('img')?.getAttribute('src')).toBe(ghost.iconDataUrl);
         expect(droidRow.querySelector('a, b')).toBeNull();
-        if (flyout) {
+        if (builtIn) {
           const claude = scope.getByRole('button', { name: /Claude Code/ });
           expect(claude.getAttribute('aria-pressed')).toBe('true');
           expect(claude.parentElement?.parentElement).toBe(droidRow.parentElement);
@@ -1232,8 +1245,9 @@ describe('BYOK host-routed plugin engine trigger', () => {
       }));
       showAllModels();
       const list = within(screen.getByRole('listbox', { name: 'Models' }));
-      expect(list.getByText('Bound Sonnet')).toBeTruthy();
-      await act(async () => { fireEvent.click(list.getByRole('button', { name: 'Review and install' })); });
+      fireEvent.click(list.getByRole('option', { name: /Bound Sonnet/ }));
+      const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+      await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Review and install' })); });
       expect(retryByok).toHaveBeenCalledExactlyOnceWith(pluginId);
       if (confirmed) expect(warning).not.toHaveBeenCalled();
       else expect(warning).toHaveBeenCalledExactlyOnceWith('Could not confirm the provider binding. Try again later.');
@@ -1243,7 +1257,7 @@ describe('BYOK host-routed plugin engine trigger', () => {
     }
   });
 
-  it('explains a blocked bridge without offering member approval or selecting its engine', () => {
+  it('explains a blocked bridge without offering member approval or selecting its engine', async () => {
     const provider: ProviderView = {
       ...byok, agents: [], routing: {}, models: {}, byokPluginInstallState: 'permissions-blocked',
       byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
@@ -1256,8 +1270,10 @@ describe('BYOK host-routed plugin engine trigger', () => {
     }));
     showAllModels();
     const list = within(screen.getByRole('listbox', { name: 'Models' }));
-    expect(list.getByText(/Unavailable: this plugin requests additional permissions/)).toBeTruthy();
-    expect(list.queryByRole('button', { name: 'Review and install' })).toBeNull();
+    fireEvent.click(list.getByRole('option', { name: /Bound Sonnet/ }));
+    const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+    expect(flyout.getByText(/Unavailable: this plugin requests additional permissions/)).toBeTruthy();
+    expect(flyout.queryByRole('button', { name: 'Review and install' })).toBeNull();
     expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
   });
 

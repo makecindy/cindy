@@ -85,6 +85,10 @@ const DROID_FIXTURE_MARK = 'data:image/svg+xml,' + encodeURIComponent(
 );
 const droidInstance = '_ns__acme__cindy-org-factory-droid';
 const boundModel = { id: 'sonnet', name: 'Sonnet 5.5', contextWindow: 200000, efforts: [], defaultEffort: null };
+const pluginOnlyModels = [
+  { ...boundModel, id: 'claude-sonnet-droid', name: 'Sonnet 5.5 · Droid', icon: 'claude', sortOrder: 1, cost: { input: 0, output: 0 } },
+  { ...boundModel, id: 'claude-haiku-droid', name: 'Haiku · Droid', icon: 'claude', sortOrder: 2, cost: { input: 0, output: 0 } },
+];
 const byokProvider: ProviderView = {
   id: 'byok-acme', name: 'Acme BYOK', source: 'organization', connected: true,
   agents: ['claude-code'],
@@ -97,7 +101,12 @@ const byokProvider: ProviderView = {
 };
 
 function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
-  const provider = pluginOnly ? { ...byokProvider, agents: [], models: {}, routing: {} } : byokProvider;
+  const provider = {
+    ...byokProvider,
+    byokPluginModels: [...pluginOnlyModels, ...byokProvider.byokPluginModels!].map(model => ({
+      ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
+    })),
+  };
   const view: PluginEngineView = {
     key: droidInstance + ':droid', providerId: 'acp-plugin:' + droidInstance + ':droid',
     ghostId: droidInstance, harnessId: 'droid', name: 'Factory Droid', iconDataUrl: DROID_FIXTURE_MARK,
@@ -107,7 +116,7 @@ function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
       state: 'unavailable', reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。',
     },
     models: [], permissionModes: modes, defaultPermissionMode: 'ask',
-    boundByokModels: { [provider.id]: [boundModel.id] },
+    boundByokModels: { [provider.id]: provider.byokPluginModels.map(model => model.id) },
   };
   return (
     <main className="mx-auto w-full max-w-[640px] p-3">

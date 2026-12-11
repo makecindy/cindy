@@ -48,14 +48,19 @@ const contextView = (isClaude = false) => isClaude
 const droidInstance = '_ns__acme__droid';
 const byokModel: CatalogModel = { id: 'sonnet', name: 'Sonnet 5.5', contextWindow: 200000, efforts: [], defaultEffort: null, nativeApi: 'anthropic-messages' };
 
-function byokProvider(pluginOnly: boolean): ProviderView {
+const pluginOnlyModels: CatalogModel[] = [
+  { ...byokModel, id: 'claude-sonnet-droid', name: 'Sonnet 5.5 · Droid', supportsImageInput: true, cost: { input: 0, output: 0 } },
+  { ...byokModel, id: 'claude-haiku-droid', name: 'Haiku · Droid', cost: { input: 0, output: 0 } },
+];
+
+function byokProvider(): ProviderView {
   return {
     id: 'byok-acme', name: 'Acme BYOK', source: 'organization', connected: true, auth: { method: 'apiKey' },
-    agents: pluginOnly ? [] : ['claude-code'],
-    models: pluginOnly ? {} : { 'claude-code': [byokModel] },
-    routing: pluginOnly ? {} : { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
+    agents: ['claude-code'],
+    models: { 'claude-code': [byokModel] },
+    routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
     byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
-    byokPluginModels: [{ ...byokModel, byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    byokPluginModels: [byokModel, ...pluginOnlyModels].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
     byokPluginInstallState: 'installed',
   };
 }
@@ -69,7 +74,7 @@ function droidEngine(pluginOnly: boolean): PluginEngineView {
     ),
     permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask', byokModelRelay: true,
     hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
-    boundByokModels: { 'byok-acme': [byokModel.id] },
+    boundByokModels: { 'byok-acme': [byokModel.id, ...pluginOnlyModels.map(model => model.id)] },
     availability: pluginOnly ? { state: 'unavailable', reason: 'not-signed-in',
       message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。' } : { state: 'available' },
   };
@@ -132,7 +137,7 @@ void mountPage({
   },
   render: ctx => {
     if (ctx.case.startsWith('byok-')) {
-      const provider = byokProvider(ctx.case === 'byok-plugin-only');
+      const provider = byokProvider();
       return <MemoryRouter><ConfirmDialogProvider>
         <UnifiedModelList provider={provider} />
       </ConfirmDialogProvider></MemoryRouter>;
