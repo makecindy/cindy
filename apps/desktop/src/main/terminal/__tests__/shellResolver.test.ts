@@ -27,6 +27,7 @@ vi.mock('node:fs', () => {
 
 import {
   __resetShellProbeCacheForTesting,
+  findGitBashExecutableOnWindows,
   probeAvailableShells,
   resolveAutoDetectShell,
   resolveShellById,
@@ -330,6 +331,90 @@ describe('resolveShellById', () => {
       args: ['--login', '-i'],
       displayName: 'Git Bash',
     });
+  });
+
+  it('Windows Git Bash 探测命中每用户默认路径 %LOCALAPPDATA%\\Programs\\Git\\bin\\bash.exe', () => {
+    setPlatform('win32');
+    process.env.PATH = '';
+    process.env.PATHEXT = '.EXE';
+    process.env.LOCALAPPDATA = 'C:\\Users\\alice\\AppData\\Local';
+    const perUser = 'C:\\Users\\alice\\AppData\\Local\\Programs\\Git\\bin\\bash.exe';
+    const legacy = 'C:\\Users\\alice\\AppData\\Local\\Git\\bin\\bash.exe';
+    setExistingFiles([perUser, legacy]);
+    expect(resolveShellById('gitbash')).toMatchObject({
+      id: 'gitbash',
+      command: perUser,
+      args: ['--login', '-i'],
+      displayName: 'Git Bash',
+    });
+    expect(findGitBashExecutableOnWindows()).toBe(perUser);
+  });
+
+  it('Windows Git Bash 兼容 LocalAppData\\Git\\bin\\bash.exe 旧布局', () => {
+    setPlatform('win32');
+    process.env.PATH = '';
+    process.env.PATHEXT = '.EXE';
+    process.env.LocalAppData = 'C:\\Users\\alice\\AppData\\Local';
+    const legacy = 'C:\\Users\\alice\\AppData\\Local\\Git\\bin\\bash.exe';
+    setExistingFiles([legacy]);
+    expect(resolveShellById('gitbash')?.command).toBe(legacy);
+  });
+
+  it.each([
+    'clangarm64',
+    'ucrt64',
+    'clang64',
+    'mingw64',
+  ])('Windows MSYS2 %s 子系统中的 git.exe 解析出 usr\\bin\\bash.exe', (subsystem) => {
+    setPlatform('win32');
+    process.env.PATH = `C:\\msys64\\${subsystem}\\bin`;
+    process.env.PATHEXT = '.EXE';
+    const gitExe = `C:\\msys64\\${subsystem}\\bin\\git.exe`;
+    const usrBash = 'C:\\msys64\\usr\\bin\\bash.exe';
+    setExistingFiles([gitExe, usrBash]);
+    expect(resolveShellById('gitbash')).toMatchObject({
+      id: 'gitbash',
+      command: usrBash,
+      args: ['--login', '-i'],
+      displayName: 'Git Bash',
+    });
+    expect(findGitBashExecutableOnWindows()).toBe(usrBash);
+  });
+
+  it('Windows ARM64 Git for Windows clangarm64\\bin\\git.exe 优先解析根目录 bin\\bash.exe', () => {
+    setPlatform('win32');
+    process.env.PATH = '"C:\\Program Files\\Git\\clangarm64\\bin"';
+    process.env.PATHEXT = '.EXE';
+    const gitExe = 'C:\\Program Files\\Git\\clangarm64\\bin\\git.exe';
+    const rootBinBash = 'C:\\Program Files\\Git\\bin\\bash.exe';
+    const usrBinBash = 'C:\\Program Files\\Git\\usr\\bin\\bash.exe';
+    setExistingFiles([gitExe, rootBinBash, usrBinBash]);
+    expect(resolveShellById('gitbash')?.command).toBe(rootBinBash);
+    expect(findGitBashExecutableOnWindows()).toBe(rootBinBash);
+  });
+
+  it('PATH 中前置 shim 无 bash.exe 时继续探测后续 MSYS2 clangarm64 git.exe', () => {
+    setPlatform('win32');
+    process.env.PATH = 'C:\\Users\\alice\\scoop\\shims;C:\\msys64\\clangarm64\\bin';
+    process.env.PATHEXT = '.EXE';
+    setExistingFiles([
+      'C:\\Users\\alice\\scoop\\shims\\git.exe',
+      'C:\\msys64\\clangarm64\\bin\\git.exe',
+      'C:\\msys64\\usr\\bin\\bash.exe',
+    ]);
+    expect(findGitBashExecutableOnWindows()).toBe('C:\\msys64\\usr\\bin\\bash.exe');
+  });
+
+  it('findGitBashExecutableOnWindows 在仅 PATH 含 git-bash.exe 时解析 CLI bash.exe', () => {
+    setPlatform('win32');
+    process.env.PATH = 'D:\\PortableGit';
+    process.env.PATHEXT = '.EXE';
+    setExistingFiles([
+      'D:\\PortableGit\\git-bash.exe',
+      'D:\\PortableGit\\bin\\bash.exe',
+    ]);
+    expect(resolveShellById('gitbash')?.command).toBe('D:\\PortableGit\\git-bash.exe');
+    expect(findGitBashExecutableOnWindows()).toBe('D:\\PortableGit\\bin\\bash.exe');
   });
 });
 

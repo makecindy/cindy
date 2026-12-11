@@ -3128,7 +3128,7 @@ function isStableCuaDriverVersion(value: string): boolean {
 }
 
 function normalizeCuaDriverMachineArch(machineArch: string): 'x64' | 'arm64' | null {
-  const normalized = machineArch.toLowerCase();
+  const normalized = machineArch.trim().toLowerCase();
   if (normalized === 'x64' || normalized === 'x86_64' || normalized === 'amd64') return 'x64';
   if (normalized === 'arm64' || normalized === 'aarch64') return 'arm64';
   return null;
@@ -3146,6 +3146,8 @@ function resolveCuaDriverHostArch(
   if (machineUsable) return null;
   if (platform === 'win32') {
     const env = options?.env ?? process.env;
+    const fromWow64 = normalizeCuaDriverMachineArch(String(env.PROCESSOR_ARCHITEW6432 ?? ''));
+    if (fromWow64) return fromWow64;
     const fromEnv = normalizeCuaDriverMachineArch(String(env.PROCESSOR_ARCHITECTURE ?? ''));
     if (fromEnv) return fromEnv;
   }
