@@ -59,11 +59,6 @@ import type { AutomationDetailProps } from './AutomationDetailSheet';
 
 export type { AutomationDetailProps } from './AutomationDetailSheet';
 
-/**
- * iOS native BottomSheet must finish dismissing (`onDismiss` / `onClosed`) before
- * presenting a follow-up sheet such as the Edit form, avoiding stacked backdrops or
- * dropped presentations.
- */
 export const defersFollowupModalUntilDetailClosed = true;
 
 const PROMPT_COLLAPSED_LINES = 4;
@@ -611,6 +606,24 @@ function AutomationDetailNativeSections({
               ]}
             >
               {schedule.timezone}
+            </Text>
+          </LabeledContent>
+        ) : null}
+
+        {schedule.groupDelivery ? (
+          <LabeledContent label={t('automations.detail.groupDelivery')}>
+            <Text
+              modifiers={[
+                font({ textStyle: 'subheadline' }),
+                foregroundStyle(colors.textSecondary),
+                lineLimit(1),
+              ]}
+            >
+              {`${schedule.groupDelivery.groupName || schedule.groupDelivery.groupId.slice(0, 8)} · ${t(
+                schedule.groupDelivery.sender === 'assistant'
+                  ? 'automations.detail.groupSenderAssistant'
+                  : 'automations.detail.groupSenderBot',
+              )}`}
             </Text>
           </LabeledContent>
         ) : null}

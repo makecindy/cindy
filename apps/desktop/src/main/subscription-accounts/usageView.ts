@@ -2,7 +2,6 @@ import type { SubscriptionAccountUsage, SubscriptionProvider } from '../../share
 
 export const SUBSCRIPTION_USAGE_TTL_MS = 180_000;
 
-/** Public quota projection. Never spread native account/usage objects across the plugin boundary. */
 export function subscriptionUsageView(input: {
   providerId: string;
   provider: SubscriptionProvider;
@@ -25,8 +24,6 @@ export function subscriptionUsageView(input: {
   const windows: { id: string; usedPercent: number | null; windowMinutes: number | null; resetsAt: number | null; updatedAt: number | null }[] = [];
   const usage = input.authenticated && !input.unavailable ? input.usage : undefined;
   const claude = usage?.claude;
-  // Headers can retain endpoint percentages/scoped windows while advancing only
-  // the snapshot clock. Without per-window provenance that clock proves no age.
   const updatedAt = claude?.source === 'oauth-endpoint' ? timestamp(claude.updatedAt) : null;
   const add = (id: string, used: unknown, minutes: number | null, reset: unknown, observedAt: unknown) => {
     const percent = number(used);
@@ -43,8 +40,6 @@ export function subscriptionUsageView(input: {
   for (const [id, bucket] of Object.entries(usage?.codex?.buckets ?? {})) {
     const bucketAt = timestamp(bucket.updatedAt);
     const readAt = timestamp(input.updatedAt);
-    // A later bucket event may have omitted either window. Until the next full
-    // read, do not use that event's time for a retained primary/secondary window.
     const observedAt = bucketAt !== null && readAt !== null && bucketAt <= readAt ? bucketAt : null;
     for (const key of ['primary', 'secondary'] as const) {
       const window = bucket[key];

@@ -39,7 +39,6 @@ export default {
         statusChangedAt: 0, autoConnect: false, agentProxy: null, agentProxyTunnel: null,
       });
       const message = page.getByText(await ui.t(errorKey), { exact: true });
-      // One copy in the host row; another comes through the real IPC-to-toast mapping.
       await message.nth(1).waitFor();
       assert.equal(await message.count(), 2);
     } else if (ui.case === 'agent-recovery') {

@@ -8,7 +8,6 @@ export interface PluginGridCache {
 }
 export const emptyPluginGridCache = (): PluginGridCache => ({ columns: 2, measurements: [] });
 
-/** Virtualize rows within the existing catalog scroller, including its header offset. */
 export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache, groupAt, renderGroup, active = true }: {
   count: number;
   active?: boolean;
@@ -19,8 +18,6 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
   groupAt?(index: number): boolean;
   renderGroup?(index: number): ReactNode;
 }) {
-  // Commit the grid node through state so the next layout pass can also see
-  // the ancestor scroller's ref when both mount together after detail.
   const [grid, setGrid] = useState<HTMLDivElement | null>(null);
   const [columns, setColumns] = useState(cache?.columns ?? 2);
   const [margin, setMargin] = useState(0);
@@ -29,7 +26,6 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
     const scroller = scrollRef.current;
     if (!element || !scroller || !active) return;
     const update = () => {
-      // The single-column layout begins at a 640px pane with 28px side padding.
       setColumns((element.parentElement?.clientWidth ?? element.clientWidth) > 584 ? 2 : 1);
       setMargin(element.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop);
     };
@@ -37,6 +33,7 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
     const observer = new ResizeObserver(update);
     observer.observe(element);
     observer.observe(scroller);
+    if (element.parentElement) observer.observe(element.parentElement);
     return () => observer.disconnect();
   }, [grid, scrollRef, count, active]);
   const groups = useMemo(() => {
@@ -58,8 +55,6 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
   const activity = useRef(active);
   activity.current = active;
   const offsetCallback = useRef<((offset: number, scrolling: boolean) => void) | null>(null);
-  // Both tabs share MAIN. Keep its subscription for the grid's whole lifetime;
-  // virtual-core does not resubscribe when an observer option changes.
   const offsetObserver = useCallback((instance: Virtualizer<HTMLElement, HTMLElement>, callback: (offset: number, scrolling: boolean) => void) => {
     offsetCallback.current = callback;
     const stop = observeElementOffset(instance, (offset, scrolling) => { if (activity.current) callback(offset, scrolling); });
@@ -68,13 +63,32 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
   const scrollTo = useCallback((offset: number, options: Parameters<typeof elementScroll>[1], instance: Virtualizer<HTMLElement, HTMLElement>) => {
     if (activity.current) elementScroll(offset, options, instance);
   }, []);
+  const measureElement = useCallback(
+    (element: HTMLElement, entry: ResizeObserverEntry | undefined, instance: Virtualizer<HTMLElement, HTMLElement>) => {
+      const index = instance.indexFromElement(element);
+      const fallback = () => instance.itemSizeCache.get(instance.options.getItemKey(index)) ?? instance.options.estimateSize(index);
+      if (instance.options.useCachedMeasurements) return fallback();
+      const blockSize = entry?.borderBoxSize?.[0]?.blockSize;
+      if (blockSize && blockSize > 0) return Math.round(blockSize);
+      const height = element.offsetHeight;
+      return height > 0 ? height : fallback();
+    },
+    [],
+  );
   const rows = useVirtualizer({ count: groups?.length ?? Math.ceil(count / columns), getScrollElement: () => scrollRef.current,
     observeElementOffset: offsetObserver, scrollToFn: scrollTo, useCachedMeasurements: !active,
-    estimateSize: index => groups?.[index]?.header !== undefined ? 40 : 150, overscan: 2, scrollMargin: margin,
+    measureElement,
+    estimateSize: index => groups?.[index]?.header !== undefined ? 40 : 80, overscan: 2, scrollMargin: margin,
     isScrollingResetDelay: 120,
     initialOffset: cache?.offset ?? 0,
     onChange: instance => { if (active && cache) cache.offset = instance.scrollOffset ?? 0; },
     initialMeasurementsCache: cache?.measurements });
+  const measureRow = useCallback((element: HTMLDivElement | null) => {
+    rows.measureElement(element);
+    if (!element || !activity.current) return;
+    const height = element.offsetHeight;
+    if (height > 0) rows.resizeItem(rows.indexFromElement(element), height);
+  }, [rows]);
   const wasActive = useRef(active);
   useLayoutEffect(() => {
     const resume = active && !wasActive.current;
@@ -86,20 +100,15 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
   }, [active, cache, scrollRef]);
   const previousColumns = useRef(columns);
   useLayoutEffect(() => {
-    // Source/query changes reuse the same measured rows. Resetting them on a
-    // cache switch replaces real heights with estimates until another resize.
     if (previousColumns.current !== columns) rows.measure();
     previousColumns.current = columns;
   }, [columns, rows]);
   useLayoutEffect(() => {
     if (!active || !grid) return;
-    // Hidden rows use cached/estimated sizes. On reveal (or remount), read
-    // the visible rows together before updating the virtualizer; its normal
-    // sync measurement otherwise reuses those estimates until a resize fires.
     const sizes = [...rows.elementsCache.values()].map(element =>
       [rows.indexFromElement(element), element.offsetHeight] as const);
     for (const [index, height] of sizes) if (height > 0) rows.resizeItem(index, height);
-  }, [active, grid, columns, rows]);
+  }, [active, grid, columns, count, rows]);
   const currentColumns = useRef(columns);
   currentColumns.current = columns;
   useLayoutEffect(() => () => {
@@ -129,7 +138,7 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
   return <div ref={setGrid} className="plugin-catalog-virtual-grid"
     data-plugin-list-scrolling={active && rows.isScrolling ? true : undefined}
     style={{ height: rows.getTotalSize(), position: 'relative' }}>
-    {visible.map(row => <div key={row.key} ref={rows.measureElement} data-index={row.index}
+    {visible.map(row => <div key={row.key} ref={measureRow} data-index={row.index}
       style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${row.start - margin}px)`,
         display: 'grid', gridTemplateColumns: groups?.[row.index]?.header !== undefined ? '1fr' : `repeat(${columns}, minmax(0, 1fr))`, columnGap: 'var(--space-8)', paddingBottom: 'var(--space-2)' }}>
       {groups?.[row.index]?.header !== undefined ? renderGroup?.(groups[row.index]!.header!) : indices(row.index).map(index =>

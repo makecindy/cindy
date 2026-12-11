@@ -1,8 +1,6 @@
 import Foundation
 import CindyRemoteCredentials
 
-/// Bounded diagnostics; default is read-only. Explicit --prepare may wake/show
-/// the verified password field, but never accepts a password or submits login.
 @main struct UnlockInspect {
   @MainActor static func main() async {
     #if os(macOS)

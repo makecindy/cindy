@@ -1,11 +1,3 @@
-/**
- * Main-owned RSB popup surface IPC contract.
- *
- * Popup pages are real child browsing contexts created by Chromium. Main adopts
- * the exact pre-created WebContents into a WebContentsView; renderer only owns
- * the sidebar tab chrome and reports the slot bounds.
- */
-
 export const RSB_NATIVE_POPUP_CLAIM_CHANNEL = 'rsb-native-popup:claim';
 export const RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL = 'rsb-native-popup:set-bounds';
 export const RSB_NATIVE_POPUP_COMMAND_CHANNEL = 'rsb-native-popup:command';
@@ -22,7 +14,6 @@ export interface RsbNativePopupBounds {
 export interface RsbNativePopupSnapshot {
   url: string;
   title: string;
-  /** null = 尚未观测到 / 无可持久化候选;空串 = 明确无图标;非空 = 可持久化 URL。 */
   favicon: string | null;
   isLoading: boolean;
   canGoBack: boolean;

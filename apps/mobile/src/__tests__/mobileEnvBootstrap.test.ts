@@ -10,8 +10,6 @@ import { mobileClientBundleEnv } from '../../../../scripts/shared/client-endpoin
 
 const roots: string[] = [];
 
-// 2026-07 端点清单重构后,.env 必填键收缩为构建身份 + 本区/对端清单自举基址;
-// 业务端点初值 dev 走仓内 config/endpoint.json,不再进 .env 必填集。
 const productionEnv = {
   EXPO_PUBLIC_CINDY_AUTH_REGION: 'cn',
   EXPO_PUBLIC_ENDPOINT_MANIFEST_BASE_URL: 'https://hotfix.example.invalid/app',
@@ -91,8 +89,6 @@ describe('mobile simulator env bootstrap', () => {
   });
 
   it('keeps a fully populated .env valid when eas.json only carries a subset of keys', () => {
-    // 回归:真实仓库 eas.json production env 只有 REGION(清单基址在私有端点配置里)。
-    // .env 必填 key 都有真实值时不应再要求 defaults 齐备(曾出现「第二次运行必炸」)。
     const mobileDir = createMobileFixture({
       production: { env: { EXPO_PUBLIC_CINDY_AUTH_REGION: 'cn' } },
     });

@@ -1,9 +1,8 @@
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { RenderItem } from './messageWorkGroups';
 
-/** Append after grouping: queued input must never close the current assistant turn. */
 export function appendPendingQueueItems(
   rendered: RenderItem[],
   pending: readonly ChatMessage[],
@@ -14,8 +13,7 @@ export function appendPendingQueueItems(
   const extra: RenderItem[] = [];
   const unsent: RenderItem[] = [];
   for (const message of pending) {
-    // The answer is already on its question card, including while delivery waits.
-    if (isAnsweredAsyncQuestionClientId(message.clientId) || seen.has(message.clientId)) continue;
+    if (isHiddenPendingQueueClientId(message.clientId) || seen.has(message.clientId)) continue;
     seen.add(message.clientId);
     const rows = message.unsentInputReceivedAt === undefined ? extra : unsent;
     rows.push({ type: 'message', key: `msg-${message.clientId}`, message, pending: true });

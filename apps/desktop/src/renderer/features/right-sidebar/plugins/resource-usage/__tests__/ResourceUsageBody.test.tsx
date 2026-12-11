@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabKindHostContext } from '../../../types';
 
 vi.mock('react-i18next', () => ({
-  // 插值参数拼进返回值,让断言能区分「带了 title」与「裸 key」两种调用。
   useTranslation: () => ({
     t: (key: string, opts?: { title?: string }) =>
       opts?.title != null ? `${key}:${opts.title}` : key,
@@ -254,9 +253,53 @@ describe('ResourceUsageBody local-only gate', () => {
         'rightSidebar.resourceUsage.sessionDetail:修复登录页 · rightSidebar.resourceUsage.processCount',
       ),
     ).toBeTruthy();
-    // 只有带归属的行出现标题槽位（第 12 行无 sessionLabel）。
     expect(
       screen.getAllByText(/^rightSidebar\.resourceUsage\.sessionDetail:/),
     ).toHaveLength(1);
+  });
+
+  it('renders agent-acp entries with plugin engine label or ACP fallback', () => {
+    render(
+      <ResourceUsageBody
+        state={{}}
+        ctx={makeContext({ deviceLinkDeviceId: null })}
+        active
+        shellVisible
+      />,
+    );
+    act(() => {
+      sampleListener?.({
+        capturedAtMs: 1,
+        entries: [
+          {
+            pid: 31,
+            kind: 'agent-acp',
+            label: 'Antigravity',
+            cpuPercent: 85,
+            memoryKb: 512 * 1024,
+            processCount: 3,
+            terminable: true,
+            processInstanceId: 'acp-1',
+            sessionLabel: '优化进程降档',
+          },
+          {
+            pid: 32,
+            kind: 'agent-acp',
+            label: null,
+            cpuPercent: 1,
+            memoryKb: 100 * 1024,
+            processCount: 1,
+            terminable: false,
+          },
+        ],
+      });
+    });
+    expect(screen.getByText('Antigravity')).toBeTruthy();
+    expect(screen.getByText('ACP')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'rightSidebar.resourceUsage.sessionDetail:优化进程降档 · rightSidebar.resourceUsage.processCount',
+      ),
+    ).toBeTruthy();
   });
 });

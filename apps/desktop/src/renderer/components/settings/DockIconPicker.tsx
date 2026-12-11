@@ -11,10 +11,6 @@ import { toast } from '@/lib/toast';
 import { APP_ICONS, normalizeAppearanceSettings, type AppIcon } from '../../../shared/appearanceSettings';
 import { appearanceSettings } from './AppearanceSection.settings-search';
 
-/**
- * Same Dock-ready files main passes to app.dock.setIcon (Apple icon grid baked
- * in). The glob follows the shared icon list, so a new icon needs no edit here.
- */
 const ARTWORK_URLS = import.meta.glob<string>('../../../../resources/app-icons/*.png', {
   eager: true,
   query: '?url',
@@ -28,11 +24,6 @@ function previewUrl(icon: AppIcon, dark: boolean): string {
     : defaultIconUrl;
 }
 
-/**
- * macOS Dock icon choice. The 44px tile and its 1.5px inset ring use the 12px
- * container radius; the artwork's grid margin (≈4px) and corner (≈8px) sit
- * concentric inside it.
- */
 export function DockIconPicker() {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
@@ -65,8 +56,6 @@ export function DockIconPicker() {
     if (!bridge) return;
     const request = { icon: next };
     pendingRef.current.push(request);
-    // Match font/wallpaper saves: a file-lock retry must not let a newer
-    // choice persist first, and older broadcasts must not replace pending UI.
     writeQueueRef.current = writeQueueRef.current
       .catch(() => undefined)
       .then(async () => {
@@ -110,7 +99,6 @@ export function DockIconPicker() {
               onKeyDown={handleKeyDown}
               className={cn(
                 'size-11 shrink-0 rounded-xl transition-[background-color,box-shadow]',
-                // globals.css clears every outline; match the theme cards' box-shadow focus ring.
                 'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                 isSelected
                   ? 'shadow-[inset_0_0_0_1.5px_var(--text-secondary)]'

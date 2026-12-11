@@ -5,11 +5,7 @@ import type { ProviderRuntimeModelConfig, ProviderView } from '@cindy/model-prov
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useDialogExit } from '@/hooks/useDialogExit';
-import {
-  providerViewToCustomProviderConfig,
-  readCustomProviderKey,
-  updateCustomProvider,
-} from '@/lib/customProviders';
+import { providerViewToCustomProviderConfig } from '@/lib/customProviders';
 import { toast } from '@/lib/toast';
 import {
   providerSpeechSetup,
@@ -20,10 +16,10 @@ import {
   providerRealtimeSetup,
 } from '../../../shared/speechProviderSetup';
 import { SpeechModelChoices, type SpeechModelChoice } from './SpeechModelChoices';
+import { useProvidersPageSource } from './providersPageSource';
 
 type Choice = SpeechModelChoice & { model: ProviderRuntimeModelConfig };
 
-/** Additions-only: Main merges into the latest config under its existing provider queue. */
 export function AddSpeechModelsDialog({
   provider,
   onClose,
@@ -35,9 +31,9 @@ export function AddSpeechModelsDialog({
   onSaved: () => void;
   mode?: 'audio_speech' | 'realtime';
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const dialog = useDialogExit();
-  // Keep one connection snapshot for this dialog; a late provider refresh cannot reset choices.
   const [config] = useState(() => providerViewToCustomProviderConfig(provider));
   const [target] = useState(() => mode === 'realtime' ? providerRealtimeSetup(provider) : providerSpeechSetup(provider));
   const [choices, setChoices] = useState<Choice[]>(() => {
@@ -92,10 +88,10 @@ export function AddSpeechModelsDialog({
       const runtime = config.runtimes[target.agent];
       if (!runtime) return;
       try {
-        const apiKey = await readCustomProviderKey(config.id, target.agent);
+        const apiKey = await pageApi.customProviders.readKey(config.id, target.agent);
         if (cancelled) return;
         const [result, catalog] = await Promise.all([
-          window.electronAPI.maker.fetchProviderModels({
+          pageApi.maker.fetchProviderModels({
             savedProviderId: config.id,
             agent: target.agent,
             authMethod: 'apiKey',
@@ -104,7 +100,7 @@ export function AddSpeechModelsDialog({
             modelsUrl: runtime.modelsUrl,
             apiKey,
           }),
-          mode === 'realtime' ? window.electronAPI.maker.listProviderPresets().catch(() => undefined) : undefined,
+          mode === 'realtime' ? pageApi.maker.listProviderPresets().catch(() => undefined) : undefined,
         ]);
         if (cancelled) return;
         setFailed(!result.ok);
@@ -120,7 +116,6 @@ export function AddSpeechModelsDialog({
             for (const model of result.models ?? []) {
               const old = next.get(model.id);
               if (!(mode === 'realtime' ? isRealtimeModel(model, catalog?.modelRegistry) : isSpeechModel(model))) {
-                // An explicit non-TTS capability beats an offline reference. Saved membership stays intact.
                 if (old?.reference && model.discoveredMetadata?.mode && !old.saved)
                   next.delete(model.id);
                 continue;
@@ -169,7 +164,7 @@ export function AddSpeechModelsDialog({
     savingRef.current = true;
     setSaving(true);
     try {
-      const result = await updateCustomProvider(
+      const result = await pageApi.customProviders.update(
         {
           ...config,
           runtimes: {

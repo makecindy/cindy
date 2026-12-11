@@ -29,7 +29,6 @@ describe('shared remote-control fixture baseline', () => {
 
     expect(fixture.rawMessages.map((message) => message.id)).toContain('raw-final');
 
-    // 桌面共享实现把 plan/todo 卡渲染成顶层独立项(work_group 之后、收尾 message 之前)。
     expect(buildMessageRenderItems(fixture.messages).map((item) => item.type)).toEqual([
       'message',
       'work_group',

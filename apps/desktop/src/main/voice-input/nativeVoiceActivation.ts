@@ -6,12 +6,6 @@ export interface NativeVoiceActivationDecision {
   deliver: boolean;
 }
 
-/**
- * One native dictation owner at a time.
- *
- * Hardware and the system shortcut share the same overlay. A second source
- * must not steal the held start or consume the owner's release.
- */
 export function resolveNativeVoiceActivation(
   owner: NativeVoiceActivationSource | null,
   phase: NativeVoiceActivationPhase,

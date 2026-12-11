@@ -15,9 +15,11 @@ import {
   useOutletContext,
 } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Cloud, MoreHorizontal } from 'lucide-react';
+import { CalendarClock, Cloud, Laptop, MoreHorizontal } from 'lucide-react';
 import { isCloudDeviceId } from '@cindy/device-link';
+import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
 import {
   CatalogManagementNotice,
   PLUGIN_MANAGEMENT_FRAME_CLASS,
@@ -47,6 +49,9 @@ import {
   type CloudSettingsTab,
 } from '../../../shared/cloudSettings';
 import { createCloudSettingsClient, type CloudSettingsClient } from './client';
+import { createDeviceLinkSettingsClient } from './deviceLinkClient';
+import { RemoteSchedulesSection } from './RemoteSchedulesSection';
+import { RemotePiKernelCard } from './RemotePiKernelCard';
 import { toast } from '@/lib/toast';
 import { createCloudSettingsSync } from './cloudSettingsSync';
 import { CloudInstanceSection } from './CloudInstanceSection';
@@ -57,7 +62,7 @@ import { instanceUpgrading } from './instanceState';
 import { CloudImSettings, cloudImSettingsSummary, useCloudImDisplays } from './CloudImSettings';
 import { CloudBotAuthorization } from './CloudBotAuthorization';
 import { CloudMcpAuthorization } from './CloudMcpAuthorization';
-import { CloudProvidersSettings } from './CloudProvidersSettings';
+import { RemoteProvidersPage } from './RemoteProvidersPage';
 import { CLOUD_GROUP_TITLE_KEYS, NativeCloudSections } from './NativeCloudSections';
 import type { CloudBotNotificationPreferences } from './CloudBotNotificationSettings';
 import { cloudSearchEntryAllowed } from './search';
@@ -74,16 +79,8 @@ import {
   type CloudSettingsPageTab,
   type CloudSettingsVisibility,
 } from './cloudSettingsVisibility';
-// The trial's prompt editor keeps its explicit save button and waits for the receipt.
 const CONFIRMED_DOMAINS = new Set<CloudSettingsDomain>(['personalization']);
-/**
- * A failed read rebuilds the settings session on its own after a restarted instance, an expired
- * or discarded session (CLOUD_SETTINGS_SCOPE_CHANGED) or a network failure. Three tries over about
- * seven seconds, never while a write is in flight; only then does the page say it cannot read and
- * offer a reload.
- */
 export const CLOUD_RECONNECT_DELAYS_MS = CLOUD_RETRY_DELAYS_MS;
-// Steppers and number fields send once the user pauses; switches and choices send at once.
 const debounced = (set: Record<string, unknown>, clear?: string[]) =>
   !clear?.length &&
   Object.keys(set).length > 0 &&
@@ -101,32 +98,33 @@ export function CloudSettingsPanel({
   onOpenDeviceCard,
   upgrading = false,
   plugins,
+  schedules,
   connecting = false,
+  ignoreCisPause = false,
+  target = 'device',
 }: {
   name: string;
+  target?: 'device' | 'cloud';
   client: CloudSettingsClient;
   online: boolean;
-  /** The instance's availability has not been read yet: not offline, just not known. */
   connecting?: boolean;
   onBack(): void;
   trial?: boolean;
   focusMaintenance?: boolean;
-  /** Runtime version CIS reports for the instance; shown in About like the local app version. */
   version?: string;
   initialTab?: CloudSettingsPageTab;
   visibility?: CloudSettingsVisibility;
-  /** Status and waking live on the device card; shown when the page cannot reach the instance. */
   onOpenDeviceCard?(): void;
-  /** Offline because an upgrade has the runtime down: say so rather than "unavailable". */
   upgrading?: boolean;
-  /** The native client's plugin page for this instance. Absent in a browser, which opens the desktop. */
   plugins?: (active: boolean) => ReactNode;
+  schedules?: (active: boolean) => ReactNode;
+  ignoreCisPause?: boolean;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const client = ownClient;
-  // Access could not be rechecked: the page and any unsaved input stay, saving waits.
-  const paused = useCloudInstanceAccessUnverified();
+  const cisPaused = useCloudInstanceAccessUnverified();
+  const paused = ignoreCisPause ? false : cisPaused;
   const groups = visibility.tabs;
   const showInstance = visibility.instance && !!client.instance;
   const [tab, setTab] = useState<CloudSettingsPageTab>(
@@ -142,10 +140,10 @@ export function CloudSettingsPanel({
   const [mcpAuthorization, setMcpAuthorization] = useState(false);
   const [botAuthorization, setBotAuthorization] = useState(false);
   const [providerAuthorization, setProviderAuthorization] = useState(false);
-  // Like the local Plugins tab, the plugin page fills the panel and scrolls inside itself.
   const pluginPage = tab === 'ghosts' && !!plugins;
   const fills = tab === 'providers' || pluginPage;
   const [deviceId, setDeviceId] = useState('');
+  const [isHostRuntime, setIsHostRuntime] = useState(false);
   const [cpuCount, setCpuCount] = useState<number | undefined>();
   const [states, setStates] = useState<Partial<Record<CloudSettingsDomain, CloudSettingsState>>>(
     {},
@@ -157,7 +155,6 @@ export function CloudSettingsPanel({
   copy.current = { t, trial };
   const alive = useRef(true);
   const dirty = useRef(new Set<string>());
-  // The page's own notice already says it cannot reach the instance.
   const unreachableShown = useRef(false);
   const sync = useMemo(() => {
     const next = createCloudSettingsSync({
@@ -169,30 +166,23 @@ export function CloudSettingsPanel({
       },
       onSaved: (domain, application) => {
         dirty.current.delete(domain);
-        // Saved but not applied everywhere on the instance: a warning toast.
         if (application === 'failed') toast.warning(copy.current.t('hostSettings.savedApplyFailed'));
         setResult(copy.current.trial ? 'cloudSettings.trialSaved' : 'cloudSettings.saved');
       },
       onFailure: ({ reason }) => {
         if (reason === 'unreachable' && unreachableShown.current) return;
-        // As the client's settings: a toast with no button; the control shows the
-        // instance's value again.
         toast.error(copy.current.t(`cloudSettings.sync.${reason}`));
       },
     });
     return next;
   }, [client]);
-  // Leaving by any route: waiting changes are sent, not dropped, and then the session closes so
-  // Main stops keeping it alive.
   useEffect(() => () => void sync.dispose().then(() => client.close()), [sync, client]);
   useEffect(() => {
     scrollRef.current?.scrollTo?.({ top: 0 });
   }, [tab]);
   const [loading, setLoading] = useState(false);
-  // "Reading…" only before the page has shown anything; later reads refresh in place.
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [failure, setFailure] = useState<'readFailed' | 'unsupported' | 'refused'>();
-  // CIS refused the instance (transferred, suspended, …): final, so the page says why and does not retry.
   const [refusal, setRefusal] = useState<string>();
   const refused = (error: unknown) => {
     const key = cloudRefusalKey(error);
@@ -202,14 +192,11 @@ export function CloudSettingsPanel({
     return true;
   };
   unreachableShown.current = failure === 'readFailed' && tab !== 'instance';
-  // The code stays for diagnostics; the client does not show it.
   const [, setFailureCode] = useState<string>();
   const connectedOnce = useRef(false);
   const recovery = useRef({ attempts: 0, running: false });
   const onlineRef = useRef(online);
   onlineRef.current = online;
-  // Read after the category has loaded, so the settings come first in the instance's queue,
-  // and again for a channel whose saved settings change, so the automatic route follows them.
   const [loadedTab, setLoadedTab] = useState<string>();
   const imDisplays = useCloudImDisplays(
     deviceId,
@@ -218,7 +205,6 @@ export function CloudSettingsPanel({
   );
   const [result, setResult] = useState<string>();
   const [epoch, setEpoch] = useState(0);
-  // Only the explicit-save path waits; it keeps the page still until the receipt arrives.
   const pending = useRef(false);
   const [writing, setWriting] = useState(false);
   const fresh = useRef(false);
@@ -236,9 +222,6 @@ export function CloudSettingsPanel({
       client.cancelAuthorizations?.();
     };
   }, [client]);
-  // What the shown values were last read for. A finished save reads its own domain
-  // back, so a save alone does not reread the whole category (seconds on IM and model
-  // categories); a load it interrupted, a new tab or an explicit refresh still does.
   const loadedFor = useRef<readonly unknown[] | null>(null);
   useEffect(() => {
     if (!online || writing) return;
@@ -267,17 +250,16 @@ export function CloudSettingsPanel({
         setDomains(cap.domains);
         setCpuCount(cap.cpuCount);
         setDeviceId(cap.deviceId);
+        setIsHostRuntime(cap.runtimeKind === 'host');
         setProviderAuthorization(cap.providerAuthorization === 1);
         setMcpAuthorization(cap.mcpAuthorization === 1);
         setBotAuthorization(cap.botAuthorization === 1);
-        // A read that started before a local change or a confirmed write never overwrites it.
         sync.retain(cap.domains);
         sync.ingest(values, stamp);
       })
       .catch((error) => {
         if (!current) return;
         if (refused(error)) return;
-        // An instance without settings sessions answers the first open this way.
         if (!connectedOnce.current && errorCode(error) === 'CLOUD_SETTINGS_UNSUPPORTED')
           setFailure('unsupported');
         else void recover(errorCode(error));
@@ -303,7 +285,6 @@ export function CloudSettingsPanel({
     if (
       dirty.current.size &&
       !(await confirm({
-        // As leaving another device's settings on this computer (RemoteBotSettings).
         title: t('bots.memory.unsavedTitle'),
         description: t('bots.remoteSettings.leaveDescription'),
         confirmText: t('bots.memory.discard'),
@@ -311,14 +292,11 @@ export function CloudSettingsPanel({
       }))
     )
       return;
-    // Close the session only after the flushed writes have gone out.
     void sync.dispose().then(() => client.close());
     destination();
   };
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  // A new session, then the open category again (the read effect, through epoch).
   const reconnect = async () => {
-    // Reconnecting would cut off a write in flight; it waits for the write instead.
     while (alive.current && (pending.current || sync.busy())) await wait(500);
     if (!alive.current || !onlineRef.current) throw new Error('CLOUD_SETTINGS_NOT_READY');
     fresh.current = false;
@@ -356,8 +334,6 @@ export function CloudSettingsPanel({
       if (alive.current) setReconnecting(false);
     }
   };
-  // Groups of the open category the instance answered without a value: read them again, alone.
-  // A group read before keeps its last value meanwhile, not editable (sync.stale).
   const unreadable = activeDomains.filter(
     (domain) => states[domain]?.status === 'unreadable' || sync.stale(domain),
   );
@@ -374,7 +350,6 @@ export function CloudSettingsPanel({
       if (values.some((value) => value.status === 'unreadable'))
         setBlockFailures((count) => count + 1);
     } catch (error) {
-      // The session itself: the page reconnects on its own.
       if (alive.current) void recover(errorCode(error));
     } finally {
       if (alive.current) setBlockLoading(false);
@@ -386,7 +361,6 @@ export function CloudSettingsPanel({
     retry: () => void rereadBlock(),
     paused: !!failure,
   });
-  // The reload in the read-failure notice (and an IM card's): one new session now.
   const reload = async () => {
     if (pending.current || loading || reconnecting || !online || sync.busy()) return;
     setLoading(true);
@@ -405,7 +379,6 @@ export function CloudSettingsPanel({
       }
     }
   };
-  // Shows the change at once and writes it in the background; failures are reported by the sync.
   const save = async (
     state: CloudSettingsState,
     set: Record<string, unknown>,
@@ -438,7 +411,6 @@ export function CloudSettingsPanel({
       const saved = await sync.commit(state, set, clear);
       if (!alive.current) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
       setStates(sync.view());
-      // The saved domain was just read back; the others are as current as before the save.
       fresh.current = true;
       dirty.current.delete(state.domain);
       if (saved.application === 'failed') toast.warning(t('hostSettings.savedApplyFailed'));
@@ -446,7 +418,6 @@ export function CloudSettingsPanel({
       return saved.state;
     } catch (error) {
       fresh.current = false;
-      // The outcome may be unknown: read once and take the instance's value. Never write again.
       let latest: CloudSettingsState | undefined;
       try {
         [latest] = await client.read([state.domain]);
@@ -467,18 +438,15 @@ export function CloudSettingsPanel({
         ) &&
         (clear ?? []).every((key) => !latest.customizedKeys?.includes(key))
       ) {
-        // It did arrive: nothing to report.
         dirty.current.delete(state.domain);
         return latest;
       }
-      // It did not: the editor keeps the text and reports that it was not saved.
       throw error;
     } finally {
       pending.current = false;
       setWriting(false);
     }
   };
-  // Target values shown in the native notification sections of the IM cards.
   const ready = (domain: CloudSettingsDomain) =>
     states[domain]?.status === 'ready' && !sync.stale(domain) ? states[domain] : undefined;
   const wecomNotifications = ready('wecomNotifications');
@@ -497,15 +465,8 @@ export function CloudSettingsPanel({
     },
     refresh: () => setEpoch((value) => value + 1),
   };
-  // Until the instance has answered every category stays listed, so the default one is not a
-  // jump; an answer that rules the open category out moves to the first one it supports.
   const capabilitiesKnown = !!deviceId;
 
-  // The page's one notice (as the client's RemoteSkillsPage / RemotePluginCatalogSource): who is
-  // managed, and in its text what the page is doing: reading, could not read, offline, updating,
-  // not supported. Until the instance has been read it is not known to be offline. The plugin
-  // page reads over DeviceLink, not these settings, so there it says only the instance's state;
-  // the plugin and skill pages report their own reads below it.
   const retryButton = (onClick: () => void, disabled: boolean) => (
     <Button size="sm" variant="secondary" disabled={disabled} onClick={onClick}>
       {t('settings.ghosts.remote.retry')}
@@ -521,7 +482,6 @@ export function CloudSettingsPanel({
               ? t('cloudSettings.upgradingNotice', { name })
               : t('settings.ghosts.remote.offlineNotice', { device: name }),
             warning: true,
-            // Waking and the instance's state live on its card (cloud only).
             action: onOpenDeviceCard && (
               <Button size="sm" variant="secondary" onClick={() => void leave(onOpenDeviceCard)}>
                 {t('settings.tabs.remoteControl')}
@@ -556,7 +516,6 @@ export function CloudSettingsPanel({
               : { text: t('settings.ghosts.remote.managingDescription') };
   const pageNotice = (
     <CatalogManagementNotice
-      // The plugin page below starts with its own top padding.
       className={pluginPage ? 'mb-0 shrink-0' : 'shrink-0'}
       title={t('settings.ghosts.remote.managingTarget', { device: name })}
       warning={notice.warning}
@@ -574,13 +533,23 @@ export function CloudSettingsPanel({
           ? botAuthorization
           : group === 'ghosts'
             ? true
-            : !domains.length ||
-              cloudTabDomains(visibility, group).some((d) => domains.includes(d)),
+            : group === 'storage' && ignoreCisPause
+              ? true
+              : group === 'about' && isHostRuntime
+                ? true
+              : ignoreCisPause
+                ? cloudTabDomains(visibility, group).some((d) => domains.includes(d))
+                : !domains.length ||
+                  cloudTabDomains(visibility, group).some((d) => domains.includes(d)),
   );
   const tabAvailable =
-    tab === 'instance' || tab === 'more' || !capabilitiesKnown || tabs.includes(tab);
+    tab === 'instance'
+    || (tab === 'schedules' && !!schedules)
+    || tab === 'more'
+    || !capabilitiesKnown
+    || (tab !== 'schedules' && tabs.includes(tab));
   useEffect(() => {
-    if (!tabAvailable) setTab(tabs[0] ?? 'more');
+    if (!tabAvailable) setTab(tabs[0] ?? (schedules ? 'schedules' : 'more'));
   }, [tabAvailable]);
   const visibleDomains = new Set(groups.flatMap((group) => cloudTabDomains(visibility, group)));
   const allowSearchEntry = (entry: SettingsSearchEntry) =>
@@ -601,7 +570,6 @@ export function CloudSettingsPanel({
               ),
               trial,
             ));
-  // A category's panel reads only what the list gives it.
   const statesOf = (group: CloudSettingsTab) =>
     Object.fromEntries(
       cloudTabDomains(visibility, group).map((domain) => [domain, states[domain]]),
@@ -620,18 +588,48 @@ export function CloudSettingsPanel({
         aria-label={t('cloudSettings.title')}
         data-testid="cloud-settings"
       >
-        <div className="flex h-full min-h-0 w-full justify-start pb-5">
+        <div className="flex h-full min-h-0 w-full justify-start pb-5 max-sm:flex-col">
           <SettingsSidebar
             title={t('settings.title')}
             width={outlet?.sidebarWidth}
             onBack={() => void leave()}
             disabled={writing}
+            context={
+              <div
+                data-settings-managed-target
+                role="note"
+                aria-label={t('settings.ghosts.remote.managingTarget', { device: name })}
+                className="-mt-2 flex min-w-0 flex-col items-start gap-1 px-3 pb-1"
+              >
+                <span aria-hidden className="px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]">
+                  {t(
+                    target === 'cloud'
+                      ? 'settings.ghosts.remote.managingCloudCaption'
+                      : 'settings.ghosts.remote.managingDeviceCaption',
+                  )}
+                </span>
+                <Tip text={name} side="bottom">
+                  <span
+                    aria-hidden
+                    data-settings-managed-target-name
+                    className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-[var(--surface-chip)] px-2.5 text-13 font-medium text-[var(--text-secondary)]"
+                  >
+                    {target === 'cloud' ? (
+                      <Cloud size={14} aria-hidden className="shrink-0" />
+                    ) : (
+                      <Laptop size={14} aria-hidden className="shrink-0" />
+                    )}
+                    <span className="min-w-0 truncate">{name}</span>
+                  </span>
+                </Tip>
+              </div>
+            }
           >
             <SettingsSidebarNav
               tabIds={tabs}
-              // A moved setting is found under its original category, then opens where it is.
+              extraTabsBefore={['storage', 'help', 'about']}
               searchTabIds={visibility.tabs.includes('general') ? tabs : [...tabs, 'general']}
-              activeTab={tab === 'instance' || tab === 'more' ? null : tab}
+              activeTab={tab === 'instance' || tab === 'schedules' || tab === 'more' ? null : tab}
               leadingTab={
                 showInstance
                   ? {
@@ -646,6 +644,25 @@ export function CloudSettingsPanel({
                         }
                       },
                     }
+                  : undefined
+              }
+              extraTabs={
+                schedules
+                  ? [
+                      {
+                        id: 'schedules',
+                        label: t('remoteDevice.schedules.title'),
+                        icon: CalendarClock,
+                        selected: tab === 'schedules',
+                        onSelect: () => {
+                          if (!pending.current) {
+                            setTab('schedules');
+                            setSearchNavigation({ entry: null, activation: 0 });
+                            setResult(undefined);
+                          }
+                        },
+                      },
+                    ]
                   : undefined
               }
               trailingTab={
@@ -688,30 +705,23 @@ export function CloudSettingsPanel({
             />
           </SettingsSidebar>
           <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col pl-4 pr-6">
-            {/* Providers scroll inside their card, as on the local settings page. */}
             <div
               ref={scrollRef}
               className={`min-h-0 flex-1 [scrollbar-gutter:stable] ${fills ? 'overflow-hidden' : 'overflow-y-auto'}`}
             >
               <div
-                className={`mx-auto w-full min-w-0 animate-fade-in ${pluginPage ? 'max-w-none' : 'max-w-[920px] px-1'} ${fills ? 'flex h-full min-h-0 flex-col' : 'pb-32'}`}
+                className={`mx-auto w-full min-w-0 animate-fade-in ${pluginPage ? 'max-w-none' : tab === 'providers' ? 'max-w-[1200px] px-1' : 'max-w-[920px] px-1'} ${fills ? 'flex h-full min-h-0 flex-col' : 'pb-32'}`}
               >
-                {/* As the client shows another computer it manages: one notice
-                    at the top, whose text says what the page is doing. On the plugin page it
-                    stays above every tab, aligned with that page's own frame, which then shows
-                    only what it alone knows (offline, loading, project). */}
                 {pluginPage ? (
                   <div className={`${PLUGIN_MANAGEMENT_FRAME_CLASS} shrink-0`}>{pageNotice}</div>
                 ) : (
                   pageNotice
                 )}
-                {/* Read by screen readers only: a save says nothing on screen, as on this computer. */}
                 <span className="sr-only" role="status">
                   {result ? t(result) : ''}
                 </span>
-                {/* A category the instance does not offer at all. Groups it offers but could
-                    not read say so in their own heading row. */}
                 {activeDomains.length > 0 &&
+                  !(tab === 'about' && isHostRuntime) &&
                   online &&
                   loadedOnce &&
                   !loading &&
@@ -752,8 +762,6 @@ export function CloudSettingsPanel({
                         <CloudBotAuthorization
                           deviceId={deviceId}
                           summary={(itemId) =>
-                            // The collapsed row is one short line like the local "Pi · auto";
-                            // the full automatic explanation stays in the expanded picker.
                             cloudImSettingsSummary(
                               itemId,
                               states,
@@ -796,7 +804,6 @@ export function CloudSettingsPanel({
                       plugins ? (
                         plugins(tab === group)
                       ) : (
-                        // A browser has no plugin page: the instance's own settings.
                         <CloudDesktopFallback
                           deviceId={deviceId}
                           name={name}
@@ -804,19 +811,18 @@ export function CloudSettingsPanel({
                         />
                       )
                     ) : group === 'providers' ? (
-                      providerAuthorization && (
-                        <CloudProvidersSettings
-                          client={client}
-                          name={name}
-                          online={online}
-                          active={tab === group}
-                          trial={trial}
-                          refresh={epoch}
-                          pageFailed={!!failure}
-                          deviceId={deviceId}
-                          management={visibility.providerManagement}
-                        />
-                      )
+                      providerAuthorization &&
+                      <RemoteProvidersPage
+                        key={deviceId}
+                        client={client}
+                        name={name}
+                        online={online}
+                        active={tab === group}
+                        trial={trial}
+                        refresh={epoch}
+                        pageFailed={!!failure}
+                        deviceId={deviceId}
+                      />
                     ) : (
                       (() => {
                         const sections = (
@@ -839,7 +845,6 @@ export function CloudSettingsPanel({
                                   : undefined
                               }
                               stale={sync.stale}
-                              // Hidden categories do not read (e.g. the instance prompt) on every save.
                               disabled={!online || reconnecting || paused || writing || !!failure || tab !== group}
                               cpuCount={cpuCount}
                               appVersion={version}
@@ -850,7 +855,6 @@ export function CloudSettingsPanel({
                           </fieldset>
                         );
                         if (group !== 'builtin-tools') return sections;
-                        // As on the local Tools page: one page title over built-in and external tools.
                         return (
                           <SettingsSection variant="page" title={t('settings.tabs.builtinTools')}>
                             {sections}
@@ -869,8 +873,21 @@ export function CloudSettingsPanel({
                         );
                       })()
                     )}
+                    {group === 'about' && tab === group && online && isHostRuntime && deviceId && (
+                      <RemotePiKernelCard deviceId={deviceId} />
+                    )}
                   </div>
                 ))}
+                {schedules && (
+                  <div
+                    hidden={tab !== 'schedules'}
+                    role="tabpanel"
+                    id="settings-panel-schedules"
+                    aria-labelledby="settings-tab-schedules"
+                  >
+                    {schedules(tab === 'schedules')}
+                  </div>
+                )}
                 {visibility.more && (
                   <div
                     hidden={tab !== 'more'}
@@ -878,7 +895,6 @@ export function CloudSettingsPanel({
                     id="settings-panel-more"
                     aria-labelledby="settings-tab-more"
                   >
-                    {/* A page title as on this computer's pages. */}
                     <SettingsSection variant="page" title={t('cloudSettings.moreSettings')}>
                       <SettingsCard className="p-5">
                         <CloudDesktopFallback
@@ -900,17 +916,113 @@ export function CloudSettingsPanel({
   );
 }
 
-/** The native client's plugin page for one instance; see CloudPluginManagement. */
 type CloudPluginPage = ComponentType<{ deviceId: string; name: string; active: boolean }>;
 
 export function CloudSettingsView({ plugins }: { plugins?: CloudPluginPage }) {
+  const [params] = useSearchParams();
+  const selected = params.get('deviceId');
+  if (selected && !isCloudDeviceId(selected)) {
+    return <DeviceLinkSettingsView deviceId={selected} plugins={plugins} />;
+  }
+  return <CisCloudSettingsGate plugins={plugins} />;
+}
+
+function CisCloudSettingsGate({ plugins }: { plugins?: CloudPluginPage }) {
   const access = useCloudInstanceAccess();
   if (access === 'checking') return null;
   if (access !== 'allowed') return <Navigate to="/settings" replace />;
   return <AuthorizedCloudSettingsView plugins={plugins} />;
 }
 
-/** Loads the plugin page, and reads the instance for it, only once the category is opened. */
+function DeviceLinkSettingsView({
+  deviceId: selected,
+  plugins: Plugins,
+}: {
+  deviceId: string;
+  plugins?: CloudPluginPage;
+}) {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const visibility = CLOUD_SETTINGS_VISIBILITY;
+  const { dataOwnerId } = useAuth();
+  const devices = useDeviceLinkDeviceList();
+  const device = devices?.find((item) => !item.isSelf && item.deviceId === selected);
+  const owner = getDataOwnerGeneration();
+  const scope = JSON.stringify([dataOwnerId, owner.generation, selected]);
+  const current = useRef({ scope });
+  current.current = { scope };
+  const client = useMemo(
+    () =>
+      createDeviceLinkSettingsClient(selected, () => {
+        if (!isDataOwnerGenerationCurrent(owner) || current.current.scope !== scope) {
+          throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+        }
+      }),
+    [scope, selected],
+  );
+  const connecting = devices === null;
+  const online = Boolean(
+    device?.online && device?.remoteControlEnabled && device?.controlEnabled,
+  );
+  const name = device
+    ? deviceDisplayName(device.deviceId, device.name, devices ?? [])
+    : selected;
+  const returnTo = useOpenedReturnTo(selected);
+  const back = () =>
+    navigate(
+      typeof returnTo === 'string' &&
+        returnTo.startsWith('/') &&
+        !returnTo.startsWith('//') &&
+        !returnTo.startsWith('/device-settings') &&
+        !returnTo.startsWith('/cloud-settings')
+        ? returnTo
+        : '/settings?tab=remote-control&devices=open',
+    );
+  const linkedTab = params.get('tab');
+  const initialTab: CloudSettingsPageTab | undefined =
+    linkedTab === 'schedules' ? 'schedules' : cloudTabFromLink(visibility, linkedTab);
+  return (
+    <CloudSettingsPanel
+      key={scope}
+      name={name}
+      plugins={
+        Plugins &&
+        ((active) => (
+          <PluginPageGate active={active}>
+            <Plugins deviceId={selected} name={name} active={active} />
+          </PluginPageGate>
+        ))
+      }
+      schedules={(active) => (
+        <RemoteSchedulesSection
+          deviceId={selected}
+          name={name}
+          online={online}
+          active={active}
+        />
+      )}
+      client={client}
+      online={online}
+      connecting={connecting}
+      ignoreCisPause
+      onBack={back}
+      version={device?.appVersion ?? undefined}
+      initialTab={initialTab}
+      visibility={visibility}
+      onOpenDeviceCard={() => navigate(cloudInstanceDevicePath(selected))}
+    />
+  );
+}
+
+function useOpenedReturnTo(deviceId: string | null): unknown {
+  const location = useLocation();
+  const stateReturnTo: unknown = location.state?.returnTo;
+  const [opened, setOpened] = useState({ deviceId, returnTo: stateReturnTo });
+  if (opened.deviceId !== deviceId || (stateReturnTo !== undefined && stateReturnTo !== opened.returnTo))
+    setOpened({ deviceId, returnTo: stateReturnTo });
+  return stateReturnTo ?? (opened.deviceId === deviceId ? opened.returnTo : undefined);
+}
+
 function PluginPageGate({ active, children }: { active: boolean; children: ReactNode }) {
   const [opened, setOpened] = useState(active);
   useEffect(() => {
@@ -922,7 +1034,6 @@ function PluginPageGate({ active, children }: { active: boolean; children: React
 function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPluginPage }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
   const [params] = useSearchParams();
   const visibility = CLOUD_SETTINGS_VISIBILITY;
   const { dataOwnerId } = useAuth();
@@ -981,11 +1092,6 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
   }, [own, scope, selected, device?.online]);
   const client = own;
   const instance = availability?.scope === scope ? availability.view : undefined;
-  // Settings use CIS, not the local relay. A stopped/revoked relay can have an
-  // empty device directory even while the owned cloud runtime is healthy.
-  // Reads and writes still pass Main/CIS ownership and runtime checks.
-  // CIS can still report running/ready while an upgrade has the runtime down (instanceUpgrading);
-  // connecting then fails with a scope change, so the page says it is upgrading instead.
   const upgrading = !!instance && instanceUpgrading(instance, !device?.online);
   const online = own?.instance
     ? !!instance?.ready &&
@@ -993,9 +1099,8 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
       !instance.loginRequired &&
       !upgrading
     : !!device?.online;
-  // Until CIS has answered for this instance its state is unknown, which is not offline.
   const connecting = !!own?.instance && availability?.scope !== scope;
-  const returnTo: unknown = location.state?.returnTo;
+  const returnTo = useOpenedReturnTo(selected);
   const back = () =>
     navigate(
       typeof returnTo === 'string' &&
@@ -1009,7 +1114,6 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
     const linkedTab = params.get('tab');
     if (cloudLinkOpensDeviceCard(visibility, linkedTab, params.get('section')))
       return <Navigate to={cloudInstanceDevicePath(selected)} replace />;
-    // The name its card shows, 「(n)」 included when another device has the same name.
     const ownName = cloudBaseName(t, selected, device?.name, instance);
     const name = cloudDisplayName(selected, ownName, [
       ...(devices ?? []).map((item) =>
@@ -1026,6 +1130,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
         <CloudSettingsPanel
           key={scope}
           name={name}
+          target="cloud"
           plugins={
             Plugins &&
             ((active) => (
@@ -1034,6 +1139,14 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
               </PluginPageGate>
             ))
           }
+          schedules={(active) => (
+            <RemoteSchedulesSection
+              deviceId={selected}
+              name={name}
+              online={!!device?.online}
+              active={active}
+            />
+          )}
           client={client}
           online={online}
           connecting={connecting}
@@ -1041,9 +1154,10 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
           focusMaintenance={params.get('section') === 'maintenance'}
           version={instance?.version ?? undefined}
           upgrading={upgrading}
-          initialTab={cloudTabFromLink(visibility, linkedTab)}
+          initialTab={
+            linkedTab === 'schedules' ? 'schedules' : cloudTabFromLink(visibility, linkedTab)
+          }
           visibility={visibility}
-          // To this cloud Cindy's own card, not just the list (with several, the one in question).
           onOpenDeviceCard={
             own?.instance ? () => navigate(cloudInstanceDevicePath(selected)) : undefined
           }

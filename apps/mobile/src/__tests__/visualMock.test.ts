@@ -2,9 +2,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PLUGIN_COLLECTION, type DeviceView } from '@cindy/device-link';
 import { getRemoteResource, listRemoteCollection, normalizeRemoteCollectionItems } from '@/device-link/remoteResources';
 import { invokePlugin } from '@/plugins/pluginClient';
-import { projectHistoryView } from '@cindy/maker-shared/message-window';
+import { createPluginManagementClient } from '@/plugins/pluginManagementClient';
+import { pluginConsentPresentation } from '@/plugins/pluginConsentPresentation';
+import { projectHistoryView, historyViewLeaves, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import { deriveMyQuestions } from '@/session/myQuestions';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { UI_MOCK_PROJECTS } from '@cindy/maker-shared/ui-mock';
+import { toDeviceListItems } from '@cindy/maker-shared/device-list';
+import { resolveHomeAvatarConnection } from '@/session/homeAvatarConnection';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
 import type { FileBrowserReadFileResult, FileBrowserListAllFilesResult } from '@/device-link/mobileMakerTransport';
 
@@ -13,9 +19,18 @@ vi.mock('@/config/env', () => config);
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
   setDeviceIdentity: vi.fn(), setDeviceSessions: vi.fn(), setMessages: vi.fn(),
   setInputProjection: vi.fn(), setPendingInteractions: vi.fn(), setActiveSessionSnapshots: vi.fn(),
+  applySessionPatch: vi.fn(), setOrcaWorkerActivityHost: vi.fn(),
 } }));
 beforeEach(() => { vi.resetModules(); config.MOBILE_VISUAL_MOCK_REALDATA_URL = ''; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
+
+it('gives the home and drawer avatar a freshly confirmed computer in the default preview', async () => {
+  const { createVisualMockDeviceLinkContext } = await import('@/debug/visualMock');
+  const link = createVisualMockDeviceLinkContext();
+  const { devices } = await link.readDeviceList({ fresh: true });
+  expect(resolveHomeAvatarConnection(false, link.status, link.connectionIssue?.kind, toDeviceListItems(devices),
+    link.getPresenceAvailability, link.getConnectionState)).toBe('connected');
+});
 
 it('serves showcase files without replacing legacy Markdown and media regression fixtures', async () => {
   const mock = await import('@/debug/visualMock');
@@ -47,8 +62,6 @@ it('serves showcase files without replacing legacy Markdown and media regression
     expect(await request({ op: 'searchCollect', query: 'orbit garden', maxMatches: 1 })).toMatchObject({ matches: [expect.any(Object)], totalFiles: 1, totalMatches: 1, truncated: true });
   }
 
-  // Regression: matching every shared project hid the old media and Markdown fixtures.
-  // Exercise the real mock transport with remote POSIX paths; no filesystem or network.
   for (const name of ['cindy-demo', 'design-system']) {
     const request = (args: Record<string, unknown>) => link.invoke(mock.VISUAL_MOCK_DEVICE_ID,
       'file-browser:remote-op', [{ workdir: `/Users/demo/Projects/${name}`, ...args }]);
@@ -66,12 +79,24 @@ it('serves showcase files without replacing legacy Markdown and media regression
   }
 });
 
+it('serves an Agent plugin install task card with the Host-generated source', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const pending = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-pending-interactions', ['visual-plugin-install-card']) as any[];
+  expect(pending[0].request).toMatchObject({ toolName: 'cindy.plugin.install',
+    input: { operation: 'install', origin: 'custom-market', source: { kind: 'git', sourceId: 'DemoLongMarketSource01' } } });
+  const unverified = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-pending-interactions', ['visual-plugin-install-card-unverified']) as any[];
+  expect(unverified[0].request).toMatchObject({ toolName: 'cindy.plugin.install', input: { operation: 'install', origin: 'custom-market' } });
+  expect(unverified[0].request.input).not.toHaveProperty('source');
+  await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:resolve-interaction', ['visual-plugin-install-card-unverified-request', { behavior: 'deny' }]);
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-pending-interactions', ['visual-plugin-install-card-unverified'])).toEqual([]);
+});
 it('supplies valid demo plugin projections and confirms enable/disable through the real client', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();
   const host = { deviceId: mock.VISUAL_MOCK_DEVICE_ID, deviceName: mock.VISUAL_MOCK_DEVICE_NAME };
   const items = normalizeRemoteCollectionItems(await listRemoteCollection(link.invoke, host, PLUGIN_COLLECTION), PLUGIN_COLLECTION);
-  expect(items).toHaveLength(28);
+  expect(items).toHaveLength(36);
   expect(items.filter(item => item.display.badges?.length)).toHaveLength(2);
   const ref = items[0].ref;
   await invokePlugin(link.invoke, host.deviceId, ref.id, 'disable');
@@ -90,6 +115,8 @@ it('does not add demo plugins to an imported real-data preview', async () => {
   const mock = await import('@/debug/visualMock');
   const link = await mock.prepareVisualMockDeviceLinkContext();
   const host = { deviceId: 'real-device', deviceName: 'Snapshot' };
+  expect(link.getDeviceConnections([host.deviceId, mock.VISUAL_MOCK_DEVICE_ID]).size).toBe(0);
+  expect(mock.visualMockDevices(true)).toEqual(mock.visualMockDevices());
   expect(normalizeRemoteCollectionItems(await listRemoteCollection(link.invoke, host, PLUGIN_COLLECTION), PLUGIN_COLLECTION)).toEqual([]);
 });
 
@@ -190,6 +217,31 @@ it('generates a rename draft without changing the demo task title', async () => 
   expect((await readSession()).title).toBe(original.title);
 });
 
+it('pages the my-questions fixture and excludes messages from other senders', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const load = (before?: string) => link.invoke<HistoryViewPage<RemoteMessage>>(
+    mock.VISUAL_MOCK_DEVICE_ID, 'local-db:messages:view', ['ui-mock-my-questions', { before }]);
+  const latest = await load();
+  expect(latest.hasMore).toBe(true);
+  expect(latest.nextCursor).toBeTruthy();
+  const older = await load(latest.nextCursor!);
+  expect(older.hasMore).toBe(false);
+  const rows = (page: HistoryViewPage<RemoteMessage>) => historyViewLeaves(page.items)
+    .flatMap(item => item.type === 'messages' ? item.messages : []);
+  const allCurrent = deriveMyQuestions(buildMobileMessageRenderItems(rows(latest)));
+  const currentQuestions = allCurrent.filter(q => q.isOwn);
+  expect(allCurrent.filter(q => !q.isOwn)).toHaveLength(3);
+  const allQuestions = deriveMyQuestions(buildMobileMessageRenderItems([...rows(older), ...rows(latest)])).filter(q => q.isOwn);
+  expect(currentQuestions).toEqual(expect.arrayContaining([
+    expect.objectContaining({ preview: '白屏截图.png', attachmentKind: 'image' }),
+    expect.objectContaining({ preview: '登录页排查记录.md', attachmentKind: 'file' }),
+  ]));
+  expect(currentQuestions.some(q => /Worker 的回报|插件来信|已完成桌面侧回归/.test(q.preview))).toBe(false);
+  expect(allQuestions.length).toBeGreaterThan(currentQuestions.length);
+  expect(allQuestions.slice(-currentQuestions.length).map(q => q.clientId)).toEqual(currentQuestions.map(q => q.clientId));
+});
+
 it('projects imported history rows without falling back to synthetic messages', async () => {
   config.MOBILE_VISUAL_MOCK_REALDATA_URL = 'https://fixture.invalid/snapshot.json';
   const rows: RemoteMessage[] = [{ id: 'real-message', clientId: 'real-message',
@@ -209,6 +261,13 @@ it('projects imported history rows without falling back to synthetic messages', 
   expect(await link.invoke('real-device', 'local-db:messages:view', ['missing'])).toEqual({
     version: 1, items: [], hasMore: false, nextCursor: null,
   });
+});
+
+it('seeds the mock computer as a host that pushes Orca Worker activity', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  mock.seedVisualMockStore();
+  expect(remoteSessionStore.setOrcaWorkerActivityHost).toHaveBeenCalledWith(mock.VISUAL_MOCK_DEVICE_ID, true);
 });
 
 it('provides a completed preview task and recommendation without a real prediction', async () => {
@@ -249,6 +308,20 @@ it('deletes an offline fixture without resurrecting it in later directory reads'
   await expect(
     mock.visualMockApiFetch(path, { baseUrl: '', method: 'DELETE' }),
   ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+
+it('scopes connection samples and rename actions to the management directory', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const list = () => mock.visualMockApiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', undefined, true);
+  const target = (await list()).devices.find(d => d.deviceId === 'visual-manage-windows')!;
+  expect(target.platform).toBe('win32');
+  expect(link.getDeviceConnections([target.deviceId]).get(target.deviceId)).toEqual({ path: 'direct', transport: 'webrtc', rttMs: 156 });
+  await mock.visualMockApiFetch('/api/device-link/devices/' + target.deviceId, {
+    method: 'PATCH', baseUrl: '', body: { name: 'New studio' },
+  }, true);
+  expect((await list()).devices.find(d => d.deviceId === target.deviceId)?.name).toBe('New studio');
+  expect((await link.readDeviceList()).devices.some(d => d.deviceId === target.deviceId)).toBe(false);
 });
 
 it('rejects online deletion and partial ID matches without losing devices', async () => {
@@ -308,8 +381,29 @@ it('allows preview deep links only for explicit development visual mock fixtures
   vi.unstubAllEnvs();
 });
 
-// Regression: --mock had no sidebar group; deep links alone missed task → group navigation.
-// Unit: exercise the actual roster/get/normalization path, including usable rich message data.
+it('persists worktree default and repo-scoped source branch preferences across mock reads', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const baseRepo = '/Users/demo/Projects/orbit-garden-zh';
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-defaults', ['claude-code'])).toEqual({
+    worktreeEnabled: false,
+  });
+  await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-pref', [{ worktreeEnabled: true }]);
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-defaults', ['claude-code'])).toEqual({
+    worktreeEnabled: true,
+  });
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-worktree-branch-pref', [{ baseRepo }])).toBeNull();
+  const first = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-branch-pref', [
+    { baseRepo, sourceBranch: 'feat/mobile-worktree' },
+  ]);
+  expect(first).toEqual({ baseRepo, sourceBranch: 'feat/mobile-worktree', revision: 1 });
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-worktree-branch-pref', [{ baseRepo }])).toEqual(first);
+  const second = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-branch-pref', [
+    { baseRepo, sourceBranch: 'main' },
+  ]);
+  expect(second).toEqual({ baseRepo, sourceBranch: 'main', revision: 2 });
+});
+
 it('opens the group advertised in the ordinary mock sidebar', async () => {
   const mock = await import('@/debug/visualMock');
   const { BOT_GROUP_REMOTE_COLLECTION_ID } = await import('@cindy/maker-shared/botGroupChat');
@@ -341,9 +435,17 @@ it('round-trips project profiles and changes image identity on replacement', asy
   const save = (icon: string | null) => link.invoke<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>(mock.VISUAL_MOCK_DEVICE_ID, contracts.PROJECT_SETTINGS_SET_CHANNEL, [{projectKey, field: 'profile', value: {name: 'Cindy', icon}, ...initial.ownerStamp}]);
   const first = await save('data:image/png;base64,AAAA');
   const second = await save('data:image/png;base64,BBBB');
-  expect(contracts.parseHostProjectAliasesSnapshot(second)?.settingsVersion).toBe(5);
+  expect(contracts.parseHostProjectAliasesSnapshot(second)?.settingsVersion).toBe(contracts.HOST_PROJECT_SETTINGS_VERSION);
+  expect(second.creationRoot).toBe('/Users/demo/Projects');
   expect(second.icons?.[projectKey]).not.toBe(first.icons?.[projectKey]);
   expect(second.aliases).toContainEqual({projectKey, alias: 'Cindy'});
+  const created = await link.invoke<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>(
+    mock.VISUAL_MOCK_DEVICE_ID,
+    contracts.PROJECT_SETTINGS_SET_CHANNEL,
+    [{ create: true, projectKey: 'local:', field: 'profile', value: { name: 'Alpha', directories: [{ path: '/repo/xdt-maker/packages', access: 'write' }] }, ...initial.ownerStamp }],
+  );
+  expect(created.createdProjectKey).toBe('local:/Users/demo/Projects/Alpha');
+  expect(created.directories?.['local:/Users/demo/Projects/Alpha']).toEqual([{ path: '/repo/xdt-maker/packages', access: 'write' }]);
   expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, contracts.PROJECT_ICON_IMAGE_CHANNEL, [{projectKey}])).toBe('data:image/png;base64,BBBB');
   await save(null);
   expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, contracts.PROJECT_ICON_IMAGE_CHANNEL, [{projectKey}])).toBe(null);
@@ -367,6 +469,80 @@ it('keeps snooze metadata through fixture list reload and clears it on wake', as
     .toMatchObject({ snoozedUntil: null, snoozedAt: null });
 });
 
+it('serves the market demo consents in the Host shape, including updates that add or do not add the high-risk item', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const client = createPluginManagementClient({ invoke: link.invoke, deviceId: mock.VISUAL_MOCK_DEVICE_ID, isCurrent: () => true });
+  let id = 0;
+  const consentOf = async (pluginId: string, installedKey?: string) => {
+    const detail = await client.detail(pluginId);
+    const snapshot = await client.snapshot('installed');
+    const installed = installedKey ? snapshot.ghosts.find((ghost) => ghost.instanceKey === installedKey) : undefined;
+    const operationId = `op-${++id}`;
+    await client.begin({ operationId, kind: 'install', detail, ...(installed ? { installed } : {}) });
+    return { operationId, consent: (await client.operation(operationId)).consent! };
+  };
+  const keys = (items: Array<{ key: string }>) => items.map((item) => item.key);
+  const official = await consentOf('demo-market/demo-device-simulator');
+  expect(official.consent).toMatchObject({ origin: 'market', trust: 'cindy-official', installationSource: { kind: 'official' } });
+  expect(official.consent.communityMarket).toBeUndefined();
+  expect(keys((official.consent.facts as any).permissions)[0]).toBe('node:execute');
+  expect(keys((official.consent.facts as any).permissions).some((key) => key.startsWith('tool:'))).toBe(false);
+  expect(keys(((await consentOf('demo-market/demo-agenda')).consent.facts as any).permissions)).not.toContain('node:execute');
+  expect((await consentOf('demo-market/demo-shift-calendar')).consent).toMatchObject({ origin: 'market', communityMarket: true });
+  const custom = await consentOf('demo-market/demo-repo-tools');
+  expect(custom.consent).toMatchObject({ origin: 'custom-market', originLabel: 'Demo Git Market', trust: 'unverified',
+    installationSource: { kind: 'third-party' }, originSource: { kind: 'git', repository: 'github.com/demo-org/demo-git-market' } });
+  const longRepo = (await consentOf('demo-market/demo-long-repo-tools')).consent;
+  expect(longRepo.originSource).toMatchObject({ kind: 'git', ref: 'release/2026-11' });
+  expect(pluginConsentPresentation(longRepo, (key: string) => key).highRisk!.lines).toHaveLength(5);
+  expect((await consentOf('demo-market/demo-folder-tools')).consent.originSource).toEqual({ kind: 'local', sourceId: 'DemoFolderMarketSrc001' });
+  expect((await client.detail('demo-market/demo-legacy-tools')).sourceIdentity).toBeUndefined();
+  const legacyUpdate = await consentOf('demo-market/demo-legacy-sync', '_root__demo-legacy-sync');
+  expect(legacyUpdate.consent).toMatchObject({ origin: 'custom-market', originLabel: 'Demo Legacy Market', facts: { kind: 'update' } });
+  expect(legacyUpdate.consent.originSource).toBeUndefined();
+  expect(keys((custom.consent.facts as any).permissions)[0]).toBe('node:execute');
+  const weather = await consentOf('demo-market/demo-weather-board', '_root__demo-weather-board');
+  expect(weather.consent.facts).toMatchObject({ kind: 'update', previousVersion: '1.3.0', version: '1.4.2', unchangedCount: 1 });
+  expect(keys((weather.consent.facts as any).added)).toEqual(['node:execute', 'notify']);
+  const secretSync = await consentOf('demo-market/demo-secret-sync', '_root__demo-secret-sync');
+  expect(keys((secretSync.consent.facts as any).added)).toEqual(['node:secret:api-token:node/worker.cjs:sync']);
+  expect(keys(((await consentOf('demo-market/demo-auto-agent')).consent.facts as any).permissions))
+    .toEqual(['agent:errand', 'agent:background', 'agent:user-action', 'notify']);
+  const vaultConsent = (await consentOf('demo-market/demo-vault-bridge')).consent;
+  const vault = vaultConsent.facts as any;
+  expect(vault.permissions.filter((entry: any) => entry.key.startsWith('node:secret:'))).toHaveLength(4);
+  expect(vault.permissions[1].detail.split('\n')).toHaveLength(16);
+  const vaultSummary = pluginConsentPresentation(vaultConsent, (key: string) => key).highRisk!;
+  expect(vaultSummary.lines).toEqual(['plugins.management.permissions.nodeRuntime', 'plugins.management.permissions.nodeSecretCount',
+    'plugins.management.permissions.nodeResident', 'plugins.management.permissions.agentBackground', 'plugins.management.permissions.agentErrand']);
+  const vaultUpgrade = (await consentOf('demo-market/demo-vault-upgrade', '_root__demo-vault-upgrade')).consent;
+  expect(vaultUpgrade.facts).toMatchObject({ kind: 'update', previousVersion: '1.3.0' });
+  expect(pluginConsentPresentation(vaultUpgrade, (key: string) => key).highRisk!.lines).toEqual(vaultSummary.lines);
+  const moved = (await consentOf('demo-market/demo-moved-source', '_root__demo-moved-source')).consent;
+  expect(moved).toMatchObject({ origin: 'custom-market', originSourceChanged: true, facts: { kind: 'install' } });
+  const movedView = pluginConsentPresentation(moved, (key: string) => key);
+  expect(movedView.originSourceChanged).toBe('plugins.notice.consentSource.originSourceChanged');
+  expect(movedView.highRisk!.lines).toEqual(['plugins.management.permissions.nodeRuntime', 'plugins.management.permissions.agentBackground']);
+  expect(movedView.permissions).toHaveLength(3);
+  const movedFolder = (await consentOf('demo-market/demo-moved-folder', '_root__demo-moved-folder')).consent;
+  expect(movedFolder).toMatchObject({ origin: 'custom-market', originSource: { kind: 'local' }, originSourceChanged: true, facts: { kind: 'install' } });
+  expect(pluginConsentPresentation(movedFolder, (key: string) => key).originSourceChanged).toBe('plugins.notice.consentSource.sourceChangedIsolated');
+  const movedLong = (await consentOf('demo-market/demo-moved-long-repo', '_root__demo-moved-long-repo')).consent;
+  expect(movedLong).toMatchObject({ origin: 'custom-market', originSourceChanged: true, facts: { kind: 'install' },
+    originSource: { kind: 'git', ref: 'release/2026-11' } });
+  const movedLongView = pluginConsentPresentation(movedLong, (key: string) => key);
+  expect(movedLongView.originSourceChanged).toBe('plugins.notice.consentSource.originSourceChanged');
+  expect(movedLongView.highRisk!.lines).toHaveLength(5);
+  const reading = await consentOf('demo-market/demo-reading-list', '_root__demo-reading-list');
+  expect(keys((reading.consent.facts as any).added)).toEqual(['notify']);
+  await client.answer(weather.operationId, weather.consent.requestId, true);
+  for (let poll = 0; poll < 4; poll++) await client.operation(weather.operationId);
+  expect((await client.operation(weather.operationId)).phase).toBe('succeeded');
+  expect((await client.snapshot('installed')).ghosts.find((ghost) => ghost.instanceKey === '_root__demo-weather-board')?.manifest.version).toBe('1.4.2');
+  expect((await client.detail('demo-market/demo-weather-board')).installState).toBe('installed');
+});
+
 it('applies archive overrides consistently to shared and synthetic mock fixtures', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();
@@ -377,4 +553,297 @@ it('applies archive overrides consistently to shared and synthetic mock fixtures
   const archived = await request<RemoteSession[]>('local-db:sessions:list', ['archived']);
   expect(active.some(item => item.id === 'session-orca-lead' || item.id === 'session-primary')).toBe(false);
   expect(archived.map(item => item.id)).toEqual(expect.arrayContaining(['session-orca-lead', 'session-primary']));
+});
+
+it('advertises current desktop capabilities and protocol versions across mock channels', async () => {
+  const mock = await import('@/debug/visualMock');
+  const {
+    COMPANION_CLOUD_CAPS_CHANNEL,
+    COMPANION_CLOUD_VERSION,
+    DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
+    MODEL_FAVORITES_APPLY,
+    MODEL_FAVORITES_GET,
+    ORCA_EXECUTION_DEVICES_CHANNEL,
+    TASK_MIGRATION_CHANNEL,
+    companionCloudCapsVersion,
+    parseModelFavorites,
+  } = await import('@cindy/device-link');
+  const { normalizeMobileAgentCapabilities } = await import('@cindy/maker-shared/agent-capabilities');
+  const { PROJECT_ALIASES_LIST_CHANNEL, parseHostProjectAliases } = await import('@cindy/maker-shared/mobile-home');
+  const { SIDEBAR_GET_PROJECT_ORDER_CHANNEL, parseSyncedProjectOrderSnapshot } = await import('@cindy/maker-shared/project-order-sync');
+  const { resolveWorktreeEligibility } = await import('@/session/newSessionWorktree');
+  const { parseOrcaExecutionDevices } = await import('@/session/orcaTeam');
+
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+
+  const caps = normalizeMobileAgentCapabilities(await invoke('maker:get-capabilities', ['claude-code']));
+  expect(caps).toMatchObject({
+    hasFastMode: true,
+    planModeSupported: true,
+    supportsSessionAgentSwitch: true,
+    supportsModelWindowSwitchGuard: true,
+    supportsRemoteModelWindowRebuild: true,
+    supportsOrcaWorkerPermissionMode: true,
+    supportsOrcaWorkerUpdate: true,
+    supportsOrcaWorkerAgentDevice: true,
+    supportsOrcaWorkerModelGroup: true,
+    supportsSideChatChildId: true,
+    supportsOrcaAgentRelocation: true,
+    supportsOrcaRemoteWorkerAgentRelocation: true,
+    supportsScheduleAgentDeviceSelection: true,
+    supportsScheduleModelGroup: true,
+    supportsScheduleDesktopNotification: true,
+  });
+  expect(caps?.permissionModes.some((mode) => mode.id === 'plan')).toBe(false);
+
+  const worktreeDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
+    'worktree:detect-cwd',
+    [{ cwd: '/Users/demo/Projects/orbit-garden-zh' }],
+  );
+  expect(resolveWorktreeEligibility(worktreeDetect, '/Users/demo/Projects/orbit-garden-zh')).toEqual({
+    status: 'eligible',
+    baseRepo: '/Users/demo/Projects/orbit-garden-zh',
+    sourceBranch: 'main',
+  });
+  const nestedDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
+    'worktree:detect-cwd',
+    [{ cwd: '/repo/xdt-maker/apps/mobile' }],
+  );
+  expect(resolveWorktreeEligibility(nestedDetect, '/repo/xdt-maker/apps/mobile')).toEqual({
+    status: 'eligible',
+    baseRepo: '/repo/xdt-maker',
+    sourceBranch: 'main',
+  });
+  const insideWorktreeDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
+    'worktree:detect-cwd',
+    [{ cwd: '/repo/xdt-maker/.cindy-worktrees/demo-1' }],
+  );
+  expect(resolveWorktreeEligibility(insideWorktreeDetect, '/repo/xdt-maker/.cindy-worktrees/demo-1')).toEqual({
+    status: 'ineligible',
+    reason: 'alreadyInWorktree',
+  });
+  const nonRepoDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
+    'worktree:detect-cwd',
+    [{ cwd: '/Users/demo/Projects' }],
+  );
+  expect(resolveWorktreeEligibility(nonRepoDetect, '/Users/demo/Projects')).toEqual({
+    status: 'ineligible',
+    reason: 'notGitRepo',
+  });
+  await expect(invoke('worktree:list-branches', [{ baseRepo: '/Users/demo/Projects' }])).rejects.toMatchObject({
+    code: 'NOT_GIT_REPO',
+  });
+  expect(await invoke('worktree:create', [{
+    sessionId: 's-non-repo',
+    baseRepo: '/Users/demo/Projects',
+    name: 'demo-bad',
+    sourceBranch: 'main',
+  }])).toMatchObject({ ok: false, error: { kind: 'not_git_repo' } });
+
+  for (const workdir of ['/Users/demo/Projects/cindy-demo', '/Users/demo/Projects/orbit-garden-zh']) {
+    expect(await invoke('file-browser:remote-op', [{ workdir, op: 'caps' }])).toEqual({
+      ok: true,
+      gzip: true,
+      showIgnoredDirs: true,
+      completeDirectoryListing: true,
+      fileRead: true,
+      dirExport: true,
+      folderAttachment: true,
+    });
+  }
+
+  expect(await invoke(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL)).toEqual({ supported: true, version: 1 });
+  expect(await invoke('maker:fork', [{ action: 'capabilities' }])).toEqual({ forkRequestVersion: 1, historyHandoff: true });
+  const history = await invoke<RemoteMessage[]>('local-db:messages:list', ['ui-mock-rich-answer', { limit: 100 }]);
+  const anchor = history.findIndex(row => row.role === 'assistant' && !!row.clientId);
+  expect(anchor).toBeGreaterThanOrEqual(0);
+  const forkReq = {
+    version: 1 as const,
+    requestId: '11111111-1111-4111-8111-111111111111',
+    sourceSessionId: 'ui-mock-rich-answer',
+    messageClientId: history[anchor]!.clientId,
+  };
+  expect(await invoke('maker:fork', [{ ...forkReq, action: 'status' }])).toEqual({ state: 'not-sent' });
+  const forkCreated = await invoke<import('@cindy/maker-shared/fork-request').ForkReceipt<import('@/session/types').RemoteSession>>(
+    'maker:fork',
+    [{ ...forkReq, action: 'create' }],
+  );
+  expect(forkCreated).toMatchObject({
+    state: 'complete',
+    outcome: 'native',
+    session: { parentSessionId: 'ui-mock-rich-answer', forkedAtMessageId: forkReq.messageClientId },
+  });
+  expect(await invoke('maker:fork', [{ ...forkReq, action: 'status' }])).toEqual(forkCreated);
+  expect(await invoke('maker:fork', [{ ...forkReq, action: 'create' }])).toEqual(forkCreated);
+  expect(await invoke('local-db:sessions:get', [forkCreated.session!.id])).toMatchObject({
+    id: forkCreated.session!.id,
+    parentSessionId: 'ui-mock-rich-answer',
+  });
+  const childId = forkCreated.session!.id;
+  expect((await invoke<RemoteSession[]>('local-db:sessions:list', ['active'])).some(row => row.id === childId)).toBe(true);
+  const childHistory = await invoke<RemoteMessage[]>('local-db:messages:list', [childId, { limit: 100 }]);
+  expect(childHistory.map(row => [row.sessionId, row.clientId])).toEqual(
+    history.slice(0, anchor + 1).map(row => [childId, row.clientId]),
+  );
+  const handoffReceipt = await invoke<import('@cindy/maker-shared/fork-request').ForkReceipt<import('@/session/types').RemoteSession>>(
+    'maker:fork',
+    [{
+      version: 1,
+      action: 'create',
+      requestId: '22222222-2222-4222-8222-222222222222',
+      sourceSessionId: 'ui-mock-rich-answer',
+      messageClientId: forkReq.messageClientId,
+      target: { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', agentDeviceId: null },
+    }],
+  );
+  expect(handoffReceipt).toMatchObject({
+    state: 'complete',
+    outcome: 'history-handoff',
+    session: { agentKind: 'codex', model: 'gpt-5.4', parentSessionId: 'ui-mock-rich-answer' },
+  });
+  await expect(invoke('maker:fork', [{ ...forkReq, action: 'status', messageClientId: 'other-msg' }])).rejects.toMatchObject({
+    code: 'INVALID_PARAMS',
+  });
+  expect(await invoke('model-groups:resolve', [{ existingSession: true }])).toMatchObject({
+    supportsDeferredSessionSelection: true,
+  });
+  const migrationCaps = await invoke<{ supported?: boolean; teamMigration?: boolean; externalTranscripts?: boolean; copyEstimate?: boolean; projects?: string[] }>(
+    TASK_MIGRATION_CHANNEL,
+    [{ action: 'caps' }],
+  );
+  expect(migrationCaps).toMatchObject({
+    supported: true,
+    teamMigration: true,
+    externalTranscripts: true,
+    copyEstimate: true,
+  });
+  expect(migrationCaps.projects?.length).toBeGreaterThan(0);
+  expect(migrationCaps.projects?.some((dir) => dir.includes('/dialogues/'))).toBe(false);
+  expect(companionCloudCapsVersion(await invoke(COMPANION_CLOUD_CAPS_CHANNEL))).toBe(COMPANION_CLOUD_VERSION);
+  const execDevices = parseOrcaExecutionDevices(await invoke(ORCA_EXECUTION_DEVICES_CHANNEL));
+  expect(execDevices.length).toBeGreaterThan(0);
+  expect(execDevices.every((device) => device.supported && device.supportsAgentDevice && device.supportsModelGroup)).toBe(true);
+
+  expect(parseModelFavorites(await invoke(MODEL_FAVORITES_GET))).toEqual([]);
+  const addedFavs = parseModelFavorites(await invoke(MODEL_FAVORITES_APPLY, [{
+    kind: 'add',
+    item: { providerId: 'anthropic', modelId: 'claude-sonnet-5-5', agent: 'cc', effort: 'high' },
+  }]));
+  expect(addedFavs).toHaveLength(1);
+  expect(parseSyncedProjectOrderSnapshot(await invoke(SIDEBAR_GET_PROJECT_ORDER_CHANNEL))).toMatchObject({
+    authoritative: true,
+    available: true,
+  });
+  expect(parseHostProjectAliases(mock.VISUAL_MOCK_DEVICE_ID, await invoke(PROJECT_ALIASES_LIST_CHANNEL))).toBeInstanceOf(Map);
+
+  const appsDir = await invoke<import('@/device-link/mobileMakerTransport').RemoteDirectoryListResult>(
+    'fs:list-dir',
+    [{ path: '/repo/xdt-maker/apps' }],
+  );
+  expect(appsDir.resolvedPath).toBe('/repo/xdt-maker/apps');
+  expect(appsDir.parent).toBe('/repo/xdt-maker');
+  expect(appsDir.entries.map((entry) => entry.name)).toEqual(['desktop', 'mobile']);
+
+  const newProjectDir = '/Users/demo/Projects/new-project';
+  expect(await invoke('fs:stat-path', [{ path: '/repo/xdt-maker/visual-report.md' }])).toEqual({
+    kind: 'file',
+    resolvedPath: '/repo/xdt-maker/visual-report.md',
+  });
+  expect(await invoke('fs:stat-path', [{ path: newProjectDir }])).toEqual({
+    kind: 'missing',
+    resolvedPath: newProjectDir,
+  });
+  expect(await invoke('fs:mkdir-p', [{ path: newProjectDir }])).toEqual({ resolvedPath: newProjectDir });
+  expect(await invoke('fs:stat-path', [{ path: newProjectDir }])).toEqual({
+    kind: 'dir',
+    resolvedPath: newProjectDir,
+  });
+  const projectsDir = await invoke<import('@/device-link/mobileMakerTransport').RemoteDirectoryListResult>(
+    'fs:list-dir',
+    [{ path: '/Users/demo/Projects' }],
+  );
+  expect(projectsDir.entries.some((entry) => entry.name === 'new-project')).toBe(true);
+});
+
+it('switches a task onto a smart route the way the Host does: resolve, stage for the next send, then read it back', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  const sessionId = 'ui-mock-rich-answer';
+  const selection = { type: 'route', id: 'auto:anthropic::claude-opus-5-5' };
+
+  expect(await invoke('model-groups:resolve', [{ selection, dryRun: true }])).not.toHaveProperty('outcome');
+  expect(await invoke('model-groups:resolve', [{ selection, existingSession: true, context: { effort: 'xhigh' } }])).toMatchObject({
+    outcome: 'routed',
+    groupName: 'Anthropic',
+    route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'xhigh' },
+    modelName: 'Opus 5.5',
+    supportsDeferredSessionSelection: true,
+  });
+  expect(await invoke('model-groups:resolve', [{ selection: { type: 'route', id: 'gone' } }])).toMatchObject({ outcome: 'missing' });
+
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+  expect(await invoke('model-groups:bind-session', [{ sessionId, selection, deferSelection: { effort: 'high', taskEffort: true } }]))
+    .toEqual({ deferred: true });
+  const staged = {
+    selection, routeName: 'Anthropic', parentId: 'auto:anthropic', parentName: 'Anthropic',
+    isSourceRoute: true, autoSwitch: true, pendingSwitch: true, deferredEffort: 'high',
+  };
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toEqual(staged);
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: staged, agentSwitchIntent: null, pluginEngineSwitchIntent: null });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({ modelGroupBinding: staged });
+
+  await invoke('maker:set-effort', [sessionId, 'low', { taskChoice: true }]);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toMatchObject({ pendingSwitch: true, deferredEffort: 'low' });
+  await invoke('maker:set-effort', [sessionId, '', { taskChoice: true }]);
+  const { deferredEffort: _effort, ...route } = staged;
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toEqual(route);
+
+  await invoke('maker:set-model', [sessionId, 'claude-haiku-5-5', 'anthropic']);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: null, agentSwitchIntent: null, pluginEngineSwitchIntent: null });
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId: 'visual-pending' }])).toMatchObject({ isSourceRoute: true });
+  expect(await invoke('model-groups:unbind-session', [{ sessionId: 'visual-pending' }])).toEqual({ ok: true, unbound: true });
+  expect(await invoke('model-groups:unbind-session', [{ sessionId: 'visual-pending' }])).toEqual({ ok: true, unbound: false });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', ['visual-pending'])).toMatchObject({ modelGroupBinding: null });
+});
+
+it('keeps a model picked for the next message, as the Host does when it advertises window rebuilds', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  const sessionId = 'ui-mock-rich-answer';
+  const running = await invoke<RemoteSession>('local-db:sessions:get', [sessionId]);
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
+
+  const intent = { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'aggregator', effort: 'high' };
+  expect(await invoke('maker:switch-session-agent', [sessionId, 'codex', 'gpt-5.5', 'aggregator', 'high', false])).toEqual({ deferred: true });
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toEqual(intent);
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({ agentSwitchIntent: intent, model: running.model });
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: null, agentSwitchIntent: intent, pluginEngineSwitchIntent: null });
+
+  const engineId = 'acp-plugin:visual-antigravity:agy';
+  expect(await invoke('maker:switch-session-agent', [sessionId, 'acp', 'gemini-4-neon', engineId, 'high', null])).toEqual({ deferred: true });
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId]))
+    .toEqual({ targetAgentKind: 'acp', model: 'gemini-4-neon', providerId: engineId, effort: 'high' });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({
+    agentSwitchIntent: null,
+    pluginEngineSwitchIntent: { providerId: engineId, model: 'gemini-4-neon', effort: 'high' },
+  });
+
+  const selection = { type: 'route', id: 'auto:openai::gpt-6-sol' };
+  await invoke('model-groups:bind-session', [{ sessionId, selection, deferSelection: {} }]);
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
+  await invoke('maker:switch-session-agent', [sessionId, 'codex', 'gpt-5.5', 'aggregator', 'high', false]);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+
+  const runningAgent = running.agentKind === 'cc' ? 'claude-code' : running.agentKind;
+  expect(await invoke('maker:switch-session-agent', [sessionId, runningAgent, running.model, running.providerId ?? null, null, false])).toEqual({});
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
 });

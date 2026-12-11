@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { nativeProviderAdapterAliases, PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../native-provider-adapter-source.js';
 
 describe('nativeProviderAdapterAliases', () => {
-  // Unit, sharing §12: native wire IDs differ from grant IDs. The generated
-  // adapter must query the catalog identity rather than deny/bypass a bare alias.
   it.each([
     { source: 'openai', model: 'chatgpt/gpt', wire: 'gpt', grant: 'chatgpt/gpt' },
     { source: 'xai', model: 'xai/grok', wire: 'grok', grant: 'grok' },

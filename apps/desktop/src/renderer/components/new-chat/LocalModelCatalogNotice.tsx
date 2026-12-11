@@ -16,7 +16,6 @@ const MESSAGE_KEYS: Record<LocalCatalogFailureReason, string> = {
   'catalog-unavailable': 'settings.providers.catalogRecovery.catalog',
 };
 
-/** One recovery message for local pickers and provider settings; remote state stays separate. */
 export function LocalModelCatalogNotice({
   failure,
   onRetry,
@@ -37,7 +36,6 @@ export function LocalModelCatalogNotice({
         loading={retrying}
         onClick={() => {
           setRetrying(true);
-          // The catalog coordinator owns error reporting and retains the valid snapshot.
           void onRetry().catch(() => undefined).finally(() => setRetrying(false));
         }}
       >

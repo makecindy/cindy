@@ -1,5 +1,3 @@
-// Explicit Electron regression: node apps/desktop/scripts/test-cindy-make-cleanup-asar.mjs
-// Synthetic temp fixtures only; never opens Cindy or a user profile.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { builtinModules, createRequire } from 'node:module';
@@ -106,6 +104,5 @@ const archive = path.join(root, 'fixture.asar');
   assert.match(result.stdout, /PASS:/);
   process.stdout.write(result.stdout);
 } finally {
-  // The child must exit first so even its ASAR diagnostic handle is released.
   await fs.rm(root, { recursive: true, force: true });
 }

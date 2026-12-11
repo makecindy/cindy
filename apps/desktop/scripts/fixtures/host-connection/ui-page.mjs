@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 
-// UI tier: the production connection banner and shared controls, no Host/account.
-// Stream parsing and store recovery are verified by the adjacent unit suites.
 export default {
   name: 'host-connection', entry: './fixture.tsx',
   viewport: { width: 840, height: 360 },

@@ -61,7 +61,6 @@ from ctypes import (
 from enum import IntEnum
 from typing import Optional, Set, Tuple
 
-# X11 / XInput2 constants
 GENERIC_EVENT = 35
 MAPPING_NOTIFY = 34
 XI_ALL_MASTER_DEVICES = 1
@@ -69,11 +68,10 @@ XI_RAW_KEY_PRESS = 13
 XI_RAW_KEY_RELEASE = 14
 XI_KEY_REPEAT = 1 << 16
 
-# Modifier bits from XQueryPointer (intentionally exclude LockMask=CapsLock & Mod2Mask=NumLock)
 SHIFT_MASK = 1 << 0
 CONTROL_MASK = 1 << 2
-MOD1_MASK = 1 << 3  # Alt
-MOD4_MASK = 1 << 6  # Super / Meta
+MOD1_MASK = 1 << 3
+MOD4_MASK = 1 << 6
 RELEVANT_MODIFIER_MASK = SHIFT_MASK | CONTROL_MASK | MOD1_MASK | MOD4_MASK
 
 XK_F1 = 0xFFBE
@@ -480,7 +478,6 @@ def run_listener(code: str) -> int:
             if stdin_fd in readable:
                 chunk = os.read(stdin_fd, 4096)
                 if not chunk:
-                    # Parent closed stdin or exited/crashed: terminate immediately.
                     break
                 stdin_buf += chunk
                 while b"\n" in stdin_buf:
@@ -516,8 +513,6 @@ def run_listener(code: str) -> int:
                     is_repeat = bool(int(raw.flags) & XI_KEY_REPEAT)
 
                     if keycode not in target_keycodes:
-                        # Never store, inspect, or log non-target keycodes; only cancel
-                        # an active target press when another key is pressed concurrently.
                         if evtype == XI_RAW_KEY_PRESS and machine.on_foreign_keydown(is_repeat):
                             emit_json({"type": "canceled"})
                         continue
@@ -547,7 +542,6 @@ def run_listener(code: str) -> int:
 
 
 def run_self_test() -> int:
-    # 1. Function key validation and keysym mapping (F1-F24 only)
     assert parse_function_key_number("F1") == 1
     assert parse_function_key_number("F12") == 12
     assert parse_function_key_number("F24") == 24
@@ -556,7 +550,6 @@ def run_self_test() -> int:
     assert function_key_keysym(1) == 0xFFBE
     assert function_key_keysym(24) == 0xFFD5
 
-    # 2. Local X11 display socket validation (Wayland/XWayland/remote rejected)
     assert resolve_local_x11_socket({"DISPLAY": ":0"}) == "/tmp/.X11-unix/X0"
     assert resolve_local_x11_socket({"DISPLAY": ":99.0"}) == "/tmp/.X11-unix/X99"
     assert resolve_local_x11_socket({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}) is None
@@ -564,16 +557,14 @@ def run_self_test() -> int:
     assert resolve_local_x11_socket({"DISPLAY": "192.168.1.2:0"}) is None
     assert resolve_local_x11_socket({}) is None
 
-    # 3. Keymap bitmap helper
     km = bytearray(32)
-    target = {71}  # F5 keycode example
+    target = {71}
     km[71 >> 3] |= 1 << (71 & 7)
     assert keymap_has_key(bytes(km), 71) is True
     assert keymap_has_other_key_down(bytes(km), target) is False
-    km[37 >> 3] |= 1 << (37 & 7)  # Control_L also down
+    km[37 >> 3] |= 1 << (37 & 7)
     assert keymap_has_other_key_down(bytes(km), target) is True
 
-    # 4. State machine: normal press/repeat/release
     m = PressStateMachine(target_already_down=False)
     assert m.on_target_keydown(exact_chord=True) is True
     assert m.on_target_keydown(exact_chord=True, is_repeat=True) is None
@@ -581,14 +572,12 @@ def run_self_test() -> int:
     assert m.on_target_keyup() is False
     assert m.state == TargetPress.IDLE
 
-    # 5. State machine: rejected chord stays rejected through repeats until release
     assert m.on_target_keydown(exact_chord=False) is None
     assert m.state == TargetPress.REJECTED
     assert m.on_target_keydown(exact_chord=True) is None
     assert m.on_target_keyup() is None
     assert m.state == TargetPress.IDLE
 
-    # 6. State machine: foreign key during active press cancels once and waits for release
     assert m.on_target_keydown(exact_chord=True) is True
     assert m.on_foreign_keydown() is True
     assert m.state == TargetPress.CANCELED
@@ -596,7 +585,6 @@ def run_self_test() -> int:
     assert m.on_target_keyup() is None
     assert m.state == TargetPress.IDLE
 
-    # 7. State machine: already-down key at startup stays rejected until released
     m2 = PressStateMachine(target_already_down=True)
     assert m2.state == TargetPress.REJECTED
     assert m2.on_target_keydown(exact_chord=True) is None

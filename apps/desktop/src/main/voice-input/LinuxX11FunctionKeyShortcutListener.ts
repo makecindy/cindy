@@ -68,7 +68,6 @@ export function resolveLinuxFunctionKeyListenerScriptPath(options?: {
   return path.join(options?.appPath ?? app.getAppPath(), 'native', 'voice-input', SCRIPT_NAME);
 }
 
-/** Resolve system Python strictly from fixed absolute paths, never via PATH lookup. */
 export async function resolveFixedLinuxPythonBin(
   checkAccess: (target: string, mode: number) => Promise<void> = fsAccess,
 ): Promise<string> {
@@ -77,7 +76,7 @@ export async function resolveFixedLinuxPythonBin(
       await checkAccess(candidate, fsConstants.X_OK);
       return candidate;
     } catch {
-      // Try next fixed system path.
+      continue;
     }
   }
   throw new Error(
@@ -105,13 +104,6 @@ function supersededStart(): LinuxX11FunctionKeyListenerStartResult {
   return { ok: false, error: 'Function key listener start was superseded.', superseded: true };
 }
 
-/**
- * Owns the Linux X11 XInput2 helper used for bare F1-F24 voice shortcuts.
- * The helper monitors ONLY the single user-selected key (never logging or
- * storing other keys), uses a fixed system Python path + heartbeat watchdog,
- * and feeds press/release/cancel into ShortcutHoldPhaseController so Linux X11
- * shares the exact tap/hold semantics of Windows and macOS.
- */
 export class LinuxX11FunctionKeyShortcutListener {
   private child: ChildProcessWithoutNullStreams | null = null;
   private ready = false;
@@ -159,8 +151,6 @@ export class LinuxX11FunctionKeyShortcutListener {
     this.phaseController.reset();
     if (!code || !shouldRestart) return;
 
-    // X11 may drop the physical key-up while suspending or locking. Restart the
-    // helper so its press state machine re-seeds cleanly from XQueryKeymap.
     this.restartAttempts = 0;
     this.clearRestartTimer();
     this.clearStableTimer();
@@ -207,7 +197,7 @@ export class LinuxX11FunctionKeyShortcutListener {
           child.stdin.end();
         }
       } catch {
-        // Ignore broken pipe during teardown.
+        undefined;
       }
       child.kill();
     }

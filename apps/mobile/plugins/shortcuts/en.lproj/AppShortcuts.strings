@@ -1,0 +1,14 @@
+"Start a voice task in ${applicationName}" = "Start a voice task in ${applicationName}";
+"Voice task in ${applicationName}" = "Voice task in ${applicationName}";
+"Dictate a task in ${applicationName}" = "Dictate a task in ${applicationName}";
+"Talk to ${applicationName}" = "Talk to ${applicationName}";
+"Start a voice call in ${applicationName}" = "Start a voice call in ${applicationName}";
+"Call my Buddy in ${applicationName}" = "Call my Buddy in ${applicationName}";
+"Send a task to ${applicationName}" = "Send a task to ${applicationName}";
+"Ask ${applicationName} to work on something" = "Ask ${applicationName} to work on something";
+"Check task status in ${applicationName}" = "Check task status in ${applicationName}";
+"What is ${applicationName} working on" = "What is ${applicationName} working on";
+"Check subscription quota in ${applicationName}" = "Check subscription quota in ${applicationName}";
+"How much quota is left in ${applicationName}" = "How much quota is left in ${applicationName}";
+"Open pending tasks in ${applicationName}" = "Open pending tasks in ${applicationName}";
+"Show ${destination} in ${applicationName}" = "Show ${destination} in ${applicationName}";

@@ -10,8 +10,8 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/hooks/useUserPrompt', () => ({ useUserPrompt: () => ({ value: fixture.state.value, setValue: fixture.save }) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: fixture.success, error: fixture.error } }));
 import appI18n from 'i18next';
+import { getSharedVoiceInputAudio } from '@/voice-input/audioContextPool';
 import { UserPromptEditor, UserPromptSection } from '../UserPromptSection';
-/** The editor as the cloud settings page drives it, with the instance's revision and reset. */
 function HostEditor() {
   return <UserPromptEditor {...fixture.state} setValue={fixture.save} resetValue={fixture.reset} />;
 }
@@ -103,4 +103,39 @@ it('updates the counter locale without changing the draft length', () => {
     view.rerender(<UserPromptSection />);
     expect(counter()).not.toBe(english);
   } finally { appI18n.language = original; }
+});
+
+it('does not construct AudioContext when mounting UserPromptSection in settings', () => {
+  expect(getSharedVoiceInputAudio()).toBeNull();
+  const createdContexts: Array<{ state: string }> = [];
+  const audioContextCtor = vi.fn(function () {
+    const ctx = {
+      state: 'running',
+      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+    };
+    createdContexts.push(ctx);
+    return ctx;
+  });
+  const prewarm = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('AudioContext', audioContextCtor);
+  vi.stubGlobal('electronAPI', {
+    platform: 'darwin',
+    voiceInput: {
+      onEvent: vi.fn(() => vi.fn()),
+      onDataChanged: vi.fn(() => vi.fn()),
+      prewarm,
+      getMicrophonePermissionCached: vi.fn(() => ({ ok: false, status: 'unknown' })),
+    },
+  });
+  let view: ReturnType<typeof render> | null = null;
+  try {
+    view = render(<UserPromptSection />);
+    expect(prewarm).toHaveBeenCalledOnce();
+    expect(audioContextCtor).not.toHaveBeenCalled();
+    expect(getSharedVoiceInputAudio()).toBeNull();
+  } finally {
+    view?.unmount();
+    for (const ctx of createdContexts) ctx.state = 'closed';
+    vi.unstubAllGlobals();
+  }
 });

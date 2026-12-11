@@ -9,8 +9,6 @@ const themeFailureNotice = vi.hoisted(() => vi.fn());
 vi.mock('../../lib/toast', () => ({ toast: { error: themeFailureNotice } }));
 vi.mock('../../i18n', () => ({ default: { t: (key: string) => key } }));
 
-// Real preference consumer: scoped CSS, stale resource completion and no font/style
-// work for the default profile. FontFace replaces only the browser font loader.
 afterEach(() => {
   cleanup(); document.head.querySelectorAll('[data-test-appearance]').forEach(node => node.remove());
   document.body.replaceChildren(); document.documentElement.removeAttribute('style');
@@ -24,8 +22,6 @@ function options() {
     current: () => true, applyFonts: applyFontSettings };
 }
 describe('plugin appearance renderer', () => {
-  // Unit: an async package failure that arrives after switching back must not
-  // report the obsolete selection as the current theme's failure.
   it('discards a late package failure after returning to a builtin theme', async () => {
     let reject!: (error: Error) => void;
     const selectTheme = vi.fn().mockResolvedValue(normalizeAppearanceSettings({}));
@@ -39,14 +35,11 @@ describe('plugin appearance renderer', () => {
     expect(selectTheme).toHaveBeenLastCalledWith(null);
   });
 
-  // Package-only startup contract, unit through the real presenter: restoration
-  // failure logs without a toast; explicitly retrying that same family notifies.
-  // Font decode tests below do not exercise selection rejection or readonly hosts.
   it('keeps cold package restore quiet and reports a rejected explicit reselection', async () => {
     const theme = { id: 'paper-light-local', family: 'paper', name: 'Paper', type: 'light' as const,
       colors: {}, packageSha256: 'a'.repeat(64), appearance: { density: 0.9 } };
     window.electronAPI = { appearanceSettings: { getSync: () => normalizeAppearanceSettings({}) } } as never;
-    expect(() => presentTheme(theme, false)).not.toThrow(); // A read-only utility never prepares resources.
+    expect(() => presentTheme(theme, false)).not.toThrow();
     const selectTheme = vi.fn().mockRejectedValue(new Error('Resource unavailable'));
     const logToMain = vi.fn();
     window.electronAPI = { appearanceSettings: { selectTheme }, logToMain } as never;
@@ -64,8 +57,6 @@ describe('plugin appearance renderer', () => {
     await act(async () => {});
   });
 
-  // Unit, real shared consumer: one browser decode failure must not leave the
-  // previous theme's CSS or prevent another valid font role from loading.
   it('falls back only the rejected theme font and still applies other roles and styles', async () => {
     const h = options(), bad = `CindyTheme_${'b'.repeat(64)}`, good = `CindyTheme_${'c'.repeat(64)}`;
     const fonts = { add: vi.fn(), delete: vi.fn() }, descriptor = Object.getOwnPropertyDescriptor(document, 'fonts');
@@ -95,9 +86,6 @@ describe('plugin appearance renderer', () => {
     }
   });
 
-  // A structurally valid packaged font can still fail Chromium's final decode.
-  // Real shared consumer: a failed replacement must release the old face so
-  // the existing CSS fallback is reachable. Resource-read errors retain it. Unit.
   it('rejects a corrupt theme font face and reports the default-font fallback', async () => {
     const h = options(), hash = 'b'.repeat(64), family = `CindyTheme_${hash}`;
     const previousHash = 'c'.repeat(64), previousFamily = `CindyTheme_${previousHash}`;
@@ -132,8 +120,6 @@ describe('plugin appearance renderer', () => {
       else Reflect.deleteProperty(document, 'fonts');
     }
   });
-  // Opus F2：大字体逐字节 base64 解码阻塞 UI；原覆盖只验证字体加载次数。
-  // 最小输入：含非 ASCII 字节的字体读取结果，观察 FontFace 收到原二进制。tier: unit。
   it('passes binary font bytes directly to the browser without base64 decoding', async () => {
     const h = options(), hash = 'b'.repeat(64), family = `CindyPlugin_${hash}`;
     const bytes = new Uint8Array([0, 1, 127, 255]).buffer, create = vi.fn();
@@ -178,9 +164,6 @@ describe('plugin appearance renderer', () => {
     document.documentElement.style.setProperty('--app-wallpaper-veil', '63%');
     expect(await applyPluginAppearance(settings, h)).toBe('applied');
   });
-  // Current PR: the hook's wallpaper-only shortcut bypassed the lower-level
-  // application check. Exercise the public receipt with browser media state;
-  // default preferences must still allocate no plugin resources. Tier: unit.
   it.each([
     ['pending image', 'webp', false, 'saved'],
     ['displayed image', 'webp', true, 'applied'],
@@ -253,8 +236,6 @@ describe('plugin appearance renderer', () => {
     expect(observe).not.toHaveBeenCalled(); expect(loadPluginFont).not.toHaveBeenCalled();
     expect(applyFonts).not.toHaveBeenCalled(); hook.unmount();
   });
-  // 本轮新字体消费者：已有缓存只覆盖加载完成后，连续样式更新会重复读取和解码同一字体。
-  // 生产 hook + 原设置推送，字体在途时改变消息圆角；只替换浏览器字体加载器。tier: unit。
   it.each(['read', 'decode'])('shares an in-flight font %s across unrelated appearance updates', async phase => {
     const hash = 'b'.repeat(64), family = `CindyPlugin_${hash}`;
     const settings = normalizeAppearanceSettings({ uiFamily: family,
@@ -294,8 +275,6 @@ describe('plugin appearance renderer', () => {
     }
   });
 
-  // Performance: theme class notifications may include unrelated classes. Only
-  // a dark/light change may rewrite the extended CSS, once per change. Unit.
   it('does not rewrite extended CSS for unrelated or repeated class changes', async () => {
     const settings = normalizeAppearanceSettings({ density: 0.9 });
     window.electronAPI = { appearanceSettings: { getSync: () => settings,
@@ -318,9 +297,6 @@ describe('plugin appearance renderer', () => {
     }
   });
 
-  // Complete-theme contract: startup and React share one document presenter;
-  // density/motion derive from foundation tokens and restore without compounding.
-  // Unit, real installer + settings events, observing CSSOM and subscription lifecycle.
   it('shares one presenter and applies then restores density and motion', async () => {
     let current = normalizeAppearanceSettings({ density: 0.9, motion: 0.5 });
     let publish!: (settings: typeof current) => void;

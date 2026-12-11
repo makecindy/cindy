@@ -1,39 +1,30 @@
-/**
- * PluginEnginesSection — task engines provided by plugins, inside the model picker
- * (docs/plans/acp-plugin-bridge.md).
- * ---------------------------------------------------------------------------
- * Engines are their own group (「插件引擎」), never mixed into provider catalogs or the built-in
- * Harness list. Each engine is listed by the name the plugin declared; under it come the models
- * the engine reported the last time a task ran, or a single 「默认模型」 entry until then.
- * An engine the plugin reports as unavailable stays visible but cannot be picked, with the
- * plugin's own hint (for example how to install the CLI) underneath. 'unknown' is selectable:
- * the plugin never published a status, and a failing start is reported by the task itself.
- *
- * Row styling follows the plugin-model rows: 18px icon box, 14/500 name, 12px secondary text,
- * the chosen row keeps the model menu's whole-row fill (DESIGN.md §4 composer dropdown rows).
- * A model that offers reasoning levels shows its level at the row's end like a built-in row, and
- * its configuration flyout (customize button, right-click or ←) holds the same level slider.
- * Nothing here calls the plugin: the list is the main process's last known state. Opening a picker
- * only asks main to have the engine plugins republish their models (with a per-plugin cooldown).
- */
+import {
+  isAntigravityEngine,
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
+  matchPluginEngineQuotaPool,
+  pickActivePluginEngineQuotaPool,
   pickPluginEngineQuotaPools,
   pickPluginEngineWeeklyQuota,
   selectPluginWindowsForModel,
+  type PluginEngineQuotaOverview,
   type PluginEngineQuotaPool,
 } from '@cindy/maker-shared/plugin-engine-quota';
-import { splitPluginUsageWindowLabel } from '@cindy/maker-shared/plugin-engine-usage';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { SlidersHorizontal, Star } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
 import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton } from './EffortQuickMenu';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
+import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -44,10 +35,11 @@ import { toast } from '@/lib/toast';
 import { LOCAL_MODEL_FAVORITE_STORE } from '@/state/agentDeviceFavorites';
 import { useProviderShareFavoriteKeysByDevice } from '@/state/providerShareFavorites';
 import { useRemoteModelFavorites } from '@/state/useRemoteModelFavorites';
-import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
+import { QUOTA_SPARE_TEXT_CLASS, QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { RESET_PENDING_MAX_MS } from '../status/quotaResetRollup';
 import {
   formatPluginUsageCardWindowTitle,
+  formatPluginUsageWindowPeriodTitle,
   formatPluginWindowFallbackLabel,
   pluginEngineUsageBalances,
 } from '../status/pluginEngineUsageAccount';
@@ -85,76 +77,48 @@ import { isPluginEngineEffort, type PluginEngineEffort } from '../../../shared/p
 import { anchorKey, type UnifiedAnchor } from './unifiedModelSelection';
 import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
 
-/**
- * New-task drafts: every engine on this computer plus the ones other computers of the same account
- * opened for remote use (`deviceId`), the draft's current choice and how to change it.
- */
 export interface PluginEnginesPickerProps {
   engines: readonly PluginEngineChoice[];
-  /** Current engine choice (already resolved against the list); null = a built-in model is used. */
   active: PluginEngineSelection | null;
-  /** The task's current engine and effort, even when the picker highlights a pending switch. */
   running?: PluginEngineSelection | null;
-  /** Existing tasks wait for the host to accept the choice. False leaves the panel open. */
   onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
-  /**
-   * Optional handler for reasoning-level adjustments (the panel stays open).
-   * When omitted, falls back to `onSelect` (immediate apply for ordinary drafts/tasks).
-   */
+  onSelectMerged?(selection: PluginEngineSelection, sourceRouteId: string): void | boolean | Promise<boolean>;
   onSelectEffort?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
-  /** Device Link picker reloads its own computer's list when opened. */
   readCatalogue?(): void;
 }
 
-/** A task already running on a plugin engine: only that engine's models are offered. */
 export interface PluginEngineSessionPickerProps {
   providerId: string;
-  /** The task's stored execution device id (null / undefined = the task's own computer). */
   agentDeviceId?: string | null;
-  /**
-   * null when the plugin was turned off or removed; the task keeps its stored model. For a task
-   * whose agent runs on another computer of this account the engine comes from that computer's
-   * list and carries its `deviceId` / `deviceName`.
-   */
   engine: PluginEngineChoice | null;
-  /** Engine name, or the generic 「插件引擎」 label when the plugin is gone. */
   engineName: string;
   modelId: string;
-  /** The task's stored reasoning level ('' / null = the engine's own). */
   effort?: string | null;
   readCatalogue?(): void;
-  /** The remote computer has yet to answer with an authoritative catalogue. */
   catalogueUnknown?: boolean;
-  /**
-   * Applies a model of this engine (and a level it offers) to the task; false = not applied
-   * (picker stays open). Without a level the engine keeps its own.
-   */
+  bindingRemoved?: boolean;
   onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
 }
 
-/** A plugin engine chosen for an existing task's next message; the switch applies when it is sent. */
 export interface PluginEnginePendingSelection {
   providerId: string;
-  /** null when the plugin was turned off or removed meanwhile. */
   engine: PluginEngineChoice | null;
   engineName: string;
   modelId: string;
   effort?: string | null;
 }
 
-/** Localized name of a reasoning level, the same strings the built-in rows use. */
 export function usePluginEngineEffortLabel(): (effort: PluginEngineEffort) => string {
   const { t } = useTranslation();
   return (effort) => t(`effortLevels.${effort}`, { defaultValue: effort });
 }
 
-/** Localized label of a model row. */
 export function usePluginEngineModelLabel(): (row: Pick<PluginEngineModelRow, 'isDefault' | 'name' | 'id'>) => string {
   const { t } = useTranslation();
   return (row) => (row.isDefault ? t('newChat.pluginEngines.defaultModel') : row.name ?? row.id);
 }
 
-/** The model the picker's current choice has on this engine, or null when another engine is chosen. */
 export function activePluginEngineModelId(
   active: PluginEngineSelection | null | undefined,
   engine: PluginEngineChoice,
@@ -162,11 +126,6 @@ export function activePluginEngineModelId(
   return isSamePluginEngineChoice(active, engine) ? active!.modelId : null;
 }
 
-/**
- * Group label of an engine: its name, followed by the computer it is on when that is another one
- * (the same 「来源 · 电脑」 wording as a provider of another computer). The returned function is
- * stable per language, so callers may keep it in hook dependencies.
- */
 export function usePluginEngineChoiceLabel(): (engine: Pick<PluginEngineChoice, 'name' | 'deviceId' | 'deviceName'>) => string {
   const { t } = useTranslation();
   return useCallback((engine) => (engine.deviceId
@@ -181,12 +140,15 @@ function engineMatches(
   defaultLabel: string,
 ): PluginEngineModelRow[] {
   if (!needle) return [...rows];
-  if (engine.name.toLowerCase().includes(needle) || engine.deviceName?.toLowerCase().includes(needle)) return [...rows];
+  if (
+    engine.name.toLowerCase().includes(needle)
+    || pluginEngineHarnessName(engine).toLowerCase().includes(needle)
+    || engine.deviceName?.toLowerCase().includes(needle)
+  ) return [...rows];
   return rows.filter((row) =>
     [row.isDefault ? defaultLabel : row.name, row.description].some((text) => text?.toLowerCase().includes(needle)));
 }
 
-/** How many rows match the picker's search; the panel uses it to decide whether the search is empty. */
 export function matchPluginEngineRows(
   engines: readonly PluginEngineChoice[],
   query: string,
@@ -201,9 +163,8 @@ export function matchPluginEngineRows(
   );
 }
 
-/** Favorites actions injected by UnifiedModelPanel (or PluginEngineSessionPanel). */
 export interface PluginEngineFavoritesController {
-  canFavorite(engine: PluginEngineChoice): boolean;
+  canFavorite(engine: PluginEngineChoice, modelId?: string): boolean;
   addFavorite(
     engine: PluginEngineChoice,
     modelId: string,
@@ -222,16 +183,12 @@ interface EngineBlockProps {
   rows: readonly PluginEngineModelRow[];
   activeModelId: string | null;
   onChoose(modelId: string): void;
-  /** The level a row runs with if picked (null = none shown). */
   effortOf(row: PluginEngineModelRow): PluginEngineEffort | null;
-  /** Picks the row's model with this level; the picker stays open. */
   onChooseEffort(modelId: string, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   favorites?: PluginEngineFavoritesController;
   panelElement?: HTMLElement | null;
   overlayClassName?: string;
-  /** Whose account usage the picker may read; null disables reads (SSH / external catalog). */
   usageScope?: ProviderUsageScope | null;
-  /** Combined views (All / Favorites) show source + tightest model quota like ModelSourceDetails. */
   showsSourceRow?: boolean;
 }
 
@@ -252,7 +209,6 @@ function pluginUsageClockKey(
     .join('|');
 }
 
-/** Shared usage reader + clock for a plugin engine block or favorite row (1-minute cache). */
 function usePluginEngineUsage(
   engine: PluginEngineChoice,
   usageScope: ProviderUsageScope | null | undefined,
@@ -262,7 +218,6 @@ function usePluginEngineUsage(
   const contextNow = useModelSourceNow();
   const selfDeviceId = useOptionalAuthDeviceId();
   const scopedDeviceId = engine.deviceId ?? usageScope?.deviceId ?? null;
-  // This computer's own id reads locally, not through a device link to itself.
   const targetDeviceId = scopedDeviceId && scopedDeviceId === selfDeviceId ? null : scopedDeviceId;
   const enabled =
     !disabled &&
@@ -292,8 +247,6 @@ function usePluginEngineUsage(
   const clockSnapshot = useRef({ usage, now: localNow, t });
   clockSnapshot.current = { usage, now: localNow, t };
   useEffect(() => {
-    // ModelSourceUsageProvider already ticks every second inside UnifiedModelPanel; only run a
-    // local timer when rendered standalone (e.g. PluginEngineSessionPanel).
     if (!hasTimedWindow || contextNow > 0) return;
     const syncClock = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -324,13 +277,34 @@ function usePluginEngineUsage(
   return { usage, now };
 }
 
-/** Group-header quota summary aligned with ModelPoolQuotaSummary (clickable tooltip + weekly % + warnings). */
+function formatPluginQuotaExhaustedLine(
+  overview: PluginEngineQuotaOverview,
+  now: number,
+  t: ReturnType<typeof useTranslation>['t'],
+): string | null {
+  if (!overview.limited) return null;
+  const reset = overview.recoveryResetsAt !== null
+    ? formatQuotaResetCountdown(overview.recoveryResetsAt / 1000, now, t)
+    : null;
+  const windowTitle = overview.exhaustedWindow
+    ? formatPluginUsageWindowPeriodTitle(overview.exhaustedWindow, t)
+    : null;
+  if (windowTitle) {
+    return [windowTitle, t('quotaCard.exhausted'), reset].filter(Boolean).join(' · ');
+  }
+  return [t('subscriptionAccounts.quotaExhausted'), reset].filter(Boolean).join(' · ');
+}
+
 function PluginEngineGroupQuota({
   engine,
+  rows,
+  activeModelId,
   usage,
   now,
 }: {
   engine: PluginEngineChoice;
+  rows: readonly PluginEngineModelRow[];
+  activeModelId: string | null;
   usage: GhostHarnessUsage | null;
   now: number;
 }) {
@@ -339,10 +313,18 @@ function PluginEngineGroupQuota({
   if (!usage) return null;
   const pools = pickPluginEngineQuotaPools(usage, now);
   if (pools) {
+    const activePool = pickActivePluginEngineQuotaPool(
+      usage,
+      pools,
+      rows.map((row) => ({ id: row.id, displayName: row.name })),
+      activeModelId,
+      now,
+    );
+    if (!activePool) return null;
     return (
-      <PluginEngineGroupPoolsQuota
+      <PluginEngineFocusedPoolQuota
         engine={engine}
-        pools={pools}
+        pool={activePool}
         balances={pluginEngineUsageBalances(usage, i18n.language, t)}
         now={now}
         open={open}
@@ -359,20 +341,24 @@ function PluginEngineGroupQuota({
       ? overview.primary.resetsAt / 1000
       : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
+  const shortExhausted = overview.shortWindow !== null && overview.shortWindow.remainingPercent <= 0;
+  const shortThrottled =
+    weeklyRemaining !== null && weeklyRemaining > 0 && shortExhausted;
+  const usableRemaining = shortThrottled ? 0 : weeklyRemaining;
+  const cycleRemainingNote =
+    shortThrottled && weeklyRemaining !== null
+      ? t('modelGroups.balance.cycleRemaining', { percent: weeklyRemaining })
+      : null;
   const subOverview = weeklyRemaining !== null
     ? subscriptionQuotaOverview(
         [{ remaining: weeklyRemaining, resetsAt: primaryResetsAtSec }],
         now,
       )
     : null;
-  const recoverySec = overview.recoveryResetsAt !== null ? overview.recoveryResetsAt / 1000 : null;
-  const warningLabel = overview.limited
-    ? recoverySec
-      ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(recoverySec, now, t) })
-      : t('subscriptionAccounts.quotaExhausted')
-    : overview.shortLow && overview.shortWindow
-      ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) })
-      : null;
+  const exhaustedLine = formatPluginQuotaExhaustedLine(overview, now, t);
+  const shortLowLabel = !overview.limited && overview.shortLow && overview.shortWindow
+    ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) })
+    : null;
   const resetParts = t('quotaCard.resetIn', { duration: '{time}' }).split('{time}');
   const weeklyResetCountdown = primaryResetsAtSec !== null
     ? formatQuotaResetCountdown(primaryResetsAtSec, now, t)
@@ -382,16 +368,19 @@ function PluginEngineGroupQuota({
     : null;
   const firstBalance = (usage.balances ?? []).find((row) => Number.isFinite(Number(row.amount)));
   const balanceDepleted = firstBalance !== undefined && Number(firstBalance.amount) <= 0;
-  const primaryText = weeklyRemaining !== null ? `${weeklyRemaining}%` : balances[0]!;
+  const primaryText = usableRemaining !== null ? `${usableRemaining}%` : balances[0]!;
   const details = (
     <div className="space-y-1.5">
       {liveWindows.map((row, index) => {
         const rowReset = row.resetsAt ? formatQuotaResetCountdown(row.resetsAt / 1000, now, t) : null;
+        const exhausted = row.remainingPercent <= 0;
         return (
-          <div key={index}>
+          <div key={index} className={exhausted ? 'opacity-70' : undefined}>
             {[
               formatPluginUsageCardWindowTitle(row, t),
-              t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
+              exhausted
+                ? t('quotaCard.exhausted')
+                : t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
               rowReset,
             ]
               .filter(Boolean)
@@ -405,17 +394,20 @@ function PluginEngineGroupQuota({
       )}
     </div>
   );
-  const ariaLabel = weeklyRemaining !== null
-    ? [
-        overview.primary?.label,
-        `${weeklyRemaining}%`,
-        warningLabel,
-        subOverview?.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
-        resetDescription,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : primaryText;
+  const ariaLabel = exhaustedLine
+    ? [exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
+    : usableRemaining !== null
+      ? [
+          overview.primary?.label,
+          `${usableRemaining}%`,
+          cycleRemainingNote,
+          shortLowLabel,
+          subOverview?.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
+          resetDescription,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : primaryText;
   return (
     <Tip
       text={details}
@@ -433,115 +425,129 @@ function PluginEngineGroupQuota({
         onClick={() => setOpen((value) => !value)}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-1 rounded-full text-12 font-normal text-[var(--text-secondary)]"
       >
-        <span className={cn('tabular-nums', weeklyRemaining === null && balanceDepleted && 'text-[var(--quota-bar-crit)]')}>
-          {primaryText}
-        </span>
-        {warningLabel && (
-          <span
-            data-quota-warning
-            className={overview.limited ? 'text-[var(--quota-bar-crit)]' : 'text-[var(--quota-bar-warn)]'}
-          >
-            · {warningLabel}
+        {exhaustedLine ? (
+          <span data-quota-warning className="tabular-nums text-[var(--text-tertiary)]">
+            {exhaustedLine}
           </span>
-        )}
-        {!warningLabel && subOverview?.reset && (
-          <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-left tabular-nums">
-            <span aria-hidden>·</span>
-            <span>{subOverview.reset.remaining}%</span>
-            {resetParts[0] && <span>{resetParts[0]}</span>}
-            <span
-              data-pool-reset-time
-              className={
-                subOverview.reset.level === 'crit'
-                  ? 'text-[var(--quota-bar-crit)]'
-                  : subOverview.reset.level === 'warn'
-                    ? 'text-[var(--quota-bar-warn)]'
-                    : undefined
-              }
-            >
-              {subOverview.reset.time}
+        ) : (
+          <>
+            <span className={cn('tabular-nums', usableRemaining === null && balanceDepleted && 'text-[var(--text-tertiary)]')}>
+              {primaryText}
             </span>
-            {resetParts[1] && <span>{resetParts[1]}</span>}
-          </span>
+            {cycleRemainingNote && (
+              <span className="text-[var(--text-tertiary)]">
+                · {cycleRemainingNote}
+              </span>
+            )}
+            {shortLowLabel && (
+              <span data-quota-warning className="text-[var(--quota-bar-warn)]">
+                · {shortLowLabel}
+              </span>
+            )}
+            {!shortLowLabel && subOverview?.reset && (
+              <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-left tabular-nums">
+                <span aria-hidden>·</span>
+                <span>{subOverview.reset.remaining}%</span>
+                {resetParts[0] && <span>{resetParts[0]}</span>}
+                <span
+                  data-pool-reset-time
+                  className={
+                    subOverview.reset.level === 'crit' || subOverview.reset.level === 'warn'
+                      ? QUOTA_SPARE_TEXT_CLASS
+                      : undefined
+                  }
+                >
+                  {subOverview.reset.time}
+                </span>
+                {resetParts[1] && <span>{resetParts[1]}</span>}
+              </span>
+            )}
+          </>
         )}
       </button>
     </Tip>
   );
 }
 
-function poolWarningLabel(
-  pool: PluginEngineQuotaPool,
-  now: number,
-  t: ReturnType<typeof useTranslation>['t'],
-): string | null {
-  const { overview } = pool;
-  if (overview.limited) {
-    const recoverySec = overview.recoveryResetsAt !== null ? overview.recoveryResetsAt / 1000 : null;
-    return recoverySec
-      ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(recoverySec, now, t) })
-      : t('subscriptionAccounts.quotaExhausted');
-  }
-  return overview.shortLow && overview.shortWindow
-    ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) })
-    : null;
-}
-
-/**
- * Header readout for an engine that meters separate model pools (e.g. Antigravity's Gemini vs
- * Claude & GPT): one weekly-first value per pool, each colored by its own pool, never merged.
- */
-function PluginEngineGroupPoolsQuota({
+function PluginEngineFocusedPoolQuota({
   engine,
-  pools,
+  pool,
   balances,
   now,
   open,
   setOpen,
 }: {
   engine: PluginEngineChoice;
-  pools: PluginEngineQuotaPool[];
+  pool: PluginEngineQuotaPool;
   balances: string[];
   now: number;
   open: boolean;
   setOpen: (next: boolean | ((current: boolean) => boolean)) => void;
 }) {
   const { t } = useTranslation();
-  const items = pools.map((pool) => {
-    const value = `${pool.remaining}%`;
-    const warning = poolWarningLabel(pool, now, t);
-    const resetsAt = pool.overview.primary?.resetsAt;
-    const reset = typeof resetsAt === 'number' && resetsAt > 0
-      ? formatQuotaResetCountdown(resetsAt / 1000, now, t)
-      : null;
-    return { pool, value, warning, aria: [pool.label, value, warning, reset].filter(Boolean).join(' · ') };
-  });
+  const exhaustedLine = formatPluginQuotaExhaustedLine(pool.overview, now, t);
+  const shortExhausted = pool.overview.shortWindow !== null && pool.overview.shortWindow.remainingPercent <= 0;
+  const shortThrottled = pool.remaining > 0 && shortExhausted;
+  const usableRemaining = shortThrottled ? 0 : pool.remaining;
+  const cycleRemainingNote = shortThrottled
+    ? t('modelGroups.balance.cycleRemaining', { percent: pool.remaining })
+    : null;
+  const shortLowLabel = !pool.overview.limited && pool.overview.shortLow && pool.overview.shortWindow
+    ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(pool.overview.shortWindow.remainingPercent) })
+    : null;
+  const value = `${usableRemaining}%`;
+  const resetsAt = pool.overview.primary?.resetsAt;
+  const primaryResetsAtSec =
+    typeof resetsAt === 'number' && resetsAt > 0 ? resetsAt / 1000 : null;
+  const subOverview = subscriptionQuotaOverview(
+    [{ remaining: pool.remaining, resetsAt: primaryResetsAtSec }],
+    now,
+  );
+  const resetParts = t('quotaCard.resetIn', { duration: '{time}' }).split('{time}');
+  const reset = primaryResetsAtSec !== null
+    ? formatQuotaResetCountdown(primaryResetsAtSec, now, t)
+    : null;
+  const resetDescription = subOverview.reset && reset
+    ? [reset, t('quotaCard.remainingPercent', { percent: subOverview.reset.remaining })].join(' · ')
+    : null;
+  const aria = exhaustedLine
+    ? [pool.label, exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
+    : [
+        pool.label,
+        value,
+        cycleRemainingNote,
+        shortLowLabel,
+        subOverview.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
+        resetDescription ?? reset,
+      ]
+        .filter(Boolean)
+        .join(' · ');
   const details = (
-    <div className="space-y-2">
-      {pools.map((pool) => (
-        <div key={pool.id} className="space-y-0.5" data-plugin-engine-quota-pool-details={pool.id}>
-          <div className="font-medium">{pool.rawName ?? pool.label}</div>
-          {pool.overview.liveWindows.map((row, index) => {
-            const rowReset = row.resetsAt ? formatQuotaResetCountdown(row.resetsAt / 1000, now, t) : null;
-            const period = pool.rawName ? splitPluginUsageWindowLabel(row.label).period : null;
-            return (
-              <div key={index}>
-                {[
-                  period || formatPluginUsageCardWindowTitle(row, t),
-                  t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
-                  rowReset,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </div>
-            );
-          })}
-          {(() => {
-            const warning = poolWarningLabel(pool, now, t);
-            return warning ? <div className={QUOTA_TEXT_COLOR_CLASSES[pool.level]}>{warning}</div> : null;
-          })()}
-        </div>
-      ))}
+    <div className="space-y-1.5">
+      <div className="space-y-0.5" data-plugin-engine-quota-pool-details={pool.id}>
+        <div className="font-medium">{pool.label}</div>
+        {pool.overview.liveWindows.map((row, index) => {
+          const rowReset = row.resetsAt ? formatQuotaResetCountdown(row.resetsAt / 1000, now, t) : null;
+          const exhausted = row.remainingPercent <= 0;
+          return (
+            <div key={index} className={exhausted ? 'opacity-70' : undefined}>
+              {[
+                formatPluginUsageWindowPeriodTitle(row, t),
+                exhausted
+                  ? t('quotaCard.exhausted')
+                  : t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
+                rowReset,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </div>
+          );
+        })}
+      </div>
       {balances.map((line, index) => <div key={`b:${index}`}>{line}</div>)}
+      {!!subOverview.resetSoonCount && (
+        <div className="text-11">{t('subscriptionAccounts.quotaResetHint')}</div>
+      )}
     </div>
   );
   return (
@@ -557,36 +563,68 @@ function PluginEngineGroupPoolsQuota({
         data-pool-quota-summary
         data-plugin-engine-quota={engine.providerId}
         aria-expanded={open}
-        aria-label={items.map((item) => item.aria).join(' · ')}
+        aria-label={aria}
         onClick={() => setOpen((value) => !value)}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-12 font-normal tabular-nums text-[var(--text-secondary)]"
       >
-        {items.map((item, index) => (
-          <Fragment key={item.pool.id}>
-            {index > 0 && <span aria-hidden className="text-[var(--text-tertiary)]">·</span>}
-            <span data-plugin-engine-quota-group={item.pool.id} className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className="text-[var(--text-tertiary)]">{item.pool.label}</span>
-              <span className={QUOTA_TEXT_COLOR_CLASSES[item.pool.level]}>{item.value}</span>
-              {item.warning && (
-                <span data-quota-warning className={QUOTA_TEXT_COLOR_CLASSES[item.pool.level]}>
-                  · {item.warning}
+        <span
+          data-plugin-engine-quota-group={pool.id}
+          className="inline-flex min-w-0 flex-wrap items-center justify-end gap-x-1 gap-y-0.5 text-right"
+        >
+          <span className="text-[var(--text-tertiary)]">{pool.label}</span>
+          {exhaustedLine ? (
+            <>
+              <span aria-hidden className="text-[var(--text-tertiary)]">·</span>
+              <span data-quota-warning className="text-[var(--text-tertiary)]">
+                {exhaustedLine}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-[var(--text-secondary)]">{value}</span>
+              {cycleRemainingNote && (
+                <span className="text-[var(--text-tertiary)]">
+                  · {cycleRemainingNote}
                 </span>
               )}
-            </span>
-          </Fragment>
-        ))}
+              {shortLowLabel && (
+                <span data-quota-warning className="text-[var(--quota-bar-warn)]">
+                  · {shortLowLabel}
+                </span>
+              )}
+              {!shortLowLabel && subOverview.reset && (
+                <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-left tabular-nums">
+                  <span aria-hidden>·</span>
+                  <span>{subOverview.reset.remaining}%</span>
+                  {resetParts[0] && <span>{resetParts[0]}</span>}
+                  <span
+                    data-pool-reset-time
+                    className={
+                      subOverview.reset.level === 'crit' || subOverview.reset.level === 'warn'
+                        ? QUOTA_SPARE_TEXT_CLASS
+                        : undefined
+                    }
+                  >
+                    {subOverview.reset.time}
+                  </span>
+                  {resetParts[1] && <span>{resetParts[1]}</span>}
+                </span>
+              )}
+            </>
+          )}
+        </span>
       </button>
     </Tip>
   );
 }
 
-/** Second-line source + tightest live model quota aligned with ModelSourceDetails. */
 function PluginEngineModelSourceDetails({
   engineLabel,
   usage,
   modelId,
   modelName,
   nowMs,
+  knownMultiPool = false,
   className,
 }: {
   engineLabel: string;
@@ -594,6 +632,7 @@ function PluginEngineModelSourceDetails({
   modelId: string;
   modelName?: string;
   nowMs: number;
+  knownMultiPool?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -601,7 +640,7 @@ function PluginEngineModelSourceDetails({
     usage?.windows,
     { id: modelId, displayName: modelName },
     nowMs,
-    { strictModelMatch: true, includeExpired: true },
+    { strictModelMatch: true, includeExpired: true, ...(knownMultiPool ? { knownMultiPool: true } : {}) },
   );
   const parts = selected.windows
     .filter((window) => Number.isFinite(window.remainingPercent))
@@ -614,10 +653,11 @@ function PluginEngineModelSourceDetails({
       const expired = resetsAtSec !== null && resetsAtSec * 1000 <= nowMs;
       const pending = expired && nowMs - resetsAtSec! * 1000 < RESET_PENDING_MAX_MS;
       const remaining = Math.round(clampPluginQuotaPercent(window.remainingPercent));
-      const used = 100 - remaining;
+      const rawUsed = 100 - clampPluginQuotaPercent(window.remainingPercent);
       return {
         countdown: expired ? (pending ? t('quotaCard.resetPending') : '—') : (countdown ?? '—'),
         percentage: expired ? null : `${remaining}%`,
+        remaining: expired ? null : remaining,
         title: expired
           ? pending
             ? t('quotaCard.resetPending')
@@ -625,13 +665,23 @@ function PluginEngineModelSourceDetails({
           : [countdown, t('quotaCard.remainingPercent', { percent: remaining })]
               .filter(Boolean)
               .join(' · '),
-        used: expired ? -1 : used,
+        short: windowMinutes !== null && windowMinutes > 0 && windowMinutes <= 6 * 60,
+        used: expired ? -1 : rawUsed,
       };
     });
-  const tightest = parts.reduce<(typeof parts)[number] | undefined>(
-    (best, part) => (!best || part.used >= best.used ? part : best),
-    undefined,
-  );
+  const pickTightest = (list: typeof parts) =>
+    list.reduce<(typeof parts)[number] | undefined>(
+      (best, part) => (!best || part.used >= best.used ? part : best),
+      undefined,
+    );
+  const liveParts = parts.filter((part) => part.used >= 0);
+  const liveLong = liveParts.filter((part) => !part.short);
+  const liveShort = liveParts.filter((part) => part.short);
+  const longBest = pickTightest(liveLong);
+  const shortBest = pickTightest(liveShort);
+  const tightest = longBest
+    ? (shortBest && shortBest.used >= 100 && (longBest.remaining ?? 0) > 0 ? shortBest : longBest)
+    : (shortBest ?? pickTightest(parts));
   return (
     <div
       data-model-source-details
@@ -654,7 +704,7 @@ function PluginEngineModelSourceDetails({
             {tightest.percentage !== null && (
               <>
                 {' '}
-                <span className={QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
+                <span className={tightest.used >= 100 ? 'text-[var(--text-tertiary)]' : QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
                   {tightest.percentage}
                 </span>
               </>
@@ -666,11 +716,6 @@ function PluginEngineModelSourceDetails({
   );
 }
 
-/**
- * One engine, laid out like a provider in the built-in list: the engine name as the group label
- * (same shared menu group label as 「Anthropic」 etc.), its availability hint when it cannot run,
- * then one row per model with the engine's mark, the model name and a second line.
- */
 function EngineBlock({
   engine,
   rows,
@@ -687,11 +732,12 @@ function EngineBlock({
   const { t } = useTranslation();
   const labelOf = usePluginEngineModelLabel();
   const effortLabel = usePluginEngineEffortLabel();
-  // An engine of another computer carries that computer's name, like a provider of another computer.
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const harnessName = pluginEngineHarnessName(engine);
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const showHarness = harnessName !== engine.name;
   const mixed = useMixedBalanceLookup()(engine.providerId);
   const { usage, now } = usePluginEngineUsage(engine, usageScope);
-  // The configuration flyout of one row (reasoning level), placed like a built-in row's flyout.
   const [flyout, setFlyout] = useState<{ rowId: string; anchor: HTMLElement } | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const openFlyout = (rowId: string, anchor: HTMLElement, toggle = false) => {
@@ -699,11 +745,11 @@ function EngineBlock({
     setFlyout((current) => (toggle && current?.rowId === rowId ? null : { rowId, anchor }));
   };
   const flyoutRow = flyout ? rows.find((row) => row.id === flyout.rowId) : undefined;
-  // 行尾强度标点开的小浮层(与内置模型行同一份拉杆);与配置浮层互斥。
   const [quickMenu, setQuickMenu] = useState<{ rowId: string; element: HTMLElement } | null>(null);
   const quickMenuRow = quickMenu ? rows.find((row) => row.id === quickMenu.rowId) : undefined;
   const selectable = isPluginEngineSelectable(engine);
-  const canFavoriteEngine = selectable && !!favorites?.canFavorite(engine);
+  const usesMixedBalance = !!mixed && !engine.deviceId;
+  const quotaPools = selectable && engine.reportsUsage ? pickPluginEngineQuotaPools(usage, now) : null;
   const configurationEnabled = favorites?.configurationEnabled ?? true;
   const interactionDisabled = favorites?.interactionDisabled ?? false;
   const hint = selectable
@@ -716,12 +762,19 @@ function EngineBlock({
       data-plugin-engine={engine.providerId}
       {...(engine.deviceId ? { 'data-plugin-engine-device': engine.deviceId } : {})}
     >
-      {/* Shared menu group label (DESIGN §4 Menu text): 12px / 500 meta, like the provider headings. */}
       <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta,var(--text-tertiary))]">
         <span title={engineLabel} className="truncate">{engineLabel}</span>
-        {selectable && (mixed && !engine.deviceId
+        {selectable && (usesMixedBalance
           ? <MixedBalanceSummary balance={mixed} />
-          : engine.reportsUsage && <PluginEngineGroupQuota engine={engine} usage={usage} now={now} />)}
+          : engine.reportsUsage && (
+            <PluginEngineGroupQuota
+              engine={engine}
+              rows={rows}
+              activeModelId={activeModelId}
+              usage={usage}
+              now={now}
+            />
+          ))}
       </div>
       {hint && (
         <div
@@ -738,12 +791,31 @@ function EngineBlock({
         const singleViewDescription = row.isDefault
           ? t('newChat.pluginEngines.defaultModelHint')
           : row.description;
+        const rowQuotaOverview = !showsSourceRow && !usesMixedBalance && selectable && engine.reportsUsage && usage
+          ? quotaPools
+            ? matchPluginEngineQuotaPool(usage, quotaPools, { id: row.id, displayName: row.name }, now)?.overview ?? null
+            : pickPluginEngineWeeklyQuota(
+                {
+                  ...usage,
+                  windows: selectPluginWindowsForModel(
+                    usage.windows,
+                    { id: row.id, displayName: row.name },
+                    now,
+                    { strictModelMatch: true, ...(isAntigravityEngine(engine) ? { knownMultiPool: true } : {}) },
+                  ).windows,
+                },
+                now,
+              )
+          : null;
+        const rowExhaustedLine = rowQuotaOverview?.limited
+          ? formatPluginQuotaExhaustedLine(rowQuotaOverview, now, t)
+          : null;
         const choose = () => {
           if (!selectable || interactionDisabled) return;
           onChoose(row.id);
         };
         const rowEffort = selectable ? effortOf(row) : null;
-        // Like a built-in row: the slider only exists when the model really offers ≥2 levels.
+        const canFavoriteRow = selectable && !!favorites?.canFavorite(engine, row.id);
         const adjustable = selectable && configurationEnabled && row.efforts.length > 1;
         const open = flyout?.rowId === row.id;
         const quickOpen = quickMenu?.rowId === row.id;
@@ -754,7 +826,6 @@ function EngineBlock({
           if (event.key === 'ArrowLeft' && adjustable) {
             event.preventDefault();
             openFlyout(row.id, event.currentTarget);
-            // Keyboard opening moves focus into the configuration, like a built-in row.
             requestAnimationFrame(() => flyoutRef.current?.querySelector<HTMLElement>('[role="slider"]')?.focus());
             return;
           }
@@ -783,19 +854,23 @@ function EngineBlock({
             onKeyDown={onKeyDown}
             className={cn(
               COMPOSER_MENU_ROW,
-              // Same box as UnifiedModelRow: px-3 py-2, 4px between consecutive rows.
               '[&+[data-plugin-engine-model]]:mt-1 group/row flex w-full flex-col px-3 py-2',
               selectable && !interactionDisabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-50',
               selected && 'bg-sidebar-item-hover data-[menu-active]:bg-transparent',
             )}
           >
             <div className="flex items-center gap-2">
-              {/* 18×18 mark box, so the second line's 26px indent lines up with the name. */}
-              <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
-                <PluginEngineIcon size={15} iconDataUrl={engine.iconDataUrl} />
+              <span className={cn('flex h-[18px] w-[18px] shrink-0 items-center justify-center', rowExhaustedLine && 'opacity-60')}>
+                {isSourceRouteProviderId(engine.providerId) ? (
+                  <RouteSourceMark markSize={14} className="text-[var(--text-secondary)]">
+                    <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} />
+                  </RouteSourceMark>
+                ) : (
+                  <PluginEngineIcon size={15} iconDataUrl={engine.iconDataUrl} />
+                )}
               </span>
-              <span title={label} className="min-w-0 truncate font-medium leading-5">{label}</span>
-              {canFavoriteEngine && favorites && (
+              <span title={label} className={cn('min-w-0 truncate font-medium leading-5', rowExhaustedLine && 'opacity-60')}>{label}</span>
+              {canFavoriteRow && favorites && (
                 <button
                   type="button"
                   disabled={interactionDisabled}
@@ -841,7 +916,6 @@ function EngineBlock({
                 </button>
               )}
               {configurationEnabled && rowEffort && (
-                // Same place and tone as a built-in row's level (UnifiedModelRow data-unified-triple).
                 <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
                   {adjustable ? (
                     <RowQuickConfigButton
@@ -886,8 +960,17 @@ function EngineBlock({
                   modelId={row.id}
                   modelName={row.name}
                   nowMs={now}
+                  knownMultiPool={isAntigravityEngine(engine)}
                 />
               )
+            ) : rowExhaustedLine ? (
+              <div
+                data-plugin-model-exhausted
+                title={singleViewDescription ? `${rowExhaustedLine} · ${singleViewDescription}` : rowExhaustedLine}
+                className="min-w-0 truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] tabular-nums text-[var(--text-tertiary)]"
+              >
+                {rowExhaustedLine}
+              </div>
             ) : singleViewDescription ? (
               <div
                 title={singleViewDescription}
@@ -930,6 +1013,7 @@ function EngineBlock({
         >
           {(() => {
             const currentEffort = effortOf(flyoutRow);
+            const canFavoriteFlyout = selectable && !!favorites?.canFavorite(engine, flyoutRow.id);
             const customized =
               currentEffort !== null &&
               flyoutRow.defaultEffort != null &&
@@ -943,11 +1027,11 @@ function EngineBlock({
                 effort={currentEffort}
                 effortLabel={effortLabel}
                 state={customized ? 'customized' : 'recommended'}
-                canFavorite={canFavoriteEngine}
+                canFavorite={canFavoriteFlyout}
                 justFavorited={favorites?.justFavoritedKey === flashKey}
                 disabled={interactionDisabled}
                 onChange={(effort) => onChooseEffort(flyoutRow.id, effort)}
-                {...(canFavoriteEngine && favorites
+                {...(canFavoriteFlyout && favorites
                   ? {
                       onAddFavorite: () =>
                         favorites.addFavorite(engine, flyoutRow.id, currentEffort, flashKey),
@@ -965,10 +1049,6 @@ function EngineBlock({
   );
 }
 
-/**
- * Configuration flyout of a plugin engine model: title (+ favorite star), the engine as its source,
- * level slider and status footer — matching ModelConfigFlyout (engines have no Fast or price).
- */
 export function PluginEngineModelConfig({
   engine,
   row,
@@ -1000,6 +1080,9 @@ export function PluginEngineModelConfig({
 }) {
   const { t } = useTranslation();
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const harnessName = pluginEngineHarnessName(engine);
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const showHarness = harnessName !== engine.name;
   const starred = state === 'favorite' || justFavorited;
   const showStar = state === 'favorite' ? !!onRemoveFavorite : canFavorite && !!onAddFavorite;
   const showFooter = state === 'favorite' || canFavorite || !!onResetToRecommended;
@@ -1036,11 +1119,22 @@ export function PluginEngineModelConfig({
           </button>
         )}
       </div>
-      <div className="truncate border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
-        {engineLabel}
+      <div className="flex items-center gap-1.5 border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
+        <span className="min-w-0 truncate">{engineLabel}</span>
+        {showHarness && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span
+              data-plugin-engine-harness
+              className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]"
+            >
+              <PluginEngineIcon size={12} iconDataUrl={harnessIconDataUrl} className="text-current" />
+              <span>{harnessName}</span>
+            </span>
+          </>
+        )}
       </div>
       {row.efforts.length > 1 && (
-        // 与行尾强度标、内置模型的配置浮层同一份拉杆(引擎没有速度档)。
         <EffortQuickMenu
           className="w-full pt-3.5"
           efforts={row.efforts}
@@ -1090,7 +1184,6 @@ export function PluginEngineModelConfig({
   );
 }
 
-/** Favorite row for a plugin engine model inside UnifiedModelPanel's 「收藏」 section. */
 export function PluginEngineFavoriteRow({
   resolved,
   anchor,
@@ -1121,7 +1214,6 @@ export function PluginEngineFavoriteRow({
   onRemove?: () => void;
   onReveal(anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean): void;
   onRevealForKeyboard(anchor: UnifiedAnchor, element: HTMLElement): void;
-  /** 行尾强度标可点:就地打开强度拉杆(不选中这一行)。不传 = 只是说明文字。 */
   onQuickConfig?: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   quickConfigOpen?: boolean;
 }) {
@@ -1180,7 +1272,13 @@ export function PluginEngineFavoriteRow({
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
           {!measurementOnly && (
-            <PluginEngineIcon size={15} iconDataUrl={resolved.engine.iconDataUrl} />
+            isSourceRouteProviderId(resolved.engine.providerId) ? (
+              <RouteSourceMark markSize={14} className="text-[var(--text-secondary)]">
+                <PluginEngineIcon size={14} iconDataUrl={resolved.engine.iconDataUrl} />
+              </RouteSourceMark>
+            ) : (
+              <PluginEngineIcon size={15} iconDataUrl={resolved.engine.iconDataUrl} />
+            )
           )}
         </span>
         <span
@@ -1285,13 +1383,13 @@ export function PluginEngineFavoriteRow({
           modelId={resolved.row.id}
           modelName={resolved.row.name}
           nowMs={now}
+          knownMultiPool={isAntigravityEngine(resolved.engine)}
         />
       )}
     </div>
   );
 }
 
-/** The 「插件引擎」 group of a new-task picker; renders nothing when no engine (or no search hit) is left. */
 export function PluginEnginesSection({
   picker,
   query,
@@ -1324,7 +1422,6 @@ export function PluginEnginesSection({
       if (applied !== false && dismiss && sectionRef.current) onPicked();
       return applied !== false;
     } catch {
-      // Selection failures leave the panel open. The task's selection handler reports the error.
       return false;
     } finally {
       selectionInFlight.current = false;
@@ -1336,7 +1433,7 @@ export function PluginEnginesSection({
     .map((engine) => {
       const activeModelId = activePluginEngineModelId(picker.active, engine);
       const running = isSamePluginEngineChoice(picker.running, engine) ? picker.running : null;
-      const effort = running ? running.effort : activeModelId !== null ? picker.active?.effort : undefined;
+      const effort = activeModelId !== null ? (picker.active?.effort ?? running?.effort) : running?.effort;
       const purpose = running ? 'session' as const : 'new-task' as const;
       return {
         engine,
@@ -1350,8 +1447,6 @@ export function PluginEnginesSection({
   if (blocks.length === 0) return null;
   const label = t('newChat.pluginEngines.group');
   return (
-    // Each engine carries its own group label (like a provider), so the section has no visible
-    // heading of its own; the 「插件引擎」 name stays for assistive technology and the rail tab.
     <div ref={sectionRef} role="group" aria-label={label} data-plugin-engines-section>
       {blocks.map(({ engine, rows, activeModelId, purpose, effort }) => (
         <EngineBlock
@@ -1362,7 +1457,6 @@ export function PluginEnginesSection({
           onChoose={(modelId) => { void choose({
             providerId: engine.providerId, modelId, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
           }, true); }}
-          // A row shows the level it would run with: the chosen one where it is offered, else its own.
           effortOf={(row) => resolvePluginEngineEffort(
             engine, row.id, effort, purpose)}
           onChooseEffort={(modelId, effort) => choose({
@@ -1379,11 +1473,6 @@ export function PluginEnginesSection({
   );
 }
 
-/**
- * Picker panel of a task that runs on a plugin engine: that engine's models only, with the level
- * of each model in its configuration flyout. Engine switching and Fast do not exist for these
- * tasks, so none of the unified panel is shown.
- */
 export function PluginEngineSessionPanel({
   picker,
   disabled,
@@ -1399,16 +1488,10 @@ export function PluginEngineSessionPanel({
   usageScope?: ProviderUsageScope | null;
   selectionPolicy?: 'personalized' | 'official';
   onPicked(): void;
-  /**
-   * 输入框入口:面板与统一面板同宽。档位从行尾强度标、行的配置浮层和胶囊右侧的强度按钮调,
-   * 面板没有底栏。
-   */
   widthClassName?: string;
 }) {
   const { t } = useTranslation();
-  // One glide highlight for the panel, like every composer menu (DESIGN.md §4).
   const listRef = useMenuPanel<HTMLDivElement>(undefined, { lockWidth: false });
-  // A level change shows at once and stays until the task reports it (or the change fails).
   const [pending, setPending] = useState<{ modelId: string; effort: PluginEngineEffort } | null>(null);
   const [justFavoritedKey, setJustFavoritedKey] = useState<string | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1420,7 +1503,6 @@ export function PluginEngineSessionPanel({
   }, []);
   useEffect(() => setPending(null), [picker.modelId, picker.effort]);
   const listLabel = t('newChat.modelSelector.modelListAria');
-  // Opening the task's model menu refreshes the engine's models like a provider's (cooldown in main).
   useEffect(() => retainActivePluginEnginePicker(picker.readCatalogue ?? requestPluginEnginesRefresh), [picker.readCatalogue]);
   if (!picker.engine) {
     return (
@@ -1491,7 +1573,6 @@ export function PluginEngineSessionPanel({
             onPicked();
             return;
           }
-          // Another model keeps the task's level where it offers it, else runs with its own default.
           const effort = resolvePluginEngineEffort(engine, modelId, picker.effort, 'session') ?? undefined;
           void Promise.resolve(effort ? picker.onSelectModel(modelId, effort) : picker.onSelectModel(modelId)).then((applied) => {
             if (applied !== false) onPicked();

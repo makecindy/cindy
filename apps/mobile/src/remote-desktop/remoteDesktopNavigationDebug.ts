@@ -16,7 +16,6 @@ const pages: Record<string, string> = {
   settings: "settings",
 };
 
-/** Fixed page categories and indices only: never route keys, paths or params. */
 export function desktopNavigationSummary(state: State | undefined): string {
   let remaining = 60;
   const visit = (value: State | undefined, depth: number): string => {

@@ -42,16 +42,6 @@ vi.mock('../_generated/extension/src/browser/chrome.diagnostics.js', async (orig
   readChromeVersion: vi.fn(),
 }));
 
-// Issue #10962: launchOpenClawChrome must reject locally, not emit an unhandled
-// ENOENT, for both bootstrap and an existing profile. Existing argv/stop tests
-// never spawned Chrome. Minimal input: a child that asynchronously emits error.
-// Unit tier: in-memory filesystem/processes and virtual time; no user profiles,
-// actual executables, sockets or waits. Discovery itself is production Windows
-// discovery, not a mocked resolver (paths use the target platform's path API).
-// Review #10986 regressions additionally cover exit-before-stderr-end, retained
-// redacted diagnostics, and the real Linux OOM-wrapper preparation path. The
-// previous fake emitted all output before exit and exercised only Windows;
-// delayed stream completion and a shell exit 127 are the missing unit inputs.
 const userChrome = path.win32.join('C:\\Users\\test\\AppData\\Local', 'Google', 'Chrome', 'Application', 'chrome.exe');
 const systemChrome = path.win32.join('C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe');
 let executables: Set<string>;
@@ -190,7 +180,7 @@ describe('managed Chrome startup failures', () => {
     plans = ['ENOENT'];
     const startedAt = Date.now();
     await expect(launch()).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(Date.now()).toBe(startedAt); // Neither preferences nor CDP timeout elapsed.
+    expect(Date.now()).toBe(startedAt);
     expect(readChromeVersion).not.toHaveBeenCalled();
     expect(children[0].eventNames()).toEqual([]);
     expect(children[0].stderr.destroyed).toBe(true);

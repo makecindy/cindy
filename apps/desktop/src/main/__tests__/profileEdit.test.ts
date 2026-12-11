@@ -1,11 +1,3 @@
-/**
- * profileEdit.test.ts — 个人资料编辑业务体单测(规则 14:全依赖注入,内存直测)。
- * 覆盖:未登录 / 非法参数拒绝、名字收敛(留空/一致 = 不改)、头像三态
- * (keep / set / reset)的 OSS 直传与 PATCH 组装、导出字节的类型 / 文件头 / 体积 / 尺寸 / 解码校验、
- * 选图的扩展名与源图体积校验、HDR 头像在取景前转 SDR、保存途中切换账号、
- * 上传 / PATCH 失败的错误码映射、无变化零请求。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -31,7 +23,6 @@ type ProfilePatch = { displayName?: string; avatarUrl?: string | null };
 
 const PUBLIC_URL = 'https://oss.example.invalid/cindy/public/avatar/u1/x.png';
 
-// 头像编辑器导出的字节:只认 PNG / JPEG,文件头必须与声明的 mime 一致,且带可读尺寸。
 const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const u16 = (n: number) => [(n >> 8) & 0xff, n & 0xff];
 const u32 = (n: number) => [(n >>> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
@@ -40,7 +31,6 @@ const pngBytes = (size = 64, width = 256, height = 256) => {
   data.set([...PNG_HEADER, ...u32(13), 0x49, 0x48, 0x44, 0x52, ...u32(width), ...u32(height)]);
   return data;
 };
-// SOI + JFIF APP0 + SOF0(高在宽前)。
 const jpegBytes = (width = 256, height = 256) =>
   Uint8Array.from([
     0xff, 0xd8,
@@ -63,7 +53,6 @@ function makeDeps(overrides: Partial<ProfileEditDeps> = {}): {
     showAvatarOpenDialog: vi.fn(async () => null),
     readFile: vi.fn(async () => Buffer.from([1, 2, 3])),
     toSdrAvatar: vi.fn(async (image) => image),
-    // 默认模拟解码成功:像素尺寸与文件头声明一致。
     decodeAvatarImage: vi.fn(({ buffer, mimeType }: { buffer: Uint8Array; mimeType: string }) =>
       readAvatarDimensions(buffer, mimeType),
     ),
@@ -190,7 +179,7 @@ describe('头像三态', () => {
   it('set:文件头尺寸缺失 / 为 0 / 超过导出边长 → INVALID_PARAMS,不解码也不上传', async () => {
     const { deps } = makeDeps();
     const noIhdr = pngBytes();
-    noIhdr.set([0x67, 0x41, 0x4d, 0x41], 12); // 第一个 chunk 不是 IHDR
+    noIhdr.set([0x67, 0x41, 0x4d, 0x41], 12);
     const max = AVATAR_UPLOAD_MAX_EDGE_PX;
     const bad: Array<{ data: Uint8Array; mimeType: string }> = [
       { data: noIhdr, mimeType: 'image/png' },
@@ -268,9 +257,6 @@ describe('HDR 头像在取景前转 SDR', () => {
     expect(preview.equals((await toSdrAvatarImage({ buffer: hdrPng, mimeType: 'image/png' })).buffer)).toBe(true);
   });
 
-  // Unit regression #6889: local-mode Bot picking must share real HDR
-  // preparation without bypassing the account editor's existing login guard.
-  // Account-only tests previously rejected every unlogged-in chooser.
   it('local Bot source preparation tone-maps HDR without reading or writing account data', async () => {
     const hdrPng = fs.readFileSync(path.join(__dirname, 'fixtures/hdr-avatar/pq-bt2100.png'));
     const { deps } = makeDeps({
@@ -309,7 +295,6 @@ describe('HDR 头像在取景前转 SDR', () => {
 });
 
 describe('保存途中切换账号', () => {
-  // 每次读取账号会话标识时推进一步:前 n 次仍是原会话,之后换成新会话,模拟在第 n 个 await 前后切号。
   const switchAfter = (reads: number, next = 'cloud:u2:2') => {
     let count = 0;
     return () => (++count <= reads ? 'cloud:u1:1' : next);
@@ -335,7 +320,6 @@ describe('保存途中切换账号', () => {
   });
 
   it('同一用户 id 切到另一区域(会话代次变化)同样拦下,不 PATCH 到新区域', async () => {
-    // getCurrentUserId 始终是 u1:只比较用户 id 的检查会放行。
     const { deps } = makeDeps({ getAccountScopeKey: switchAfter(2, 'cloud:u1:2') });
     await expect(
       updateProfile(deps, { name: 'Lizi', avatar: setAvatar() }),

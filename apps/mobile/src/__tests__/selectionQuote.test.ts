@@ -82,9 +82,6 @@ describe('handleSelectionQuoteMenuAction', () => {
     expect(commitQuote).not.toHaveBeenCalled();
   });
 
-  // User requirement: the native selection action opens a separate draft, not
-  // a full-message quote in the main task. Existing tests only covered quote.
-  // Minimal failure: side-chat action + a UTF-16 selection across rendered lines. Tier: unit.
   it('opens a side chat with only the selected rendered text and preserves the main draft', () => {
     const mainDraft = ['keep this draft'];
     const sideDraft: string[] = [];
@@ -109,8 +106,6 @@ describe('handleSelectionQuoteMenuAction', () => {
   });
 });
 
-// Native event routing/lifecycle has no previous coverage. A removed TextView's
-// event must never create a side chat in another task (unit; native UI is tested on emulator).
 describe('SelectionMenuText', () => {
   const roots: ReturnType<typeof createRoot>[] = [];
   afterEach(() => {
@@ -154,11 +149,6 @@ describe('SelectionMenuText', () => {
     expect(bridge.attach).not.toHaveBeenCalled();
   });
 
-  // Production entry: SelectionMenuText must offer quote/side-chat once selection
-  // becomes available. Reported Android bug: completed assistant text kept only
-  // the system menu. Existing cases mount already-selectable text with a context.
-  // Minimal failure: first layout while streaming/read-only, then enable actions
-  // without another layout. Tier: unit (real component, mocked native bridge).
   it.each(['streaming', 'read-only'] as const)(
     'enables quote and side-chat after %s ends without another layout',
     (initialState) => {
@@ -168,7 +158,6 @@ describe('SelectionMenuText', () => {
       const root = mount(initialState === 'read-only' ? null : ctx, initialState !== 'streaming');
       expect(bridge.attach).not.toHaveBeenCalled();
 
-      // Same text and geometry: React Native need not emit onLayout again.
       act(() => root.render(createElement(SelectionQuoteContext.Provider, { value: ctx },
         createElement(SelectionMenuText, { selectable: true }, 'rendered message'))));
 
@@ -185,8 +174,6 @@ describe('SelectionMenuText', () => {
   );
 
   it('keeps an open menu usable when a same-task render replaces the side-chat callback', () => {
-    // The native ActionMode retains the registration from menu creation. Replacing
-    // it on ordinary renders makes the eventual tap silently disappear.
     const commitQuote = vi.fn();
     const oldDraft: string[] = [];
     const newDraft: string[] = [];

@@ -1,11 +1,5 @@
 import path from 'node:path';
 
-/**
- * Keep the caller's lexical root and output path in the same namespace when
- * deriving the relative parent.  `realpath(root)` may change `/var` into
- * `/private/var` or replace a session-root symlink, while the already checked
- * output path deliberately retains the caller-visible spelling.
- */
 export function relativeOutputParentPath(rootDir: string, parentDir: string): string | null {
   const lexicalRoot = path.resolve(rootDir);
   const lexicalParent = path.resolve(parentDir);
@@ -30,7 +24,6 @@ export interface DocsOutputRootIdentity {
 
 export interface DocsOutputWriteRequest {
   expectedRoot: DocsOutputRootIdentity;
-  /** Existing parent identity, or null when the utility must create it safely. */
   expectedParent: DocsOutputParentIdentity | null;
   parentRelativePath: string;
   targetName: string;

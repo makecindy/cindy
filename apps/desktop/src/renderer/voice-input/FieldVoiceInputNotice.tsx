@@ -11,10 +11,6 @@ export interface FieldVoiceInputNoticeProps {
   maxWidthClassName?: string;
 }
 
-/**
- * Shared status notice for voice-enabled inputs: error takes precedence over
- * the passing voiceprint-filter notice (docs/product-rules/companion-voice-mode.md).
- */
 export function FieldVoiceInputNotice({
   error,
   speakerFiltered = false,

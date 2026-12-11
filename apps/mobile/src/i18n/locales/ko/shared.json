@@ -2,5 +2,7 @@
   "back": "뒤로",
   "syncing": "동기화 중",
   "selectOption": "{{label}} 선택",
-  "closePanel": "패널 닫기"
+  "closePanel": "패널 닫기",
+  "cancel": "취소",
+  "clear": "지우기"
 }

@@ -1,6 +1,10 @@
 import { app } from 'electron';
 import path from 'node:path';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file';
+import {
+  createOverrideSettingsFile,
+  portableOverrideSettings,
+  type PortableOverrideSettings,
+} from '../maker-host/override-settings-file';
 import { createLogger } from '../logger';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isScreenshotTranslationPreference, type ScreenshotTranslationPreference } from '../../shared/screenshotTranslation';
@@ -8,7 +12,6 @@ import { isScreenshotTranslationPreference, type ScreenshotTranslationPreference
 const log = createLogger('screenshot-translation');
 const listeners = new Set<(preference: ScreenshotTranslationPreference) => void>();
 
-/** All live screenshot surfaces observe the same committed client preference. */
 export function onScreenshotTranslationPreferenceChanged(listener: (preference: ScreenshotTranslationPreference) => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
@@ -25,7 +28,6 @@ const store = createOverrideSettingsFile<{ targetLanguage: ScreenshotTranslation
   preserveUnreadableFile: true,
 });
 
-/** Client-wide language preference; no screenshot content or account data is stored. */
 export function readScreenshotTranslationPreference(): ScreenshotTranslationPreference {
   store.invalidateIfChanged();
   return store.read().targetLanguage;
@@ -45,3 +47,20 @@ export async function writeScreenshotTranslationPreference(value: unknown): Prom
   }
   return value;
 }
+
+const basePortableSettings = portableOverrideSettings(store);
+
+export const screenshotTranslationPortableSettings: PortableOverrideSettings = {
+  readCustomized: () => basePortableSettings.readCustomized(),
+  async applyPatch(select) {
+    const written = await basePortableSettings.applyPatch(select);
+    if (written) {
+      const value = readScreenshotTranslationPreference();
+      for (const listener of listeners) {
+        try { listener(value); }
+        catch { log.warn('translation language listener failed'); }
+      }
+    }
+    return written;
+  },
+};

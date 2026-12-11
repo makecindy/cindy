@@ -8,7 +8,6 @@ import type { OverrideSettingsCommitOptions, OverrideSettingsMutation } from '..
 import { runReportedRemoteChange } from './maintenance.js';
 
 export interface PersonalizationChannelDeps {
-  /** The managed instance exists and its signed-in member is the instance owner. */
   isInstanceOwner(): boolean;
   owner(): SettingsOwnerStamp | null;
   inspect(): Promise<HostSettingState<PersonalizationSettings>>;
@@ -19,10 +18,6 @@ const fail = (code: string, message: string): never => {
   throw new Error(`[${code}] ${message}`);
 };
 
-/**
- * The owner's cloud settings page reads and edits the instance prompt like the local page:
- * full text, revision-checked saves and reset to the default. Never logs the text.
- */
 export function createPersonalizationChannel(deps: PersonalizationChannelDeps) {
   const ownerAtIngress = (): SettingsOwnerStamp => {
     if (!deps.isInstanceOwner()) fail('PERMISSION_DENIED', 'not the instance owner');
@@ -48,7 +43,6 @@ export function createPersonalizationChannel(deps: PersonalizationChannelDeps) {
       if (!parsed.success) fail('INVALID_PARAMS', 'invalid personalization request');
       const request = parsed.data!;
       if (request.op === 'read') return state(owner);
-      // A save or reset counts as maintenance work until it is persisted.
       return runReportedRemoteChange(async () => {
         if (request.ownerGeneration !== owner.ownerGeneration) fail('OWNER_CHANGED', 'the instance account changed');
         const assertCurrent = () => {

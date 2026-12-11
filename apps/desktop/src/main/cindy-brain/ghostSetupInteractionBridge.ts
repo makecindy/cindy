@@ -1,13 +1,6 @@
 import { readBotAuthorizationCard } from '../../shared/botAuthorization.js';
 import { notifyOauthCardClosed } from '../plugin-oauth/context.js';
 import { supportsRemotePluginOauth } from '../plugin-oauth/runtime.js';
-/**
- * Desktop interaction bridge for Host-owned plugin setup cards.
- *
- * Unlike ask_user_question, run_action is a command rather than a terminal
- * answer: the same request stays pending while Main runs OAuth or waits for a
- * settings write, then broadcasts full snapshots with increasing revisions.
- */
 
 import type {
   GhostSetupAllowedAction,
@@ -24,33 +17,23 @@ import {
 
 export interface GhostSetupInteractionStep {
   id: string;
-  /** Host assessment group identity; Renderer uses it to present any-of choices together. */
   groupId: string;
   groupMode: 'any_of';
   title: string;
   description: string;
   phase: GhostSetupStepPhase;
   action?: GhostSetupAllowedAction;
-  /** Stable cross-locale failure identity; Renderer owns user-facing copy. */
   errorCode?: GhostSetupErrorCode;
-  /** Legacy controlled-Desktop compatibility only. New Main snapshots omit it. */
   errorMessage?: string;
 }
 
 export interface GhostSetupInteractionSnapshot {
-  /** Presentation hint; only the dedicated Main bridge may execute OAuth remotely. */
   remoteOauth?: true;
-  /** Only the ordinary Host-owned inline setup executor supports the signed input bridge. */
   remoteSecret?: true;
-  /** Dedicated exact-host connection form; never generic remote settings access. */
   remoteConnection?: true;
   kind: 'plugin_setup';
   requestId: string;
   revision: number;
-  /**
-   * The call has settled. Renderer may retain this snapshot briefly for
-   * terminal feedback, but it is no longer actionable or pending.
-   */
   terminal?: true;
   ghost: {
     id: string;
@@ -72,7 +55,6 @@ export type GhostSetupInteractionCommand =
       kind: 'plugin_setup';
       action: 'cancel';
       expectedRevision: number;
-      /** Main-only lifecycle reason; never accepted from Renderer parsing. */
       cleanupReason?: 'session_closed' | 'session_aborted';
     };
 
@@ -86,12 +68,6 @@ export interface GhostSetupInlineSubmitRequest extends GhostSetupInlineSubmit {
   requestId: string;
 }
 
-/**
- * Main-owned response destination captured from the trusted IPC sender.
- *
- * This stays separate from the parsed Renderer command so an untrusted
- * payload cannot nominate another window as the navigation target.
- */
 export interface GhostSetupInteractionResponseTarget {
   readonly id: number;
   isDestroyed(): boolean;
@@ -183,10 +159,6 @@ export class GhostSetupInteractionBridge {
     return true;
   }
 
-  /**
-   * Main-only Secret 提交入口。它不复用 resolve/InteractionDecision，避免
-   * device-link 或其它远程 interaction transport 注入 Secret。
-   */
   submitInline(requestId: string, rawSubmit: unknown): boolean {
     const entry = this.pending.get(requestId);
     if (!entry || entry.completed || entry.isTargetCurrent?.() === false) return false;
@@ -206,7 +178,6 @@ export class GhostSetupInteractionBridge {
     return true;
   }
 
-  /** Main-only receipt after the exact connection card has committed its vault write. */
   connectionCommitted(requestId: string, actionId: string, expectedRevision: number): boolean {
     const entry = this.pending.get(requestId);
     if (!entry || entry.completed || entry.snapshot.terminal ||
@@ -215,12 +186,10 @@ export class GhostSetupInteractionBridge {
     const step = entry.snapshot.steps.find(step => step.action?.id === actionId &&
       step.action.kind === 'manage_connection' && (step.phase === 'pending' || step.phase === 'failed'));
     if (!step) return false;
-    // Main-only commit receipt. Never exposed through resolve or a Renderer command.
     entry.onConnectionCommitted(actionId);
     return true;
   }
 
-  /** Retire a settled request while retaining its snapshot for delayed dismissal. */
   complete(requestId: string): boolean {
     const entry = this.pending.get(requestId);
     if (!entry || entry.completed) return false;
@@ -251,26 +220,32 @@ export class GhostSetupInteractionBridge {
   }
 
   cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): void {
-    for (const [requestId, entry] of Array.from(this.pending.entries())) {
-      if (entry.sessionId !== sessionId || entry.completed) continue;
-      void Promise.resolve(
-        entry.onCommand({
-          kind: 'plugin_setup',
-          action: 'cancel',
-          expectedRevision: entry.snapshot.revision,
-          cleanupReason: reason,
-        }),
-      ).catch((error) => {
-        this.deps.logger?.warn('plugin setup session cleanup failed', {
-          requestId,
-          reason,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    }
+    this.captureCleanupForSession(sessionId, reason)();
   }
 
-  /** Account/data-owner boundary: cancel every actionable setup request before lease drain. */
+  captureCleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): () => void {
+    const entries = Array.from(this.pending.entries()).filter(([, entry]) => entry.sessionId === sessionId);
+    return () => {
+      for (const [requestId, entry] of entries) {
+        if (this.pending.get(requestId) !== entry || entry.completed) continue;
+        void Promise.resolve(
+          entry.onCommand({
+            kind: 'plugin_setup',
+            action: 'cancel',
+            expectedRevision: entry.snapshot.revision,
+            cleanupReason: reason,
+          }),
+        ).catch((error) => {
+          this.deps.logger?.warn('plugin setup session cleanup failed', {
+            requestId,
+            reason,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+    };
+  }
+
   cleanupAll(reason: 'session_closed' | 'session_aborted'): void {
     for (const entry of Array.from(this.pending.values())) {
       if (entry.completed) continue;
@@ -297,8 +272,8 @@ export class GhostSetupInteractionBridge {
   }> {
     return Array.from(this.pending.values())
       .filter(
-        (entry) => !entry.completed && entry.isTargetCurrent?.() !== false &&
-          (sessionId === undefined || entry.sessionId === sessionId),
+        (entry) => !entry.completed && (sessionId === undefined || entry.sessionId === sessionId) &&
+          entry.isTargetCurrent?.() !== false,
       )
       .map((entry) => ({ sessionId: entry.sessionId, request: entry.snapshot }));
   }
@@ -312,20 +287,19 @@ export class GhostSetupInteractionBridge {
 }
 
 import { createInteractionProjection } from './interactionProjection.js';
-export const { sanitizeGhostSetupSnapshotForDesktop, sanitizeBotAuthorizationMetaForRemote, sanitizeGhostSetupSnapshotForRemote, sanitizeGhostSetupRequestForRemote, projectInteractionRequestForRemote } = createInteractionProjection(supportsRemotePluginOauth);
+export const {
+  sanitizeGhostSetupSnapshotForDesktop,
+  sanitizeBotAuthorizationMetaForRemote,
+  sanitizeGhostSetupSnapshotForRemote,
+  sanitizeGhostSetupRequestForRemote,
+  projectInteractionRequestForRemote,
+  projectPendingInteractionsForRemote,
+} = createInteractionProjection(supportsRemotePluginOauth);
 
-export { projectInteractionDismissedForRemote } from './interactionProjection.js';
-
-export function projectPendingInteractionsForRemote<T extends { request: unknown }>(
-  pending: T[],
-  remote: boolean,
-): T[] {
-  if (!remote) return pending;
-  return pending.flatMap((entry) => {
-    const request = projectInteractionRequestForRemote(entry.request);
-    return request === null ? [] : [{ ...entry, request }];
-  });
-}
+export {
+  projectInteractionDismissedForRemote,
+  stripGhostGrantPreviewsForRemote,
+} from './interactionProjection.js';
 
 export function parseGhostSetupInteractionCommand(
   raw: unknown,

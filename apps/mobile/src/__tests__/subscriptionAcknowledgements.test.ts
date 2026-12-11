@@ -1,3 +1,4 @@
+import type { Topic } from '@cindy/device-link';
 import { startFocusedTopicSubscription } from '../device-link/focusedTopicSubscription';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -72,7 +73,7 @@ describe('subscription recovery identity', () => {
   it('fences an ACK started before peer reset, background release or relay reconnect', () => {
     const table = new SubscriptionAcknowledgements(() => {});
     const pendingGeneration = table.generation('host', ['sessions', 'session:a']);
-    table.delete('host'); // even when the pending first ACK has not arrived yet
+    table.delete('host');
     expect(table.generation('host', ['sessions', 'session:a'])).not.toBe(pendingGeneration);
     markRemoteTopicsSubscribed(table, 'host', ['sessions', 'session:a']);
     const active = table.generation('host', ['sessions', 'session:a']);
@@ -85,8 +86,6 @@ describe('subscription recovery identity', () => {
   });
 });
 
-// PR #8979 / unit: real registry + confirmation path with a delayed transport
-// ACK. Completed ACK dedupe did not protect simultaneous history owners.
 it('shares a pending topic ACK without losing independently registered owners', async () => {
   const table = new SubscriptionAcknowledgements(() => {});
   const registry = new DeviceLinkTopicRegistry();
@@ -94,22 +93,63 @@ it('shares a pending topic ACK without losing independently registered owners', 
   let finish!: (sent: boolean) => void;
   const ack = new Promise<boolean>(resolve => { finish = resolve; });
   const send = vi.fn(() => ack);
+  const acknowledge = vi.fn((topics: Topic[]) => {
+    markHeldRemoteTopicsSubscribed(table, registry, 'host', topics);
+  });
   const pending = Array.from({ length: 100 }, (_, i) => {
     registry.trackSubscribe(`owner-${i}`, 'host', ['session:lane']);
     return confirmTrackedSubscription({
       share: { scope, deviceId: 'host' },
       isCurrent: () => true, generation: () => String(table.generation('host', ['session:lane'])),
       missing: () => topicsMissingRemoteAck(table, 'host', ['session:lane']).filter(topic => registry.hasTopic('host', topic)),
-      send, acknowledge: topics => { markHeldRemoteTopicsSubscribed(table, registry, 'host', topics); },
+      send, acknowledge,
     });
   });
   try {
     expect(send).toHaveBeenCalledTimes(1);
     for (let i = 0; i < 99; i++) expect(registry.untrackSubscribe(`owner-${i}`, 'host')).toEqual([]);
     finish(true); await Promise.all(pending);
+    expect(acknowledge).toHaveBeenCalledTimes(1);
     expect(table.identity('host', ['session:lane'])).not.toBeNull();
     expect(registry.untrackSubscribe('owner-99', 'host')).toEqual(['session:lane']);
   } finally { finish(true); await Promise.all(pending); }
+});
+
+it('lets a remaining current waiter acknowledge once if the shared initiator is no longer current', async () => {
+  const scope = {};
+  let initiatorCurrent = true;
+  let finish!: (sent: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  const acknowledge = vi.fn();
+  const first = confirmTrackedSubscription({
+    share: { scope, deviceId: 'host' },
+    isCurrent: () => initiatorCurrent,
+    generation: () => '1',
+    missing: () => ['sessions'],
+    send,
+    acknowledge,
+  });
+  const second = confirmTrackedSubscription({
+    share: { scope, deviceId: 'host' },
+    isCurrent: () => true,
+    generation: () => '1',
+    missing: () => ['sessions'],
+    send,
+    acknowledge,
+  });
+  const third = confirmTrackedSubscription({
+    share: { scope, deviceId: 'host' },
+    isCurrent: () => true,
+    generation: () => '1',
+    missing: () => ['sessions'],
+    send,
+    acknowledge,
+  });
+  expect(send).toHaveBeenCalledTimes(1);
+  initiatorCurrent = false;
+  finish(true);
+  await Promise.all([first, second, third]);
+  expect(acknowledge).toHaveBeenCalledTimes(1);
 });
 
 it('retries a rejected shared topic ACK instead of retaining its failure', async () => {
@@ -136,8 +176,6 @@ it.each(['scope', 'device', 'generation'])('does not share a pending ACK across 
   replies.forEach(resolve => resolve(true)); await Promise.all([first, second]);
 });
 
-// PR #8979 / unit: blur can release the last owner before its first ACK.
-// A replacement must acquire a new ACK, while old callers join the new generation.
 it('does not reuse an acquisition released before its first ACK', async () => {
   const table = new SubscriptionAcknowledgements(() => {});
   const registry = new DeviceLinkTopicRegistry();
@@ -162,9 +200,6 @@ it('does not reuse an acquisition released before its first ACK', async () => {
   expect(table.identity('host', ['session:lane'])).not.toBeNull();
 });
 
-// PR #8979 / unit: the real ACK table previously gave every topic on a device
-// one revision. Adding/removing an unrelated lane must not invalidate an intact
-// lane or a multi-topic task binding; dropping/re-ACKing the requested lane must.
 it('keeps ACK identities scoped to the requested topics on one host', () => {
   const table = new SubscriptionAcknowledgements(() => {});
   markRemoteTopicsSubscribed(table, 'host', ['sessions', 'session:lane']);
@@ -184,8 +219,6 @@ it('keeps ACK identities scoped to the requested topics on one host', () => {
   expect(table.identity('host', ['sessions', 'session:lane'])).not.toBe(task);
 });
 
-// PR #8979: exercise the real confirmation, ACK table and ownership registry.
-// Releasing B must not resend A, whether B itself has received its ACK or not.
 it.each([false, true])('does not invalidate pending A when topic B is released (ACKed=%s)', async acked => {
   const table = new SubscriptionAcknowledgements(() => {});
   const registry = new DeviceLinkTopicRegistry();
@@ -210,8 +243,6 @@ it.each([false, true])('does not invalidate pending A when topic B is released (
   expect(table.identity('host', ['session:b'])).toBeNull();
 });
 
-// A page can own one shared ACK before any history is opened. Reuse the real
-// focus helper as well as registry/confirmation; control calls are the boundary.
 it('merges late cleanup after a shared ACK without leaking the released stream', async () => {
   const table = new SubscriptionAcknowledgements(() => {}), registry = new DeviceLinkTopicRegistry(), scope = {};
   let finish!: (ok: boolean) => void;

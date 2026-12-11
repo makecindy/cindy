@@ -1,7 +1,3 @@
-/**
- * 模型组 Auto 只按模型 ID 认：服务端可以把同一个 `auto/<组ID>` 在 Cindy AI 与企业号池供应商
- * 之间挪动，记住的来源不再提供它时改用当前提供它的那一家；用户自己接的供应商不受影响。
- */
 import { describe, expect, it } from 'vitest';
 
 import { isCindyAutoModelId, isCindyDistributedProvider } from '../provider-identity.js';
@@ -52,7 +48,6 @@ describe('effectiveSourceIdForModel：Auto 跨 Cindy 来源改道', () => {
     expect(effectiveSourceIdForModel(toPlatform, 'org-pool', AUTO, 'pi')).toBe('xd');
     const toPool = [provider('xd', 'builtin', ['auto']), provider('org-pool', 'organization', ['pool-model', AUTO])];
     expect(effectiveSourceIdForModel(toPool, 'xd', AUTO, 'pi')).toBe('org-pool');
-    // 号池之间同样适用。
     const betweenPools = [
       provider('org-a', 'organization', ['pool-model']),
       provider('org-b', 'organization', [AUTO]),

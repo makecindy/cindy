@@ -13,8 +13,6 @@ import { createRemoteModelAccessStore } from '../remoteModelAccess';
 import { setMergedProviderPoolResolver } from '../../maker-host/mergedProviderPool';
 import { isRemoteModelSelection } from '../../../shared/remoteModelAccess';
 
-/* 测试价值：用户要求本机与远程权限独立、按人限制。新生产存储的持久化、交集、空授权、损坏与切号
- * 原有供应商开关测试均未覆盖。最小输入：供应商的两个型号、两个成员；unit，临时目录可靠回收。耗时见执行报告。 */
 let root: string;
 let owner: string;
 const filePath = () => path.join(root, owner, 'models.json');
@@ -23,11 +21,6 @@ beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-remote-mo
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('remote model permissions', () => {
-  // PR #11312 review (Greptile P1, Codex P1): an old connection merged into an account pool is hidden with its
-  // own remote model range. A remote task still on the old id takes the pool's provider-wide range, neither blocked
-  // nor widened by the hidden one, while a share made on the old connection keeps its members' grants, which sharing
-  // still writes under the old id; stopping the old connection still applies.
-  // Minimal input: pool allows A and C, old allows B, the old share's member only C.
   it('takes the pool range for a merged connection and keeps its own share members and stop', async () => {
     const store = make();
     const ok = () => {};
@@ -48,11 +41,8 @@ describe('remote model permissions', () => {
       expect(store.allows('openai', 'model-a')).toBe(true);
       setProviderDisabled('old-openai', false);
     } finally { setMergedProviderPoolResolver(null); }
-    // Split back into its own provider, its own range applies again.
     expect(store.allows('old-openai', 'model-b')).toBe(true);
   });
-  // PR #11312 review (Codex P1): an unreadable rule on a merged connection must keep denying instead of being
-  // replaced by the pool's range, including after other providers are saved. Minimal input: old rule members=null.
   it('keeps denying an unreadable merged-connection rule across pool inheritance and later writes', async () => {
     fs.mkdirSync(path.dirname(filePath()), { recursive: true });
     fs.writeFileSync(filePath(), JSON.stringify({ providers: { openai: { models: ['model-a'], members: {} }, 'old-openai': { members: null } } }));
@@ -65,13 +55,10 @@ describe('remote model permissions', () => {
       await store.set('anthropic', ['claude'], undefined, () => {});
       expect(make().allows('old-openai', 'model-a')).toBe(false);
       expect(store.allows('openai', 'model-a')).toBe(true);
-      // Saving the old connection's own share again replaces the unreadable rule.
       await store.set('old-openai', ['model-a'], 'guest', () => {});
       expect(store.allows('old-openai', 'model-a', 'guest')).toBe(true);
     } finally { setMergedProviderPoolResolver(null); }
   });
-  // Unit regression: a persisted local disable must veto remote grants without rewriting
-  // either choice. Existing tests covered remote model subsets, not provider suspension.
   it('preserves an existing disable across reload, denies owner/guest/delegated calls, and recovers on enable', () => {
     fs.mkdirSync(path.dirname(filePath()), { recursive: true });
     const prefs = path.join(root, owner, 'model-disable-prefs.json');
@@ -142,8 +129,6 @@ describe('remote model permissions', () => {
     await expect(make().set('p', [], undefined, () => {})).rejects.toThrow();
     expect(fs.existsSync(filePath())).toBe(false);
   });
-  // Unit: a committed model grant must notify owner-local consumers even when
-  // its caller stops during lock release; the existing tests only revoke before writing.
   it('finishes a committed grant with the owner guard after its caller stops', async () => {
     let installed = true;
     vi.spyOn(locks, 'withCrossProcessLock').mockImplementationOnce(async (_file, _options, task) => {
@@ -198,8 +183,6 @@ describe('remote model permissions', () => {
     expect(make().allowsDelegatedExecution('p', 'astra', 'alice')).toBe(false);
     expect(make().allows('p', 'astra')).toBe(true);
   });
-  // Unit: the real persisted grant must keep live budgets on O's relay path;
-  // ordinary model grants do not distinguish an offline delegated lease.
   it('withdraws delegated eligibility for a live budget and restores it when disabled', async () => {
     const store = make();
     const policy = { rules: [{ id: 'a', models: ['astra'], maxPercent: 30 }], recommendedModel: 'terra', basis: 'member-input-output-7d' as const, enabled: true };

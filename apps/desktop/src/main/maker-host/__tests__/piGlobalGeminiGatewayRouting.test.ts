@@ -33,7 +33,6 @@ afterEach(() => {
   setActiveCatalog(BUNDLED_CATALOG);
 });
 
-// Separate environment: mutable build-region mock checks Global/CN/dev without reloading modules.
 describe('Gemini Gateway execution protocol (#9288)', () => {
   it.each(['google/gemini-4-argon', 'google/gemini-3.7-flash', 'gemini-3.8-flash'])(
     'uses the declared Responses route for %s without changing native model identity',
@@ -52,9 +51,6 @@ describe('Gemini Gateway execution protocol (#9288)', () => {
     },
   );
 
-  // Unit regression: the public catalog resolvers must honor the advertised Responses route.
-  // The previous CN/dev expectations preserved the /v1beta 404 bug; the smallest failing input
-  // is a CN/dev Gemini Gateway member with perAgent.pi.wireProtocol = openai-responses.
   it.each(['cn', 'dev'] as const)('uses the declared Responses route on %s', (region) => {
     build.region = region;
     const id = 'google/gemini-3.8-flash';

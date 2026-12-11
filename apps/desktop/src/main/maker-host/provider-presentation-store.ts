@@ -10,6 +10,10 @@ export interface ProviderPresentation {
   name?: string;
   removed?: boolean;
 }
+export interface ProviderPresentationPatch {
+  name?: string | null;
+  removed?: boolean;
+}
 interface PresentationFile extends ProviderPresentation {
   connectionIcons?: Record<string, ConnectionArtwork>;
   providers?: Record<string, ProviderPresentation>;
@@ -43,7 +47,6 @@ function normalizeFile(raw: unknown): PresentationFile {
 }
 const log = desktopMakerLogger.child('provider-presentation');
 const store = createOverrideSettingsFile<PresentationFile>({
-  // Preserve the original OpenAI preferences without a migration or duplicate source of truth.
   filePath: () => ownerScopedUserDataPath('local-codex-provider-prefs.json'),
   scopeKey: activeOwnerScopeKey,
   defaults: {},
@@ -71,13 +74,18 @@ export function readProviderConnectionIcons(): Readonly<Record<string, Connectio
   return store.read().connectionIcons ?? {};
 }
 
-export async function setProviderConnectionIcon(providerId: string, icon: ConnectionArtwork | null): Promise<void> {
+export async function setProviderConnectionIcon(
+  providerId: string,
+  icon: ConnectionArtwork | null,
+  options?: { assertWritable?: () => void },
+): Promise<void> {
   await store.updateAtomic(({ value }) => {
+    options?.assertWritable?.();
     if (icon !== null) return { connectionIcons: { ...value.connectionIcons, [providerId]: icon } };
     if (!value.connectionIcons || !Object.hasOwn(value.connectionIcons, providerId)) return null;
     const { [providerId]: _removed, ...remaining } = value.connectionIcons;
     return { connectionIcons: remaining };
-  });
+  }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
 }
 
 export function readProviderPresentation(providerId: string, options?: { allowSideEffects?: boolean }): ProviderPresentation {
@@ -92,22 +100,34 @@ export function readProviderPresentation(providerId: string, options?: { allowSi
     ? { ...(name ? { name } : {}), ...(removed !== undefined ? { removed } : {}) }
     : (providers?.[providerId] ?? {});
 }
-export async function setProviderPresentation(providerId: string, patch: ProviderPresentation): Promise<void> {
+export async function setProviderPresentation(
+  providerId: string,
+  patch: ProviderPresentationPatch,
+  options?: { assertWritable?: () => void },
+): Promise<void> {
   if (!/^[a-zA-Z0-9._-]{1,128}$/.test(providerId)) throw new Error('Invalid provider id');
-  if (patch.name !== undefined && (!patch.name.trim() || patch.name.length > 128))
+  if (patch.name !== undefined && patch.name !== null && (!patch.name.trim() || patch.name.length > 128))
     throw new Error('Invalid provider name');
   const normalized = normalizePresentation(patch);
   await store.updateAtomic(({ value }) => {
-    if (providerId === 'openai') return normalized;
-    const providers = value.providers ?? {};
-    return {
-      providers: { ...providers, [providerId]: { ...providers[providerId], ...normalized } },
-    };
-  });
+    if (providerId === 'openai') {
+      return {
+        ...(patch.name === null ? { name: undefined } : {}),
+        ...normalized,
+      };
+    }
+    const providers = { ...(value.providers ?? {}) };
+    const nextEntry: ProviderPresentation = { ...providers[providerId], ...normalized };
+    if (patch.name === null) delete nextEntry.name;
+    if (Object.keys(nextEntry).length > 0) providers[providerId] = nextEntry;
+    else delete providers[providerId];
+    return { providers };
+  }, options);
 }
+export const onProviderPresentationChanged = (listener: () => void): (() => void) =>
+  store.onChanged(listener);
 export const readLocalCodexPresentation = () => readProviderPresentation('openai');
 export const getHostProviderPresentationStore = () => store;
-/** Login or disconnect is already committed; display preferences cannot reverse its result. */
 export async function retainProviderPresentationAfterAuthChange(providerId: string): Promise<void> {
   try {
     await setProviderPresentation(providerId, { removed: false });
@@ -115,7 +135,6 @@ export async function retainProviderPresentationAfterAuthChange(providerId: stri
     log.warn('Failed to retain provider presentation after authentication change', { providerId, error: String(error) });
   }
 }
-/** Retain upgrade-era connections without resurrecting explicitly deleted rows. */
 export async function retainInvalidatedProviderPresentation(providerId: string): Promise<void> {
   try {
     await store.updateAtomic(({ value }) => {
@@ -126,7 +145,6 @@ export async function retainInvalidatedProviderPresentation(providerId: string):
       };
     });
   } catch (error) {
-    // Display preferences must not prevent credential invalidation or its broadcast.
     log.warn('Failed to retain invalidated provider', { providerId, error: String(error) });
   }
 }

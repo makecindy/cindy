@@ -1,21 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 「允许被远程调用」cards of a plugin's task engines (docs/plans/acp-plugin-bridge.md, third phase).
- *
- * 测试价值
- * - 生产入口与可观察结果：真实的 usePluginRemoteUseEngines + PluginEngineRemoteUseCards(插件详情页「配置」
- *   区块用的就是这一对)，引擎列表与远程控制状态来自预加载接口的内存替身。用户看到的是：开关能不能点、
- *   不能点时写的是哪一种原因、点了以后写给主进程的是哪个引擎和什么值。
- * - 规则依据：供应商分享规则「允许远程控制 → 允许被远程调用」逐级开启；插件引擎只对自己的其他电脑开放，
- *   开关必须由宿主画、由用户在装着插件的电脑上操作。
- * - 现有覆盖缺口：ProvidersSection 的测试只覆盖普通供应商那一行；插件引擎的三种状态(可开、插件不支持、
- *   本机未允许远程控制)与「只列本插件的引擎」没有覆盖。
- * - 最小失败输入：插件不支持时开关仍可点；未允许远程控制时开关可点；点开关写成别的插件的引擎；
- *   没有引擎的插件也出现卡片。
- * - 2026-11-22 补：引擎在「设置 → 模型供应商」里被停用时，其他电脑用不了它，这张卡片不能还显示成可开关的样子
- *   (两处是同一个引擎的设置，要讲同一件事)。最小失败输入：停用后开关仍可点、没有说明去哪里恢复。
- * - tier：unit(jsdom，渲染真实组件)。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -70,7 +53,6 @@ async function renderCards(input: {
     deviceLink: { getState: vi.fn(async () => ({ remoteControlEnabled: input.remoteControlEnabled ?? true })) },
   });
   render(<MemoryRouter><Cards ghostId={input.ghostId ?? 'dsh-plugin'} onManageShare={input.onManageShare} /></MemoryRouter>);
-  // The engine list and this computer's remote-control state both arrive asynchronously.
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   return { setPluginEngineRemoteUse };
 }
@@ -90,7 +72,6 @@ describe('remote use of a plugin’s task engines', () => {
         engine('other-plugin:other', 'Other engine', { supported: true, enabled: true }),
       ],
     });
-    // One card: the other plugin's engine does not belong on this plugin's page.
     const toggle = await screen.findByRole('switch');
     expect(screen.getAllByRole('switch')).toHaveLength(1);
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -126,7 +107,6 @@ describe('remote use of a plugin’s task engines', () => {
       }],
     });
     const toggle = await screen.findByRole('switch');
-    // What the user set is kept and shown; it applies again once the provider is turned on.
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect((toggle as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('settings.ghosts.detail.engineRemoteUse.providerDisabled', { exact: false })).toBeTruthy();
@@ -151,6 +131,17 @@ describe('remote use of a plugin’s task engines', () => {
 
   it('shows nothing for a plugin that provides no engine', async () => {
     await renderCards({ ghostId: 'no-engines', engines: [engine('dsh-plugin:dsh', 'DeepSeek Harness', { supported: true, enabled: true })] });
+    expect(screen.queryByRole('switch')).toBeNull();
+  });
+
+  it('omits remote-use cards for pure host-routed harnesses while keeping standalone engines', async () => {
+    await renderCards({
+      ghostId: 'grok-acp',
+      engines: [{
+        ...engine('grok-acp:grok', 'Grok Harness', { supported: true, enabled: false, shareSupported: true }),
+        hostModelRoutingDeclared: true,
+      }],
+    });
     expect(screen.queryByRole('switch')).toBeNull();
   });
 

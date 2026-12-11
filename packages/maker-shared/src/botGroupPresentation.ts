@@ -1,16 +1,13 @@
-/**
- * 伙伴群聊的纯展示判定，Desktop 与手机共用（docs/product-rules/bot-group-chat.md）：
- * 排序、成员名单、轮次标记与分工（安排、下一步、交接文件）的判定，以及提示 / 报错
- * 该用哪一句文案（各端按自己的 i18n 命名空间拼 key）。只依赖群聊契约，不碰 React 与 IPC。
- */
 import { deviceDisplayName, type DeviceNameSource } from './deviceList.js';
 import { RichAnswerStream, splitRichAnswer, richMarkdown, richString, richLabel, richResolvedValues, richChart, richOptions, richCalculationUnavailable } from './richAnswer.js';
-import { createBotGroupReplyMentionResolver } from './botGroupMentions.js';
 import { readBotGroupProcessCard } from './botGroupProcess.js';
+import { filterBotGroupMentionCandidates } from './botGroupMentions.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
+import { isOwnBotGroupWork, isRelevantBotGroupFailure } from './teammateStatus.js';
 import {
+  BOT_GROUP_ASSISTANT_NAME,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
   readBotGroupAssistantNotice,
@@ -33,34 +30,77 @@ import {
   type BotGroupThreadSummary,
 } from './botGroupChat.js';
 
-/** Keep the server's eligible targets and routing IDs; resolve labels from this account's directory. */
+export interface GroupAssistantComputerDirectoryEntry extends DeviceNameSource {
+  online?: boolean;
+  isSelf?: boolean;
+}
+
+export interface GroupAssistantComputerOptionsConfig {
+  registeredIds?: ReadonlySet<string> | null;
+  selectedId?: string | null;
+  selfDeviceId?: string | null;
+}
+
+export interface GroupAssistantComputerOption {
+  id: string;
+  name: string;
+  isSelf: boolean;
+  online: boolean | null;
+}
+
 export function groupAssistantComputerOptions(
   computers: readonly { id: string; name: string }[] | undefined,
-  directory: readonly DeviceNameSource[] | null,
+  directory: readonly GroupAssistantComputerDirectoryEntry[] | null,
   unnamed: string,
-) {
-  const names = new Map(directory?.map(device => [device.deviceId, device.name?.trim()]));
-  const peers = computers?.map(({ id, name }) => {
-    const known = names.get(id);
-    return { deviceId: id, name: known && known !== id ? known : name };
+  config?: GroupAssistantComputerOptionsConfig,
+): GroupAssistantComputerOption[] | undefined {
+  if (!computers) return undefined;
+  const byId = new Map(directory?.map(device => [device.deviceId, device]));
+  const selfId = config?.selfDeviceId?.trim() || directory?.find(device => device.isSelf)?.deviceId || null;
+  const selectedId = config?.selectedId?.trim() || null;
+  const registeredIds = config?.registeredIds ?? null;
+
+  let kept = computers;
+  if (registeredIds !== null) {
+    const filtered = computers.filter(({ id }) =>
+      registeredIds.has(id) || (selectedId !== null && id === selectedId) || (selfId !== null && id === selfId),
+    );
+    if (filtered.length > 0) kept = filtered;
+  }
+
+  const peers = kept.map(({ id, name }) => {
+    const entry = byId.get(id);
+    const known = entry?.name?.trim();
+    const isSelf = Boolean(entry?.isSelf || (selfId !== null && id === selfId));
+    const online = typeof entry?.online === 'boolean' ? entry.online : null;
+    return { deviceId: id, name: known && known !== id ? known : name, isSelf, online };
   });
-  return peers?.map(({ deviceId, name }) => ({
-    id: deviceId, name: deviceDisplayName(deviceId, name, unnamed, peers),
-  }));
+
+  const rank = (peer: { isSelf: boolean; online: boolean | null }) =>
+    peer.isSelf ? 0 : peer.online === true ? 1 : peer.online === null ? 2 : 3;
+
+  return peers
+    .map((peer, index) => ({
+      index,
+      rank: rank(peer),
+      option: {
+        id: peer.deviceId,
+        name: deviceDisplayName(peer.deviceId, peer.name, unnamed, peers),
+        isSelf: peer.isSelf,
+        online: peer.online,
+      },
+    }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ option }) => option);
 }
 
 interface ChatGroupNamedMember {
-  id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string;
+  id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string; assistant?: boolean;
+  nickname?: string | null; orgName?: string | null; showOrgName?: boolean;
 }
 
-/** Language-neutral separator for an enterprise member's default org suffix (`Name · Org`). */
 export const BOT_GROUP_ORG_SEPARATOR = ' · ';
 
-/**
- * Formats a human member's display name for UI surfaces. When an enterprise member appears in an
- * external or cross-org group without a custom group nickname (`showOrgName === true`), appends
- * ` · <orgName>` once. Custom nicknames and non-human members keep their own name unchanged.
- */
 export function chatGroupHumanDisplayName(member: {
   name: string;
   actorKind?: string;
@@ -79,202 +119,100 @@ export function chatGroupHumanDisplayName(member: {
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
-export function chatGroupMentionRoster(members: readonly BotGroupMemberView[], conversationKind?: 'direct', assistantEnabled = true): BotGroupMemberView[] {
-  const roster: BotGroupMemberView[] = [];
+export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>): string[] {
+  const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
+  if (!owner) return [];
+  const name = member.name.trim();
+  const raw = member.nickname?.trim() || member.displayName?.trim();
+  return raw === name || !name.endsWith(` (${owner})`) ? [chatGroupQualifiedName(name, owner)] : [];
+}
+
+export function chatGroupMentionRoster(
+  members: readonly BotGroupMemberView[], conversationKind?: 'direct', assistantEnabled = true,
+): Array<BotGroupMemberView & { aliases?: string[] }> {
+  const roster: Array<BotGroupMemberView & { aliases?: string[] }> = [];
   for (const member of members) {
     if ((conversationKind === 'direct' && member.isSelf) || (!assistantEnabled && member.assistant)) continue;
     const name = chatGroupHumanDisplayName(member);
-    roster.push(name === member.name ? member : { ...member, name, displayName: member.name });
+    const aliases = chatGroupOwnedCompanionLabels(member);
+    const displayMember = name === member.name ? member : { ...member, name, displayName: member.name };
+    roster.push(aliases.length ? { ...displayMember, aliases } : displayMember);
   }
   return roster;
 }
 
-/** At most this many recently @mentioned members float above managers in the `@` picker. */
-export const BOT_GROUP_RECENT_MENTION_LIMIT = 5;
-const BOT_GROUP_RECENT_MENTION_MAX_ENTRIES = 50;
-const BOT_GROUP_RECENT_MENTION_MAX_GROUPS = 80;
+export function canMentionBotGroupMember(
+  member: BotGroupMemberView | null | undefined,
+  options: { assistantEnabled?: boolean; direct?: boolean; readOnly?: boolean } = {},
+): member is BotGroupMemberView {
+  if (!member || options.direct || options.readOnly) return false;
+  if (member.isSelf === true) return false;
+  if (member.assistant === true && !options.assistantEnabled) return false;
+  return isActiveBotGroupMember(member) && Boolean(member.botId && member.name.trim());
+}
 
-export type BotGroupMentionRecency = Readonly<Record<string, number>>;
-export type BotGroupMentionRecencyStore = Record<string, Record<string, number>>;
-
-/** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
 export function botGroupMentionMemberRoleBadge(
   member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
-): 'owner' | 'admin' | 'buddy' | null {
-  if (member.assistant === true || member.actorKind === 'bot') return 'buddy';
+): 'owner' | 'admin' | 'buddy' | 'assistant' | null {
+  if (member.assistant) return 'assistant';
+  if (member.actorKind === 'bot') return 'buddy';
   return member.role === 'owner' || member.role === 'admin' ? member.role : null;
 }
 
-const positiveTime = (value: unknown): number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+export type BotGroupMentionOption = { label: string; dividerBefore?: boolean } & (
+  | { kind: 'all' | 'allBots' }
+  | { kind: 'member'; member: BotGroupMemberView; badge?: ReturnType<typeof botGroupMentionMemberRoleBadge> }
+);
 
-/** Extract the viewer's own latest @mention timestamp per target from loaded messages. */
-export function extractOwnRecentBotGroupMentions(
-  messages: readonly Pick<BotGroupMessageView, 'isSelf' | 'authorKind' | 'mentions' | 'createdAt' | 'deleted' | 'kind' | 'threadShare' | 'threadRootId' | 'quote' | 'content'>[],
-  members: readonly BotGroupMemberView[],
-): Record<string, number> {
-  let resolveReplyMentions: ReturnType<typeof createBotGroupReplyMentionResolver> | undefined;
-  const recent: Record<string, number> = {};
-  for (const message of messages) {
-    if (message.deleted || message.threadShare || message.kind === 'notice' || message.kind === 'round-end') continue;
-    if (!(message.isSelf === true || (message.isSelf === undefined && message.authorKind === 'user'))) continue;
-    const at = positiveTime(message.createdAt);
-    // A timeline broadcast carries its expanded recipients. Explicit picks on that send
-    // are already known to the sending client and recorded there.
-    if (!at || message.mentions?.all || message.mentions?.allBots || !message.mentions?.botIds?.length) continue;
-    let targets: Iterable<string> = message.mentions.botIds;
-    if (message.threadRootId || message.quote) {
-      if (!message.content.includes('@')) continue;
-      resolveReplyMentions ??= createBotGroupReplyMentionResolver(chatGroupMentionRoster(members));
-      targets = resolveReplyMentions(message.content, message.mentions.botIds);
-    }
-    for (const botId of targets) {
-      if (botId && at > (recent[botId] ?? 0)) recent[botId] = at;
-    }
+export function botGroupMentionOptions(
+  matches: readonly BotGroupMemberView[], query: string, broadcasts: { all?: string; allBots?: string },
+): BotGroupMentionOption[] {
+  const buddies: BotGroupMentionOption[] = [];
+  const others: BotGroupMentionOption[] = [];
+  const { allBots, all } = broadcasts;
+  if (allBots && filterBotGroupMentionCandidates(query, [{ name: allBots }]).length) {
+    buddies.push({ kind: 'allBots', label: allBots });
   }
-  return recent;
-}
-
-export function mergeBotGroupMentionRecency(
-  ...sources: readonly (BotGroupMentionRecency | null | undefined)[]
-): Record<string, number> {
-  const merged: Record<string, number> = {};
-  for (const source of sources) {
-    if (!source) continue;
-    for (const [id, rawAt] of Object.entries(source)) {
-      const at = positiveTime(rawAt);
-      if (id && at > (merged[id] ?? 0)) merged[id] = at;
-    }
+  if (all && filterBotGroupMentionCandidates(query, [{ name: all }]).length) {
+    others.push({ kind: 'all', label: all });
   }
-  return merged;
-}
-
-export function recordBotGroupMentionRecency(
-  existing: BotGroupMentionRecency | null | undefined,
-  botIds: readonly string[],
-  now: number,
-  maxEntries: number = BOT_GROUP_RECENT_MENTION_MAX_ENTRIES,
-): Record<string, number> {
-  const next = mergeBotGroupMentionRecency(existing);
-  const stamp = positiveTime(now);
-  if (stamp > 0) {
-    for (const rawId of botIds) {
-      const id = rawId.trim();
-      if (id && stamp > (next[id] ?? 0)) next[id] = stamp;
-    }
+  for (const member of matches) {
+    const badge = botGroupMentionMemberRoleBadge(member);
+    const section = badge === 'assistant' || badge === 'buddy' ? buddies : others;
+    section.push({ kind: 'member', label: member.name, member, badge });
   }
-  return pruneBotGroupMentionRecency(next, maxEntries);
+  if (buddies.length && others[0]) others[0].dividerBefore = true;
+  return buddies.concat(others);
 }
 
-export function pruneBotGroupMentionRecency(
-  recent: Record<string, number>,
-  maxEntries: number = BOT_GROUP_RECENT_MENTION_MAX_ENTRIES,
-): Record<string, number> {
-  const limit = Math.max(1, Math.floor(maxEntries));
-  const entries = Object.entries(recent);
-  if (entries.length <= limit) return recent;
-  entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  return Object.fromEntries(entries.slice(0, limit));
-}
-
-export function parseBotGroupMentionRecencyStore(raw: string | null): BotGroupMentionRecencyStore {
-  if (!raw) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const store: BotGroupMentionRecencyStore = {};
-    for (const [groupId, value] of Object.entries(parsed)) {
-      if (!groupId || !value || typeof value !== 'object' || Array.isArray(value)) continue;
-      const cleaned = mergeBotGroupMentionRecency(value as Record<string, number>);
-      if (Object.keys(cleaned).length > 0) store[groupId] = cleaned;
-    }
-    return store;
-  } catch {
-    return {};
-  }
-}
-
-export function pruneBotGroupMentionRecencyStore(
-  store: BotGroupMentionRecencyStore,
-  maxGroups: number = BOT_GROUP_RECENT_MENTION_MAX_GROUPS,
-): BotGroupMentionRecencyStore {
-  const entries = Object.entries(store).filter(([, recency]) => Object.keys(recency).length > 0);
-  if (entries.length <= maxGroups) return Object.fromEntries(entries);
-  entries.sort((a, b) =>
-    Math.max(0, ...Object.values(b[1])) - Math.max(0, ...Object.values(a[1])) || a[0].localeCompare(b[0]),
-  );
-  return Object.fromEntries(entries.slice(0, maxGroups));
-}
-
-/** Preserve the snapshot for duplicate or evicted history, so observers and storage stay idle. */
-export function updateBotGroupMentionRecencyStore(
-  store: BotGroupMentionRecencyStore, groupId: string, times: BotGroupMentionRecency,
-): BotGroupMentionRecencyStore {
-  const previous = store[groupId] ?? {};
-  if (!Object.entries(times).some(([id, at]) => at > (previous[id] ?? 0))) return store;
-  const next = pruneBotGroupMentionRecency(mergeBotGroupMentionRecency(previous, times));
-  if (!Object.entries(next).some(([id, at]) => at !== previous[id])) return store;
-  const pruned = pruneBotGroupMentionRecencyStore({ ...store, [groupId]: next });
-  return pruned[groupId] ? pruned : store;
-}
-
-function botGroupMentionBaseTier(member: BotGroupMemberView): number {
-  if (member.assistant === true) return 0;
-  if (member.isSelf === true) return 6;
-  const badge = botGroupMentionMemberRoleBadge(member);
-  if (badge === 'owner') return 1;
-  if (badge === 'admin') return 2;
-  if (member.actorKind === 'bot') return member.isOwned === true ? 3 : 4;
+function botGroupMentionTier(member: BotGroupMemberView): number {
+  if (member.assistant) return 0;
+  if (member.actorKind === 'bot') return member.isOwned ? 1 : 2;
+  if (member.role === 'owner') return 3;
+  if (member.role === 'admin') return 4;
   return 5;
 }
 
-function mentionRecencyAt(member: BotGroupMemberView, recency: BotGroupMentionRecency | null | undefined): number {
-  if (!recency) return 0;
-  return Math.max(
-    positiveTime(recency[member.botId]),
-    member.actorId && member.actorId !== member.botId ? positiveTime(recency[member.actorId]) : 0,
-  );
+export function sortBotGroupMentionCandidates(members: readonly BotGroupMemberView[]): BotGroupMemberView[] {
+  return [...members].sort((a, b) => botGroupMentionTier(a) - botGroupMentionTier(b));
 }
 
-/**
- * Order active `@` mention candidates consistently across Desktop and Mobile:
- * 1. Group Cindy (`assistant`) always first.
- * 2. Up to 5 members this user most recently @mentioned in this group, newest first.
- * 3. Human managers: owner -> admin.
- * 4. User's own companions -> other companions -> remaining members (older recency breaks ties).
- * 5. Current user (`isSelf`) stays selectable in groups, sunk to the bottom unless recently @mentioned.
- */
-export function sortBotGroupMentionCandidates(
-  members: readonly BotGroupMemberView[],
-  recentMentionedAt?: BotGroupMentionRecency | null,
-): BotGroupMemberView[] {
-  if (members.length <= 1) return [...members];
-  const decorated = members.map((member, index) => ({
-    member,
-    index,
-    assistant: member.assistant === true,
-    tier: botGroupMentionBaseTier(member),
-    recentAt: mentionRecencyAt(member, recentMentionedAt),
-  }));
-  const topRecent = new Set(
-    decorated
-      .filter(entry => !entry.assistant && entry.recentAt > 0)
-      .sort((a, b) => b.recentAt - a.recentAt || a.tier - b.tier || a.index - b.index)
-      .slice(0, BOT_GROUP_RECENT_MENTION_LIMIT)
-      .map(entry => entry.index),
-  );
-  decorated.sort((a, b) => {
-    if (a.assistant !== b.assistant) return a.assistant ? -1 : 1;
-    const aRecent = topRecent.has(a.index);
-    const bRecent = topRecent.has(b.index);
-    if (aRecent !== bRecent) return aRecent ? -1 : 1;
-    if (aRecent) return b.recentAt - a.recentAt || a.tier - b.tier || a.index - b.index;
-    return a.tier - b.tier || b.recentAt - a.recentAt || a.index - b.index;
-  });
-  return decorated.map(entry => entry.member);
+export function groupShareSpeaker(
+  message: Pick<BotGroupMessageView, 'authorKind' | 'authorName' | 'maskAttribution'>,
+  member?: Pick<BotGroupMemberView, 'actorKind' | 'nickname' | 'displayName' | 'name' | 'ownerName' | 'orgName' | 'showOrgName'>,
+  mask: { name: string } | undefined = message.maskAttribution?.self,
+) {
+  const name = member?.name.trim() ?? '';
+  const suffix = member?.actorKind === 'human' && member.showOrgName && member.orgName
+    ? `${BOT_GROUP_ORG_SEPARATOR}${member.orgName}`
+    : member?.ownerName ? ` (${member.ownerName})` : '';
+  const baseName = suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+  return {
+    name: mask?.name.trim() || member?.nickname?.trim() || member?.displayName?.trim() || baseName || message.authorName.trim(),
+    isBuddy: Boolean(mask) || (message.authorKind === 'bot' && (!member?.actorKind || member.actorKind === 'bot')),
+  };
 }
 
-/** The server's member.name already includes that room's nickname override. Display only; never infer ownership from names. */
 export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
   const owner = member.kind === 'bot' && member.ownerActorId
     ? members.find(candidate => candidate.id === member.ownerActorId && candidate.kind === 'human' && candidate.state === 'joined')
@@ -282,13 +220,35 @@ export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readon
   return owner?.name.trim() || member.ownerName?.trim() || '';
 }
 
-/** Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged. */
-export function chatGroupMemberName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
-  const owner = chatGroupOwnerName(member, members);
-  return member.kind === 'bot' && owner ? `${member.name} (${owner})` : member.name;
+function chatGroupQualifiedName(name: string, owner: string): string {
+  return `${name} (${owner})`;
 }
 
-/** Choose the signed-in account's group manager for server mutations on either runtime. */
+export function chatGroupMemberName(
+  member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[], selfId?: string,
+  options: { everyNamesake?: boolean } = {},
+): string {
+  const owner = chatGroupOwnerName(member, members);
+  if (member.kind !== 'bot' || !owner) return member.name;
+  const labelled = chatGroupQualifiedName(member.name, owner);
+  if (!selfId || member.ownerActorId !== selfId
+    || !members.some(other => other.id === selfId && other.kind === 'human' && other.state === 'joined')) return labelled;
+  const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
+  if (!othersHere && !options.everyNamesake) return member.name;
+  const plain = member.name.trim();
+  const occupied = members.some(other => {
+    if (other.id === member.id || other.state !== 'joined') return false;
+    const raw = other.name.trim();
+    if (other.assistant === true) return raw === plain || BOT_GROUP_ASSISTANT_NAME === plain;
+    if (other.kind !== 'bot') return raw === plain || chatGroupHumanDisplayName(other) === plain;
+    if (other.ownerActorId !== selfId && raw === plain) return true;
+    if (!plain.startsWith(`${other.name.trimStart()} (`)) return false;
+    const otherOwner = chatGroupOwnerName(other, members);
+    return !!otherOwner && chatGroupQualifiedName(other.name, otherOwner).trim() === plain;
+  });
+  return occupied ? labelled : member.name;
+}
+
 export function chatGroupManagementActor<M extends { id: string; ownerActorId: string; state: string; role: string }>(
   members: readonly M[], selfId: string,
 ): string | undefined {
@@ -298,7 +258,6 @@ export function chatGroupManagementActor<M extends { id: string; ownerActorId: s
     ?? eligible.find(member => member.id === selfId) ?? eligible[0])?.id;
 }
 
-/** A group with member invites enabled also lets an ordinary joined member invite on its own authority. */
 export function chatGroupInvitationActor<M extends { id: string; ownerActorId: string; state: string; role: string }>(
   members: readonly M[], selfId: string, allowMemberInvites: boolean,
 ): string | undefined {
@@ -309,7 +268,6 @@ export function chatGroupInvitationActor<M extends { id: string; ownerActorId: s
   return (eligible.find(member => member.id === selfId) ?? eligible[0])?.id;
 }
 
-/** Removing one's own companion is a leave by that companion, not an administrator removal. */
 export function chatGroupOwnCompanionRemoval<M extends { id: string; ownerActorId: string; state: string; kind: string }>(
   members: readonly M[], selfId: string, actorId: string, assistantId?: string | null,
 ): M | undefined {
@@ -317,25 +275,52 @@ export function chatGroupOwnCompanionRemoval<M extends { id: string; ownerActorI
     && member.ownerActorId === selfId && member.id !== assistantId);
 }
 
-/** Only active members can be mentioned, speak, or keep a group sendable. */
 export function isActiveBotGroupMember(member: Pick<BotGroupMemberView, 'status'>): boolean {
   return member.status === 'active';
 }
 
-/** UI affordances only; the server must authorize every mutation against current membership. */
+function botGroupMemberListTier(member: BotGroupMemberView): number {
+  if (member.assistant === true) return 2;
+  if (member.actorKind === 'bot' || member.actorKind === 'integration') {
+    return member.isOwned === true ? 3 : 4;
+  }
+  if (member.role === 'owner') return 0;
+  if (member.role === 'admin') return 1;
+  return 5;
+}
+
+export function sortBotGroupMembers(members: readonly BotGroupMemberView[]): BotGroupMemberView[] {
+  if (members.length <= 1) return [...members];
+  return members
+    .map((member, index) => ({ member, index, tier: botGroupMemberListTier(member) }))
+    .sort((a, b) => a.tier - b.tier || a.index - b.index)
+    .map(entry => entry.member);
+}
+
+export function chatGroupTransferCandidates(members: readonly BotGroupMemberView[]): BotGroupMemberView[] {
+  const admins: BotGroupMemberView[] = [];
+  const others: BotGroupMemberView[] = [];
+  for (const member of members) {
+    if (member.actorKind !== 'human' || member.isSelf || member.role === 'owner' || !member.actorId) continue;
+    if (member.role === 'admin') admins.push(member);
+    else others.push(member);
+  }
+  return [...admins, ...others];
+}
+
 export function chatGroupMembership(group: Pick<BotGroupSummary, 'serverBacked' | 'members'>) {
   const self = group.members.find(member => member.isSelf === true);
   const owned = (member: BotGroupMemberView) => member.isOwned === true || member.isSelf === true;
   const owner = group.serverBacked === true && group.members.some(member => owned(member) && member.role === 'owner');
   const manager = owner || (group.serverBacked === true && group.members.some(member => owned(member) && member.role === 'admin'));
-  // Leaving also removes this account's companions. Another owner from this same account
-  // therefore cannot satisfy LAST_OWNER, even when the human is only an ordinary member.
   const otherOwner = group.members.some(member => member.isOwned === false && !member.isSelf && member.role === 'owner');
   const canLeave = group.serverBacked === true && !!self?.actorId && (!owner || otherOwner);
-  return { self, owner, manager, canLeave };
+  const transferCandidates = owner && !otherOwner ? chatGroupTransferCandidates(group.members) : [];
+  const mustTransferToLeave = owner && !otherOwner && !!self?.actorId && transferCandidates.length > 0;
+  const mustDissolveToLeave = owner && !otherOwner && transferCandidates.length === 0;
+  return { self, owner, manager, canLeave, transferCandidates, mustTransferToLeave, mustDissolveToLeave };
 }
 
-/** Whether the signed-in human may broadcast @所有人 in this group (default managers only; all members when enabled). */
 export function canMentionAllInBotGroup(
   group: Pick<BotGroupSummary, 'conversationKind' | 'serverBacked' | 'supportsMemberMentionAll' | 'allowMemberMentionAll' | 'members'>,
 ): boolean {
@@ -359,13 +344,9 @@ export interface BotGroupListCandidate {
 
 const hasWords = (value: unknown) => typeof value === 'string' && value.trim() !== '';
 
-/**
- * 「说给群听的话」（bot-group-chat.md「群里显示什么」第 1 条）：主聊天里人或伙伴发给大家的内容。
- * 话题里的回复（含任务卡话题里每一轮工作回复）、伙伴的工作记录、只给某人看的群 Cindy 提示、
- * 伙伴电脑的能力提示、回复失败／超时提示都不算；任务卡只按它发出的那一条算，原地改状态不是新话。
- */
 export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
   if (message.deleted === true || (message.threadRootId !== null && message.threadRootId !== undefined)) return false;
+  if (message.origin === 'system' || message.author?.kind === 'system') return false;
   if (message.content.some(block => block.namespace === 'cindy.group-notice')) return false;
   if (readImportedBotGroupRuntimeFailureCode(message)) return false;
   if (readBotGroupAssistantNotice(message) || readBotGroupCapabilityNotice(message)) return false;
@@ -376,18 +357,11 @@ export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
     if (readBotGroupLiveTaskCard(block) || readBotGroupTaskCard(block)) return bot;
     if (block.type === 'media') return true;
     if (block.type === 'text') return hasWords(block.text);
-    // Imported history keeps its metadata in this card; only an imported activity line is shown.
     if (block.namespace === 'cindy.local-history') return (block.data as { activity?: unknown } | undefined)?.activity === true && hasWords(block.fallback);
-    if (block.namespace === 'cindy.membership') return (block.data as { type?: unknown } | undefined)?.type === 'member.joined';
     return hasWords(block.fallback);
   });
 }
 
-/**
- * The message a group's list row shows and is ordered by: the newest one said to the group
- * (`isBotGroupListMessage`), by exact server position. Topic replies, task progress and work
- * records never move the row; unread and @ marks report thread activity on their own.
- */
 export function botGroupListMessage<T extends BotGroupListCandidate>(messages: readonly T[]): T | undefined {
   let latest: T | undefined;
   for (const message of messages) {
@@ -396,7 +370,29 @@ export function botGroupListMessage<T extends BotGroupListCandidate>(messages: r
   return latest;
 }
 
-/** One line for a list row: the task's title for a task card, never the progress line its teammate wrote. */
+const BOT_GROUP_LIST_PAGE_LIMIT = 20;
+const BOT_GROUP_LIST_MAX_PAGES = 10;
+
+export async function readBotGroupListMessagePage<T extends BotGroupListCandidate>(
+  read: (query: URLSearchParams) => Promise<T[]>,
+  maxPages = BOT_GROUP_LIST_MAX_PAGES,
+): Promise<T[]> {
+  const limit = BOT_GROUP_LIST_PAGE_LIMIT;
+  const pages = Math.max(1, Math.trunc(maxPages));
+  const query = new URLSearchParams({ limit: String(limit) });
+  for (let page = 0; page < pages; page++) {
+    const messages = await read(query);
+    if (!Array.isArray(messages)) throw new Error('INVALID_CHAT_RESPONSE');
+    if (botGroupListMessage(messages)) return messages;
+    if (messages.length < limit) return [];
+    const next = messages.at(-1)?.seq;
+    const before = query.get('before');
+    if (!next || !/^\d+$/.test(next) || (before !== null && BigInt(next) >= BigInt(before))) throw new Error('CHAT_PAGINATION_STALLED');
+    query.set('before', next);
+  }
+  return [];
+}
+
 export function botGroupListTaskTitle(message: Pick<BotGroupListCandidate, 'author' | 'content'>): string | undefined {
   if (message.author?.kind !== 'bot') return undefined;
   for (const block of message.content) {
@@ -406,7 +402,6 @@ export function botGroupListTaskTitle(message: Pick<BotGroupListCandidate, 'auth
   return undefined;
 }
 
-/** Creation gives empty groups a position; profile/settings edits are not chat activity. */
 export function botGroupActivityAt(group: { createdAt: number; lastMessage?: { createdAt: number } | null }): number {
   const lastAt = group.lastMessage?.createdAt ?? 0;
   return Math.max(Number.isFinite(lastAt) ? lastAt : 0, Number.isFinite(group.createdAt) ? group.createdAt : 0);
@@ -422,7 +417,6 @@ export function botGroupMemberNames(
     .join(separator);
 }
 
-/** Collapse whitespace so a multi-line message fits a one-line preview. */
 export function botGroupPreviewLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -471,7 +465,18 @@ function isAfterBotGroupUnreadBoundary(
   return Number.isFinite(boundary.at) && Number.isFinite(message.createdAt) && message.createdAt > boundary.at;
 }
 
-/** Whether any visible incoming message in this timeline sits after the captured read boundary. */
+export function latestBotGroupMainReadMessage(
+  messages: readonly BotGroupMessageView[],
+  matches?: (message: BotGroupMessageView) => boolean,
+): BotGroupMessageView | undefined {
+  let latest: BotGroupMessageView | undefined;
+  for (const message of messages) {
+    if (message.threadRootId || message.runtimeFailureCode || message.id.startsWith('execution-failure:') || (matches && !matches(message))) continue;
+    if (!latest || message.sequence >= latest.sequence) latest = message;
+  }
+  return latest;
+}
+
 export function hasUnreadBotGroupMessages(
   messages: readonly (BotGroupMessageView & { pending?: boolean })[],
   boundary: BotGroupUnreadBoundary | null | undefined,
@@ -481,18 +486,13 @@ export function hasUnreadBotGroupMessages(
   return messages.some((message) => isBotGroupIncomingMessage(message, threadRootId) && isAfterBotGroupUnreadBoundary(message, boundary));
 }
 
-/**
- * First visible incoming message after the captured read boundary. Only returns a message when
- * at least one earlier real message sits above it, so a brand-new group or truncated unread head
- * does not draw a misleading divider at the top.
- */
 export function findFirstUnreadBotGroupMessageId(
   messages: readonly (BotGroupMessageView & { pending?: boolean })[],
   boundary: BotGroupUnreadBoundary | null | undefined,
   threadRootId?: string,
+  hasEarlierMessage = false,
 ): string | null {
   if (!boundary) return null;
-  let hasEarlierMessage = false;
   for (const message of messages) {
     if (!isBotGroupVisibleTimelineMessage(message, threadRootId)) continue;
     if (isBotGroupIncomingMessage(message, threadRootId) && isAfterBotGroupUnreadBoundary(message, boundary)) {
@@ -503,7 +503,6 @@ export function findFirstUnreadBotGroupMessageId(
   return null;
 }
 
-/** Leading names shown inline before a collapsed join run summarizes the rest. */
 export const BOT_GROUP_JOIN_SUMMARY_NAMES = 2;
 
 export function isBotGroupMemberJoinedNotice(
@@ -517,17 +516,10 @@ export function isBotGroupMemberJoinedNotice(
 }
 
 export interface BotGroupCollapsedMemberJoins<M> {
-  /** Timeline messages with consecutive `member-joined` runs reduced to their first message. */
   messages: M[];
-  /** Deduplicated joined names (in order of first appearance) keyed by the run's representative message id. */
   joinedNamesByMessageId: ReadonlyMap<string, readonly string[]>;
 }
 
-/**
- * Collapses consecutive `member-joined` system notices into one representative row so mass joins
- * never flood the timeline. Anchoring on the first message preserves React keys and expansion state
- * while more members join, and keeps date dividers attached to real conversation days.
- */
 export function collapseBotGroupMemberJoined<
   M extends Pick<BotGroupMessageView, 'id' | 'kind' | 'authorKind' | 'authorName' | 'noticeCode' | 'deleted' | 'threadRootId'>,
 >(messages: readonly M[]): BotGroupCollapsedMemberJoins<M> {
@@ -574,7 +566,6 @@ export function collapseBotGroupMemberJoined<
   return { messages: collapsed, joinedNamesByMessageId };
 }
 
-/** New arrivals below a reader's viewport, excluding history pages and repeat snapshots. */
 export function botGroupNewMessageCount(messages: readonly BotGroupMessageView[], seenThrough: number | string | null, threadRootId?: string): number {
   if (seenThrough === null) return 0;
   const incoming = new Set<string>();
@@ -585,10 +576,6 @@ export function botGroupNewMessageCount(messages: readonly BotGroupMessageView[]
   return incoming.size;
 }
 
-/**
- * The only round-end that may offer 「继续讨论」: the newest one, and only while
- * the host says the round can be continued.
- */
 export function continuableRoundEndId(
   messages: readonly Pick<BotGroupMessageView, 'id' | 'kind'>[],
   round: { status: 'idle' | 'running'; canContinue: boolean },
@@ -601,7 +588,6 @@ export function continuableRoundEndId(
   return null;
 }
 
-/** Merge real message pages; current execution state never enters the page cache. */
 export function mergeBotGroupMessages(
   older: readonly BotGroupMessageView[],
   latest: readonly BotGroupMessageView[],
@@ -611,10 +597,6 @@ export function mergeBotGroupMessages(
   return [...bySequence.values()].sort((a, b) => a.sequence - b.sequence);
 }
 
-/** Insert live executions by their original timestamp without reordering persisted messages.
- * Without a timestamp, use the exact source row when available; older hosts without either precede history.
- * Never use update/observation time: incremental updates must keep an execution in place.
- */
 export function interleaveBotGroupWork<M extends { createdAt: number; id?: string; serverMessageId?: string; process?: { executionId: string } }, W extends { startedAt?: number; timelineAt?: number; sourceMessageId?: string; executionId?: string }>(
   messages: readonly M[], work: readonly W[],
 ): Array<{ kind: 'message'; value: M; index: number } | { kind: 'work'; value: W }> {
@@ -635,7 +617,6 @@ export function interleaveBotGroupWork<M extends { createdAt: number; id?: strin
   const result: Array<{ kind: 'message'; value: M; index: number } | { kind: 'work'; value: W }> = [];
   let index = 0;
   for (const [messageIndex, message] of messages.entries()) {
-    // Projected failures stay beside their source; their update time is not a history anchor.
     while (!message.id?.startsWith('execution-failure:') && index < pending.length && timestamp(pending[index]!) < message.createdAt) {
       result.push({ kind: 'work', value: pending[index++]! });
     }
@@ -646,7 +627,6 @@ export function interleaveBotGroupWork<M extends { createdAt: number; id?: strin
   return result;
 }
 
-/** Bound each HTTP reconciliation request to 100 displayed sources, without truncating loaded history. */
 export function botGroupExecutionFailureBatches(sourceIds: readonly string[]): string[][] {
   const unique = [...new Set(sourceIds)];
   const batches: string[][] = [];
@@ -654,7 +634,6 @@ export function botGroupExecutionFailureBatches(sourceIds: readonly string[]): s
   return batches;
 }
 
-/** Derive notices once, after pagination, from the latest authorized execution snapshot. */
 export function projectBotGroupExecutionFailures(
   messages: readonly BotGroupMessageView[],
   failures: readonly BotGroupExecutionFailureView[] = [],
@@ -669,14 +648,58 @@ export function projectBotGroupExecutionFailures(
     id: `execution-failure:${failure.executionId}:${failure.epoch}`, sequence: source.sequence,
     kind: 'notice', authorKind: 'system', authorBotId: failure.botId, authorName: failure.botName,
     content: '', noticeCode: failure.code === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed',
-    runtimeFailureCode: failure.code, mentions: { all: false, botIds: [] }, planId: failure.planId,
+    runtimeFailureCode: failure.code, failureSourceMessageId: source.id, mentions: { all: false, botIds: [] }, planId: failure.planId,
     ...(readBotGroupRuntimeFailureReason(failure.code, failure.reason) ? { runtimeFailureReason: failure.reason } : {}),
     ...(failure.localDiagnostic ? { runtimeFailureDiagnostic: failure.localDiagnostic } : {}),
     threadRootId: source.threadRootId ?? null, files: [], attachments: [], createdAt: failure.updatedAt ?? source.createdAt,
   }))]);
 }
 
-/** Copy variant for a refused group action; null keeps the caller's own fallback. */
+export function groupOwnBotGroupMessageFailures(
+  messages: readonly Pick<BotGroupMessageView, 'id' | 'deleted' | 'isSelf' | 'authorKind'>[],
+  failures: readonly BotGroupExecutionFailureView[] = [],
+  members: readonly Pick<BotGroupMemberView, 'botId' | 'actorId' | 'assistant' | 'isOwned'>[] = [],
+  selfActorId?: string,
+): Map<string, BotGroupExecutionFailureView[]> {
+  const result = new Map<string, BotGroupExecutionFailureView[]>();
+  if (!failures.length || !messages.length) return result;
+  const sourceById = new Map(messages.map(m => [m.id, m]));
+  const memberById = new Map<string, Pick<BotGroupMemberView, 'botId' | 'actorId' | 'assistant' | 'isOwned'>>();
+  for (const member of members) {
+    memberById.set(member.botId, member);
+    if (member.actorId) memberById.set(member.actorId, member);
+  }
+  const seen = new Set<string>();
+  for (const failure of failures) {
+    const source = sourceById.get(failure.sourceMessageId);
+    if (!source || source.deleted) continue;
+    const dedupeKey = `${failure.sourceMessageId}\0${failure.executionId}:${failure.epoch}`;
+    if (seen.has(dedupeKey)) continue;
+    const member = memberById.get(failure.botId);
+    const isSelfRequested = failure.requesterId
+      ? (!!selfActorId && failure.requesterId === selfActorId)
+      : (source.isSelf === true || (source.isSelf === undefined && source.authorKind === 'user'));
+    const own = selfActorId
+      ? isRelevantBotGroupFailure({
+          bot_id: failure.botId,
+          requester_id: failure.requesterId ?? (source.isSelf === true ? selfActorId : undefined),
+          mask_owner_id: failure.maskOwnerId,
+          plan_id: failure.planId,
+        }, {
+          selfId: selfActorId,
+          member,
+          planCreatorId: failure.planCreatorId,
+        })
+      : (!failure.maskOwnerId && (isSelfRequested || isOwnBotGroupWork(member, false)));
+    if (!own) continue;
+    seen.add(dedupeKey);
+    const list = result.get(source.id) ?? [];
+    list.push(failure);
+    result.set(source.id, list);
+  }
+  return result;
+}
+
 export type BotGroupErrorVariant =
   | 'turnAlreadyStarted'
   | 'invalidAttachment'
@@ -702,7 +725,11 @@ export type BotGroupErrorVariant =
   | 'hostNotReady'
   | 'planOpen'
   | 'planClosed'
-  | 'quoteUnavailable';
+  | 'quoteUnavailable'
+  | 'topicPostForbidden'
+  | 'threadShareForbidden'
+  | 'topicRootDeleted'
+  | 'messageDeleteForbidden';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -730,16 +757,16 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['PLAN_CLOSED', 'planClosed'],
   ['TURN_ALREADY_STARTED', 'turnAlreadyStarted'],
   ['QUOTE_UNAVAILABLE', 'quoteUnavailable'],
+  ['TOPIC_POST_FORBIDDEN', 'topicPostForbidden'],
+  ['THREAD_SHARE_FORBIDDEN', 'threadShareForbidden'],
+  ['TOPIC_ROOT_DELETED', 'topicRootDeleted'],
+  ['MESSAGE_DELETE_FORBIDDEN', 'messageDeleteForbidden'],
 ]);
 
-/** Specific error copy when the host names a cause the user can act on. */
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {
   return (errorCode && ERROR_VARIANTS.get(errorCode)) || null;
 }
 
-// ---- 分工 (docs/product-rules/bot-group-chat.md §7) --------------------------
-
-/** Merge plan snapshots from an older page under the latest read; the latest wins. */
 export function mergeBotGroupPlans(
   older: readonly BotGroupPlanView[],
   latest: readonly BotGroupPlanView[],
@@ -750,7 +777,6 @@ export function mergeBotGroupPlans(
   return [...byId.values()];
 }
 
-/** The group's open plan with its steps, when the host sent it along with the detail. */
 export function openBotGroupPlan(
   group: Pick<BotGroupDetail, 'openPlan' | 'plans'>,
 ): BotGroupPlanView | null {
@@ -760,19 +786,14 @@ export function openBotGroupPlan(
   return plan && isBotGroupPlanOpen(plan.status) ? plan : null;
 }
 
-/** The step the host reports as current (running, being redone, or last finished / failed). */
 export function currentBotGroupPlanStep(plan: BotGroupPlanView): BotGroupPlanStepView | null {
   if (plan.currentStep === null) return null;
   return plan.steps.find((step) => step.position === plan.currentStep) ?? null;
 }
 
-/** Assignment and device admission are different states; stopped plans override stale step state. */
 export function botGroupPlanStepState(plan: BotGroupPlanView, step: BotGroupPlanStepView) {
   if (plan.kind === 'talk' && step.status === 'running' && plan.status === 'stopped') return 'stopped';
   if (plan.kind === 'talk' && step.status === 'running' && step.executionStatus === 'queued') return 'queued';
-  // A discussion turn that finished without publishing a message answered `NO_REPLY`, so the group
-  // shows nothing for it: it was skipped, not spoken. Only an explicit `null` counts — a host that
-  // does not report the field at all (legacy projection) keeps the plain done state.
   if (plan.kind === 'talk' && step.status === 'done' && step.resultMessageId === null) return 'skipped';
   return step.status;
 }
@@ -789,10 +810,6 @@ export type BotGroupPlanFollowUp =
   | { kind: 'continue'; next: BotGroupPlanStepView }
   | { kind: 'retry'; failed: BotGroupPlanStepView };
 
-/**
- * What the timeline offers under a plan that stopped after a step: 「下一步 · 继续」
- * when the step finished and another one waits, 「没做完 · 重试」 when it failed.
- */
 export function botGroupPlanFollowUp(plan: BotGroupPlanView | null): BotGroupPlanFollowUp | null {
   if (!plan || plan.status !== 'waiting') return null;
   const current = currentBotGroupPlanStep(plan);
@@ -804,7 +821,6 @@ export function botGroupPlanFollowUp(plan: BotGroupPlanView | null): BotGroupPla
   return next ? { kind: 'continue', next } : null;
 }
 
-/** Composer copy that follows the open plan (placeholder and the 「安排分工」 gate). */
 export type BotGroupComposerPlanState =
   | { kind: 'proposed' }
   | { kind: 'running'; botName: string; talk?: boolean }
@@ -814,24 +830,18 @@ export function botGroupComposerPlanState(plan: BotGroupPlanView | null, replyMo
   if (!plan) return null;
   if (plan.status === 'proposed') return { kind: 'proposed' };
   const current = currentBotGroupPlanStep(plan);
-  // Keep the work-plan state for the division gate, but name a recipient only when
-  // ordinary text is actually forwarded to that worker (including legacy plans).
   const botName = replyMode === 'mentioned' ? '' : current?.botName.trim() ?? '';
-  // Only promise additions when unmentioned words actually reach the speaking teammate.
   if (plan.status === 'running' && plan.kind === 'talk') return plan.canAdd === false || replyMode === 'mentioned' ? null : { kind: 'running', botName, talk: true };
   if (plan.status === 'running') return { kind: 'running', botName };
-  // A queue waiting for 继续 takes a new request, not changes to the last answer (bot-group-chat.md §4.0).
   if (plan.status === 'waiting' && plan.kind === 'talk') return null;
   if (plan.status === 'waiting') return { kind: 'waiting', botName, stepDone: current?.status === 'done' };
   return null;
 }
 
-/** A plan that is running or waiting blocks a new 「安排分工」 (the host answers PLAN_OPEN). */
 export function isBotGroupDivisionBlocked(state: BotGroupComposerPlanState | null): boolean {
   return state?.kind === 'running' || state?.kind === 'waiting';
 }
 
-/** Copy variant for a timeline notice; plan-scoped member notices speak about a step. */
 export type BotGroupNoticeVariant =
   | 'memberJoined'
   | 'memberFailed'
@@ -854,7 +864,6 @@ const NOTICE_VARIANTS: ReadonlyMap<string, BotGroupNoticeVariant> = new Map<BotG
   ['workdir-unavailable', 'workdirUnavailable'],
 ]);
 
-/** Member notices inside a plan are about a step, not a chat reply. */
 const STEP_NOTICE_VARIANTS: ReadonlyMap<string, BotGroupNoticeVariant> = new Map<BotGroupNoticeCode, BotGroupNoticeVariant>([
   ['member-failed', 'stepFailed'],
   ['member-timeout', 'stepTimeout'],
@@ -869,11 +878,6 @@ export function botGroupNoticeVariant(
   return (planScoped ? STEP_NOTICE_VARIANTS.get(code) : undefined) ?? NOTICE_VARIANTS.get(code) ?? null;
 }
 
-/**
- * Absolute path of a hand-off file, or null when the entry could leave the plan's
- * work directory. The host lists files relative to `workDir` with POSIX separators;
- * the join follows the work directory's own separator so Windows paths stay native.
- */
 export function botGroupPlanFilePath(workDir: string | null, file: string): string | null {
   if (!workDir || !file) return null;
   if (file.startsWith('/') || file.includes('\\') || /^[A-Za-z]:/.test(file)) return null;
@@ -881,33 +885,28 @@ export function botGroupPlanFilePath(workDir: string | null, file: string): stri
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return null;
   const windows = /^[A-Za-z]:[\\/]/.test(workDir) || workDir.startsWith('\\\\');
   const separator = windows ? '\\' : '/';
-  const base = workDir.replace(/[\\/]+$/, '');
+  let baseEnd = workDir.length;
+  while (baseEnd > 0 && (workDir.charCodeAt(baseEnd - 1) === 47 || workDir.charCodeAt(baseEnd - 1) === 92)) {
+    baseEnd -= 1;
+  }
+  const base = workDir.slice(0, baseEnd);
   return `${base}${separator}${segments.join(separator)}`;
 }
 
 export type BotGroupSidebarPlanPreview =
-  /** Running treatment: the organizer is working out a plan. */
   | { kind: 'planning'; botName: string }
-  /** Running treatment: a step is in progress. `step` is 1-based. */
   | { kind: 'running'; botName: string; step: number | null; total: number }
   | { kind: 'proposed'; organizerName: string }
   | { kind: 'step-done'; botName: string }
   | { kind: 'step-failed'; botName: string }
-  /** Waiting, but the host did not name the step (older host or a removed step). */
   | { kind: 'waiting' };
 
-/** Running previews take the speaking row's place (orange sparkles). */
 export function isRunningBotGroupSidebarPreview(
   preview: BotGroupSidebarPlanPreview | null,
 ): preview is Extract<BotGroupSidebarPlanPreview, { kind: 'planning' | 'running' }> {
   return preview?.kind === 'planning' || preview?.kind === 'running';
 }
 
-/**
- * Sidebar line for the group's plan: the organizer working out a plan, a step in
- * progress, a plan waiting for 开始, or a step waiting for 继续 / 重试. Null falls back
- * to the speaking row or the latest message.
- */
 export function botGroupSidebarPlanPreview(group: BotGroupSummary): BotGroupSidebarPlanPreview | null {
   const memberName = (botId: string | null) =>
     group.members.find((member) => member.botId === botId)?.name.trim() ?? '';
@@ -932,25 +931,21 @@ export function botGroupSidebarPlanPreview(group: BotGroupSummary): BotGroupSide
   return null;
 }
 
-/** Last path segment for compact labels (project folder, file chips). */
 export function botGroupPathBasename(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
 
-/** Public media stay accessible without granting group bodies local media authority. */
 function publicMediaLink(src: string): string | null {
   try {
     const url = new URL(src);
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    // Keep the URL inside one autolink; descriptions continue through literal text.
     return `<${url.href.replace(/[<>\\]/g, char => encodeURIComponent(char))}>`;
   } catch {
     return null;
   }
 }
 
-/** Display-only body fragments. Literal component text never becomes Markdown syntax. */
 export function botGroupBodyParts(content: string, authorKind?: BotGroupMessageView['authorKind']): Array<{ kind: 'text' | 'markdown'; content: string }> {
   if (authorKind !== 'bot') return [{ kind: 'markdown', content }];
   const parts = splitRichAnswer(content);
@@ -958,7 +953,6 @@ export function botGroupBodyParts(content: string, authorKind?: BotGroupMessageV
     const source = content.slice(part.key, parts[index + 1]?.key ?? content.length);
     if (part.kind === 'markdown') return [{ kind: 'markdown' as const, content: source }];
     const doc = new RichAnswerStream().update(part.source, true);
-    // Preserve malformed or empty answers rather than silently dropping source content.
     if (doc.issues) return [{ kind: 'markdown' as const, content: source }];
     const values = richResolvedValues(doc);
     let unavailableChart = false;
@@ -971,9 +965,7 @@ export function botGroupBodyParts(content: string, authorKind?: BotGroupMessageV
       if (!node) return;
       const label = richString(node, 'label');
       if (['image', 'video', 'audio', 'svg'].includes(node.kind)) {
-        // Group body has no task-local media authority. Keep its description readable.
         const description = [label, richString(node, 'alt'), richString(node, 'caption')].filter(text => text.trim()).join('\n');
-        // A neutral type marker is not a promise that an attachment was delivered.
         const placeholder = node.kind === 'image' ? '🖼' : node.kind === 'video' ? '🎞' : node.kind === 'audio' ? '♪' : '◇';
         add(description || placeholder);
         const link = publicMediaLink(richString(node, 'src'));
@@ -993,7 +985,6 @@ export function botGroupBodyParts(content: string, authorKind?: BotGroupMessageV
         else if (node.kind === 'icon') add([label, richString(node, 'text')].filter(Boolean).join('\n'));
         else if (node.kind === 'divider') add('---', 'markdown');
         else {
-          // Show authored defaults only; an untouched control is not a user answer.
           const current = node.props.default;
           const selected = node.kind === 'select' ? richOptions(node).find(option => option.value === current)?.label : undefined;
           const display = selected ?? (typeof current === 'string' || typeof current === 'number' || typeof current === 'boolean' ? String(current) : '');
@@ -1003,29 +994,22 @@ export function botGroupBodyParts(content: string, authorKind?: BotGroupMessageV
       node.children.forEach(visit);
     };
     doc.roots.forEach(visit);
-    // Do not present a partial chart as complete data; preserve its source block.
     return result.length && !unavailableChart ? result : [{ kind: 'markdown' as const, content: source }];
   });
 }
 
-/** A long queue shows this many turns around the current one until it is expanded. */
 const QUEUE_VISIBLE_STEPS = 3;
 
-/** The turns a folded queue shows: the one before the current turn, it, and the next. */
 export function botGroupQueueWindow(plan: BotGroupPlanView): { start: number; end: number } {
   const count = plan.steps.length;
-  // Folding away a single turn saves nothing.
   if (count <= QUEUE_VISIBLE_STEPS + 1) return { start: 0, end: count };
   const active = plan.steps.findIndex((step) => step.status !== 'done' && step.status !== 'skipped');
   const start = Math.min(Math.max((active < 0 ? count - 1 : active) - 1, 0), count - QUEUE_VISIBLE_STEPS);
   return { start, end: start + QUEUE_VISIBLE_STEPS };
 }
 
-// ---- In-group 话题 index (Desktop + Mobile) ---------------------------------------------
-
 export type BotGroupThreadFilter = 'mine' | 'all';
 
-/** Threads the reader participated in, was mentioned in (read or unread), or explicitly follows. */
 export function isBotGroupThreadMine(thread: BotGroupThreadSummary): boolean {
   return thread.participated === true
     || thread.mentionedMe === true
@@ -1033,14 +1017,12 @@ export function isBotGroupThreadMine(thread: BotGroupThreadSummary): boolean {
     || thread.unread.mentioned === true;
 }
 
-/** Quiet actionable-unread gate: only unread @mentions or unread replies in followed threads. */
 export function isBotGroupThreadActionable(thread: BotGroupThreadSummary, openRootId: string | null = null): boolean {
   return thread.rootId !== openRootId
     && thread.unread.count > 0
     && (thread.unread.mentioned === true || thread.following === true);
 }
 
-/** True when any thread in the group has an actionable unread reply (drives the quiet header dot). */
 export function hasActionableGroupThreads(
   threads: readonly BotGroupThreadSummary[] | undefined,
   openRootId: string | null = null,
@@ -1048,7 +1030,6 @@ export function hasActionableGroupThreads(
   return Boolean(threads?.some(thread => isBotGroupThreadActionable(thread, openRootId)));
 }
 
-/** Chronological anchor for sorting the thread index (newest activity first). */
 export function botGroupThreadActivityAt(thread: BotGroupThreadSummary): number {
   const candidates = [thread.lastReply?.createdAt, thread.lastMention?.createdAt, thread.rootCreatedAt];
   return candidates.reduce<number>((latest, value) => (typeof value === 'number' && Number.isFinite(value) ? Math.max(latest, value) : latest), 0);
@@ -1059,11 +1040,6 @@ const THREAD_GH_CODE_REF_RE =
 const THREAD_GL_CODE_REF_RE =
   /https:\/\/([^/\s<>"'`]+)\/((?:[A-Za-z0-9_.-]+\/)+)([A-Za-z0-9_.-]+)\/-\/(merge_requests|issues)\/([1-9]\d*)\b/gi;
 
-/**
- * Deterministically extracts GitHub PR/Issue and GitLab MR/Issue URLs from thread texts.
- * Callers pass texts newest-first (latest replies -> older replies -> root) so the first item
- * of each kind is the thread's most recent PR or Issue. Bare `#123` mentions are never guessed.
- */
 export function extractBotGroupThreadCodeRefs(
   texts: readonly string[],
   limit = 8,
@@ -1126,7 +1102,6 @@ export function extractBotGroupThreadCodeRefs(
   return refs;
 }
 
-/** Extracts PR/Issue links from structured chat messages (newest-first), skipping quote/process cards and including task-card PR URLs. */
 export function extractBotGroupThreadCodeRefsFromMessages(
   messages: readonly {
     content: readonly {
@@ -1161,7 +1136,6 @@ export function extractBotGroupThreadCodeRefsFromMessages(
   return extractBotGroupThreadCodeRefs(texts, limit);
 }
 
-/** Picks at most 1 latest Issue and 1 latest PR for compact sidebar-style row display. */
 export function pickBotGroupThreadDisplayRefs(
   refs: readonly BotGroupThreadCodeRef[] | undefined,
 ): { issue: BotGroupThreadCodeRef | null; pr: BotGroupThreadCodeRef | null } {
@@ -1176,7 +1150,6 @@ export function pickBotGroupThreadDisplayRefs(
   return { issue, pr };
 }
 
-/** Compact number label matching sidebar PR chips (`#13107` / `!42`). */
 export function botGroupCodeRefLabel(
   ref: Pick<BotGroupThreadCodeRef, 'kind' | 'provider' | 'number'>,
 ): string {
@@ -1192,10 +1165,6 @@ export interface BotGroupThreadRootFallback {
   text: string;
 }
 
-/**
- * Classifies a non-text thread root message (task card, share card, media, or other card)
- * so the thread list can show its type/title instead of falling back to "No text".
- */
 export function describeBotGroupThreadRootFallback(message: {
   deleted?: unknown;
   threadRootId?: unknown;
@@ -1235,7 +1204,6 @@ export function describeBotGroupThreadRootFallback(message: {
   return null;
 }
 
-/** Formats a thread row's single-line title, identifying non-text roots by type/title. */
 export function formatBotGroupThreadRootTitle(
   thread: Pick<BotGroupThreadSummary, 'rootText' | 'rootKind'>,
   labels: {
@@ -1271,12 +1239,6 @@ function compareBotGroupThreadsByActivity(a: BotGroupThreadSummary, b: BotGroupT
   return botGroupThreadActivityAt(b) - botGroupThreadActivityAt(a) || a.rootId.localeCompare(b.rootId);
 }
 
-/**
- * Projects a group's threads for the quiet in-group 话题 index:
- * - Filters by scope (`mine` / `all`) and search query.
- * - Keeps actionable unread threads in a compact leading section without letting old unreads
- *   corrupt chronological order in the main list.
- */
 export function filterBotGroupThreads(
   threads: readonly BotGroupThreadSummary[],
   filter: BotGroupThreadFilter,

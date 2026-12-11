@@ -1,5 +1,3 @@
-// 启动阻断错误屏:远程端点清单拉取失败时全屏展示(CenteredScreen 的错误态姊妹件)。
-// 阻断语义:没有"跳过 / 稍后再说",只有重试——拉不到清单应用不能继续。
 import { Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { fontWeight, useThemedStyles, type ThemeColors } from '@/theme';

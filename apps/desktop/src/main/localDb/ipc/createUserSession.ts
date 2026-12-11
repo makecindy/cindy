@@ -1,8 +1,5 @@
-/** Ordinary task creation, shared by local IPC and authenticated Host clients.
- * Entry adapters validate caller identity; this service owns identical task data,
- * draft lifecycle, directory grants and model admission on every launcher. */
 import { isAbsolute } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../client/current.js';
 import { sessions } from '../schema.js';
 import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
@@ -11,6 +8,7 @@ import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../ma
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
+import { projectSessionContextWindow, type ContextWindowSession } from '../../../shared/sessionContextWindow.js';
 import { isRetainableProjectSession } from '../../../shared/sessionSource.js';
 import { requireObject, requireString, throwIpcError } from '../../utils/ipcValidate.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
@@ -25,9 +23,28 @@ import { withWorktreeResourceLocks } from '../../worktree/resourceLock.js';
 import { createLogger } from '../../logger.js';
 import { withSessionRouteLock } from '../sessionRouteLock.js';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
+import { isValidWorktreeSparseProfileId } from '../../../shared/worktreeSparseProfile.js';
 
 const log = createLogger('local-db-sessions');
+const inflightLocalPluginWorktreeCreates = new WeakMap<object, Set<string>>();
+
+function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
+  let set = inflightLocalPluginWorktreeCreates.get(owner);
+  if (!set) {
+    set = new Set<string>();
+    inflightLocalPluginWorktreeCreates.set(owner, set);
+  }
+  return set;
+}
+
 export interface UserSessionCreatePorts {
+  review?: { parentId: string; operationId: string; token: string };
+  expectedWorkspaceKind?: 'dialogue' | 'project';
+  assertCurrent?: () => void;
+  assertBeforeInsert?: () => void;
+  didInsert?: () => void;
+  ignoreLocalDraftDefaults?: boolean;
+  resolveContextWindow?: (session: ContextWindowSession) => number | null;
   senderId: number;
   userDataDir: string;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
@@ -54,6 +71,7 @@ export async function withWorktreeMutation<T>(resources: string[], task: () => P
 export async function createUserSession(body: unknown, ports: UserSessionCreatePorts) {
     const owner = getCurrentDbClientSnapshot();
     const assertOwner = () => {
+      ports.assertCurrent?.();
       if (!owner || getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Account changed; create the task again');
     };
     assertOwner();
@@ -61,8 +79,6 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     const now = Date.now();
     const bodyObj = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
     const id = resolveBusinessSessionId(bodyObj.id);
-    // 未发送任务（新建页开始输入时先建出来，见 provisionalSessions.ts）：只给本机普通任务，
-    // 延后的创建副作用在第一次发送转正时补做。
     const { provisional: provisionalFlag, localPluginWorktree, ...sessionBody } = bodyObj;
     const provisional = provisionalFlag === true;
     if (provisional && (
@@ -72,15 +88,11 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       throwIpcError('INVALID_PARAMS', 'only ordinary local tasks can be opened before the first send');
     }
     const createBody = sessionBody as Parameters<typeof sessionCreateToRow>[1];
-    // M16: agentKind 白名单校验（防止 renderer 传非法值）
     const ALLOWED_AGENT_KINDS = new Set<string>(['cc', 'codex', 'pi', 'acp']);
     if (bodyObj.agentKind !== undefined && !ALLOWED_AGENT_KINDS.has(bodyObj.agentKind as string)) {
       throwIpcError('INVALID_PARAMS', `invalid agentKind: ${String(bodyObj.agentKind)}`);
     }
     if (bodyObj.agentKind === 'acp') {
-      // Plugin engine tasks (docs/plans/acp-plugin-bridge.md): chosen at the computer the task is
-      // on, through the plugin harness id. The engine is this computer's, or one that another
-      // computer of the same account opened for remote use; never an SSH host or a shared provider.
       if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'plugin engine tasks can only be created on this computer');
       if (!pluginEngineKeyFromProviderId(typeof bodyObj.providerId === 'string' ? bodyObj.providerId : null)) {
         throwIpcError('INVALID_PARAMS', 'a plugin engine task needs providerId acp-plugin:<plugin>:<harness>');
@@ -116,7 +128,6 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     ) {
       throwIpcError('INVALID_PARAMS', `invalid orcaRole: ${String(bodyObj.orcaRole)}`);
     }
-    // Agent 在同账号另一台电脑运行：只接受设备 id 形态的值(与 maker:create-session 同一规则)。
     if (
       bodyObj.agentDeviceId !== undefined &&
       bodyObj.agentDeviceId !== null &&
@@ -142,10 +153,22 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       const request = requireObject(localPluginWorktree, 'localPluginWorktree');
       const name = requireString(request.name, 'worktree.name');
       const sourceBranch = requireString(request.sourceBranch, 'worktree.sourceBranch');
+      const sparseProfile = request.sparseProfile === undefined
+        ? undefined
+        : requireString(request.sparseProfile, 'worktree.sparseProfile');
       if (name.length > 20 || sourceBranch.length > 1024 || sourceBranch.startsWith('-') || sourceBranch.includes('\0')) {
         throwIpcError('INVALID_PARAMS', 'Invalid worktree name or source branch');
       }
-      worktreeRequest = { sessionId: id, baseRepo: explicitWorkingDir, name, sourceBranch };
+      if (sparseProfile !== undefined && !isValidWorktreeSparseProfileId(sparseProfile)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid worktree sparse profile');
+      }
+      worktreeRequest = {
+        sessionId: id,
+        baseRepo: explicitWorkingDir,
+        name,
+        sourceBranch,
+        ...(sparseProfile ? { sparseProfile } : {}),
+      };
     }
     assertRendererSessionSourceAllowed({
       source: bodyObj.source,
@@ -158,6 +181,8 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
     assertOwner();
     const workspaceKind = membership?.workspaceKind ?? requestedKind;
+    if (ports.expectedWorkspaceKind && ports.expectedWorkspaceKind !== workspaceKind)
+      throwIpcError('PRECONDITION_FAILED', 'Project membership changed before task creation');
     const workingDir =
       workspaceKind === 'dialogue' && !explicitWorkingDir
         ? ensureDialogueWorkspaceDir(id, now)
@@ -194,55 +219,96 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         );
       }
     }
-    // 未发送任务在写入之前就登记：行一出现，任务列表 / 控制端 / IM / hook 的过滤就已生效。
     assertOwner();
     const markedProvisional = provisional && !isProvisionalSession(id);
     if (markedProvisional) {
-      // Only a dialogue folder allocated here is ours to tidy up if the task is discarded.
       const managedDir = workspaceKind === 'dialogue' && !explicitWorkingDir ? workingDir : undefined;
       markProvisionalSession(id, now, managedDir);
     }
     let insertRow: Awaited<ReturnType<typeof openSession>>['row'];
     let row: typeof sessions.$inferSelect | undefined;
     try {
-      ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
+      ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner, assertWritable: ports.assertBeforeInsert ? assertOwner : undefined,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
-        ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
+        ...(ports.review ? { source: 'review' as const,
+          finalize: () => ({ permissionMode: 'ask' as const, parentSessionId: ports.review!.parentId }) } : {}),
+        ...(ports.ignoreLocalDraftDefaults ? { ignoreLocalDraftDefaults: true } : {}),
+        ...(ports.review || provisional || worktreeRequest ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
         if (worktreeRequest && worktrees) {
-          // Do not publish a base-repo task while checkout is still in flight.
-          // Model admission is already complete, before the first Git write.
           const request = worktreeRequest;
+          const ownerInflight = getInflightLocalPluginWorktreeCreates(owner!);
+          const isUnclaimed = async () => {
+            assertCurrent();
+            const [existing] = await db.select({ id: sessions.id }).from(sessions)
+              .where(eq(sessions.id, id)).limit(1);
+            assertCurrent();
+            return !existing;
+          };
           await withSessionRouteLock(id, async () => {
-            const isUnclaimed = async () => {
-              assertCurrent();
-              const [existing] = await db.select({ id: sessions.id }).from(sessions)
-                .where(eq(sessions.id, id)).limit(1);
-              assertCurrent();
-              return !existing;
-            };
-            if (!(await isUnclaimed())) throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+            assertCurrent();
+            if (ownerInflight.has(id) || !(await isUnclaimed())) {
+              throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+            }
+            ownerInflight.add(id);
+          }, undefined, () => 'createUserSession:reserve');
+          try {
             const result = await worktrees.create(request, assertCurrent);
             if (!result.ok) throwIpcError('PRECONDITION_FAILED', 'Could not create the task worktree');
             const worktreePath = normalizeWorkingDirForStorage(result.meta.path)!;
+            const isWorktreeUnclaimed = async () => {
+              assertCurrent();
+              const [existing] = await db.select({
+                id: sessions.id,
+                workingDir: sessions.workingDir,
+                worktreePath: sessions.worktreePath,
+              }).from(sessions).where(eq(sessions.id, id)).limit(1);
+              assertCurrent();
+              if (!existing) return true;
+              return existing.workingDir !== worktreePath && existing.worktreePath !== worktreePath;
+            };
             try {
-              await withWorktreeMutation([worktreePath], async () => {
-                assertCurrent();
-                await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
-              });
+              await withSessionRouteLock(id, async () => {
+                await withWorktreeMutation([worktreePath], async () => {
+                  assertCurrent();
+                  if (!(await isUnclaimed())) {
+                    throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+                  }
+                  assertCurrent();
+                  ports.assertBeforeInsert?.();
+                  await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
+                });
+              }, undefined, () => 'createUserSession:commit');
             } catch (error) {
-              // A committed row or an unavailable owner/DB is never safe to discard.
-              await worktrees.discard(id, result.meta.path, isUnclaimed).catch(() => {
+              await worktrees.discard(id, result.meta.path, isWorktreeUnclaimed).catch(() => {
                 log.warn('Could not discard an unclaimed plugin task worktree', { sessionId: id });
               });
               throw error;
             }
-          });
+          } finally {
+            ownerInflight.delete(id);
+          }
           return;
         }
         const resource = !prepared.remoteHostId && prepared.workingDir
           ? managedWorktreeRoot(prepared.workingDir) : null;
-        const insert = async () => { assertCurrent(); await db.insert(sessions).values(prepared); };
+        const insert = async () => {
+          assertCurrent();
+          ports.assertBeforeInsert?.();
+          const review = ports.review;
+          if (review) {
+            db.transaction(t => {
+              const owned = t.get(sql`SELECT 1 FROM review_start_receipts r JOIN messages m
+                ON m.session_id=r.source_session_id AND m.client_id='review:source-lease:v1' AND m.content=r.original_token
+                WHERE r.source_session_id=${review.parentId} AND r.operation_id=${review.operationId}
+                AND r.owner_scope=${owner!.userId} AND r.original_token=${review.token}
+                AND r.child_id=${id} AND r.phase='card-created'`);
+              if (!owned) throwIpcError('PRECONDITION_FAILED', 'Reviewer reservation changed');
+              t.insert(sessions).values(prepared).run();
+            }, { behavior: 'immediate' });
+          } else await db.insert(sessions).values(prepared).run();
+          ports.didInsert?.();
+        };
         if (resource) await withWorktreeMutation([resource], insert);
         else await insert();
       }));
@@ -257,25 +323,14 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       log.info('provisional session opened', { sessionId: id, workspaceKind: insertRow.workspaceKind });
       return sessionToCamel({ ...row, messageCount: 0 });
     }
-    // recent-workdirs: 项目目录走 sidebar 分组,要进"最近"列表;dialogue 目录是
-    // app-managed 临时 cwd,跟用户选过的项目目录语义不同,不污染最近列表。
-    // 失败仅日志,不阻断创建流程。
-    //
-    // remote 项目排除:recent_workdirs 表只有 path 主键、无 host 维度,若把 remote
-    // 路径写进去,后续 New Maker 项目下拉选中它时会丢失 host、按本机路径创建出一个
-    // 错误的本地会话(指向本机不存在的同名目录)。在 host-aware 最近项目(给该表加
-    // remote_host_id 列 + picker 区分 local/remote)落地前,remote 项目一律不进最近列表。
     if (
-      insertRow.workspaceKind === 'project' &&
+      !ports.review && insertRow.workspaceKind === 'project' &&
       insertRow.workingDir &&
       !insertRow.remoteHostId &&
       isRetainableProjectSession(insertRow)
     ) {
       void touchRecentWorkdir(insertRow.projectDir ?? insertRow.workingDir, now);
     }
-    // 订阅槽①旁路通知(fire-and-forget,动态 import 防环):意识旁听会话创建。
-    // 资格过滤(用户主会话)与订阅者快路径都在 cindy-brain 内部,这里零判断。
     ports.notifyPluginSessionCreated({ sessionId: id, ...(row.workingDir ? { workdir: row.workingDir } : {}) });
-    // 新建 session 必然无 message，直接拼 0，免一次 join。
-    return sessionToCamel({ ...row, messageCount: 0 });
+    return sessionToCamel(projectSessionContextWindow({ ...row, messageCount: 0 }, ports.resolveContextWindow));
 }

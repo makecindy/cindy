@@ -1,12 +1,3 @@
-/**
- * 中断自愈簿记的生命周期不变量。
- *
- * 这一族在 review 里连着被抓出四轮真问题(悬空结算、定时器不撤、句柄被覆盖而不取消、
- * 暂存被覆盖或丢弃而不补落),共同点是**错法都不抛异常**:表现只有"历史里少一条错误卡"
- * 或"多一条假的已重新连接"。逻辑原先长在 register 的巨型 wiring 里,起不了单测;搬出来
- * 之后这里逐条锁死。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotGroupLaneTerminal } from '../botGroupChatService.js';
 import { createProviderGroupHeldWorkerTerminals } from '../../provider-group/heldWorkerTerminals.js';
@@ -34,22 +25,33 @@ function createHarness() {
   const persisted: Array<{ sessionId: string; detail: SuppressedTurnError }> = [];
   const outcomes: Array<{ sessionId: string; clientId: string; outcome: AutoResumeOutcome }> = [];
   const guardRollbacks: string[] = [];
-  const abandons: Array<{ sessionId: string; message?: string }> = [];
+  const abandons: Array<{ sessionId: string; message?: string; persistId?: string }> = [];
   const surfaced: Array<{ sessionId: string; detail: SuppressedTurnError }> = [];
   const orcaFinalized: Array<{ sessionId: string; payload: OrcaSuppressedTerminal }> = [];
+  const orcaFinalizedRestored: boolean[] = [];
   const autoResumeFailed: Array<{ sessionId: string; attemptToken?: number }> = [];
   const groupFinalized: BotGroupLaneTerminal[] = [];
   const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+  let persistSeq = 0;
   const deps: AutoResumeBookkeepingDeps = {
-    persistSuppressedError: (sessionId, detail) => persisted.push({ sessionId, detail }),
+    persistSuppressedError: (sessionId, detail) => {
+      persisted.push({ sessionId, detail });
+      return `persisted-err-${++persistSeq}`;
+    },
     surfaceSuppressedError: (sessionId, detail) => surfaced.push({ sessionId, detail }),
-    finalizeOrcaSuppressedTerminal: (sessionId, payload) =>
-      orcaFinalized.push({ sessionId, payload }),
+    finalizeOrcaSuppressedTerminal: (sessionId, payload, restoredRecovery) => {
+      orcaFinalized.push({ sessionId, payload });
+      orcaFinalizedRestored.push(restoredRecovery === true);
+    },
     finalizeBotGroupSuppressedTerminal: terminal => groupFinalized.push(terminal),
     markOutcome: (sessionId, clientId, outcome) => outcomes.push({ sessionId, clientId, outcome }),
     rollbackGuardPendingResume: (sessionId) => guardRollbacks.push(sessionId),
-    abandonTakeover: (sessionId, message) =>
-      abandons.push({ sessionId, ...(message !== undefined ? { message } : {}) }),
+    abandonTakeover: (sessionId, message, _attemptToken, persistId) =>
+      abandons.push({
+        sessionId,
+        ...(message !== undefined ? { message } : {}),
+        ...(persistId !== undefined ? { persistId } : {}),
+      }),
     onAutoResumeFailed: (sessionId, attemptToken) => autoResumeFailed.push({ sessionId, attemptToken }),
     log: (message, fields) => logs.push({ message, fields }),
   };
@@ -58,6 +60,7 @@ function createHarness() {
     persisted,
     surfaced,
     orcaFinalized,
+    orcaFinalizedRestored,
     groupFinalized,
     outcomes,
     guardRollbacks,
@@ -195,7 +198,6 @@ describe('被压住的错误详情:必有人补落', () => {
     expect(h.book.markReplacementDispatching('s1', 'retry-1')).toBe(true);
     expect(h.book.shouldSuppressAgentIslandError('s1')).toBe(false);
 
-    // sendToAgent 可在返回前同步发出 replacement 自己的 retryable error。
     h.book.stashSuppressedError('s1', { message: 'new interruption' });
     expect(h.persisted, '旧 transient error 已被 replacement 取代，不应补回历史').toEqual([]);
     expect(h.book.isSuppressedErrorClaimedByRetry('s1', 'retry-1')).toBe(false);
@@ -230,7 +232,7 @@ describe('被压住的错误详情:必有人补落', () => {
     expect(h.persisted).toHaveLength(1);
     expect(h.surfaced).toEqual([{ sessionId: 's1', detail: { message: 'boom' } }]);
     expect(h.outcomes).toEqual([{ sessionId: 's1', clientId: 'c-1', outcome: 'failed' }]);
-    expect(h.abandons).toEqual([{ sessionId: 's1', message: 'boom' }]);
+    expect(h.abandons).toEqual([{ sessionId: 's1', message: 'boom', persistId: 'persisted-err-1' }]);
   });
 
   it('finalize(surfaceError=false):仍补落,但不重新呈现错误(用户已自己接手)', () => {
@@ -337,7 +339,6 @@ describe('退避排期:必可撤销、必只认自己那次', () => {
     vi.advanceTimersByTime(10_000);
     expect(run).not.toHaveBeenCalled();
     expect(h.guardRollbacks).toEqual(['s1']);
-    // 没有排期时是 no-op,不会重复回滚。
     h.book.cancelSchedule('s1');
     expect(h.guardRollbacks).toEqual(['s1']);
   });
@@ -356,8 +357,6 @@ describe('退避排期:必可撤销、必只认自己那次', () => {
   });
 
   it('后一次中断覆盖前一次时,前一次必须先被补落(否则它从历史里消失)', () => {
-    // 旧排期的定时器回调是上一次中断唯一剩下的补落路径,新排期一撤就没人管了(codex P1)。
-    // **补落必须发生在覆盖那一刻**(stash),放到 schedule 里就太晚了 —— 那时详情已被覆盖。
     const h = createHarness();
     h.book.stashSuppressedError('s1', { message: 'first interruption' });
     h.book.schedule('s1', 20_000, vi.fn());
@@ -367,7 +366,6 @@ describe('退避排期:必可撤销、必只认自己那次', () => {
     expect(h.surfaced, '被新一轮顶替只补历史，不能拿旧错误打扰用户').toEqual([]);
 
     h.book.schedule('s1', 3_000, vi.fn());
-    // 第二条仍在压制中,等它自己的结局。
     expect(h.book.flushSuppressedError('s1')).toBe(true);
     expect(h.persisted.map((p) => p.detail.message)).toEqual([
       'first interruption',
@@ -376,17 +374,12 @@ describe('退避排期:必可撤销、必只认自己那次', () => {
   });
 
   it('同一次中断只 stash 一次:第一次 stash 不会把自己补落出来', () => {
-    // 这是上一条 flush 成立的前提。调用方(register 的 onEvent 压制分支)是唯一 stash 点;
-    // 若接管路径再 stash 一遍,正在压制中的那条就会被自己补落出来 —— 红色错误卡与活动行
-    // 同时出现,本功能白做。
     const h = createHarness();
     h.book.stashSuppressedError('s1', { message: 'only interruption' });
     expect(h.persisted, '首次压制不该产生任何落库').toEqual([]);
   });
 
   it('被顶替的旧回调即使 fire 也不执行、不误删新句柄(令牌第二道防线)', () => {
-    // 手工构造"旧回调已 fire"的情形:令牌不匹配时必须直接 return,否则它会 delete 掉新
-    // 排期的句柄,teardown 从此取消不了任何东西(codex P1)。
     const h = createHarness();
     const timers: Array<() => void> = [];
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
@@ -402,7 +395,6 @@ describe('退避排期:必可撤销、必只认自己那次', () => {
     h.book.schedule('s1', 20_000, first);
     h.book.schedule('s1', 3_000, second);
 
-    // clearTimeout 被打桩成 no-op → 旧回调仍会被"触发",模拟真实竞态。
     timers[0]?.();
     expect(first).not.toHaveBeenCalled();
     expect(h.book.hasSchedule('s1'), '新排期的句柄不该被旧回调摘掉').toBe(true);
@@ -510,11 +502,6 @@ describe('退避排期:必可撤销、必只认自己那次', () => {
     expect(h.persisted).toEqual([{ sessionId: 's1', detail: { message: 'deferred error' } }]);
   });
 
-  // Unit regression: a capacity terminal before the user row persists changes
-  // owner from generic recovery to the group. The group lane terminal must travel
-  // with its error/Worker capture or a rejected handoff leaves the lane running
-  // forever (PR #6671 review; bot-group-chat.md §4.4). Unit: use real bookkeeping
-  // and hold release; earlier coverage only transferred the Worker terminal.
   it.each(['continued', 'rejected', 'declined'] as const)('transfers all deferred terminals and settles only final failure: %s', outcome => {
     const h = createHarness();
     const owner = { generation: 3, clientId: 'capacity-turn' };
@@ -616,7 +603,6 @@ describe('退避排期:必可撤销、必只认自己那次', () => {
 
 describe('会话终止收尾', () => {
   it('teardown:先补落错误行,再撤排期(含回滚)、清接管态、钉 failed', () => {
-    // 顺序重要:先补落 —— 后面就没人管那条详情了,删掉即等于那次中断消失(copilot review)。
     const h = createHarness();
     h.book.stashSuppressedError('s1', { message: 'boom' });
     h.book.registerPendingOutcome('s1', 'c-1');
@@ -649,7 +635,6 @@ describe('会话终止收尾', () => {
     expect(h.persisted).toHaveLength(1);
     expect(h.guardRollbacks).toEqual(['s1']);
     expect(h.outcomes).toHaveLength(1);
-    // 清接管态本身幂等(coordinator 侧没接管就 no-op),重复调用无副作用。
     expect(h.abandons).toEqual([{ sessionId: 's1' }, { sessionId: 's1' }]);
   });
 
@@ -799,6 +784,29 @@ describe('Orca L2 terminal 与 suppressed error 共用 owner', () => {
     expect(stopped.book.flushSuppressedErrorForRetry('s1', 'retry-1')).toBe(true);
     expect(stopped.orcaFinalized).toEqual([]);
   });
+  it('finalize 与 claimed retry 回滚透传 restoredRecovery，便于替身运行时重绑状态边界', () => {
+    const plain = createHarness();
+    const payload = createOrcaTerminal({ diagnostic: 'eof' });
+    plain.book.beginAttempt('s1', 1);
+    plain.book.stashSuppressedError('s1', { message: 'eof' }, 1);
+    plain.book.stashOrcaSuppressedTerminal('s1', payload);
+    plain.book.finalizeSuppressedError('s1', 1, { surfaceBanner: true });
+    expect(plain.orcaFinalizedRestored).toEqual([false]);
+
+    const restored = createHarness();
+    restored.book.beginAttempt('s1', 2);
+    restored.book.stashSuppressedError('s1', { message: 'eof' }, 2);
+    restored.book.stashOrcaSuppressedTerminal('s1', payload);
+    restored.book.finalizeSuppressedError('s1', 2, { surfaceBanner: true, restoredRecovery: true });
+    expect(restored.orcaFinalizedRestored).toEqual([true]);
+
+    const claimed = createHarness();
+    claimed.book.stashSuppressedError('s1', { message: 'eof' });
+    claimed.book.stashOrcaSuppressedTerminal('s1', payload);
+    claimed.book.claimSuppressedErrorForRetry('s1', 'retry-1', 'manual');
+    expect(claimed.book.surfaceSuppressedErrorForRetry('s1', 'retry-1')).toBe(true);
+    expect(claimed.orcaFinalizedRestored).toEqual([true]);
+  });
 });
 
 describe('shouldSkipOrcaWorkerTerminal', () => {
@@ -876,7 +884,6 @@ describe('shouldSkipOrcaWorkerTerminal', () => {
     h.book.stashOrcaSuppressedTerminal('s1', createOrcaTerminal());
     h.book.noteFailedTurnCompletionTail('s1', 5);
 
-    // User enqueue: force-flush drops the suppressed entry / Orca payload, no finalize.
     expect(h.book.supersedeUnclaimedErrorForUserIntervention('s1')).toBe(true);
     expect(h.book.hasSuppressedError('s1')).toBe(false);
     expect(h.orcaFinalized).toEqual([]);
@@ -958,8 +965,6 @@ describe('AutoResumeBookkeeping.rescheduleWaitingDelay & failure diagnostics', (
     expect(h.book.rescheduleWaitingDelay('s1', 3, 100)).toBe(false);
   });
 
-  // An account probe can resolve just before the backoff expires. Its result
-  // may advance that attempt's timer, but must never move it past the original deadline.
   it.each([
     { probeAtMs: 2_000, rescheduled: true, firesAtMs: 2_500 },
     { probeAtMs: 2_500, rescheduled: false, firesAtMs: 3_000 },

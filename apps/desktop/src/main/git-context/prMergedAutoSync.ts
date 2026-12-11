@@ -3,13 +3,9 @@ import type { AutoFastForwardResult } from '../worktree/branchSync.js';
 import type { PrStatusQuery, PrStatusResult } from './prStatusService.js';
 
 export interface PrMergedAutoSyncDeps {
-  /** Resolve unique local repository roots associated with sessions referencing this PR. */
   findLocalBaseReposForPr: (query: PrStatusQuery) => Promise<readonly string[]>;
-  /** Zero-token, strictly clean fast-forward of the repo's local default branch. */
   fastForwardDefaultBranch: (baseRepo: string) => Promise<AutoFastForwardResult>;
-  /** Optional hook after a local default branch fast-forwards (e.g. refresh git context). */
   onUpdated?: (baseRepo: string, branch: string, updated: number) => void;
-  /** Cooldown per repo root so simultaneous PR merges coalesce cleanly. */
   cooldownMs?: number;
   now?: () => number;
   log?: {
@@ -21,13 +17,6 @@ export interface PrMergedAutoSyncDeps {
 
 const DEFAULT_COOLDOWN_MS = 10_000;
 
-/**
- * Watches observed PR states and automatically fast-forwards the local default branch
- * of matching clean repositories when a PR transitions from a non-merged state to `merged`.
- *
- * Never triggers on initial cold-start observations of already-merged PRs, and never
- * touches dirty, diverged, or ahead checkouts (delegated to `tryFastForwardDefaultBranchAfterMerge`).
- */
 export class PrMergedAutoSync {
   private readonly seenStatus = new Map<string, PrStatusKind>();
   private readonly inflightRepos = new Set<string>();

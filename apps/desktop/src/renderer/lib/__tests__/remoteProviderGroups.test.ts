@@ -1,7 +1,3 @@
-/**
- * 远程供应商列表里的供应商组(provider-groups.md §10)：其他在线电脑的组里的电脑与分享收起，
- * 组所在电脑那一项标成供应商组。
- */
 import type { ProviderView } from '@cindy/model-providers';
 import { describe, expect, it } from 'vitest';
 
@@ -52,7 +48,6 @@ describe('collectRemoteProviderGroups', () => {
   });
 
   it('collapses every member into its group, including the one the task runs on, and says which group it is in', () => {
-    // 2026-10-11：任务被组换到 grok-bot-vm 上运行后，那台不再单独出现，归在 Mac mini 的组那一项下。
     const result = collectRemoteProviderGroups([
       { deviceId: 'mini', providers: [provider('anthropic', { group: group([
         { kind: 'device', agentDeviceId: 'vm-1', providerId: 'anthropic' },
@@ -77,7 +72,6 @@ describe('collectRemoteProviderGroups', () => {
     };
     const result = collectRemoteProviderGroups([{ deviceId: 'studio', providers: [provider('anthropic')] }], { anthropic: local });
     expect([...result.hidden]).toEqual([remoteProviderEntryKey('studio', 'anthropic')]);
-    // 组那一项是这台电脑自己的供应商(本机那一栏)。
     expect(result.memberOf.get(remoteProviderEntryKey('studio', 'anthropic'))).toEqual({ deviceId: null, providerId: 'anthropic' });
     expect(result.groups.size).toBe(0);
   });
@@ -108,7 +102,6 @@ describe('providerGroupMemberOfRoute', () => {
   const member = (kind: 'local' | 'device' | 'share', agentDeviceId: string | null, providerId: string) => ({
     key: `${kind}:${agentDeviceId}:${providerId}`, kind, agentDeviceId, providerId, limit: 4, weight: 1, paused: false,
   });
-  // Mini 上的组：Mini 自己、Studio、这台电脑(desk)、Kai 分享来的一台。
   const config: ProviderGroupConfig = {
     strategy: 'expiring',
     autoSwitch: true,
@@ -126,7 +119,6 @@ describe('providerGroupMemberOfRoute', () => {
     expect(of('mini', 'anthropic')).toEqual({ agentDeviceId: 'mini', providerId: 'anthropic' });
     expect(of('studio', 'anthropic-1a2b3c4d')).toEqual({ agentDeviceId: 'studio', providerId: 'anthropic-1a2b3c4d' });
     expect(of('share:s1', 'anthropic')).toEqual({ agentDeviceId: 'share:s1', providerId: 'anthropic' });
-    // 组员就是任务所在电脑：任务记录里 Agent 位置为空(或写着自己)。
     expect(of(null, 'anthropic-9z')).toEqual({ agentDeviceId: null, providerId: 'anthropic-9z' });
     expect(of('desk', 'anthropic-9z')).toEqual({ agentDeviceId: null, providerId: 'anthropic-9z' });
   });

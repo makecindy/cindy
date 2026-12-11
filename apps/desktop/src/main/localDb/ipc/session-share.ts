@@ -1,14 +1,3 @@
-/**
- * 会话分享(.cshare,旧名 .xdtshare)IPC。
- *
- * 导出:`local-db:session-share:export` —— main 弹系统保存对话框(先选路径再做
- * 重活,取消零成本),编排在 session-share/sessionShareExport.ts。
- * 导入:inspect(选文件/收拖入路径 → 解头)→ unlock(密码)→ commit(落三层)
- * → cancel,编排在 session-share/sessionShareImport.ts,draft 驻留 main 内存。
- * 取消与超限走 `{status}` 返回(renderer 需要结构化信息驱动分支:取消静默、
- * 超限提供"排除媒体重试",符合 docs/dev-rules/engineering-conventions.md 的查询型例外);其余错误一律
- * throwIpcError。密码只经参数传递,不落日志。
- */
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 
@@ -46,7 +35,6 @@ export type SessionShareExportResponse = SessionShareExportOutcome | { status: '
 
 export type SessionShareInspectResponse = InspectResult | { status: 'canceled' };
 
-/** 统一错误出口:业务码原样透传,未知错误按 fallbackCode 抛。 */
 function rethrowIpc(
   err: unknown,
   fallbackCode: 'SHARE_EXPORT_FAILED' | 'SHARE_IMPORT_FAILED',
@@ -90,7 +78,6 @@ export function registerSessionShareIpc(): void {
     },
   );
 
-  // inspect:filePath 缺省时弹系统打开对话框(设置页按钮路径);拖入路径直接传。
   ipcMain.handle(
     'local-db:session-share:inspect',
     async (_e, request?: { filePath?: unknown }): Promise<SessionShareInspectResponse> => {
@@ -100,7 +87,6 @@ export function registerSessionShareIpc(): void {
         if (!targetWin) return { status: 'canceled' };
         const result = await dialog.showOpenDialog(targetWin, {
           properties: ['openFile'],
-          // 旧扩展名 .xdtshare 仍可导入(文件内容格式未变,仅改了后缀)。
           filters: [
             {
               name: `${BRAND_NAME} Session Share`,
@@ -132,7 +118,6 @@ export function registerSessionShareIpc(): void {
       try {
         return await unlockShareDraft(draftId, password);
       } catch (err) {
-        // 不打 password;错误码(SHARE_PASSWORD_WRONG 等)原样透传给向导
         rethrowIpc(err, 'SHARE_IMPORT_FAILED');
       }
     },
@@ -174,8 +159,6 @@ export function registerSessionShareIpc(): void {
     return { ok: true };
   });
 
-  // 窗口级拖拽路由的路径分类:.cshare / 旧 .xdtshare → 导入向导;目录 → 新建
-  // 会话(PR4);其它忽略。放本模块因为分享文件识别是它的域;目录分支为通用能力。
   ipcMain.handle(
     'local-db:session-share:classify-path',
     async (
@@ -196,10 +179,6 @@ export function registerSessionShareIpc(): void {
   );
 }
 
-/**
- * commit 请求里的草稿默认值只做形状清洗(逐字段类型过滤,脏值丢弃),取值合法性
- * (effort / permissionMode 白名单)由 sessionShareImport 的 buildSessionRow 兜底。
- */
 function sanitizeDraftPrefs(raw: unknown): ShareImportDraftPrefs | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;

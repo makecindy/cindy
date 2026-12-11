@@ -4,10 +4,6 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createGiftCardApi } from './giftCardApi';
 
-/**
- * 当前账号的礼品卡接口。绑定到账号、登录代次与区域：切换账号后，旧账号发起的
- * 请求不会带着新账号的凭证发出，它的结果也不会被当成新账号的。
- */
 export function useGiftCardClient() {
   const auth = useAuth();
   const realm = getActiveMobileSessionRealm();
@@ -28,7 +24,7 @@ export function useGiftCardClient() {
     };
     const endpoint = async () => {
       check();
-      try { return baseUrl(); } catch { /* 该区域的端点清单可能还没加载。 */ }
+      try { return baseUrl(); } catch { }
       await loadMobileEndpointsForRealm(realm, { refresh: true });
       check();
       return baseUrl();
@@ -44,7 +40,6 @@ export function useGiftCardClient() {
     });
     return { ...api, owner, realm, current };
   }, [owner, realm]);
-  // 礼品卡的钱进个人账户：组织身份领不了。界面据此直接说明，不必先问一次服务端。
   const personal = auth.user?.membershipKind !== 'org';
   return useMemo(() => ({ ...client, personal }), [client, personal]);
 }

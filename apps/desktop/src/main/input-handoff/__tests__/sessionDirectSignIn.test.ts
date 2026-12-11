@@ -149,8 +149,6 @@ function start(
 const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
 
 describe('a sign-in step', () => {
-  // Regression: a validated field plan must not force a local sign-in into a form,
-  // or stop observing completion just because the owner never submitted that form.
   it.each(['email', 'password', 'code'] as const)('keeps planned %s sign-in on the original window and observes completion', async (screen) => {
     const { driver, state } = desktop(screen);
     const label = screen === 'email' ? 'Email' : screen === 'password' ? 'Password' : 'Verification code';
@@ -171,9 +169,6 @@ describe('a sign-in step', () => {
     }
   });
 
-  // #8640, unit: the existing rename/close cases had no concurrent auxiliary window.
-  // Exercise the full session and observed result, with native window-server identity;
-  // index/title/frame alone can all be reused after a window actually closes.
   it('follows the same native window through a rename, reindex and auxiliary window, then hands back', async () => {
     const { driver, state } = desktop();
     let navigated = false;
@@ -299,7 +294,6 @@ describe('a sign-in step', () => {
     const { driver, state } = desktop();
     const run = start(driver);
     await run.session.start();
-    // The account step is covered too: whatever is typed on a sign-in page is the owner's alone.
     expect(new Set(run.guarded)).toEqual(new Set(['https://login.example.com/']));
     state.screen = 'password';
     await vi.waitFor(() =>
@@ -337,7 +331,6 @@ describe('a sign-in step', () => {
     const { driver, state } = desktop();
     const run = start(driver);
     await run.session.start();
-    // The next step still asks for a password, but the browser no longer reports the page's address.
     state.screen = 'noAddress';
     await settle();
     expect(run.finished).toEqual([]);
@@ -373,7 +366,6 @@ describe('a sign-in step', () => {
     await settle();
     const before = run.guarded.length;
     await settle();
-    // The protection expires after a while: it is renewed every watch, readable or not.
     expect(run.guarded.length).toBeGreaterThan(before);
     expect(run.guarded.at(-1)).toBe('https://login.example.com/');
     expect(run.finished).toEqual([]);
@@ -395,7 +387,6 @@ describe('a sign-in step', () => {
     const { driver, state } = desktop();
     const run = start(driver);
     await run.session.start();
-    // One read's worth of blank, then the form is back: fewer reads than it takes to conclude.
     const read = driver.snapshot.bind(driver);
     let blanks = 1;
     driver.snapshot = async (pid, window) => {
@@ -550,7 +541,6 @@ describe('a waiting card watching its window', () => {
     const run = start(driver);
     await run.session.start();
     const windows = driver.windows.bind(driver);
-    // Closed: the plain list leaves the app out, the full one shows it with no window.
     state.running = true;
     driver.windows = async (options) =>
       options?.background
@@ -580,15 +570,8 @@ describe('a waiting card watching its window', () => {
     second.session.cancel();
   });
 
-  // Production entry: InputHandoffSession watching the window, unit tier (fake driver). 2026-11-25 real run:
-  // twice a Ctrip sign-in handoff with complete_when url_contains ended "succeeded" while the page was still the
-  // sign-in page, because the owner switched to the scan tab / a slider check and the password fields went away.
-  // Existing tests only cover a page without hints ("ends when a form that is not a sign-in goes away").
-  // Minimal failing input: hint urlContains=app.example.com, password page -> blank page at the same address.
   it('keeps waiting while fields are gone but the agent\'s completion hint is not met yet', async () => {
     const { driver, state } = desktop('password');
-    // PR #12766 review (codex, r4691679719 / r4692101054 / r4692101068): the repeated scan check while waiting
-    // must not raise the window, must not take the desktop from other tasks, and looks only at the focused target.
     const qr = vi.fn(async (_target: unknown, _frame: number[] | null) => null);
     driver.qr = qr;
     let targetFocused = false;
@@ -603,7 +586,6 @@ describe('a waiting card watching its window', () => {
     const raisedAtStart = state.raised;
     state.screen = 'blank';
     await settle();
-    // Another window of the browser is the focused one: no look at all.
     expect(qr).not.toHaveBeenCalled();
     targetFocused = true;
     const inputRevision = desktopInputRevision();
@@ -624,12 +606,8 @@ describe('a waiting card watching its window', () => {
     expect(run.finished[0]).toMatchObject({ status: 'succeeded', reason: 'detected', steps: 0 });
   });
 
-  // PR #12766 review (greptile, r4691611648): closing the live view re-reads the window through decide(refresh),
-  // which presented the fieldless page as done outside and bypassed the pending hint. Same entry, unit tier.
-  // Minimal failing input: hint pending, password page -> blank page, then afterLiveView().
   it('does not hand back when the live view closes on a page that still misses the completion hint', async () => {
     const { driver, state } = desktop('password');
-    // The sign-in window is the focused one, so the refresh re-reads it rather than following another window.
     const list = driver.windows.bind(driver);
     driver.windows = async (options) => {
       const windows = await list(options);
@@ -650,12 +628,8 @@ describe('a waiting card watching its window', () => {
     expect(run.finished[0]).toMatchObject({ status: 'succeeded', reason: 'detected', steps: 0 });
   });
 
-  // PR #12766 review (codex r4692318185): a phone holding a form that is not a sign-in closes its live view while
-  // the fields are gone and the hint is pending. The card kept the asked step, but watching() stopped for a held
-  // card, so the hint showing up later was never seen. Entry: claim -> afterLiveView -> window watch. Unit tier.
   it('keeps watching for the completion hint after a device holding a form closes its live view', async () => {
     const { driver, state } = desktop('address');
-    // The form's window is the focused one, so the refresh re-reads it rather than following another window.
     const list = driver.windows.bind(driver);
     driver.windows = async (options) => {
       const windows = await list(options);
@@ -679,12 +653,6 @@ describe('a waiting card watching its window', () => {
     expect(run.finished[0]).toMatchObject({ status: 'succeeded', reason: 'detected', steps: 0 });
   });
 
-  // PR #12766 review (codex r4692520499): the sign-in page turns into a device-code page before the hint shows.
-  // The wait kept the password step, so the code and its link never reached the card. Entry: window watch. Unit tier.
-  // PR #12766 review (codex r4692756395): past the sign-in the page shows its own reply box while the hint is pending.
-  // The wait judged the raw read (a field, so not waiting) and looked for a code by raising the window, then
-  // present() dropped the reply box and kept the asked step, so every third read raised it again.
-  // Entry: window watch. Unit tier. Minimal failing input: password page -> page with only a Reply field.
   it('does not raise the window over a page whose only field is past the sign-in while the hint is pending', async () => {
     const { driver, state } = desktop('password');
     const qr = vi.fn(async (_target: unknown, _frame: number[] | null) => null);
@@ -704,9 +672,6 @@ describe('a waiting card watching its window', () => {
     run.session.cancel();
   });
 
-  // PR #12766 review (codex r4692976207): during the passive look the card's step was the fieldless read, so an owner
-  // claiming the card then was published an empty step, and restoring it afterwards published nothing.
-  // Entry: window watch + claim while driver.qr is pending. Unit tier.
   it('keeps the asked step on the card while a passive look for a code is pending', async () => {
     const { driver, state } = desktop('password');
     const list = driver.windows.bind(driver);
@@ -733,9 +698,6 @@ describe('a waiting card watching its window', () => {
     releases.splice(0).forEach((release) => release());
   });
 
-  // PR #12766 review (codex r4693243900): the fields came back during a passive look for a code and the owner moved
-  // on through the card; the late look then swapped the next step for the old code, clearing its draft.
-  // Entry: window watch with session.submit. Unit tier.
   it('drops a passive look for a code that returns after the card moved to the next step', async () => {
     const { driver, state } = desktop('password');
     const list = driver.windows.bind(driver);
@@ -775,12 +737,6 @@ describe('a waiting card watching its window', () => {
     run.session.cancel();
   });
 
-  // PR #12766 review (codex r4693526385): the same race with a look that finds nothing: it set the wait back on for the
-  // step the owner had already left, so the next form was swapped under the phone when the page added a field.
-  // Entry: window watch with session.submit. Unit tier.
-  // PR #12766 review (codex r4693769193): the owner switched to the window picture while a passive look was out; the
-  // late code replaced the picture with the old scan, clearing what the phone had open.
-  // Entry: window watch with session.decide('picture'). Unit tier.
   it('drops a passive look for a code once the owner switched to the window picture', async () => {
     const { driver, state } = desktop('password');
     const list = driver.windows.bind(driver);
@@ -828,7 +784,6 @@ describe('a waiting card watching its window', () => {
       return { ok: true };
     };
     const read = driver.snapshot.bind(driver);
-    // Confirming the address moves on to the next form of the same page.
     driver.snapshot = async (pid, window) => next
       ? { pid, app: chrome.app, bundleId: chrome.bundleId, frontmost: true, window: { index: 1, title: 'Sign in', frame },
         nodes: page('https://shop.example.com/', [node('1.0', 'AXTextField', { title: 'Workspace name' }),
@@ -850,7 +805,6 @@ describe('a waiting card watching its window', () => {
     const labels = () => run.latest().controls.map((c) => c.kind === 'text' && c.label);
     expect(labels()).toEqual(['Workspace name']);
     const revision = run.latest().revision;
-    // The page adds a field as the late look returns.
     moreFields = true;
     releases.splice(0).forEach((release) => release());
     await settle();
@@ -878,8 +832,6 @@ describe('a waiting card watching its window', () => {
     run.session.cancel();
   });
 
-  // PR #12766 review (codex r4692520509): after a held form's fields came back, the card kept watching for the hint
-  // and a later change of the page swapped the holder's form. Fields back = the holder's form is protected again.
   it('stops watching a held form once its fields come back', async () => {
     const { driver, state } = desktop('address');
     const list = driver.windows.bind(driver);
@@ -902,7 +854,6 @@ describe('a waiting card watching its window', () => {
     state.screen = 'address';
     await settle();
     const revision = run.latest().revision;
-    // The page adds a field while the phone is typing: the card must not swap the holder's form.
     moreFields = true;
     await settle();
     expect(run.latest().revision).toBe(revision);
@@ -937,12 +888,10 @@ describe('a waiting card watching its window', () => {
     const { driver, state } = desktop();
     const run = start(driver);
     await run.session.start();
-    // Minimized again, with its form no longer readable.
     state.minimized = true;
     state.screen = 'blank';
     await settle();
     expect(run.finished).toEqual([]);
-    // Not listed while another app is in front: it may be on another desktop.
     state.minimized = false;
     state.closed = true;
     state.frontmost = 99;

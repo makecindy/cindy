@@ -41,8 +41,6 @@ describe("sanitizeGeminiToolParameters", () => {
         expect(props.b.items.type).toBe("string");
     });
     test("drops Codex's Responses-only encrypted marker recursively (issue #85)", () => {
-        // Upstream codex stamps `encrypted: true` on v2 collaboration tool schemas
-        // (spawn_agent/send_message/followup_task `message`); CCA 400s on the unknown name.
         const input = {
             type: "object",
             properties: {
@@ -61,10 +59,10 @@ describe("sanitizeGeminiToolParameters", () => {
         expect(props.message.encrypted).toBeUndefined();
         expect(props.message.type).toBe("string");
         const inner = props.nested.properties.inner;
-        expect(inner.encrypted).toBeUndefined(); // `encrypted: false` is equally unsupported
+        expect(inner.encrypted).toBeUndefined();
         expect(props.list.items.encrypted).toBeUndefined();
         expect(out.required).toEqual(["message"]);
-        expect(JSON.stringify(input)).toBe(before); // input object is never mutated
+        expect(JSON.stringify(input)).toBe(before);
     });
     test("drops MCP header annotations that CCA rejects recursively", () => {
         const out = sanitizeGeminiToolParameters({

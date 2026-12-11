@@ -1,15 +1,8 @@
 // @vitest-environment jsdom
-/**
- * 跨模块集成：真实 renderer → IPC handler → guest runtime → host dispatch → insights
- * reader/文件权限 → wire DTO → renderer。现有单段测试没有覆盖这条接线。
- * 最小失败输入：一份获准的分享，默认折叠却查历史；展开→收起/隐藏/离页期间迟到的回包。
- * 既有测试仅验证显示折叠，未检查真实 host 读取与传输。unit runner；集成场景。
- * Electron、传输、账号关系快照、上游额度和账本为替身，不是真实跨账号/跨电脑 E2E。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ipcMain } from 'electron';
 import {
@@ -45,8 +38,6 @@ vi.mock('../../../../main/maker-host/remote-provider-access-store.js', () => ({
 }));
 vi.mock('../../../../main/i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../../../../main/textClipboard.js', () => ({ rememberIssuedClipboardText: vi.fn() }));
-// 额度查询不经过 Agent 启动面，隔离其与调度器的全局装配。
-// 其它 IPC 服务不是本链路的依赖，不装配文件传输、桌面捕获、语音和插件宿主。
 vi.mock('../../../../main/localDb/ipc/taskTags.js', () => ({
   TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
 }));
@@ -63,12 +54,14 @@ vi.mock('../../../../main/device-link/index.js', () => ({ remoteBackgroundInvoke
 vi.mock('../../../../main/device-link/providerShareApi.js', () => ({
   providerShareApi: {},
   providerShareOwnerKey: () => 'isolated-owner',
+  isLegacyProviderShareAvailabilityAllowed: () => true,
   isAgentNetProviderShare: () => false,
   fetchIdentityCard: vi.fn(),
   sha256Hex: (v: string) => v,
 }));
 vi.mock('../../../../main/authManager.js', () => ({
   getDeviceId: () => 'isolated-host',
+  getActiveAuthRealm: () => 'global',
   getAuthState: () => ({ user: { name: 'Shared Owner', avatar: null } }),
 }));
 vi.mock('../../../../main/logger.js', () => ({
@@ -211,6 +204,7 @@ vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
   useLocalProviderGroups: () => ({}),
 }));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
+vi.mock('@/components/new-chat/UsageHeatmap', () => ({ UsageHeatmap: () => null }));
 
 import {
   registerProviderShareIpc,
@@ -302,7 +296,8 @@ it('round-trips permissions, private projection and live revocation through the 
     ok: true,
     result: { capabilities: { usage: true }, status: { usage: 'not-requested' }, usage: null },
   });
-  const toggle = () => screen.getByRole('button', { name: 'providerShare.insights.usageTitle' });
+  const toggle = (expanded = false) =>
+    screen.getByRole('button', { name: 'providerShare.insights.usageTitle', expanded });
   await act(async () => {
     fireEvent.click(toggle());
   });
@@ -312,7 +307,7 @@ it('round-trips permissions, private projection and live revocation through the 
   fireEvent.click(screen.getByRole('tab', { name: 'providerGroup.usage.stack.model' }));
   expect(screen.getAllByTestId('provider-usage-model')).toHaveLength(2);
   fireEvent.click(screen.getByRole('tab', { name: 'providerGroup.usage.stack.party' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Guest Alice' }));
+  fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('button', { name: 'Guest Alice' }));
   fireEvent.click(screen.getByRole('tab', { name: 'providerGroup.usage.stack.model' }));
   expect(screen.getAllByTestId('provider-usage-model')).toHaveLength(1);
   expect(screen.getByTestId('provider-usage-model').textContent).toContain('model-b');
@@ -327,9 +322,8 @@ it('round-trips permissions, private projection and live revocation through the 
   expect(JSON.stringify(received)).not.toMatch(
     /private-device|private-guest|memberKey|hostDeviceId/,
   );
-  // 折叠后即使越过缓存有效期仍不读历史，额度继续刷新且模型区域不被明细占据。
   await act(async () => {
-    fireEvent.click(toggle());
+    fireEvent.click(toggle(true));
   });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(20_000);
@@ -351,7 +345,7 @@ it('round-trips permissions, private projection and live revocation through the 
   const lateUsage = release;
   holdResponse = null;
   await act(async () => {
-    fireEvent.click(toggle());
+    fireEvent.click(toggle(true));
     lateUsage();
   });
   expect(toggle().getAttribute('aria-expanded')).toBe('false');
@@ -390,7 +384,6 @@ it('round-trips permissions, private projection and live revocation through the 
   });
   expect(toggle().getAttribute('aria-expanded')).toBe('false');
   expect(state.historyReads).toBe(hiddenReads);
-  // 已发请求不声称跨端取消；离页后到达的真实 host 回包不能进入新页面。
   holdResponse = new Promise<void>((resolve) => {
     release = resolve;
   });
@@ -418,9 +411,7 @@ it('round-trips permissions, private projection and live revocation through the 
     scopeKey: () => 'isolated-owner',
   });
   expect(reopened.read('anthropic')).toMatchObject({ quota: true, usage: true });
-  // 重新挂载触发同一真实查询；不依赖真实时间等待，也不以伪造响应替代撤权。
   cleanup();
-  // 文件权限写入使用真实文件锁时钟；轮询与缓存过期已用虚拟时间验证完毕。
   vi.useRealTimers();
   await save(true, false);
   await act(async () => {

@@ -224,7 +224,7 @@ export function registerRenameSessionsTool(
       }
 
       const sessionCtx = deps.getSessionContext();
-      if (!sessionCtx.sessionId) {
+      if (!sessionCtx.sessionId && sessionCtx.hostCaller?.kind !== 'plugin') {
         return errorPayload(
           'NO_SESSION_CONTEXT',
           `批量改名写入需要绑定到当前 ${BRAND_NAME} session,但本次 MCP 调用没有 session 上下文。`,

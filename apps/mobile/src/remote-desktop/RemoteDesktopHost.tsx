@@ -16,13 +16,10 @@ type Session = {
   account: string;
   deviceId: string;
   deviceName: string;
-  /** 代输入 live view of one window; a different request is a different viewer. */
   handoff?: string;
-  /** A plugin live screen (`plugin|id`); a different screen is a different viewer. */
   screen?: string;
 };
 
-/** One connected viewer survives its route, but never its signed-in owner. */
 export function RemoteDesktopHost({ children }: { children: ReactNode }) {
   const auth = useAuth();
   const router = useRouter();
@@ -104,8 +101,6 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
   }, [current, routeDevice]);
   useEffect(() => {
     if (!NativeRemoteDesktopView || !rootState) return;
-    // Drop abandoned desktop entries even if another page was pushed before
-    // a delayed PiP transition completed. Ordinary Back then stays ordinary.
     const next = removeDesktopHistory(
       rootState,
       inDesktop ? route?.key : undefined,

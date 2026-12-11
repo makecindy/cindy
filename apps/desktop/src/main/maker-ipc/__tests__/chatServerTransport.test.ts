@@ -145,7 +145,6 @@ describe('chatServerTransport', () => {
     expect(isTransientGetTransportReset(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))).toBe(true);
     expect(isTransientGetTransportReset(new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) }))).toBe(true);
 
-    // Non-reset errors must never be auto-retried as transport resets.
     expect(isTransientGetTransportReset(Object.assign(new Error('dns'), { code: 'ENOTFOUND' }))).toBe(false);
     expect(isTransientGetTransportReset(new Error('REQUEST_TIMEOUT'))).toBe(false);
     expect(isTransientGetTransportReset(new Error('CHAT_REDIRECT_REFUSED'))).toBe(false);

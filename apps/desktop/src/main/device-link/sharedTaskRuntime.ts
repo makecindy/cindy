@@ -35,7 +35,6 @@ interface Binding {
 let binding: Binding | null = null;
 let generation = 0;
 
-/** Binds verified authority to one relay owner, account, region and profile database. */
 export function startSharedTaskRuntime(options: {
   client: PeerLinks;
   revoke(sharedTaskId: string, memberId?: string): void;
@@ -67,16 +66,11 @@ export function startSharedTaskRuntime(options: {
       return rows[0] ?? null;
     },
     revoke: (sharedTaskId, memberId) => {
-      // A stable projection recommit replaces authority captures, not members.
-      // Sending a permanent 'revoked' close here would strand valid guests.
       if (!preservePeerLinks) options.revoke(sharedTaskId, memberId);
     },
     changed: options.changed,
   });
   let refreshing = false;
-  // A same-account stable projection can advance its generation without
-  // transferring the relay lease. Retire the old Host rather than relaxing
-  // its captured scope, so already-admitted callbacks remain invalid forever.
   const rebindIfStable = () => {
     if (stopped || generation !== epoch || binding?.host !== host || current() ||
         isAppSessionBoundaryPending() || !getAuthState().isAuthenticated ||
@@ -89,17 +83,12 @@ export function startSharedTaskRuntime(options: {
     preservePeerLinks = true;
     startSharedTaskRuntime(options);
   };
-  // Server reads happen once per start or reconnect, then only while this host
-  // has a share or an unconfirmed closure. Guest arrival and the manage dialog
-  // still refresh a share immediately through the Host.
   let syncRequested = true;
-  // The connection epoch also catches a reconnect that completed between ticks.
   let seenConnectionEpoch: number | undefined;
   let lastServerReadAt: number | undefined;
   const serverReadDue = () => {
     if (lastServerReadAt === undefined) return true;
     const elapsed = Date.now() - lastServerReadAt;
-    // A clock set backwards must not postpone authority reads indefinitely.
     return elapsed < 0 || elapsed >= SERVER_AUTHORITY_REFRESH_MS;
   };
   const refresh = async () => {
@@ -113,12 +102,10 @@ export function startSharedTaskRuntime(options: {
       seenConnectionEpoch = connectionEpoch;
       syncRequested = true;
       lastServerReadAt = undefined;
-      // A list cached before the reconnect cannot reflect changes made while offline.
       forgetSharedTaskList();
     }
     const allowNetwork = online && serverReadDue() && (syncRequested || host.needsAuthorityRefresh());
     try {
-      // Local terminal records must revoke captures even while HTTP/relay is down.
       await host.restore(allowNetwork);
       if (allowNetwork) syncRequested = false;
     }
@@ -140,7 +127,6 @@ export function startSharedTaskRuntime(options: {
   void refresh();
 }
 
-/** Ordinary process/relay ownership loss revokes live access but preserves membership. */
 export function stopSharedTaskRuntime(): Promise<void> {
   return binding?.stop() ?? Promise.resolve();
 }
@@ -150,8 +136,6 @@ export function tryGetSharedTaskHost(): SharedTaskHost | null {
   return binding?.current() ? binding.host : null;
 }
 
-/** Transport authority reuses the current local task/journal admission. A CSR
- * cannot create a task, revive a terminal session or broaden device access. */
 export async function authorizeSharedTaskTransportRequest(request: DelegationRequest): Promise<boolean> {
   if (request.kind !== 'shared-task') return false;
   const host = tryGetSharedTaskHost();
@@ -170,15 +154,12 @@ export function requireSharedTaskHost(): SharedTaskHost {
   return host;
 }
 
-/** Must be awaited before disposing the outgoing profile; disk failure aborts handover. */
 export async function closeSharedTasksBeforeLogout(): Promise<void> {
   const outgoing = binding;
   if (!outgoing || outgoing.dbEpoch !== getCurrentDbClientSnapshot()?.clientEpoch) return;
   const close = captureSharedTaskBoundaryClose(outgoing.ownerAccountId, outgoing.region);
   const ids = await outgoing.host.closeLocallyForBoundary();
   await outgoing.stop();
-  // Journal first; offline/expired credentials leave a durable retry for restore.
-  // Close concurrently under a bounded old-identity request before logout returns.
   if (close) {
     const results = await Promise.allSettled(ids.map((id) => close(id)));
     if (results.some((result) => result.status === 'rejected')) {
@@ -187,21 +168,17 @@ export async function closeSharedTasksBeforeLogout(): Promise<void> {
   }
 }
 
-/** Terminal task state is durable before this runs; never reopen it on a later restore. */
 export async function closeSharedTaskForTask(sessionId: string, database: unknown): Promise<void> {
   const db = getCurrentDbClientSnapshot();
   if (!db || db.client !== database) return;
   const outgoing = binding?.database === db.client && binding.dbEpoch === db.clientEpoch ? binding : null;
-  // Capture before any await: old-profile cleanup must never use a new account.
   const ownerAccountId = getCurrentUserId();
   const close = ownerAccountId ? captureSharedTaskBoundaryClose(ownerAccountId, getActiveAuthRealm()) : null;
   const localIds = outgoing ? await outgoing.host.closeLocallyForBoundary(sessionId) : [];
   const ids = new Set([...localIds, ...await closeSharedTasksInJournalForSession(db.client, sessionId)]);
-  // Network failure is retried from the terminal journal; never undo the task archive.
   if (close) await Promise.allSettled([...ids].map((id) => close(id)));
 }
 
-/** Persist a terminal close fence before the session status is changed. */
 export async function prepareSharedTaskClosureForTask(
   sessionId: string,
   database: unknown,
@@ -211,19 +188,15 @@ export async function prepareSharedTaskClosureForTask(
   return prepareSharedTasksForSession(db.client, sessionId);
 }
 
-/** Compensate a prepare when the corresponding terminal status write aborts. */
 export async function rollbackPreparedSharedTaskClosure(
   database: unknown,
   prepared: PreparedSharedTaskClosure | null,
 ): Promise<void> {
   if (!prepared) return;
-  // Rollback must use the captured profile DB even if the account boundary
-  // advanced while the terminal status write was being rejected.
   if (!database || typeof (database as { exec?: unknown }).exec !== 'function') return;
   await rollbackPreparedSharedTasks(database as Parameters<typeof rollbackPreparedSharedTasks>[0], prepared);
 }
 
-/** Promote a prepared close intent only after the session status is durable. */
 export async function finalizePreparedSharedTaskClosure(
   database: unknown,
   prepared: PreparedSharedTaskClosure | null,

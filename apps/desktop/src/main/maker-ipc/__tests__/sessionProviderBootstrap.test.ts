@@ -15,8 +15,6 @@ afterEach(() => {
   clearSessionProvider(TEST_SESSION_ID);
 });
 
-// Unit regression: unlike the post-create hydrate tests, this exercises the
-// startup boundary. An unavailable saved source must not become a default route.
 describe('provider identity before startup', () => {
   it('rejects a failed saved-provider read rather than continuing to default routing', async () => {
     const options = { id: TEST_SESSION_ID };

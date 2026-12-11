@@ -9,7 +9,6 @@ import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { hydrateSessionProvider } from '../maker-host/session-provider-store.js';
 import type { SessionLike } from './types.js';
 
-/** A live Maker session of any engine (plugin engines included, 2026-11-25). */
 type GoalRestoreLiveSession = SessionLike;
 
 interface GoalSessionRestoreMaker {
@@ -22,7 +21,6 @@ interface GoalSessionRow {
   providerId: string | null;
 }
 
-/** Injectable seams keep the dormant-session restore ordering deterministic in tests. */
 export interface RestoreGoalSessionDeps {
   maker: GoalSessionRestoreMaker;
   warn(message: string, meta: Record<string, unknown>): void;
@@ -33,19 +31,11 @@ export interface RestoreGoalSessionDeps {
   wireSession?: (session: Session) => void;
 }
 
-/**
- * Resume a dormant Goal session with the same persisted Orca context as SEND.
- * Orca options must be reconstructed before Maker's singleflight boundary so a
- * concurrent rehydrate can only join a correctly configured startup.
- */
 export async function restoreSessionForGoal(
   sessionId: string,
   deps: RestoreGoalSessionDeps,
 ): Promise<SessionLike | undefined> {
   const live = deps.maker.getSession(sessionId);
-  // A failed close leaves the Session in Maker's live map with status=error.
-  // Do not hand that poisoned object back to Goal: Maker.createSession owns the
-  // retry-close-then-rebuild boundary for this exact state.
   if (live && live.getStatus?.() !== 'error') return live;
 
   const meta = await deps.maker.getSessionMeta(sessionId).catch(() => null);
@@ -53,8 +43,6 @@ export async function restoreSessionForGoal(
     deps.warn('[goal-host] cannot resume session (no meta)', { sessionId });
     return undefined;
   }
-  // A plugin-engine task (docs/plans/acp-plugin-bridge.md) resumes on its own engine: the row's
-  // providerId names it, and an engine on another computer of the same account stays there.
   const pluginEngine = isPluginEngineTask(meta);
 
   try {
@@ -71,8 +59,6 @@ export async function restoreSessionForGoal(
       remoteHostId: meta.remoteHostId,
       ...(pluginEngine && meta.agentDeviceId ? { agentDeviceId: meta.agentDeviceId } : {}),
       ...(pluginEngine ? { fastMode: false } : {}),
-      // A persisted null explicitly selects the Cindy default route for Pi;
-      // only a missing row has no route value to pass through.
       providerId: row?.providerId,
     };
 

@@ -1,6 +1,5 @@
 import type { PluginNativeIntent } from '@cindy/device-link';
 
-// Synthetic Host receipts; the card, modal, native resource server and WebView are real.
 export const PREVIEW_FIXTURE_PLUGIN = 'qa-card-preview';
 let intent: PluginNativeIntent | undefined;
 let sequence = 0;

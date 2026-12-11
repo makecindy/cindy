@@ -1,5 +1,3 @@
-/** Dormant, provider-free coordinator. Discord Gateway wiring belongs to PR-B. */
-
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -67,10 +65,6 @@ export interface ImSchedulerManagerOptions {
   maxDiscoveryRetries?: number;
 }
 
-/**
- * The manager owns only election state. It never starts, stops, or inspects a
- * provider client, so creating this object cannot change existing IM behavior.
- */
 export class ImSchedulerManager {
   private readonly transport: SchedulerTransport;
   private readonly getLocalChannel: () => SchedulerChannelIdentity | null;
@@ -153,12 +147,10 @@ export class ImSchedulerManager {
     this.publishDecision({ state: 'standby', channel: null, reason: 'stopped' });
   }
 
-  /** Start a new round after a binding change while retaining the account view. */
   resetBindingDiscovery(): void {
     this.resetDiscovery('binding');
   }
 
-  /** Start a new account-scoped round and discard the previous account state. */
   resetAccountDiscovery(): void {
     this.resetDiscovery('account');
   }
@@ -217,10 +209,6 @@ export class ImSchedulerManager {
         return;
       case 'ownership':
         if (event.owner) {
-          // Ownership may have been absent long enough for the Device Link
-          // membership view to change. Never elect from a snapshot collected
-          // before that gap; require a tagged refresh for the current request
-          // generation before discovery can complete again.
           this.invalidateAuthoritativeSnapshot();
           this.beginDiscoveryRound();
           this.requestSnapshot(false);
@@ -253,9 +241,6 @@ export class ImSchedulerManager {
         const preserveRetryAttempt = this.snapshotRefreshPending;
         this.resetSnapshotRequestState();
         if (event.snapshot === null) {
-          // A null authoritative snapshot means the transport can no longer
-          // prove that this Desktop is present. Retaining the previous view
-          // would allow a stale self row to keep the ingress active.
           this.snapshot = null;
           this.lastSnapshotObservedAt = null;
           this.requiresTaggedSnapshot = true;
@@ -269,25 +254,18 @@ export class ImSchedulerManager {
           this.lastSnapshotObservedAt !== null &&
           event.snapshot.observedAt < this.lastSnapshotObservedAt
         ) {
-          // A clock rollback or delayed response must not revive an older
-          // account view after a newer snapshot has already been accepted.
           this.reconcile();
           return;
         }
         this.prunePeerDiscoveryState(event.snapshot.peers.map((peer) => peer.deviceId));
         this.snapshot = event.snapshot;
         this.lastSnapshotObservedAt = event.snapshot.observedAt;
-        // Once a lifecycle freshness boundary has been crossed, keep the
-        // tagged-response gate latched for the rest of this manager lifetime.
-        // An older untagged request may still complete after this response.
         this.beginDiscoveryRound({ resetRetryAttempt: !preserveRetryAttempt });
         this.reconcile();
         return;
       }
       case 'peer-presence':
         if (!isDesktopSchedulerPlatform(event.platform)) return;
-        // Incremental presence is a signal to fetch a new full snapshot, not
-        // an authoritative replacement for the existing membership view.
         this.cancelDiscoveryRetry();
         this.snapshot = null;
         this.lastSnapshotObservedAt = null;
@@ -317,9 +295,6 @@ export class ImSchedulerManager {
     if (payload.inReplyTo !== this.discoveryNonce) return;
     const pendingProbeChannels = this.pendingPeerProbeChannels.get(sourceDeviceId);
     if (pendingProbeChannels && !sameSchedulerChannels(pendingProbeChannels, payload.channels)) {
-      // A probe and an advertisement can cross in flight. Do not let the
-      // advertisement complete the old round; start a fresh nonce so the
-      // peer must confirm its current binding again.
       this.beginDiscoveryRound();
       this.reconcile();
       return;
@@ -327,9 +302,6 @@ export class ImSchedulerManager {
     if (this.confirmedPeers.has(sourceDeviceId)) {
       const confirmedChannels = this.peers.get(sourceDeviceId)?.frame.channels ?? [];
       if (!sameSchedulerChannels(confirmedChannels, payload.channels)) {
-        // Retries reuse a nonce, so differently bound advertisements for that
-        // nonce have no trustworthy ordering. Keep neither and require the
-        // peer to confirm its current binding in a fresh round.
         this.beginDiscoveryRound();
         this.reconcile();
         return;
@@ -352,10 +324,6 @@ export class ImSchedulerManager {
   }
 
   private adoptRuntimeGap(runtime: SchedulerRuntimeFrame): void {
-    // Runtime frames are scoped to this Desktop's current binding lifecycle,
-    // not merely to the Discord application id. This is the durable barrier:
-    // an old peer frame cannot return after a reset, even if no tombstone for
-    // that opaque runtime generation was ever retained locally.
     if (!this.isRuntimeForLocalBinding(runtime)) return;
     this.runtimeGaps.adopt(runtime);
   }
@@ -375,11 +343,6 @@ export class ImSchedulerManager {
   ): void {
     if (this.isIgnoredPeerProbeNonce(sourceDeviceId, payload.nonce)) return;
 
-    // A confirmed advertisement is authoritative for the current discovery
-    // round. A later probe with a different binding is only an invalidation
-    // signal: start a new nonce and wait for a fresh advertisement instead of
-    // using the probe itself as an election view. This also handles a real
-    // binding change without trusting remote wall-clock ordering.
     if (this.confirmedPeers.has(sourceDeviceId)) {
       const confirmed = this.peers.get(sourceDeviceId)?.frame.channels ?? [];
       if (sameSchedulerChannels(confirmed, payload.channels)) return;
@@ -389,10 +352,6 @@ export class ImSchedulerManager {
     }
     const pending = this.pendingPeerProbeChannels.get(sourceDeviceId);
     if (pending && !sameSchedulerChannels(pending, payload.channels)) {
-      // Probes from the same peer can cross in flight. Treat a contradictory
-      // probe as stale/ambiguous, rotate our nonce, and let the next round's
-      // advertisement establish the peer view. Do not overwrite the pending
-      // binding with whichever probe happened to arrive last.
       this.ignorePeerProbeNonce(sourceDeviceId, payload.nonce);
       this.beginDiscoveryRound();
       return;
@@ -408,18 +367,11 @@ export class ImSchedulerManager {
         ...(payload.runtimeGaps ? { runtimeGaps: payload.runtimeGaps } : {}),
       },
     });
-    // A probe can be delayed across a binding reset and carries no response
-    // tag for the receiver's current discovery round. Its channel view is
-    // useful for election convergence, but runtime gaps are only authoritative
-    // when returned in an advertisement replying to our current nonce.
   }
 
   private ignorePeerProbeNonce(sourceDeviceId: string, nonce: string): void {
     const nonces = this.ignoredPeerProbeNonces.get(sourceDeviceId) ?? new Set<string>();
     nonces.add(nonce);
-    // Keep this defensive cache bounded per visible peer. It only suppresses
-    // duplicate stale probes; the next local discovery round still performs
-    // a fresh authoritative advertisement exchange.
     while (nonces.size > 8) nonces.delete(nonces.values().next().value!);
     this.ignoredPeerProbeNonces.set(sourceDeviceId, nonces);
   }
@@ -488,8 +440,6 @@ export class ImSchedulerManager {
       }
       this.publishProbeToVisiblePeers();
       if (this.discoveryRetryAttempt >= this.maxDiscoveryRetries) {
-        // Wait for the final refresh response before opening another round.
-        // A bounded timeout below keeps a lost response from blocking recovery.
         this.snapshotRefreshPending = false;
         if (this.awaitingSnapshot && this.snapshotRequestId === requestId) {
           this.scheduleFinalSnapshotTimeout(roundNonce, requestId);
@@ -616,8 +566,6 @@ export class ImSchedulerManager {
     try {
       this.transport.sendPush(peerDeviceId, payload);
     } catch {
-      // A single peer's queue/relay failure must not abort the rest of the
-      // discovery round. The bounded retry timer remains the recovery path.
     }
   }
 

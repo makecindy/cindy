@@ -52,7 +52,10 @@
     "expandPrompt": "전체 보기",
     "collapsePrompt": "접기",
     "loadMoreRuns": "실행 기록 더 보기",
-    "loadConfigError": "자동화 전체 설정을 불러오지 못했습니다. 다시 시도해 주세요."
+    "loadConfigError": "자동화 전체 설정을 불러오지 못했습니다. 다시 시도해 주세요.",
+    "groupDelivery": "그룹으로 전송",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "동반자"
   },
   "form": {
     "createTitle": "새 자동화",

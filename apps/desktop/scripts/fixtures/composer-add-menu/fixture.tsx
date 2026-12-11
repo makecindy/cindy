@@ -14,6 +14,12 @@ function Fixture() {
     kind: 'resource' as const,
     item: { type: 'file' as const, name: `notes-${i}.md`, relPath: `notes-${i}.md` },
   })).filter(entry => entry.item.name.includes(query));
+  if (ctx.case === 'actions' && !query) {
+    entries.unshift(
+      { kind: 'action', action: { id: 'attach-files', label: t('extraDirs.addFiles'), run: () => {} } },
+      { kind: 'action', action: { id: 'capture-screenshot', label: t('regionScreenshot.composerEntry'), run: () => {} } },
+    );
+  }
   if (ctx.case === 'new-task' && !query) {
     entries.push(
       { kind: 'action', action: { id: 'add-extra-dir', label: t('extraDirs.add'), run: () => {} } },

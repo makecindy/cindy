@@ -30,7 +30,6 @@ export function pickFileIcon(name: string, mimeType?: string) {
   return glyphs[FILE_VISUAL_GLYPHS[getFileVisualKind({ name, mimeType })]];
 }
 
-/** Compact, decorative file identity. Inherits the surrounding semantic foreground. */
 export function FileTypeIcon({
   name = '',
   mimeType,

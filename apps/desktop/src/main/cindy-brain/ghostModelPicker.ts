@@ -4,9 +4,20 @@ import {
   isModelSelectableForNewRoute,
   type ProviderView,
 } from '@cindy/model-providers';
-import type { InstalledGhost } from '../../shared/ghost.js';
+import { ghostCindyModelActionApproved, type InstalledGhost } from '../../shared/ghost.js';
 import {
+  findMatchingDecisionPickerItem,
+  isPluginDecisionModelPickerChoice,
+  isPluginDecisionModelPickerExtraOptions,
+  isPluginDecisionModelPickerInitial,
   isPluginModelPickerRoute,
+  toDecisionModelSelection,
+  type PluginDecisionModelPickerChoice,
+  type PluginDecisionModelPickerExtraOption,
+  type PluginDecisionModelPickerInitial,
+  type PluginDecisionModelPickerItem,
+  type PluginDecisionModelPickerPresentation,
+  type PluginDecisionModelPickerResult,
   type PluginModelPickerRequest,
   type PluginModelPickerResult,
   type PluginModelPickerRoute,
@@ -19,7 +30,6 @@ import {
 } from '../../shared/pluginEngines.js';
 import { GHOST_REMOTE_AGENT_MODELS } from './ghostAgentModels.js';
 
-/** Read the exact execution location; an unavailable remote source never borrows local models. */
 export async function readPluginModelRouteCatalog(
   route: { agentDeviceId?: string },
   sources: {
@@ -35,8 +45,6 @@ export async function readPluginModelRouteCatalog(
   return { views: await sources.local(), agents: sources.localAgents() };
 }
 
-// The host supplies a live reader without making the plugin module load Maker.
-// Read on confirmation, so an account reset or disabled engine is reflected.
 let agentProvider: () => readonly string[] = () => [];
 export function setPluginModelPickerAgentProvider(provider: () => readonly string[]): void {
   agentProvider = provider;
@@ -53,10 +61,6 @@ export function getPluginModelPickerPluginEngines(): readonly PluginEngineView[]
   return pluginEnginesProvider();
 }
 
-/**
- * 选择器只发给用户看得见的应用窗口:优先当前聚焦的那个。预热的隐藏窗口也是应用窗口,
- * 发给它们时选择器看不见,插件只能等到超时(表现为「点了没反应」)。
- */
 export function chooseModelPickerWindow<W>(
   focused: W | null,
   all: readonly W[],
@@ -73,12 +77,6 @@ export function setPluginRouteAgentStatusProvider(provider: AgentBinaryStatus): 
   agentBinaryStatus = provider;
 }
 
-/**
- * A plugin may route to another Harness. If that Harness is not installed the send gate would stop the
- * message with a dialog, so the route must fall back instead. Only a definite "missing" counts: when the
- * check itself fails, the send gate still has the final say. Local Claude Code ships with the app;
- * a remote route must query its own execution source and never use the plugin computer's status.
- */
 export async function isPluginRouteHarnessInstalled(
   agent: string,
   agentDeviceId?: string,
@@ -97,14 +95,16 @@ export async function isPluginRouteHarnessInstalled(
 
 export interface PluginModelPickerTarget {
   id: string | number;
-  /** Captured from this controller's page-open declaration; absent means a legacy picker. */
   supportsRemoteRoutes?: boolean;
+  supportsDecisionPicker?: boolean;
+  allowClear?: boolean;
   isCurrent?(): boolean;
   send(request: PluginModelPickerRequest, cancel: () => void): boolean;
+  sendDecision?(request: PluginDecisionModelPickerPresentation, cancel: () => void): boolean;
+  updateDecision?(request: PluginDecisionModelPickerPresentation): void;
   dismiss(requestId: string): void;
 }
 
-/** Recheck an exact plugin-engine (`acp`) route against the offered engines of that computer. */
 export function isPluginEngineModelRouteAvailable(
   route: PluginModelPickerRoute,
   engines: readonly PluginEngineView[],
@@ -129,7 +129,6 @@ export function isPluginEngineModelRouteAvailable(
   return true;
 }
 
-/** Recheck the exact route without discovery, credential claims or inference. */
 export function isPluginModelPickerRouteAvailable(
   route: PluginModelPickerRoute,
   views: ProviderView[],
@@ -155,10 +154,6 @@ export function isPluginModelPickerRouteAvailable(
   );
 }
 
-/**
- * 卡内模型下拉框选中的模型当前是否可用:本机的按本机目录;带运行位置(另一台电脑或分享来的供应商)的,
- * 那个位置必须是现在可选的,模型也必须在那里允许远程调用的目录里。执行时那台电脑还会再校验一次。
- */
 export async function isGhostCardModelRouteAvailable(
   route: PluginModelPickerRoute,
   sources: {
@@ -184,18 +179,30 @@ export async function isGhostCardModelRouteAvailable(
   if (!sources.locations || !sources.remoteViews) return false;
   const { locations } = await sources.locations();
   if (!locations.some((location) => location.agentDeviceId === agentDeviceId)) return false;
-  // 远程位置上的引擎是否就绪由那里的目录决定,这里不按本机安装情况过滤。
   return isPluginModelPickerRouteAvailable(base, await sources.remoteViews(agentDeviceId), GHOST_REMOTE_AGENT_MODELS);
 }
 
-interface Pending {
+interface PendingAgent {
+  kind: 'agent';
   request: PluginModelPickerRequest;
   target: PluginModelPickerTarget;
   current(): boolean;
   finish(result: PluginModelPickerResult): void;
 }
 
-/** One Host-owned picker, bound to its originating installation, page and answering window. */
+interface PendingDecision {
+  kind: 'decisions';
+  request: PluginDecisionModelPickerPresentation;
+  target: PluginModelPickerTarget;
+  allowRemote: boolean;
+  extraOptionIds: ReadonlySet<string>;
+  models: PluginDecisionModelPickerItem[];
+  current(): boolean;
+  finish(result: PluginDecisionModelPickerResult): void;
+}
+
+type Pending = PendingAgent | PendingDecision;
+
 export class GhostModelPicker {
   private pending?: Pending;
 
@@ -205,6 +212,8 @@ export class GhostModelPicker {
       installation(id: string): string | null;
       target(ghostId: string, mobilePageId?: string): PluginModelPickerTarget | null;
       available(route: PluginModelPickerRoute): Promise<boolean>;
+      listLocalDecisionModels?(): PluginDecisionModelPickerItem[];
+      listRemoteDecisionModels?(agentDeviceId?: string): Promise<PluginDecisionModelPickerItem[]>;
       timeoutMs?: number;
       now?(): number;
     },
@@ -246,8 +255,6 @@ export class GhostModelPicker {
     )
       return fail('INVALID_REQUEST', 'Invalid model picker options');
     if (this.pending) return fail('BUSY', 'A model picker is already open');
-    // Selection is UI, not inference. The active-request guard prevents overlapping pickers;
-    // closing one must not impose a cooldown on the next user interaction.
     const now = this.deps.now?.() ?? Date.now();
     let target: PluginModelPickerTarget | null;
     try {
@@ -256,8 +263,6 @@ export class GhostModelPicker {
       target = null;
     }
     if (!target) return fail('UNAVAILABLE', 'No active Host page is available');
-    // A legacy controller reconstructs a source-less answer from initial. A local namesake
-    // would then pass availability, so do not deliver the remote initial to that controller.
     if ((options.initial as PluginModelPickerRoute | undefined)?.agentDeviceId && target.supportsRemoteRoutes !== true)
       return fail('UNAVAILABLE', 'Update Cindy on the controller to edit a remote model selection');
     const requestCurrent = () => current() && (target.isCurrent?.() ?? true);
@@ -280,11 +285,10 @@ export class GhostModelPicker {
         try {
           target.dismiss(request.requestId);
         } catch {
-          /* The page may already have closed. */
         }
         resolve(result);
       };
-      this.pending = { request, target, current: requestCurrent, finish };
+      this.pending = { kind: 'agent', request, target, current: requestCurrent, finish };
       signal?.addEventListener('abort', cancel, { once: true });
       try {
         if (!target.send(request, cancel))
@@ -296,10 +300,186 @@ export class GhostModelPicker {
     });
   }
 
+  async requestDecision(
+    ghostId: string,
+    raw: unknown = {},
+    isCurrent = () => true,
+    signal?: AbortSignal,
+    pageTarget?: PluginModelPickerTarget,
+  ): Promise<PluginDecisionModelPickerResult> {
+    const fail = (
+      errorCode: Extract<PluginDecisionModelPickerResult, { ok: false }>['errorCode'],
+      message: string,
+    ): PluginDecisionModelPickerResult => ({ ok: false, errorCode, message });
+    const ghost = this.deps.getGhost(ghostId),
+      installation = this.deps.installation(ghostId);
+    const current = () =>
+      isCurrent() &&
+      !signal?.aborted &&
+      installation !== null &&
+      this.deps.installation(ghostId) === installation &&
+      ghostCindyModelActionApproved(this.deps.getGhost(ghostId), 'decisions');
+    if (!ghostCindyModelActionApproved(ghost, 'decisions') || !current())
+      return fail('PERMISSION_DENIED', 'Plugin is not approved to use decision models');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+      return fail('INVALID_REQUEST', 'Invalid decision model picker options');
+    const options = raw as Record<string, unknown>;
+    const allowRemote = options.allowRemote === undefined ? true : options.allowRemote;
+    if (
+      Object.keys(options).some((k) => !['initial', 'allowRemote', 'extraOptions', 'mobilePageId'].includes(k)) ||
+      typeof allowRemote !== 'boolean' ||
+      (options.initial !== undefined && !isPluginDecisionModelPickerInitial(options.initial)) ||
+      (!!(options.initial as PluginDecisionModelPickerInitial | undefined)?.agentDeviceId && allowRemote !== true) ||
+      (options.extraOptions !== undefined && !isPluginDecisionModelPickerExtraOptions(options.extraOptions)) ||
+      (options.mobilePageId !== undefined &&
+        (typeof options.mobilePageId !== 'string' ||
+          !options.mobilePageId ||
+          options.mobilePageId.length > 128))
+    )
+      return fail('INVALID_REQUEST', 'Invalid decision model picker options');
+    if (this.pending) return fail('BUSY', 'A model picker is already open');
+    const now = this.deps.now?.() ?? Date.now();
+    let target: PluginModelPickerTarget | null;
+    try {
+      target = pageTarget ?? this.deps.target(ghostId, options.mobilePageId as string | undefined);
+    } catch {
+      target = null;
+    }
+    if (!target || target.supportsDecisionPicker !== true || !target.sendDecision)
+      return fail('UNAVAILABLE', 'Decision model picker is not available on this page');
+    if ((options.initial as PluginDecisionModelPickerInitial | undefined)?.agentDeviceId && target.supportsRemoteRoutes !== true)
+      return fail('UNAVAILABLE', 'Update Cindy on the controller to edit a remote model selection');
+    const requestCurrent = () => current() && (target.isCurrent?.() ?? true);
+    let localModels: PluginDecisionModelPickerItem[] = [];
+    try {
+      localModels = this.deps.listLocalDecisionModels ? this.deps.listLocalDecisionModels() : [];
+    } catch {
+      localModels = [];
+    }
+    const rawExtra = (options.extraOptions as PluginDecisionModelPickerExtraOption[] | undefined) ?? [];
+    const extraOptions = rawExtra.map((item) => {
+      const description = typeof item.description === 'string' ? item.description.trim() : '';
+      return {
+        id: item.id.trim(),
+        label: item.label.trim(),
+        ...(description ? { description } : {}),
+        selected: item.selected === true,
+      };
+    });
+    const extraOptionIds = new Set(extraOptions.map((item) => item.id));
+    const remoteEnabled = allowRemote === true && typeof this.deps.listRemoteDecisionModels === 'function';
+    const initialInput = options.initial as PluginDecisionModelPickerInitial | undefined;
+    const normalizedInitial: PluginDecisionModelPickerInitial | undefined = initialInput
+      ? {
+          model: initialInput.model.trim(),
+          ...(initialInput.providerId ? { providerId: initialInput.providerId.trim() } : {}),
+          ...(initialInput.agentDeviceId ? { agentDeviceId: initialInput.agentDeviceId } : {}),
+        }
+      : undefined;
+    const request: PluginDecisionModelPickerPresentation = {
+      kind: 'decisions',
+      requestId: randomUUID(),
+      ghostId,
+      ghostName: ghost!.manifest.name,
+      ...(allowRemote === true ? { allowRemote: true } : {}),
+      ...(normalizedInitial ? { initial: normalizedInitial } : {}),
+      ...(extraOptions.length ? { extraOptions } : {}),
+      models: [...localModels],
+      ...(remoteEnabled ? { remoteLoading: true } : {}),
+      expiresAt: now + (this.deps.timeoutMs ?? 90_000),
+    };
+    return new Promise((resolve) => {
+      const cancel = () => finish(fail('CANCELLED', 'Model selection was cancelled'));
+      const timer = setTimeout(cancel, this.deps.timeoutMs ?? 90_000);
+      const finish = (result: PluginDecisionModelPickerResult) => {
+        if (this.pending?.request.requestId !== request.requestId) return;
+        this.pending = undefined;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        try {
+          target.dismiss(request.requestId);
+        } catch {
+        }
+        resolve(result);
+      };
+      const pendingEntry: PendingDecision = {
+        kind: 'decisions',
+        request,
+        target,
+        allowRemote,
+        extraOptionIds,
+        models: [...localModels],
+        current: requestCurrent,
+        finish,
+      };
+      this.pending = pendingEntry;
+      signal?.addEventListener('abort', cancel, { once: true });
+      let opened = false;
+      try {
+        opened = target.sendDecision!(request, cancel);
+      } catch {
+        opened = false;
+      }
+      if (!opened) {
+        finish(fail('UNAVAILABLE', 'The model picker could not be opened'));
+        return;
+      }
+      if (!requestCurrent()) {
+        cancel();
+        return;
+      }
+      if (remoteEnabled && this.deps.listRemoteDecisionModels) {
+        void this.deps.listRemoteDecisionModels().then(
+          (remoteModels) => {
+            if (this.pending !== pendingEntry) return;
+            if (!requestCurrent()) {
+              cancel();
+              return;
+            }
+            let refreshedLocal = localModels;
+            try {
+              if (this.deps.listLocalDecisionModels) refreshedLocal = this.deps.listLocalDecisionModels();
+            } catch {
+            }
+            const merged = [...refreshedLocal, ...remoteModels];
+            pendingEntry.models = merged;
+            const updated: PluginDecisionModelPickerPresentation = {
+              ...pendingEntry.request,
+              models: merged,
+              remoteLoading: false,
+            };
+            pendingEntry.request = updated;
+            try {
+              target.updateDecision?.(updated);
+            } catch {
+            }
+          },
+          () => {
+            if (this.pending !== pendingEntry) return;
+            if (!requestCurrent()) {
+              cancel();
+              return;
+            }
+            const updated: PluginDecisionModelPickerPresentation = {
+              ...pendingEntry.request,
+              remoteLoading: false,
+            };
+            pendingEntry.request = updated;
+            try {
+              target.updateDecision?.(updated);
+            } catch {
+            }
+          },
+        );
+      }
+    });
+  }
+
   async resolve(
     senderId: string | number,
     requestId: string,
     route: unknown,
+    options?: { cleared?: boolean; decisionChoice?: unknown },
   ): Promise<{ handled: boolean; accepted: boolean }> {
     const pending = this.pending;
     if (!pending || pending.request.requestId !== requestId || pending.target.id !== senderId)
@@ -311,6 +491,87 @@ export class GhostModelPicker {
         message: 'Plugin or account changed',
       });
       return { handled: true, accepted: false };
+    }
+    if (pending.kind === 'decisions') {
+      if (options?.cleared === true) {
+        if (route !== null || options.decisionChoice !== undefined || pending.target.allowClear !== true) {
+          return { handled: true, accepted: false };
+        }
+        pending.finish({ ok: true, selection: null, cleared: true });
+        return { handled: true, accepted: true };
+      }
+      if (route === null && options?.decisionChoice === undefined) {
+        pending.finish({
+          ok: false,
+          errorCode: 'CANCELLED',
+          message: 'Model selection was cancelled',
+        });
+        return { handled: true, accepted: true };
+      }
+      if (route !== null || !isPluginDecisionModelPickerChoice(options?.decisionChoice)) {
+        return { handled: true, accepted: false };
+      }
+      const choice: PluginDecisionModelPickerChoice = options.decisionChoice;
+      if (choice.kind === 'extra') {
+        if (!pending.extraOptionIds.has(choice.id)) {
+          return { handled: true, accepted: false };
+        }
+        pending.finish({ ok: true, selection: null, extraOptionId: choice.id });
+        return { handled: true, accepted: true };
+      }
+      if (choice.agentDeviceId && !pending.allowRemote) {
+        return { handled: true, accepted: false };
+      }
+      if (choice.agentDeviceId) {
+        const listed = findMatchingDecisionPickerItem(pending.models, choice);
+        if (!listed) return { handled: true, accepted: false };
+        let verified: PluginDecisionModelPickerItem | undefined = listed;
+        if (this.deps.listRemoteDecisionModels) {
+          let liveRemote: PluginDecisionModelPickerItem[] = [];
+          try {
+            liveRemote = await this.deps.listRemoteDecisionModels(choice.agentDeviceId);
+          } catch {
+            liveRemote = [];
+          }
+          if (this.pending !== pending) return { handled: false, accepted: false };
+          if (!pending.current()) {
+            pending.finish({
+              ok: false,
+              errorCode: 'PERMISSION_DENIED',
+              message: 'Plugin or account changed',
+            });
+            return { handled: true, accepted: false };
+          }
+          verified = findMatchingDecisionPickerItem(liveRemote, choice);
+        }
+        if (!verified) return { handled: true, accepted: false };
+        pending.finish({ ok: true, selection: toDecisionModelSelection(verified) });
+        return { handled: true, accepted: true };
+      }
+      let pool: readonly PluginDecisionModelPickerItem[];
+      if (this.deps.listLocalDecisionModels) {
+        try {
+          pool = this.deps.listLocalDecisionModels();
+        } catch {
+          pool = [];
+        }
+      } else {
+        pool = pending.models.filter((item) => !item.agentDeviceId);
+      }
+      const matched = findMatchingDecisionPickerItem(pool, choice);
+      if (!matched) return { handled: true, accepted: false };
+      pending.finish({ ok: true, selection: toDecisionModelSelection(matched) });
+      return { handled: true, accepted: true };
+    }
+    if (options?.decisionChoice !== undefined) {
+      return { handled: true, accepted: false };
+    }
+    if (options?.cleared === true) {
+      if (route !== null || pending.target.allowClear !== true) {
+        return { handled: true, accepted: false };
+      }
+      pending.finish({ ok: true, route: null, cleared: true });
+      return { handled: true, accepted: true };
     }
     if (route === null) {
       pending.finish({
@@ -327,7 +588,6 @@ export class GhostModelPicker {
     try {
       available = await this.deps.available(selection);
     } catch {
-      /* Keep the picker open for retry. */
     }
     if (this.pending !== pending) return { handled: false, accepted: false };
     if (!pending.current()) {

@@ -2,12 +2,12 @@ import { parseGithubPr, type SessionPrRef, type SessionPrRefAction } from '@cind
 import { managePrRefs } from './prRefsStore';
 import type { PrRef } from './prRefExtractor';
 
-/** Public identities resolve to existing row IDs; no second association store. */
 export async function manageSessionPrs(
   sessionId: string,
   args: Record<string, unknown>,
   verify: (pr: PrRef) => Promise<void>,
   origin: string,
+  assertCurrent?: () => void,
 ): Promise<Record<string, unknown>> {
   const actions = ['list', 'attach', 'detach', 'restore', 'pin', 'unpin', 'reorder'];
   if (!actions.includes(String(args.action))) throw new Error('INVALID_ACTION');
@@ -33,7 +33,7 @@ export async function manageSessionPrs(
     offset = Number(args.after);
     if (!Number.isSafeInteger(offset)) throw new Error('INVALID_CURSOR');
   }
-  const allRows = await managePrRefs(sessionId, { action: 'list' }, verify, origin);
+  const allRows = await managePrRefs(sessionId, { action: 'list' }, verify, origin, assertCurrent);
   const rows = allRows.filter((row) => row.provider !== 'gitlab');
   const find = (selector: unknown) => {
     const pr = parseGithubPr(selector);
@@ -72,7 +72,7 @@ export async function manageSessionPrs(
       };
     }
   }
-  if (operation) result = await managePrRefs(sessionId, operation, verify, origin);
+  if (operation) result = await managePrRefs(sessionId, operation, verify, origin, assertCurrent);
   result = result.filter((row) => row.provider !== 'gitlab');
   if (offset > result.length) throw new Error('INVALID_CURSOR');
   const end = Math.min(result.length, offset + limit);

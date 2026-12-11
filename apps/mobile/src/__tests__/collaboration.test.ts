@@ -49,4 +49,27 @@ describe('mobile collaboration session fallback', () => {
     expect(sessionCollaborationLabel(session({ orcaRole: null }))).toBeNull();
     expect(isCollaborationSession(session({ orcaRole: null }))).toBe(false);
   });
+
+  it('labels active and ended cross-machine remote Worker sessions', () => {
+    const active = session({
+      orcaRole: null,
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-mac',
+        leadDeviceName: 'Mac Studio',
+        leadSessionId: 'lead-1',
+        leadTitle: 'Mobile QA',
+        workerLabel: 'win-e2e',
+      },
+    });
+    const ended = session({
+      orcaRole: null,
+      orcaRemoteLead: {
+        ...active.orcaRemoteLead!,
+        releasedAt: 1700000000000,
+      },
+    });
+
+    expect(sessionCollaborationLabel(active)).toBe('来自 Mac Studio 的协同');
+    expect(sessionCollaborationLabel(ended)).toBe('来自 Mac Studio 的协同已结束');
+  });
 });

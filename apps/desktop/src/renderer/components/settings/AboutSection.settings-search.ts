@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const aboutSettings = defineSettings({
   about: {
     id: 'about',
@@ -12,11 +11,28 @@ export const aboutSettings = defineSettings({
   },
   appVersionLabel: {
     id: 'settings.about.appVersionLabel',
-    isVisible: ({ region }) => region === 'cn',
+    isVisible: ({ region, hostClientMode }) => region === 'cn' && !hostClientMode,
     fallbackTargetId: 'settings-panel-about',
     tab: 'about',
     targetId: 'settings-search-settings-about-appVersionLabel',
     titleKey: 'settings.about.appVersionLabel',
+    sectionKey: 'settings.tabs.about',
+  },
+  desktopClientVersionLabel: {
+    id: 'settings.about.desktopClientVersionLabel',
+    isVisible: ({ hostClientMode }) => hostClientMode === true,
+    tab: 'about',
+    targetId: 'settings-search-settings-about-desktopClientVersionLabel',
+    titleKey: 'settings.about.desktopClientVersionLabel',
+    sectionKey: 'settings.tabs.about',
+  },
+  hostVersionLabel: {
+    id: 'settings.about.hostVersionLabel',
+    isVisible: ({ hostClientMode }) => hostClientMode === true,
+    tab: 'about',
+    targetId: 'settings-search-settings-about-hostVersionLabel',
+    titleKey: 'settings.about.hostVersionLabel',
+    textValues: () => ({ name: 'Claude Code / Codex / Pi' }),
     sectionKey: 'settings.tabs.about',
   },
   autoUpdateLabel: {
@@ -29,6 +45,48 @@ export const aboutSettings = defineSettings({
     descriptionKeyForContext: ({ platform }) => platform === 'linux'
       ? 'settings.about.linuxUpdateDescription' : undefined,
     aliases: ['自动更新', '自动升级', 'auto update'],
+    sectionKey: 'settings.tabs.about',
+  },
+  autoUpdateWindowLabel: {
+    id: 'settings.about.autoUpdateWindowLabel',
+    fallbackTargetId: 'settings-search-settings-about-autoUpdateLabel',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-autoUpdateWindowLabel',
+    titleKey: 'settings.about.autoUpdateWindowLabel',
+    descriptionKey: 'settings.about.autoUpdateWindowDescription',
+    aliases: ['更新时段', '自动更新时段', 'update window', 'maintenance window'],
+    sectionKey: 'settings.tabs.about',
+  },
+  scheduledRelaunchLabel: {
+    id: 'settings.about.scheduledRelaunchLabel',
+    isVisible: ({ platform }) => platform !== 'linux',
+    fallbackTargetId: 'settings-search-settings-about-autoUpdateLabel',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-scheduledRelaunchLabel',
+    titleKey: 'settings.about.scheduledRelaunchLabel',
+    descriptionKey: 'settings.about.scheduledRelaunchDescription',
+    keywordKeys: ['settings.about.scheduledRelaunchConfirmTitle', 'settings.about.scheduledRelaunchConfirmDescription'],
+    aliases: ['定时更新', '定时重启', '强制更新', '强制重启', 'scheduled update', 'force restart'],
+    sectionKey: 'settings.tabs.about',
+  },
+  scheduledRelaunchTimeLabel: {
+    id: 'settings.about.scheduledRelaunchTimeLabel',
+    isVisible: ({ platform }) => platform !== 'linux',
+    fallbackTargetId: 'settings-search-settings-about-scheduledRelaunchLabel',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-scheduledRelaunchTimeLabel',
+    titleKey: 'settings.about.scheduledRelaunchTimeLabel',
+    descriptionKey: 'settings.about.scheduledRelaunchTimeDescription',
+    sectionKey: 'settings.tabs.about',
+  },
+  scheduledRelaunchDaysLabel: {
+    id: 'settings.about.scheduledRelaunchDaysLabel',
+    isVisible: ({ platform }) => platform !== 'linux',
+    fallbackTargetId: 'settings-search-settings-about-scheduledRelaunchLabel',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-scheduledRelaunchDaysLabel',
+    titleKey: 'settings.about.scheduledRelaunchDaysLabel',
+    descriptionKey: 'settings.about.scheduledRelaunchDaysDescription',
     sectionKey: 'settings.tabs.about',
   },
   analyticsLabel: {
@@ -72,6 +130,16 @@ export const aboutSettings = defineSettings({
     tab: 'about',
     targetId: 'settings-search-settings-about-logUpload-uploadLabel',
     titleKey: 'settings.about.logUpload.uploadLabel',
+    sectionKey: 'settings.tabs.about',
+  },
+  officialGroup: {
+    id: 'settings.about.social.officialGroupLabel',
+    fallbackTargetId: 'settings-panel-about',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-officialGroup',
+    titleKey: 'settings.about.social.officialGroupLabel',
+    descriptionKey: 'settings.about.social.officialGroupDescription',
+    aliases: ['官方群', '反馈群', '交流群', '社区', 'community', 'feedback group'],
     sectionKey: 'settings.tabs.about',
   },
 });

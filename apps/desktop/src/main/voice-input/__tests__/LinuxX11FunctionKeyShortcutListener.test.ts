@@ -3,16 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { VoiceInputShortcut } from '../../../shared/voiceInputData.js';
 
-// Production entry: LinuxX11FunctionKeyShortcutListener (fixed-path Python XInput2 helper lifecycle).
-// Basis: Linux X11 bare F-key hold-to-talk must align with WindowsFunctionKeyShortcutListener while
-// matching privacy-screen security invariants (fixed python3 path, strict env allowlist, heartbeat,
-// single-key scope, and safe teardown/restart).
-// Gap: Windows listener tests do not cover Linux fixed-path resolution, env allowlisting, heartbeat,
-// or Wayland rejection.
-// Minimal failing input: Linux X11 F5 shortcut with missing /usr/bin/python3, secret env var, or
-// Wayland env.
-// Tier: unit (child_process.spawn and fs/promises.access mocked; zero real X11/processes).
-
 const mocks = vi.hoisted(() => {
   type Handler = (...args: unknown[]) => void;
   const spawnedChildren: Array<{
@@ -222,20 +212,17 @@ describe('LinuxX11FunctionKeyShortcutListener', () => {
     });
     const child = await startReady(listener);
 
-    // Short tap -> start + tap
     child.stdoutData('{"type":"pressed","pressed":true}\n');
     vi.advanceTimersByTime(100);
     child.stdoutData('{"type":"pressed","pressed":false}\n');
     expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'tap']);
 
-    // Long hold -> start + end
     onTrigger.mockClear();
     child.stdoutData('{"type":"pressed","pressed":true}\n');
     vi.advanceTimersByTime(500);
     child.stdoutData('{"type":"pressed","pressed":false}\n');
     expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
 
-    // Foreign key cancel -> start + end, subsequent release ignored
     onTrigger.mockClear();
     child.stdoutData('{"type":"pressed","pressed":true}\n');
     child.stdoutData('{"type":"canceled"}\n');

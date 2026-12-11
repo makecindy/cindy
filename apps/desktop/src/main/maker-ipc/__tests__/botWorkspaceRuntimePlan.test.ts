@@ -79,7 +79,7 @@ describe('prepareBotWorkspaceRuntime for 分工 Sessions', () => {
       .toEqual({ workspace_kind: 'project', project_dir: path.join('/owner-root', 'bots', 'v2', 'workspace') });
   });
 
-  it('keeps a hidden or unregistered buddy project out of the sidebar on resume', async () => {
+  it('falls back to dialogue storage when the unregistered buddy directory is missing on resume', async () => {
     const o = opts('v2-main');
     await prepareBotWorkspaceRuntime(o, { ...deps, registeredProject: async () => null });
     expect(o).toMatchObject({ workspaceKind: 'dialogue', projectDir: undefined, workingDir: '/dialogues/session' });

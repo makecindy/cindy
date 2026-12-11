@@ -56,6 +56,7 @@ const { Stub, voicePage, slowSection } = vi.hoisted(() => ({
   Stub: () => null, voicePage: { real: false },
   slowSection: { promise: null as Promise<void> | null, attempts: 0 },
 }));
+vi.mock('../VoiceConversationGlobalSettingsCard', () => ({ VoiceConversationGlobalSettingsCard: Stub }));
 vi.mock('../VoiceSpeakerFilterCard', () => ({ VoiceSpeakerFilterCard: Stub }));
 vi.mock('../VoiceOfflineAsrCard', () => ({ VoiceOfflineAsrCard: Stub }));
 vi.mock('../UserProfileCard', () => ({ UserProfileCard: Stub }));
@@ -78,12 +79,20 @@ vi.mock('../AppearanceSection', () => ({ AppearanceSection: () => {
 } }));
 vi.mock('../SubagentModelSection', () => ({ SubagentModelSection: Stub }));
 vi.mock('../AuxiliaryModelSection', () => ({ AuxiliaryModelSection: Stub }));
-const providersStub = vi.hoisted(() => ({ mounts: 0 }));
+const providersStub = vi.hoisted(() => ({
+  mounts: 0,
+  cachedSmartRoutes: false,
+  beforeRoutingRender: undefined as (() => void) | undefined,
+}));
+vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>(),
+  hasCachedSmartRoutes: () => providersStub.cachedSmartRoutes,
+}));
 vi.mock('../ProvidersSection', async () => {
   const { useEffect } = await import('react');
-  // 记下挂载次数，并像真实左栏那样在「智能路由」和供应商之间来回切换。
   function ProvidersSection({ routing, onRoutingChange }: { routing?: boolean; onRoutingChange?: (next: boolean) => void }) {
     useEffect(() => { providersStub.mounts += 1; }, []);
+    if (routing) providersStub.beforeRoutingRender?.();
     return <button type="button" data-testid="providers-stub" data-routing={String(!!routing)} onClick={() => onRoutingChange?.(!routing)} />;
   }
   return { ProvidersSection };
@@ -115,8 +124,6 @@ vi.mock('../GitSafetySection', () => ({ GitSafetySection: Stub }));
 vi.mock('../SessionImportSection', () => ({ SessionImportSection: Stub }));
 vi.mock('../AgentResourceSection', () => ({ AgentResourceSection: Stub }));
 vi.mock('../CollaborationSection', () => ({ CollaborationSection: Stub }));
-// Permission confirmation is covered in NewChatDefaultPermissionSection.test.tsx;
-// this page-level test isolates section contents and exercises only Escape routing.
 vi.mock('../NewChatDefaultPermissionSection', () => ({ NewChatDefaultPermissionSection: Stub }));
 vi.mock('../BuiltinToolsSection', () => ({ BuiltinToolsSection: Stub }));
 vi.mock('../ComputerUseSection', () => ({ ComputerUseSection: Stub }));
@@ -132,9 +139,24 @@ vi.mock('../usage/UsageHistorySection', () => ({ UsageHistorySection: Stub }));
 vi.mock('../ImBotSection', () => ({
   ImBotSection: Stub,
   isImBotSettingsGroup: (value: unknown) => value === 'cindy' || value === 'personal',
+  isImBotSettingsApp: (value: unknown) => typeof value === 'string' && ['wechat', 'feishu', 'telegram', 'slack', 'discord', 'wecom', 'dingtalk', 'x'].includes(value),
 }));
 vi.mock('../PiPackagesSection', () => ({
   PiPackagesSection: () => <p>PI packages</p>,
+}));
+const memoryPanel = vi.hoisted(() => ({ inDetail: false }));
+vi.mock('../MemoryEntriesPanel', () => ({
+  MemoryEntriesPanel: ({ backRef, initialTask }: {
+    backRef: { current: (() => Promise<boolean>) | null };
+    initialTask?: { workingDir: string } | null;
+  }) => {
+    backRef.current = async () => {
+      if (!memoryPanel.inDetail) return false;
+      memoryPanel.inDetail = false;
+      return true;
+    };
+    return <p>Saved memories: {initialTask?.workingDir}</p>;
+  },
 }));
 vi.mock('../HelpSection', () => ({
   HelpSection: ({ onAskHelp }: { onAskHelp: () => void }) => (
@@ -143,7 +165,6 @@ vi.mock('../HelpSection', () => ({
     </button>
   ),
 }));
-// 帮助面板保留真实的 DiffPanelShell：它自己在 window 上处理 Esc，正是要验证的另一位 owner。
 vi.mock('../HelpAssistantPanel', () => ({
   HelpAssistantPanel: ({ open, onClose }: { open: boolean; onClose: () => void }) => (
     <DiffPanelShell open={open} onClose={onClose} ariaLabel="Help assistant" title="Help">
@@ -196,6 +217,7 @@ const location = () => screen.getByTestId('location').textContent;
 
 beforeEach(() => {
   voicePage.real = false;
+  providersStub.cachedSmartRoutes = false;
   auth.mode = 'local';
   auth.user = null;
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
@@ -209,7 +231,6 @@ beforeEach(() => {
     getModelSelection: vi.fn(async () => ({ selection: { serviceMode: 'cindy', asrProvider: 'openai' } })),
     onDataChanged: () => () => {},
   } });
-  // jsdom 没有元素滚动；设置页切分区时会把内容列滚回顶部。
   Element.prototype.scrollTo = function (options?: ScrollToOptions | number, y?: number) {
     this.scrollTop = typeof options === 'number' ? y ?? 0 : options?.top ?? 0;
   };
@@ -223,9 +244,6 @@ afterEach(() => {
 });
 
 describe('SettingsView Escape', () => {
-  // PR #8481/r4476577125, unit: earlier tests covered only initial loading and
-  // setters. Keep SettingsView, the selection hook and voice page real; change
-  // the IPC snapshot while away and verify both stale notices disappear on return.
   it('refreshes voice credentials and refinement after returning from their settings tabs', async () => {
     voicePage.real = true;
     const snapshot = {
@@ -246,7 +264,6 @@ describe('SettingsView Escape', () => {
     await act(async () => { renderSettings('/settings?tab=voice-input'); });
     const missingCredential = 'settings.voiceInput.serviceSource.credentialError.gatewayMissing';
     const cannotRefine = 'settings.voiceInput.serviceSource.refiner.cannotRefine';
-    // 语音页是懒加载分区，第一次等待包含它整棵依赖的冷加载；Windows CI 上会超过默认 1 秒。
     expect(await screen.findByText(missingCredential, {}, { timeout: 5000 })).toBeTruthy();
     expect(screen.getByText(cannotRefine)).toBeTruthy();
 
@@ -264,10 +281,9 @@ describe('SettingsView Escape', () => {
     await waitFor(() => expect(screen.queryByText(cannotRefine)).toBeNull());
     expect(screen.getByText('settings.voiceInput.serviceSource.refiner.followHint')).toBeTruthy();
     expect(screen.queryByText(missingCredential)).toBeNull();
-  });
-  // Unit wiring regression (#8481): static context tests cannot prove status
-  // pushes update search before the voice page is mounted.
-  it('updates speaker-filter search after capability and enrollment status pushes', async () => {
+  }, 15_000);
+  it.each(['darwin', 'linux'] as const)('updates speaker-filter search after capability and enrollment status pushes on %s', async (platform) => {
+    window.electronAPI.platform = platform;
     let publish!: (status: VoiceSpeakerFilterStatus) => void;
     const status: VoiceSpeakerFilterStatus = {
       supported: false, enrolled: false, modelState: 'missing', downloadedBytes: 0, totalBytes: 0,
@@ -291,8 +307,6 @@ describe('SettingsView Escape', () => {
       }
     }
   });
-  // Unit wiring regression (#8481): generic island visibility coverage misses
-  // sound-only toggles. Use the real preference setter to verify live search.
   it('updates sound search results when the sound rows are enabled and disabled', async () => {
     await act(async () => { expect(await setAgentIslandEnabled(true)).toBe(true); });
     await act(async () => { renderSettings('/settings'); });
@@ -306,8 +320,6 @@ describe('SettingsView Escape', () => {
       expect(screen.queryAllByRole('option')).toHaveLength(enabled ? 1 : 0);
     }
   });
-  // Unit wiring regression (#8481): real provider broadcasts must update search
-  // before Appearance is mounted, including transitions between custom media types.
   it('updates wallpaper motion search as the selected wallpaper changes', async () => {
     let publish!: (settings: AppearanceSettings) => void;
     Object.assign(window.electronAPI, { appearanceSettings: {
@@ -330,8 +342,6 @@ describe('SettingsView Escape', () => {
       expect(screen.queryAllByRole('option')).toHaveLength(visible ? 1 : 0);
     }
   });
-  // Unit wiring regression (#8481): use the real locale provider/setter so search
-  // follows the same live preference as LanguageSection without remounting settings.
   it('updates classical search results after changing the display language', async () => {
     await act(async () => { renderSettings('/settings'); });
     fireEvent.change(screen.getByRole('combobox', { name: 'settings.search.ariaLabel' }), {
@@ -344,8 +354,6 @@ describe('SettingsView Escape', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use English locale' }));
     expect(result()).toBeNull();
   });
-  // Unit through the real provider: a single selection must leave the current
-  // language visible and the window interactive until the host confirms its write.
   it('applies a language selection only after the profile store confirms it', async () => {
     let finishSave!: (saved: boolean) => void;
     window.electronAPI.saveDisplayLanguage = vi.fn(() => new Promise<boolean>(resolve => { finishSave = resolve; }));
@@ -361,8 +369,6 @@ describe('SettingsView Escape', () => {
     expect(document.documentElement.lang).toBe('zh-Hans-x-lzh');
   });
 
-  // Unit regression (#8481): the real preference setter must update search before
-  // opening Agent Island, without a native side effect just from searching.
   it('updates mascot search results when Agent Island is enabled and disabled', async () => {
     await act(async () => { renderSettings('/settings'); });
     fireEvent.change(screen.getByRole('combobox', { name: 'settings.search.ariaLabel' }), {
@@ -377,8 +383,6 @@ describe('SettingsView Escape', () => {
     expect(results()).toHaveLength(0);
   });
 
-  // Unit regression (#8481): search must follow the same main-owned refinement
-  // snapshot/broadcast as the voice controls, even before opening that page.
   it('updates refinement search results when the saved toggle changes', async () => {
     let refinementEnabled = false;
     let notifySettings!: () => void;
@@ -398,9 +402,6 @@ describe('SettingsView Escape', () => {
     expect(result()).toBeNull();
   });
 
-  // Unit wiring regression (#8481): search must load voice selection before the
-  // voice page mounts and immediately follow edits from that same page instance.
-  // Keep the real selection hook/search/router; only IPC and section controls are fixtures.
   it('updates custom ASR search results after loading and changing the voice selection', async () => {
     let resolveSelection!: (value: unknown) => void;
     const getSelection = vi.fn(() => new Promise((resolve) => { resolveSelection = resolve; }));
@@ -422,13 +423,10 @@ describe('SettingsView Escape', () => {
     fireEvent.change(search, { target: { value: query } });
     fireEvent.click(screen.getByRole('button', { name: 'Use preset ASR' }));
     await waitFor(() => expect(result()).toBeNull());
-    // PR #8481/r4476725738: return-to-tab GET finishes after the user's SET.
-    // Its old custom-ASR snapshot must not restore the hidden search result.
     await act(async () => resolveSelection({ selection: { serviceMode: 'cindy', asrProvider: 'custom-realtime-asr' } }));
     expect(result()).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Use custom ASR' }));
     await waitFor(() => expect(result()).not.toBeNull());
-    // One initial read plus one on entry; edits still share the same hook.
     expect(getSelection).toHaveBeenCalledTimes(2);
     expect(setSelection).toHaveBeenCalledTimes(2);
   });
@@ -456,14 +454,12 @@ describe('SettingsView Escape', () => {
     }
   });
 
-  // The instance's remote desktop must not offer keep-awake or quit.
   it.each([false, true])('shows app behavior only outside a managed cloud instance (%s)', (hostOwned) => {
     Object.assign(window.electronAPI, { platform: 'linux', hostSettings: { hostOwned } });
     renderSettings('/settings');
     expect(!!document.getElementById('settings-window-behavior')).toBe(!hostOwned);
     expect(document.getElementById('settings-search-target-general-language')).toBeTruthy();
   });
-  // Unit regression: the direct-link test cannot detect losing General's position after a round trip.
   it.each(['back', 'escape'])('restores the scrolled General page after returning with %s', async (action) => {
     renderSettings('/settings');
     const entry = await screen.findByRole('button', { name: /settings.piPackages.manageLabel/ });
@@ -481,8 +477,6 @@ describe('SettingsView Escape', () => {
     expect(viewport.scrollTop).toBe(640);
   });
 
-  // 2026-11-26 用户反馈 / unit：从「智能路由」点下面的供应商，整页重新挂载——列表闪一下加载，刚点的供应商丢了，落回第一个。
-  // 两者是同一个页面里的两栏(tab=model-groups / providers)，切换不能换掉面板。最小输入：在两栏之间来回切一次。
   it('keeps the providers page mounted when switching between smart routing and a provider', async () => {
     renderSettings('/settings?tab=model-groups');
     const stub = await screen.findByTestId('providers-stub');
@@ -496,6 +490,91 @@ describe('SettingsView Escape', () => {
     expect(screen.getByTestId('providers-stub')).toBe(stub);
   });
 
+  it('stays on smart routing when clicking the Providers sidebar tab again', async () => {
+    providersStub.cachedSmartRoutes = true;
+    renderSettings('/settings');
+
+    const providersTab = screen.getByRole('tab', { name: 'settings.tabs.providers' });
+    fireEvent.click(providersTab);
+
+    await waitFor(() => expect(location()).toBe('/settings?tab=model-groups'));
+    expect((await screen.findByTestId('providers-stub')).getAttribute('data-routing')).toBe('true');
+    expect(providersTab.getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.click(providersTab);
+    expect(location()).toBe('/settings?tab=model-groups');
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
+
+    providersStub.cachedSmartRoutes = false;
+    fireEvent.click(providersTab);
+    expect(location()).toBe('/settings?tab=model-groups');
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
+
+    providersStub.cachedSmartRoutes = true;
+    fireEvent.click(screen.getByTestId('providers-stub'));
+    await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('false');
+    fireEvent.click(providersTab);
+    expect(location()).toBe('/settings?tab=providers');
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('false');
+  });
+
+  it('preserves smart routing route query when re-clicking the Providers sidebar tab', async () => {
+    renderSettings('/settings?tab=model-groups&route=work-main');
+    expect((await screen.findByTestId('providers-stub')).getAttribute('data-routing')).toBe('true');
+
+    const providersTab = screen.getByRole('tab', { name: 'settings.tabs.providers' });
+    fireEvent.click(providersTab);
+
+    expect(location()).toBe('/settings?tab=model-groups&route=work-main');
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
+  });
+
+  it('finishes switching from a provider to smart routing after clicking the Providers sidebar tab mid-switch', async () => {
+    renderSettings('/settings?tab=providers');
+    const provider = await screen.findByTestId('providers-stub');
+    let releaseRouting!: () => void;
+    const routingReady = new Promise<void>((resolve) => { releaseRouting = resolve; });
+    const suspendRouting = vi.fn(() => { throw routingReady; });
+    providersStub.beforeRoutingRender = suspendRouting;
+    try {
+      fireEvent.click(provider);
+      await waitFor(() => expect(suspendRouting).toHaveBeenCalled());
+      expect(location()).toBe('/settings?tab=providers');
+      expect(provider.getAttribute('data-routing')).toBe('false');
+
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
+    } finally {
+      providersStub.beforeRoutingRender = undefined;
+      await act(async () => { releaseRouting(); });
+    }
+
+    expect(location()).toBe('/settings?tab=model-groups');
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
+  });
+
+  it('keeps the smart routing detail when the Providers sidebar tab cancels a pending switch away', async () => {
+    const routingDetail = '/settings?tab=model-groups&route=work-main';
+    let resolveSlow!: () => void;
+    slowSection.promise = new Promise<void>((resolve) => { resolveSlow = resolve; });
+    slowSection.attempts = 0;
+    try {
+      renderSettings(routingDetail);
+      expect((await screen.findByTestId('providers-stub')).getAttribute('data-routing')).toBe('true');
+
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.appearance' }));
+      await waitFor(() => expect(slowSection.attempts).toBeGreaterThan(0));
+      expect(location()).toBe(routingDetail);
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
+    } finally {
+      slowSection.promise = null;
+      await act(async () => { resolveSlow(); });
+    }
+
+    expect(location()).toBe(routingDetail);
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
+  });
+
   it('returns from the Pi extensions page to General before leaving Settings', async () => {
     renderSettings('/settings?openPanel=pi-extensions');
     expect(await screen.findByText('PI packages')).toBeTruthy();
@@ -507,6 +586,23 @@ describe('SettingsView Escape', () => {
     pressEscape();
     expect(location()).toBe('/');
     expect(screen.getByText('Home')).toBeTruthy();
+  });
+
+  it('steps back inside the saved memories page, then to Personalization, before leaving Settings', async () => {
+    memoryPanel.inDetail = true;
+    renderSettings('/settings?tab=personalization&openPanel=memory&memoryTask=%2Frepo');
+    expect(await screen.findByText('Saved memories: /repo')).toBeTruthy();
+
+    pressEscape();
+    await waitFor(() => expect(memoryPanel.inDetail).toBe(false));
+    expect(location()).toBe('/settings?tab=personalization&openPanel=memory&memoryTask=%2Frepo');
+
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/settings?tab=personalization'));
+    expect(screen.queryByText(/Saved memories/)).toBeNull();
+
+    pressEscape();
+    expect(location()).toBe('/');
   });
 
   it('closes the Help panel before leaving Settings', async () => {
@@ -524,7 +620,6 @@ describe('SettingsView Escape', () => {
   });
 });
 
-// 设置页「计费」是账单的主入口：要把账号昵称交给计费分区，购买礼品卡时署名才能默认填昵称。
 it('passes the account nickname into the billing section', async () => {
   auth.mode = 'cloud';
   auth.user = { name: '小鱼', membershipKind: 'personal' };

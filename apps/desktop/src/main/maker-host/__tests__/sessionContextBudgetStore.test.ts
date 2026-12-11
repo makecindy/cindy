@@ -60,7 +60,6 @@ describe('session-context-budget-store', () => {
     expect(writeSessionContextWindowBudget('s1', null)).toBeNull();
     expect(readSessionContextWindowBudget('s1')).toBeNull();
     expect(readSessionContextWindowBudget('s2')).toBe(500_000);
-    // 「恢复默认」= 删条目：目录把默认窗口调大后，没自定义过的任务直接吃到新默认。
     expect(JSON.parse(readFileSync(prefsFile(), 'utf8'))).toEqual({ budgets: { s2: 500_000 } });
   });
 
@@ -82,8 +81,6 @@ describe('session-context-budget-store', () => {
   });
 
   it('lets an externally edited file take effect on the next read', () => {
-    // 与另一个偏好 store（单模型上下文上限）同源：缓存以 mtime + 大小判定失效。
-    // 同毫秒内等长改写是二者的已知盲区；真正的跨进程编辑会换 mtime。
     writeSessionContextWindowBudget('s1', 250_000);
     writePrefs({ budgets: { s1: 900_000 } });
     const future = new Date(Date.now() + 2_000);
@@ -95,7 +92,6 @@ describe('session-context-budget-store', () => {
     writeSessionContextWindowBudget('parent', 300_000);
     expect(copySessionContextWindowBudget('parent', 'child')).toBe(300_000);
     expect(readSessionContextWindowBudget('child')).toBe(300_000);
-    // 源未自定义时不动目标（新任务跟随默认，而不是复制一个默认值快照）。
     expect(copySessionContextWindowBudget('untouched', 'child2')).toBeNull();
     expect(readSessionContextWindowBudget('child2')).toBeNull();
 

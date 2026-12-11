@@ -362,7 +362,6 @@ describe('Claude Code translator tool output normalization', () => {
   });
 });
 
-// Regression: image-only tool results used to disappear from the GUI; unit tier.
 it('retains native image-only results and their tool identity', async () => {
   const queue = createAsyncQueue<AgentEvent>();
   translateSdkMessage({ type: 'user', message: { content: [{ type: 'tool_result',

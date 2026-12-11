@@ -3,8 +3,11 @@ import { KeyboardShortcutsSection } from '../../../src/renderer/components/setti
 import type { AppShortcutCombo, AppShortcutId, AppShortcutOverrides } from '../../../src/shared/appShortcuts';
 
 mountPage({
-  host: () => {
+  host: (ctx) => {
     const overrides: AppShortcutOverrides = {};
+    if (ctx.case === 'companions') {
+      overrides['open-companion:removed'] = { code: 'KeyU', ctrl: true, alt: true, meta: false, shift: false };
+    }
     const state = () => ({ platform: 'win32', overrides: { ...overrides } });
     let notify = (_value: ReturnType<typeof state>) => {};
     return {

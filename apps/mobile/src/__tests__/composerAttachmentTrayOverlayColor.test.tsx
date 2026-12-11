@@ -198,12 +198,10 @@ describe("composer attachment tray overlay foreground", () => {
         expect(button.textContent).toContain(files[index].name);
         expect(button.getAttribute("aria-label")).toContain(files[index].name);
         const layout = JSON.parse(button.getAttribute("data-layout")!);
-        // flex: 1 gives Yoga a zero basis inside the intrinsic-width chip.
         expect(layout.flex).toBeUndefined();
         expect(layout.flexShrink).toBe(1);
         expect(layout.minHeight).toBeUndefined();
         expect(layout.alignSelf).toBe("stretch");
-        // The shared outer chip owns the touch height in both upload states.
         expect(JSON.parse(chip.getAttribute("data-layout")!)).toEqual(pendingLayouts[index]);
         expect(JSON.parse(chip.getAttribute("data-layout")!).maxWidth).toBe("100%");
         act(() => button.click());
@@ -216,8 +214,6 @@ describe("composer attachment tray overlay foreground", () => {
     },
   );
 
-  // PR #6291: production expansion hook, with a button representing the card's
-  // collapse gesture. Existing tray tests do not exercise new-task expansion.
   it("opens for new images but respects collapse through paste and upload completion", () => {
     function Composer({
       uploaded,
@@ -261,22 +257,20 @@ describe("composer attachment tray overlay foreground", () => {
     render(0, 1);
     expect(host.textContent).toBe("expanded");
     act(() => host.querySelector("button")!.click());
-    render(1, 1); // delivered/pending overlap
+    render(1, 1);
     expect(host.textContent).toBe("collapsed");
     render(1, 0);
     expect(host.textContent).toBe("collapsed");
-    render(1, 0, 1, 2); // paste another image
+    render(1, 0, 1, 2);
     expect(host.textContent).toBe("expanded");
     act(() => host.querySelector("button")!.click());
-    render(1, 1, 0, 2); // placeholder becomes a pending upload, no new selection
+    render(1, 1, 0, 2);
     expect(host.textContent).toBe("collapsed");
     render(0, 0);
-    render(1, 0); // restored image draft
+    render(1, 0);
     expect(host.textContent).toBe("expanded");
   });
 
-  // 用户反馈：在途图片只能看缩略图。既有颜色测试不覆盖点击；unit 层用一张
-  // 上传中图片验证真实托盘打开本地预览，并在上传完成后仍保持查看器。
   it("switches an open preview to the durable URI when the temporary file is deleted", () => {
     theme.files = new Set(["file:///uploading.jpg"]);
     function Composer({
@@ -340,11 +334,10 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///uploading.jpg",
     );
-    render(true, false, false); // Keyboard blur unmounts the attachment tray.
+    render(true, false, false);
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///uploading.jpg",
     );
-    // The same open viewer upgrades from the picker thumbnail before PUT finishes.
     theme.files.add("file:///original.jpg");
     render(true, false, false, "file:///original.jpg");
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
@@ -354,7 +347,6 @@ describe("composer attachment tray overlay foreground", () => {
     theme.files.delete("file:///original.jpg");
     theme.files.delete("file:///uploading.jpg");
     theme.files.add("file:///durable.jpg");
-    // onUploaded publishes the delivered attachment before the controller removes pending.
     render(true, true, false);
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///durable.jpg",
@@ -363,7 +355,7 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')?.textContent).toBe(
       "file:///durable.jpg",
     );
-    expect(theme.mounts).toBe(1); // No native modal dismissal/presentation race.
+    expect(theme.mounts).toBe(1);
     act(() =>
       host
         .querySelector<HTMLButtonElement>('[data-testid="lightbox"]')!
@@ -417,7 +409,6 @@ describe("composer attachment tray overlay foreground", () => {
     expect(host.querySelector('[data-testid="lightbox"]')).toBeNull();
   });
 
-  // 遮罩 scrim 两种模式都是深色:前景必须恒白,不能跟着主题反相成近黑。
   it.each(["light", "dark"])(
     "keeps spinner, retry and +N readable on the dark scrim in %s mode",
     async (mode) => {
@@ -462,8 +453,6 @@ describe("composer attachment tray overlay foreground", () => {
     },
   );
 
-  // 上传挂着任务页 / App 前台两条生命周期:在途时常驻一行提示,失败卡已结算就不再提示。
-  // 断言保护的是「用户在上传中能看到不要锁屏/切走」与「窄屏换行不溢出」两个可观察结果。
   it.each(["light", "dark"])(
     "shows the stay-in-place hint only while an upload is in flight in %s mode",
     async (mode) => {
@@ -488,7 +477,6 @@ describe("composer attachment tray overlay foreground", () => {
       render([pending("uploading")]);
       const hint = host.querySelector('[data-testid="t.attachmentUploadHint"]')!;
       expect(hint).not.toBeNull();
-      // 独占托盘第一行;文字可伸展换行,320pt 窄屏靠换行而不是截断/溢出。
       expect(JSON.parse(hint.getAttribute("data-layout")!).width).toBe("100%");
       const hintText = [...host.querySelectorAll("span")].find(
         (node) =>
@@ -499,17 +487,14 @@ describe("composer attachment tray overlay foreground", () => {
         i18n.t("composer.attachments.uploadInProgressHint"),
       );
       expect(hintText.getAttribute("data-color")).toBe(colors.textSecondary);
-      // 文字不设宽也不截断:在 320pt 窄屏上换行,而不是溢出或被保成一行。
       const textLayout = JSON.parse(hintText.getAttribute("data-layout")!);
       expect(textLayout.flexShrink).toBe(1);
       expect(textLayout.width).toBeUndefined();
-      // 图标与文字同一档次色,不另造一次性灰。
       expect(colorOf('[data-testid="info-icon"]')).toBe(colors.textSecondary);
       render([pending("failed", true)]);
       expect(
         host.querySelector('[data-testid="t.attachmentUploadHint"]'),
       ).toBeNull();
-      // 失败卡照旧保留重试与删除,提示收起但入口不丢。
       expect(
         host.querySelector('[data-testid="t.attachmentPendingRetryButton"]'),
       ).not.toBeNull();
