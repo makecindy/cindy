@@ -16,10 +16,15 @@ const loginMessages = new Set([
   '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The selected account changed',
 ]);
 
-function isKnownSubscriptionAccountError(info: Pick<RemoteAgentErrorInfo, 'code' | 'message'>): boolean {
+export function isKnownSubscriptionAccountError(info: Pick<RemoteAgentErrorInfo, 'code' | 'message'>): boolean {
   return info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
     || (info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' && unavailableMessages.has(info.message))
     || (info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' && loginMessages.has(info.message));
+}
+
+export function isClaudeLiveAccountRejection(info: Pick<RemoteAgentErrorInfo, 'code' | 'message'>): boolean {
+  return isKnownSubscriptionAccountError(info) || (info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+    && info.message === '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the assigned provider group member is paused or no longer available');
 }
 
 export function isRemovedClaudeSubscriptionStartupRejection(info: RemoteAgentErrorInfo): boolean {
