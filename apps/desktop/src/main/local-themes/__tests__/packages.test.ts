@@ -106,6 +106,37 @@ async function packageFile(themes: unknown[] = [light, dark], assets: Record<str
 }
 
 describe('theme package installation and loading', () => {
+  it('loads a bundled splash and rejects non-raster artwork even when shared with an icon', async () => {
+    const theme = { ...light, brand: { icon: 'assets/art.png', splash: 'assets/art.png' } };
+    const install = async (bytes: Buffer) => installThemePackage(await packageFile([theme], { 'assets/art.png': bytes }, { formatVersion: 2 }), getLocalThemesDir());
+    await install(icon);
+    const saved = loadLocalThemesSync().themes[0];
+    expect(saved.brand?.splash).toEqual(saved.brand?.icon);
+    expect(saved.brandRevisions?.splash).toBeTruthy();
+    const animated = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAACAAAAAgAAAAAAAAAAAAEACgAA6FTcAAAAABNJREFUeJxj/P//PwMDAxMDGAAAJAYDAV2iTogAAAAaZmNUTAAAAAEAAAACAAAAAgAAAAAAAAAAAAEACgAAcyc21AAAABZmZEFUAAAAAnicY2RgaGBgYGBiAAMABaoAhPKM1h0AAAAASUVORK5CYII=', 'base64');
+    await expect(install(animated)).rejects.toThrow();
+    await expect(install(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'))).rejects.toThrow();
+  });
+
+  it('keeps an earlier installation usable and restores its previously ignored splash on reimport', async () => {
+    const theme = { ...light, brand: { ...light.brand, splash: 'extra/splash.png' } };
+    const inspected = await packageFile([theme], { 'assets/icon.png': icon, 'extra/splash.png': icon }, { formatVersion: 2 });
+    const packages = path.join(getLocalThemesDir(), '.packages');
+    const legacy = path.join(packages, inspected.packageSha256);
+    for (const file of ['cindy.json', 'themes/0.json', 'assets/icon.png']) {
+      const destination = path.join(legacy, file);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.writeFileSync(destination, await inspected.zip.file(inspected.prefix + file)!.async('nodebuffer'));
+    }
+    fs.writeFileSync(path.join(packages, 'installed.json'), JSON.stringify({ formatVersion: 1, themes: [
+      { id: light.id, packageSha256: inspected.packageSha256, themePath: 'themes/0.json' },
+    ] }));
+    expect(loadLocalThemesSync().themes[0]?.brand).toEqual({ icon: path.join(legacy, 'assets/icon.png') });
+    await installThemePackage(inspected, getLocalThemesDir());
+    await installThemePackage(inspected, getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0]?.brandRevisions?.splash).toBeTruthy();
+  });
+
   it('lists installed themes without opening binary appearance resources', async () => {
     const font = fs.readFileSync(new URL('../../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf', import.meta.url));
     const inspected = await packageFile([{ ...light, appearance: { bodyFont: { resource: 'asset:body' } } }],

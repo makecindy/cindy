@@ -1,3 +1,4 @@
+import { builtinThemeFamilies } from '../../shared/builtinThemeFamilies';
 import { atomOneLight } from './builtin/atom-one-light';
 import { defaultDark } from './builtin/default-dark';
 import { defaultLight } from './builtin/default-light';
@@ -38,6 +39,12 @@ export const builtinThemes: Record<string, Theme> = {
   [monokaiPro.id]: monokaiPro,
   [materialOceanHC.id]: materialOceanHC,
 };
+
+for (const family of builtinThemeFamilies) {
+  for (const variant of [family.light, family.dark]) {
+    if (variant?.appearance) builtinThemes[variant.id] = { ...builtinThemes[variant.id], appearance: variant.appearance };
+  }
+}
 
 const LEGACY_THEME_ID_ALIASES: Readonly<Record<string, string>> = {
   'taptap-dark': ECLIPSE_ID,

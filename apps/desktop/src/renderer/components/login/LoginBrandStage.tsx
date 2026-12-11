@@ -7,7 +7,7 @@ import { readInitialDesktopOrgSplash } from '@/lib/orgSplash';
 import {
   claimStartupSignatureWrite,
   ThemeSignature,
-  useActiveThemeSignature,
+  useActiveBrandTheme,
 } from '@/components/branding/ThemeSignature';
 
 import heroPng from '@/assets/login/hero.png';
@@ -23,7 +23,7 @@ import sloganDarkPng from '@/assets/login/slogan-dark.png';
 import sloganDarkPng2x from '@/assets/login/slogan-dark@2x.png';
 
 import { brandPlacement, sloganShiftX, splashBrandPlacement } from './loginScale';
-import { HERO, LOGIN_COLORS, LOGIN_LOCAL_MODE, SLOGAN, STAGE, WORDMARK } from './loginDesignTokens';
+import { HERO, LOGIN_COLORS, LOGIN_LOCAL_MODE, SLOGAN, SPLASH_HERO, STAGE, WORDMARK } from './loginDesignTokens';
 import { useViewportSize } from './LoginStage';
 
 export function LoginBrandStage() {
@@ -61,7 +61,11 @@ export function LoginBrandStage() {
   const sloganSrcSet = isDark
     ? `${sloganDarkPng} 1x, ${sloganDarkPng2x} 2x`
     : `${sloganPng} 1x, ${sloganPng2x} 2x`;
-  const signature = useActiveThemeSignature();
+  const theme = useActiveBrandTheme();
+  const signature = theme?.decorations?.signature;
+  const [failedHero, setFailedHero] = useState<string>();
+  const artwork = theme?.brand?.splash?.src;
+  const splash = showStartupArtwork && handoff.brandLayout === 'splash' && artwork !== failedHero ? artwork : undefined;
   const [writeSignature] = useState(() => handoff.brandLayout === 'splash' && claimStartupSignatureWrite());
 
   const settledRef = useRef<Set<string>>(new Set());
@@ -180,11 +184,15 @@ export function LoginBrandStage() {
             data-testid="login-brand-hero"
             ref={assetRef('hero')}
             onLoad={() => handleAssetSettled('hero')}
-            onError={() => handleAssetSettled('hero')}
+            onError={() => splash ? setFailedHero(splash) : handleAssetSettled('hero')}
             className="pointer-events-none absolute select-none object-cover"
-            src={heroPng}
-            srcSet={`${heroPng} 1x, ${heroPng2x} 2x`}
-            style={{
+            src={splash ?? heroPng}
+            srcSet={splash ? undefined : `${heroPng} 1x, ${heroPng2x} 2x`}
+            style={splash ? {
+              left: HERO.x + (HERO.size - SPLASH_HERO.size) / 2,
+              top: WORDMARK.inner.y - SPLASH_HERO.size - SPLASH_HERO.gap,
+              width: SPLASH_HERO.size, height: SPLASH_HERO.size, borderRadius: '50%',
+            } : {
               left: HERO.x,
               top: HERO.y,
               width: HERO.size,

@@ -1,5 +1,6 @@
 export const STAGE = { width: 1819, height: 2098 } as const;
 
+export const SPLASH_HERO = { size: 608, gap: 56 } as const;
 export const HERO = { x: 443, y: 275, size: 934 } as const;
 export const WORDMARK = {
   frame: { x: 570, y: 1029, width: 680, height: 180 },

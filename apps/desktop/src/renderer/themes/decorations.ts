@@ -152,5 +152,6 @@ export function serializeThemeDecorationCss(theme: Theme, resolve: ThemeTokenRes
   if (composer?.rest) rules.push(`${COMPOSER}{${frameImage(resolve, composer.rest)}}`);
   if (composer?.focus ?? composer?.rest) rules.push(`${COMPOSER}:focus-within{${frameImage(resolve, (composer.focus ?? composer.rest)!)}}`);
   if (decorations.selection) rules.push(selectionRule(resolve, decorations.selection));
+  if (decorations.selection?.style === 'wavy-underline') rules.push(`:root[data-theme-selection-wave] ${READ_ONLY_TEXT}::selection{text-decoration-line:none}`);
   return rules.join('\n');
 }

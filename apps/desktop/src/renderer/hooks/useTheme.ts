@@ -349,18 +349,18 @@ export function ThemeProvider({
     return family[requestedType] === null ? requestedType : null;
   }, [familyId, theme, systemPrefersDark, localThemeRev]);
 
-  const packageActive = useMemo(() => {
+  const themeAppearanceActive = useMemo(() => {
     void localThemeRev;
     const active = resolveSessionActiveTheme(theme).theme;
-    return !!(active.packageSha256 && active.appearance);
+    return !!active.appearance;
   }, [familyId, theme, systemPrefersDark, localThemeRev]);
   const [appearanceReduced, setAppearanceReduced] = useState(false);
   useEffect(() => {
-    if (!packageActive) { setAppearanceReduced(false); return; }
+    if (!themeAppearanceActive) { setAppearanceReduced(false); return; }
     const bridge = window.electronAPI?.appearanceSettings;
     setAppearanceReduced(bridge?.getSync?.()?.motion === 0);
     return bridge?.onChanged?.(settings => setAppearanceReduced(settings.motion === 0));
-  }, [packageActive]);
+  }, [themeAppearanceActive]);
 
   return createElement(
     AppearanceMotionContext.Provider,

@@ -587,6 +587,7 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
     'resources/THIRD-PARTY-NOTICES.txt',
     'resources/THIRD-PARTY-RESTRICTED.txt',
   ];
+  if (fs.existsSync(path.join(__dirname, 'resources/theme-assets'))) base.push('resources/theme-assets');
   if (REMOTE_DAEMON_RESOURCE) base.push(REMOTE_DAEMON_RESOURCE);
 
   const windowsUpdaterRuntimeResource = windowsUpdaterRuntimeExtraResourceForTarget(targetPlatform);
