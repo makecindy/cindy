@@ -921,6 +921,41 @@ describe('team favorites', () => {
     expect(screen.getByDisplayValue('Check the patch.')).toBeTruthy();
   });
 
+  it('releases the removal overlay in a hidden window without an animation event', async () => {
+    setUpFavoriteStorage();
+    openFavorites();
+    const footer = within(screen.getByRole('dialog').querySelector('footer')!);
+    await act(async () => fireEvent.click(footer.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+    const savedFavorites = listOrcaTeamFavorites(ownerId);
+    const remove = footer.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' });
+
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) => {
+      const style = getComputedStyle(element, pseudoElement);
+      if (element.matches('.modal-scrim, .modal-panel')) {
+        // Radix reads the live animation name to decide whether to wait before unmounting.
+        Object.defineProperty(style, 'animationName', {
+          get: () => element.getAttribute('data-state') === 'closed' ? 'modal-fade-out' : 'modal-scrim-in',
+        });
+      }
+      return style;
+    });
+
+    fireEvent.click(remove);
+    const warning = screen.getByRole('alertdialog');
+    const overlay = warning.closest('.modal-scrim');
+    expect(overlay).toBeTruthy();
+    fireEvent.click(within(warning).getByRole('button', { name: 'orca.teamView.favorites.keepFavorite' }));
+
+    expect(overlay?.isConnected).toBe(false);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(remove));
+    expect(listOrcaTeamFavorites(ownerId)).toEqual(savedFavorites);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    expect(screen.getByDisplayValue('Check the patch.')).toBeTruthy();
+  });
+
   it('holds the removal confirmation while another window holds the favorites lock', async () => {
     setUpFavoriteStorage();
     await makeFavorite('Release review', undefined, { role: 'tester' });

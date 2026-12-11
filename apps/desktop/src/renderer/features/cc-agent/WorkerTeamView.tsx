@@ -381,8 +381,9 @@ export function WorkerTeamView({
     if (favorites.matched?.id === id) void afterVoiceSettles(request, favorites);
     else request();
   };
-  const removalOpen = favoriteRemoval?.isCurrent()
-    && (confirmingFavoriteRemoval.current || favorites.entries.some(({ id }) => id === favoriteRemoval.id));
+  const removal = favoriteRemoval?.isCurrent()
+    && (confirmingFavoriteRemoval.current || favorites.entries.some(({ id }) => id === favoriteRemoval.id))
+    ? favoriteRemoval : null;
 
   const favoriteRows = <TeamFavoriteRows
     favorites={favorites}
@@ -746,25 +747,28 @@ export function WorkerTeamView({
           </Dialog.Content>
         </Dialog.Overlay>
       </Dialog.Portal>
-      <ConfirmDialog
-        open={!!removalOpen}
-        onOpenChange={(next) => { if (!next && !confirmingFavoriteRemoval.current) setFavoriteRemoval(null); }}
-        title={favoriteRemoval ? t('orca.teamView.favorites.removeNamed', { name: favoriteRemoval.name }) : t('orca.teamView.favorites.remove')}
-        description={t('orca.teamView.favorites.removeModifiedWarning')}
-        confirmText={t('orca.teamView.favorites.remove')}
-        cancelText={t('orca.teamView.favorites.keepFavorite')}
-        confirmVariant="destructive"
-        loading={favorites.pending}
-        restoreFocusTarget={() => favoriteRemovalTrigger.current}
-        onConfirm={() => {
-          if (!removalOpen || !favoriteRemoval || confirmingFavoriteRemoval.current) return;
-          confirmingFavoriteRemoval.current = true;
-          void favorites.remove(favoriteRemoval.id, true).finally(() => {
-            confirmingFavoriteRemoval.current = false;
-            setFavoriteRemoval((current) => current === favoriteRemoval ? null : current);
-          });
-        }}
-      />
+      {/* The overlay must release clicks even if a hidden window misses the exit animation event. */}
+      {removal && (
+        <ConfirmDialog
+          open
+          onOpenChange={(next) => { if (!next && !confirmingFavoriteRemoval.current) setFavoriteRemoval(null); }}
+          title={t('orca.teamView.favorites.removeNamed', { name: removal.name })}
+          description={t('orca.teamView.favorites.removeModifiedWarning')}
+          confirmText={t('orca.teamView.favorites.remove')}
+          cancelText={t('orca.teamView.favorites.keepFavorite')}
+          confirmVariant="destructive"
+          loading={favorites.pending}
+          restoreFocusTarget={() => favoriteRemovalTrigger.current}
+          onConfirm={() => {
+            if (confirmingFavoriteRemoval.current) return;
+            confirmingFavoriteRemoval.current = true;
+            void favorites.remove(removal.id, true).finally(() => {
+              confirmingFavoriteRemoval.current = false;
+              setFavoriteRemoval((current) => current === removal ? null : current);
+            });
+          }}
+        />
+      )}
     </Dialog.Root>
   );
 }
