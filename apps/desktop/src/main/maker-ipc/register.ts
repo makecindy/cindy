@@ -1383,6 +1383,7 @@ import {
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService } from '../agent-island/service.js';
+import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
 import { createOrcaTeamEnd } from './orcaTeamEnd.js';
 import { registerOrcaTeamUiHandlers } from './orcaTeamUiHandlers.js';
 import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE } from './orcaLifecycleService.js';
@@ -15082,6 +15083,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           buildItem: () => buildSessionControlInputItem({
             targetSessionId,
             clientId: steerClientId,
+            expiresAtMs: params.expiresAtMs,
             message,
             persistedContent: persistedContent ?? message,
             pastedTextRanges: params.pastedTextRanges,
@@ -17025,10 +17027,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     }),
     readPluginName: getInstalledGhostName,
-    send: async (input) => {
-      const r = await sendToSessionInternal(input);
-      return r.ok ? { ...r, wakeKind: r.wakeKind === 'steered' ? 'already-active' : r.wakeKind } : r;
-    },
+    send: sendToSessionInternal,
     readLatestAssistant: async sessionId => {
       const [latestAssistant] = await getDbClient()
         .drizzle.select({ clientId: messages.clientId })
@@ -18612,7 +18611,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<void> {
     const queued = await buildSessionControlInputItem(params);
-    if (params.expiresAtMs !== undefined) queued.expiresAtMs = params.expiresAtMs;
     await inputCoordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
     await assertTaskActionCurrent();
     const enqueue = () => {
@@ -18644,6 +18642,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function buildSessionControlInputItem(params: {
+    expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
     feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
@@ -18701,6 +18700,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && params.persistedContent !== `${UI_ACTION_TRIGGER_PREFIX}${params.message}`;
     const queued: AgentInputQueuedMessage = {
       clientId: params.clientId,
+      ...(params.expiresAtMs !== undefined ? { expiresAtMs: params.expiresAtMs } : {}),
       text: modelOnlyEnvelope ? params.persistedContent
         : hiddenTriggerForAgent ? `${UI_ACTION_TRIGGER_PREFIX}${params.message}` : params.message,
       ...(modelOnlyEnvelope ? { [HOST_ONLY_AGENT_PREFIX]: params.message.slice(0, params.message.length - params.persistedContent.slice(UI_ACTION_TRIGGER_PREFIX.length).length) } : {}),
@@ -18835,11 +18835,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await beforeReserve?.();
       return inputCoordinator.reserveNextInput(sessionId, item, { onReserved }).reserved;
     },
-    sendToSessionInternal: async (input) => {
-      const r = await sendToSessionInternal(input);
-      if (r.ok) return { ...r, wakeKind: r.wakeKind === 'steered' ? 'already-active' : r.wakeKind };
-      return { ...r, errorCode: r.errorCode === 'PERMISSION_DENIED' ? 'INTERNAL' : r.errorCode };
-    },
+    sendToSessionInternal,
     createDbMessage: (sessionId, message) => persistUserTurnMessage(sessionId, message),
     beginDirectTurnChangeSet: async (sessionId, clientId) => {
       const liveSession = maker.getSession(sessionId);
@@ -26176,6 +26172,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
           ...(typeof activity?.startedAt === 'number' ? { activityStartedAtMs: activity.startedAt } : {}),
           ...(typeof activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs } : {}),
+          ...(!prov && activity ? { activityCurrentActionSummary: safeSessionActionSummary(activity) } : {}),
         } : {}),
         ...(prov ? {
           worktreeProvisioningStatus: prov.status,

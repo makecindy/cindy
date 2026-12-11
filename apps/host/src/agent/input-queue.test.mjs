@@ -3856,7 +3856,7 @@ for (const { name, agentKind, prepare } of [
       const [result] = await Promise.all([delivery, preparation]);
       assert.deepEqual(order, ['runtime prepared', 'target validated']);
       assert.deepEqual(result, { ok: true, agentKind, wakeKind: 'queued',
-        targetTitle: stored.title, targetLastUserSendAt: null });
+        queuedMessageId: clientId, targetTitle: stored.title, targetLastUserSendAt: null });
       await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
       assert.deepEqual(h.persisted.filter(row => row.clientId === clientId).map(row => row.clientId), [clientId]);
     } finally {
@@ -11305,8 +11305,10 @@ test('handoff with delivery="steer" steers an active Host turn and falls back to
   assert.deepEqual(h.queue.projection(id).pendingQueue, []);
 
   session.capabilities.sameTurnSteer = { supported: false };
+  const deadline = Date.now() + 60_000;
   const fallback = await h.queue.enqueue(id, { clientId: 'steer-2', text: 'fallback when unsupported' }, {
     delivery: 'steer',
+    expiresAtMs: deadline,
     autoReviewUserText: 'fallback when unsupported',
     resumeWithStoredPermissionMode: true,
     validateTarget: async () => ({
@@ -11328,4 +11330,5 @@ test('handoff with delivery="steer" steers an active Host turn and falls back to
     targetLastUserSendAt: null,
   });
   assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
+  assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
 });

@@ -148,6 +148,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
+    if (handoff.expiresAtMs !== undefined) result.expiresAtMs = handoff.expiresAtMs;
     if (handoff.quietArchiveOnSilentComplete) {
       result.quietArchiveOnSilentComplete = handoff.quietArchiveOnSilentComplete;
     }
@@ -1519,6 +1520,7 @@ export function createInputQueue(deps) {
                 delivery: handoff.delivery,
                 silent: handoff.silent === true,
                 pluginReply: Boolean(handoff.origin?.kind === 'session' && handoff.origin.pluginReply),
+                expired: handoff.expiresAtMs !== undefined && Date.now() >= handoff.expiresAtMs,
                 deferredUntilIdle: Boolean(deps.isWorktreeProvisioningBlocked?.(id)),
                 getLiveSession: () => deps.getMaker()?.getSession(id),
                 buildItem: async () => prepared.item,
