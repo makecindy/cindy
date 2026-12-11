@@ -803,6 +803,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
     "modelAccessDenied": "현재 모델 프로바이더 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
     "modelAccessDeniedWithProvider": "현재 {{provider}} 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
+    "requestBudgetExceeded": "이 요청은 사용 가능한 예산을 초과합니다. 요청을 줄이거나 예산이 더 넉넉한 모델을 선택한 후 다시 시도하세요.",
     "providerQuotaExhausted": "모델 프로바이더 계정의 할당량 또는 잔액이 부족합니다. 프로바이더 계정을 확인하세요.",
     "providerQuotaExhaustedWithProvider": "{{provider}} 계정의 할당량 또는 잔액이 부족합니다. 계정 상태를 확인하세요.",
     "usageLimitReachedWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다"

@@ -803,6 +803,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} のサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
     "modelAccessDenied": "現在のモデルプロバイダーアカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、プロバイダーの権限を確認してください。",
     "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
+    "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。リクエストを短くするか、予算に余裕のあるモデルを選んでから、もう一度お試しください。",
     "providerQuotaExhausted": "モデルプロバイダーアカウントのクォータまたは残高が不足しています。プロバイダーのアカウントを確認してください。",
     "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
     "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました"
