@@ -1,5 +1,7 @@
 import {
-  PLUGIN_OAUTH_TTL_MS,
+  assertPluginOauthIdentityTime,
+  pluginOauthIdentityDeadline,
+  pluginOauthControllerDeadline,
   oauthExact,
   parsePluginOauthHelloReply,
   pluginOauthTranscript,
@@ -31,13 +33,8 @@ export async function authenticateMobilePluginOauth(deps: {
 }) {
   const now = deps.now ?? Date.now;
   deps.assertCurrent();
-  if (
-    deps.target.observedAtMs > now() + 1000 ||
-    now() - deps.target.observedAtMs > 60000 ||
-    deps.target.expiresAtMs <= now() ||
-    deps.target.expiresAtMs > deps.target.observedAtMs + 60000
-  )
-    throw fail();
+  const startedAt = now();
+  const identityDeadline = pluginOauthIdentityDeadline(deps.target, startedAt, startedAt);
   const key = new MobileOauthBox(deps.crypto);
   try {
     const hello: PluginOauthHello = {
@@ -49,12 +46,12 @@ export async function authenticateMobilePluginOauth(deps: {
     };
     const reply = parsePluginOauthHelloReply(await deps.invoke(hello));
     deps.assertCurrent();
+    assertPluginOauthIdentityTime(deps.target, now());
+    const deadline = pluginOauthControllerDeadline(reply.expiresAtMs, startedAt, now());
     if (
-      deps.target.expiresAtMs <= now() ||
+      identityDeadline <= now() ||
       reply.bootId !== deps.target.bootId ||
       reply.ghostId !== deps.ghostId ||
-      reply.expiresAtMs <= now() ||
-      reply.expiresAtMs > now() + PLUGIN_OAUTH_TTL_MS + 1000 ||
       !verifyOauthSignature(
         deps.target.publicKey,
         reply.signature,
@@ -64,11 +61,12 @@ export async function authenticateMobilePluginOauth(deps: {
       throw fail();
     await deps.trustIdentity(deps.target, deps.assertCurrent);
     deps.assertCurrent();
+    if (now() >= deadline) throw fail();
     return {
       dispose: () => key.dispose(),
       request: async (request: PluginOauthRequest) => {
         if (request.op !== "cancel") deps.assertCurrent();
-        if (now() >= reply.expiresAtMs) throw fail();
+        if (now() >= deadline) throw fail();
         const nonce = encodeOauthBytes(deps.crypto.random(32));
         const response = oauthExact(
           await deps.invoke(
@@ -87,6 +85,7 @@ export async function authenticateMobilePluginOauth(deps: {
           ["box"],
         );
         if (request.op !== "cancel") deps.assertCurrent();
+        if (now() >= deadline) throw fail();
         if (typeof response.box !== "string") throw fail();
         const opened = (await key.open(
           reply.publicKey,

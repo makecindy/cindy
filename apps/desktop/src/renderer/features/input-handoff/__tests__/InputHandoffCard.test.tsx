@@ -62,6 +62,19 @@ const step = (overrides: Partial<InputHandoffSnapshot> = {}): InputHandoffSnapsh
 const fill = (name = 'inputHandoff.action.fill') => fireEvent.click(screen.getByRole('button', { name }));
 
 describe('InputHandoffCard', () => {
+  it('shows clock synchronization guidance for the typed Main error without displaying exception content', async () => {
+    mocks.submit.mockRejectedValueOnce(new Error('[REMOTE_AUTH_CLOCK_SKEW] private diagnostic detail'));
+    render(<InputHandoffCard sessionId="s1" snapshot={step({
+      command: 'ssh synthetic-user@host.example', source: { app: 'ssh' },
+      controls: [{ id: 'answer', kind: 'text', label: 'Password', contentType: 'password' }],
+    })} remote />);
+    fill();
+    const field = screen.getByLabelText('Password') as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'synthetic-pass' } });
+    fireEvent.submit(field.form!);
+    await waitFor(() => expect(screen.getByText('inputHandoff.error.clockSkew')).toBeTruthy());
+    expect(screen.queryByText('private diagnostic detail')).toBeNull();
+  });
   it('sits above the composer as one line, and opens the fields only when asked', () => {
     render(<InputHandoffCard sessionId="s1" snapshot={step({ source: { app: 'Google Chrome', origin: 'https://login.example.com' } })} />);
     expect(screen.getByText('Sign in to Example')).toBeTruthy();

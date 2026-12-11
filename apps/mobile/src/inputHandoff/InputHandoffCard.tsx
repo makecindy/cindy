@@ -134,7 +134,9 @@ export function InputHandoffCard({
       setError(
         e instanceof Error && e.message === "INPUT_HANDOFF_STALE"
           ? t("interaction.inputHandoff.error.stale")
-          : t("interaction.inputHandoff.error.submit"),
+          : e instanceof Error && e.message === "REMOTE_AUTH_CLOCK_SKEW"
+            ? t("interaction.inputHandoff.error.clockSkew")
+            : t("interaction.inputHandoff.error.submit"),
       );
     } finally {
       setSending(false);

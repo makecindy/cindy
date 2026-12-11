@@ -1,9 +1,60 @@
 import {
+  PLUGIN_OAUTH_TTL_MS,
   oauthId,
   oauthGhostId,
   parsePluginOauthAction,
   type PluginOauthAction,
 } from "./pluginOauth.js";
+
+export const PLUGIN_OAUTH_CLOCK_SKEW_MS = 5_000;
+export const PLUGIN_OAUTH_IDENTITY_TTL_MS = 60_000;
+
+export class PluginOauthClockSkewError extends Error {
+  constructor() {
+    super("REMOTE_AUTH_CLOCK_SKEW");
+    this.name = "PluginOauthClockSkewError";
+  }
+}
+
+export function assertPluginOauthIdentityTime(
+  identity: Pick<PluginOauthPeerIdentity, "observedAtMs" | "expiresAtMs">,
+  now: number,
+): void {
+  if (identity.observedAtMs > now + PLUGIN_OAUTH_CLOCK_SKEW_MS)
+    throw new PluginOauthClockSkewError();
+  if (
+    now - identity.observedAtMs > PLUGIN_OAUTH_IDENTITY_TTL_MS ||
+    identity.expiresAtMs <= now ||
+    identity.expiresAtMs > identity.observedAtMs + PLUGIN_OAUTH_IDENTITY_TTL_MS
+  )
+    throw new Error("OAUTH_IDENTITY_UNAVAILABLE");
+}
+
+export function pluginOauthIdentityDeadline(
+  identity: Pick<PluginOauthPeerIdentity, "observedAtMs" | "expiresAtMs">,
+  requestedAtMs: number,
+  now: number,
+): number {
+  assertPluginOauthIdentityTime(identity, now);
+  const deadline = Math.min(
+    identity.expiresAtMs,
+    requestedAtMs + PLUGIN_OAUTH_IDENTITY_TTL_MS,
+  );
+  if (deadline <= now) throw new Error("OAUTH_IDENTITY_UNAVAILABLE");
+  return deadline;
+}
+
+export function pluginOauthControllerDeadline(
+  expiresAtMs: number,
+  startedAtMs: number,
+  now: number,
+): number {
+  if (expiresAtMs > now + PLUGIN_OAUTH_TTL_MS + PLUGIN_OAUTH_CLOCK_SKEW_MS)
+    throw new PluginOauthClockSkewError();
+  const deadline = Math.min(expiresAtMs, startedAtMs + PLUGIN_OAUTH_TTL_MS);
+  if (deadline <= now) throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
+  return deadline;
+}
 
 export interface PluginOauthPublicIdentity {
   version: 1;

@@ -29,7 +29,7 @@ import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../
 import { getDeviceId } from '../authManager.js';
 import { markStartupMilestone } from '../startupTimeline.js';
 import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
-import { PLUGIN_OAUTH_CHANNEL, PLUGIN_OAUTH_LOCAL_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL, PLUGIN_CONNECTION_LOCAL_CHANNEL, INPUT_HANDOFF_LOCAL_CHANNEL, INPUT_HANDOFF_REMOTE_LOCAL_CHANNEL, INPUT_HANDOFF_LOCAL_PICTURE_CHANNEL, INPUT_HANDOFF_LOCAL_RAISE_CHANNEL, INPUT_HANDOFF_REMOTE_PICTURE_CHANNEL, INPUT_HANDOFF_REMOTE_PICTURE_ANSWER_CHANNEL } from '@cindy/device-link';
+import { PluginOauthClockSkewError, PLUGIN_OAUTH_CHANNEL, PLUGIN_OAUTH_LOCAL_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL, PLUGIN_CONNECTION_LOCAL_CHANNEL, INPUT_HANDOFF_LOCAL_CHANNEL, INPUT_HANDOFF_REMOTE_LOCAL_CHANNEL, INPUT_HANDOFF_LOCAL_PICTURE_CHANNEL, INPUT_HANDOFF_LOCAL_RAISE_CHANNEL, INPUT_HANDOFF_REMOTE_PICTURE_CHANNEL, INPUT_HANDOFF_REMOTE_PICTURE_ANSWER_CHANNEL } from '@cindy/device-link';
 import { handleAssistPluginOauth, handleSubmitPluginSecret, handleSubmitPluginConnection, handleSubmitInputHandoff, handleOpenInputHandoffPicture, handleAnswerInputHandoffPicture, type LocalOauthDeps } from '../plugin-oauth/localIpc.js';
 import { LocalDeviceCodeSessions } from '../plugin-oauth/deviceCodeSessions.js';
 import { PLUGIN_OAUTH_DEVICE_CODE_CHANNEL } from '../../shared/pluginOauthDeviceCode.js';
@@ -834,7 +834,8 @@ export function handleListDevices(
                   : current?.remoteDesktopEnabled);
             return typeof flag === 'boolean' ? { remoteDesktopEnabled: flag } : {};
           };
-          const { remoteDesktopEnabled: _deviceDesktopEnabled, ...deviceWithoutDesktop } = device;
+          const deviceWithoutDesktop = { ...device };
+          delete deviceWithoutDesktop.remoteDesktopEnabled;
           let projectedDevice: DeviceLinkDeviceView;
           if (presenceFresh) {
             const online = current?.online === true || (current?.online !== false && retained);
@@ -1348,7 +1349,11 @@ const PROVIDER_SHARE_RENDERER_CHANNELS: ReadonlySet<string> = new Set([
 function projectProviderShareResult(channel: string, value: unknown): unknown {
   if (channel === 'maker:provider:list') return scrubSharedProviderCatalog(value);
   if (channel === PLUGIN_ENGINES_INVOKE.LIST) {
-    return parseOfferedPluginEngines(value).map(({ reportsUsage: _reportsUsage, ...rest }) => rest);
+    return parseOfferedPluginEngines(value).map(engine => {
+      const projected = { ...engine };
+      delete projected.reportsUsage;
+      return projected;
+    });
   }
   if (channel === 'maker:agent:status') {
     const status = value && typeof value === 'object' ? value as { binaryReady?: unknown } : {};
@@ -2183,6 +2188,7 @@ export async function retryUnsubscribeAfterWindowGone(
       const r = await unsubscribe(deviceId, topics);
       if (r.ok) return;
     } catch {
+      if (i === attempts - 1) break;
     }
     if (i < attempts - 1) await sleep(Math.min(500 * 2 ** i, 3000));
   }
@@ -2333,6 +2339,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     }),
   });
   const authorizationFailed = (error: unknown): never => {
+    if (error instanceof PluginOauthClockSkewError) {
+      log.warn('Remote authorization refused', { reason: 'clock-skew' });
+      throwIpcError('REMOTE_AUTH_CLOCK_SKEW', 'Synchronize the system time on both devices and retry secure input');
+    }
     if (error instanceof RemotePluginOauthUnsupportedError)
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the remote device to use remote plugin authorization');
     throwIpcError('PRECONDITION_FAILED', 'Remote authorization unavailable; retry from the current card');

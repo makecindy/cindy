@@ -355,6 +355,7 @@
     "error": {
       "decision": "A operação não foi concluída. Tente novamente.",
       "stale": "O ecrã mudou. Use a versão mais recente.",
+      "clockSkew": "Os relógios dos dispositivos diferem. Sincroniza a hora do sistema em ambos os dispositivos e tenta novamente.",
       "submit": "O texto introduzido não foi enviado. Tente novamente."
     },
     "terminal": {

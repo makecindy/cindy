@@ -93,11 +93,43 @@ async function fixture(now?: () => number) {
 }
 
 describe('ordinary Desktop identity admission without CIS', () => {
+  it.each([-2000, 1480, 2000, 5000])('resolves a fresh identity with a %ims executor clock offset', async (offset) => {
+    const controllerNow = Date.now();
+    const f = await fixture(() => controllerNow + offset);
+    const identity = await resolveOauthPeerIdentity({
+      scope: () => scope, invoke: f.invoke, now: () => controllerNow,
+    }, remote.deviceId, () => {});
+    expect(identity.deviceId).toBe(remote.deviceId);
+    expect(identity.expiresAtMs).toBeLessThanOrEqual(controllerNow + 60_000);
+    expect(f.operation).not.toHaveBeenCalled();
+  });
+  it('reports excessive future clock skew before requesting authorization', async () => {
+    const controllerNow = Date.now();
+    const f = await fixture(() => controllerNow + 5001);
+    await expect(resolveOauthPeerIdentity({
+      scope: () => scope, invoke: f.invoke, now: () => controllerNow,
+    }, remote.deviceId, () => {})).rejects.toThrow('REMOTE_AUTH_CLOCK_SKEW');
+    expect(f.operation).not.toHaveBeenCalled();
+  });
+  it('does not renew the identity lease while a slow discovery reply is in flight', async () => {
+    let clock = Date.now();
+    const f = await fixture(() => clock + 2000);
+    await expect(resolveOauthPeerIdentity({
+      scope: () => scope, now: () => clock,
+      invoke: async (...args) => {
+        const response = await f.invoke(...args);
+        clock += 60_000;
+        return response;
+      },
+    }, remote.deviceId, () => {})).rejects.toThrow('OAUTH_IDENTITY_UNAVAILABLE');
+    expect(f.operation).not.toHaveBeenCalled();
+  });
   it('accepts a fresh descriptor when the clock advances between individual reads', async () => {
     let clock = Date.now();
     const f = await fixture(() => clock++);
     const identity = await f.resolve();
-    expect(identity.expiresAtMs - identity.observedAtMs).toBe(60_000);
+    expect(identity.expiresAtMs - identity.observedAtMs).toBeLessThanOrEqual(60_000);
+    expect(identity.expiresAtMs).toBeGreaterThan(clock);
     expect(identity.deviceId).toBe(remote.deviceId);
     expect(f.operation).not.toHaveBeenCalled();
   });
@@ -205,16 +237,12 @@ describe('ordinary Desktop identity admission without CIS', () => {
         () => {},
       ),
     ).rejects.toThrow();
-    const invoke = vi.fn(
-      async (
-        _device: string,
-        _channel: string,
-        _args: unknown[],
-      ): Promise<InvokeResultPayload> => ({
-        ok: false,
-        error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' },
-      }),
-    );
+    const invoke = vi.fn<(
+      device: string, channel: string, args: unknown[],
+    ) => Promise<InvokeResultPayload>>().mockResolvedValue({
+      ok: false,
+      error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' },
+    });
     await expect(
       resolveOauthPeerIdentity({ scope: () => scope, invoke }, remote.deviceId, () => {}),
     ).rejects.toBeInstanceOf(RemotePluginOauthUnsupportedError);

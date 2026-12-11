@@ -1,6 +1,6 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type {
@@ -21,6 +21,7 @@ import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDev
 import { toast } from '@/lib/toast';
 import { makerApiForSticky, submitInputHandoff } from '@/lib/makerTransport';
 import { cn } from '@/lib/utils';
+import { extractIpcError } from '@/utils/ipcError';
 import { InputHandoffDeviceCode } from './InputHandoffDeviceCode';
 import { InputHandoffDialog, InputHandoffPlace, inputHandoffIcon } from './InputHandoffDialog';
 import { InputHandoffPictureStep } from './InputHandoffPictureStep';
@@ -102,8 +103,9 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
         });
         if (!result.accepted) setError(t('inputHandoff.error.stale'));
         return result.accepted;
-      } catch {
-        setError(t('inputHandoff.error.submit'));
+      } catch (error) {
+        setError(t(extractIpcError(error)?.code === 'REMOTE_AUTH_CLOCK_SKEW'
+          ? 'inputHandoff.error.clockSkew' : 'inputHandoff.error.submit'));
         return false;
       } finally {
         setBusy(false);

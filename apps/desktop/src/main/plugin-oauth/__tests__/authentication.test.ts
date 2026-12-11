@@ -18,7 +18,7 @@ const action: PluginOauthAction = {
   actionId: 'oauth_connect:account',
   expectedRevision: 1,
 };
-function fixture(ghostId = 'test-plugin', controllerDeviceId?: string, settingsPage = false) {
+function fixture(ghostId = 'test-plugin', controllerDeviceId?: string, settingsPage = false, clockOffset = 0) {
   let now = Date.now(),
     owner: string | null = 'membership:g1',
     current = true;
@@ -44,15 +44,15 @@ function fixture(ghostId = 'test-plugin', controllerDeviceId?: string, settingsP
       current: () => current,
     }),
     request,
-    now: () => now,
+    now: () => now + clockOffset,
   });
   const target: PluginOauthPeerIdentity = {
     ...identity.key.descriptor,
     deviceId: identity.deviceId,
     realm: 'global' as const,
     membershipId: identity.membershipId,
-    observedAtMs: now,
-    expiresAtMs: now + 60_000,
+    observedAtMs: now + clockOffset,
+    expiresAtMs: now + clockOffset + 60_000,
   };
   const invoke = vi.fn((raw: unknown) => host.request('desktop', raw));
   const options = {
@@ -84,6 +84,71 @@ function fixture(ghostId = 'test-plugin', controllerDeviceId?: string, settingsP
 }
 
 describe('signed OAuth transport with explicit peer trust', () => {
+  it.each([-2000, 1480, 2000, 5000])('authenticates a host with %ims clock skew without extending the controller lease', async (offset) => {
+    const f = fixture('test-plugin', undefined, false, offset);
+    const startedAt = f.options.now();
+    const call = await authenticateOauthController(f.options);
+    await expect(call({ op: 'capabilities' })).resolves.toMatchObject({ marker: 'synthetic-private-result' });
+    f.now(startedAt + PLUGIN_OAUTH_TTL_MS);
+    await expect(call({ op: 'capabilities' })).rejects.toThrow();
+    expect(f.request).toHaveBeenCalledTimes(1);
+  });
+  it('rejects an excessive future identity offset before starting a handshake', async () => {
+    const f = fixture('test-plugin', undefined, false, 5001);
+    await expect(authenticateOauthController(f.options)).rejects.toThrow('REMOTE_AUTH_CLOCK_SKEW');
+    expect(f.invoke).not.toHaveBeenCalled();
+  });
+  it('rejects a signed hello expiry beyond the bounded clock allowance', async () => {
+    const f = fixture('test-plugin', undefined, false, 5001);
+    await expect(authenticateOauthController({
+      ...f.options,
+      target: { ...f.options.target, observedAtMs: f.options.now(), expiresAtMs: f.options.now() + 60_000 },
+    })).rejects.toThrow('REMOTE_AUTH_CLOCK_SKEW');
+    expect(f.options.trustIdentity).not.toHaveBeenCalled();
+    expect(f.request).not.toHaveBeenCalled();
+  });
+  it('rejects a signed handshake replayed into a new nonce exchange', async () => {
+    const f = fixture();
+    await authenticateOauthController(f.options);
+    const reply = await f.invoke.mock.results[0].value;
+    await expect(authenticateOauthController({ ...f.options, invoke: async () => reply })).rejects.toThrow();
+    expect(f.options.trustIdentity).toHaveBeenCalledTimes(1);
+    expect(f.request).not.toHaveBeenCalled();
+  });
+  it('rejects an altered signed expiry even when it fits the clock allowance', async () => {
+    const f = fixture();
+    await expect(authenticateOauthController({
+      ...f.options, invoke: async raw => ({ ...await f.invoke(raw) as object,
+        expiresAtMs: f.options.now() + PLUGIN_OAUTH_TTL_MS + 2000 }),
+    })).rejects.toThrow();
+    expect(f.options.trustIdentity).not.toHaveBeenCalled();
+  });
+  it('discards a delayed response at the controller deadline even while the signed wall-clock expiry is in the future', async () => {
+    const f = fixture('test-plugin', undefined, false, 2000);
+    const startedAt = f.options.now();
+    const call = await authenticateOauthController({
+      ...f.options, invoke: async raw => {
+        const reply = await f.invoke(raw);
+        if ((raw as { op?: string }).op === 'exchange') f.now(startedAt + PLUGIN_OAUTH_TTL_MS);
+        return reply;
+      },
+    });
+    await expect(call({ op: 'capabilities' })).rejects.toThrow();
+    expect(f.request).toHaveBeenCalledTimes(1);
+  });
+  it('does not let future clock allowance extend identity freshness during a delayed handshake', async () => {
+    const f = fixture('test-plugin', undefined, false, 2000);
+    const startedAt = f.options.now();
+    await expect(authenticateOauthController({
+      ...f.options, invoke: async raw => {
+        const reply = await f.invoke(raw);
+        f.now(startedAt + 60_000);
+        return reply;
+      },
+    })).rejects.toThrow();
+    expect(f.options.trustIdentity).not.toHaveBeenCalled();
+    expect(f.request).not.toHaveBeenCalled();
+  });
   it.each(['test-plugin', '_root__test-plugin', '_ns__' + 'a'.repeat(128) + '__test-plugin'])(
     'authenticates %s before side effects and encrypts subsequent bodies',
     async (ghostId) => {

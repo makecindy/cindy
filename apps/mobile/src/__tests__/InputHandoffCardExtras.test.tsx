@@ -205,6 +205,15 @@ const type = (input: HTMLInputElement, value: string) =>
   });
 const sheet = (container: Element) => container.querySelector('[data-testid="interaction.inputHandoff.sheet"]');
 
+it("shows actionable clock guidance after secure input rejects excessive skew", async () => {
+  submit.mockRejectedValueOnce(new Error("REMOTE_AUTH_CLOCK_SKEW"));
+  const { container } = mount(step());
+  await press(container, "interaction.inputHandoff.action.fill");
+  type(container.querySelector("input")!, "synthetic-account");
+  await press(container, "interaction.inputHandoff.action.continue");
+  expect(container.textContent).toContain("interaction.inputHandoff.error.clockSkew");
+});
+
 it("shows a strip with where to fill and opens the form only when asked", async () => {
   const { container, onDecision } = mount(step());
   expect(container.textContent).toContain("Sign in");

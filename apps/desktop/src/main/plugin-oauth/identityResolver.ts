@@ -1,6 +1,7 @@
 import {
   PLUGIN_OAUTH_CHANNEL,
   parsePluginOauthPeerIdentity,
+  pluginOauthIdentityDeadline,
   type InvokeResultPayload,
 } from '@cindy/device-link';
 import type { OauthIdentityScope } from './identityStore.js';
@@ -24,6 +25,7 @@ export async function resolveOauthPeerIdentity(
   assertCurrent();
   const scope = deps.scope();
   if (!scope || scope.deviceId === deviceId) throw new Error('OAUTH_IDENTITY_UNAVAILABLE');
+  const requestedAt = deps.now?.() ?? Date.now();
   const response = await deps.invoke(deviceId, PLUGIN_OAUTH_CHANNEL, [
     { op: 'identity', version: 3 },
   ]);
@@ -42,16 +44,14 @@ export async function resolveOauthPeerIdentity(
     throw new Error('OAUTH_IDENTITY_UNAVAILABLE');
   }
   const value = parsePluginOauthPeerIdentity(response.result);
-  const now = deps.now?.() ?? Date.now();
   if (
     value.deviceId !== deviceId ||
     value.membershipId !== scope.membershipId ||
-    value.realm !== scope.realm ||
-    value.observedAtMs > now + 1000 ||
-    now - value.observedAtMs > 60_000 ||
-    value.expiresAtMs <= now ||
-    value.expiresAtMs > value.observedAtMs + 60_000
+    value.realm !== scope.realm
   )
     throw new Error('OAUTH_IDENTITY_UNAVAILABLE');
-  return value;
+  return {
+    ...value,
+    expiresAtMs: pluginOauthIdentityDeadline(value, requestedAt, deps.now?.() ?? Date.now()),
+  };
 }

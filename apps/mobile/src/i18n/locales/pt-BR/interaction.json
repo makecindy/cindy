@@ -355,6 +355,7 @@
     "error": {
       "decision": "Não deu certo. Tente novamente.",
       "stale": "A tela mudou. Use a versão mais recente.",
+      "clockSkew": "Os relógios dos dispositivos diferem. Sincronize a hora do sistema nos dois dispositivos e tente novamente.",
       "submit": "Sua entrada não foi enviada. Tente novamente."
     },
     "terminal": {

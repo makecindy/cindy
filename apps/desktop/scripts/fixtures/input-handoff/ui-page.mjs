@@ -11,6 +11,7 @@ export default {
   real: 'InputHandoffCard, InputHandoffDialog, scan view, form, translations and themes',
   notCovered: 'Native target extraction, secure transport and mobile sheets',
   cases: {
+    'clock-error': { about: 'A secure SSH input form explains how to fix clock skew', data: { count: 1, clockError: true } },
     verification: { about: 'Provider verification opens a scannable card in the task', data: {
       picture: { mime: 'image/jpeg', width: 448, height: 448, data: jpeg.toString('base64'), qr: { text: url, url } },
     } },
@@ -21,6 +22,10 @@ export default {
   async check(page, ui) {
     const dialog = page.getByTestId('input-handoff-dialog');
     await dialog.waitFor();
+    if (ui.case === 'clock-error') {
+      await dialog.getByText(await ui.t('inputHandoff.error.clockSkew'), { exact: true }).waitFor();
+      await ui.capture('clock-error');
+    }
     if (ui.case === 'verification') {
       const image = dialog.getByRole('img');
       await image.waitFor();
