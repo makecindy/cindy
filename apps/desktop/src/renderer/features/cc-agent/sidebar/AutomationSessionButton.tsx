@@ -9,8 +9,6 @@ import {
 import { AutomationTimerIcon } from './AutomationTimerIcon';
 import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 
-// Keep the route subscription inside this optional control. Ordinary task rows
-// must not subscribe to route changes merely to support an automation shortcut.
 export function AutomationSessionButton({
   sessionId,
   deviceLinkDeviceId,

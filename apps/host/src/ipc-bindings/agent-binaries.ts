@@ -1,18 +1,3 @@
-/**
- * Host IPC bindings for the `maker-agent-binaries` family:
- * - `maker:agent:pi-kernel-install`
- * - `maker:agent:pi-kernel-state`
- *
- * The validation and error mapping are shared with the Desktop adapter
- * (`maker-ipc/pi-kernel-core.ts`); only the manager and the write guards come from the Host.
- * Installing writes the profile (downloaded release, selection), so it is fenced at the
- * manager's publish point as well as at admission: a hold that starts while the download
- * runs, or a hold cycle that turns over while the install waits for the lock, refuses the
- * publish instead of installing under the desktop's profile. The release is prepared outside
- * the install root and only becomes visible in the same synchronous step that passes this
- * fence and writes the selection. State is a read: it never renames a selection backup.
- */
-
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { PiKernelManager } from '../../../desktop/src/main/agent-binaries/pi-kernel-manager.js';
 import type { DownloadProgress } from '../../../desktop/src/shared/downloadProgress.js';
@@ -52,7 +37,6 @@ export interface AgentBinariesIpcDeps {
     piKernel(): Pick<PiKernelManager, 'state' | 'check' | 'install'> | null;
     isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
     isOwnerBoundaryPending(): boolean;
-    /** Profile-writability guard (the desktop holds the profile during a handover). */
     assertWritable(): void;
     profileHoldGeneration(): number;
   };
@@ -72,14 +56,8 @@ export function agentBinariesIpcBindings({ agentBinaries: deps }: AgentBinariesI
   const requireManager = () => {
     if (!deps.piKernel()) throwIpcError('PRECONDITION_FAILED', 'Pi kernel manager is not ready');
   };
-  /**
-   * Refuse before touching the profile. The hold generation is captured when the request is
-   * admitted: a refusal that waited out a whole hold cycle (release -> desktop write -> hold)
-   * must not publish over the desktop's value even though the profile is writable again.
-   */
   const assertWritableHere = (ctx: HostIpcHandlerContext, holdGeneration: number) => {
     assertCurrent(ctx);
-    // While the desktop holds the profile this answers with the hold reason the window shows.
     deps.assertWritable();
     if (deps.profileHoldGeneration() !== holdGeneration) {
       throwIpcError('PRECONDITION_FAILED', 'Profile hold changed during the install');
@@ -92,11 +70,7 @@ export function agentBinariesIpcBindings({ agentBinaries: deps }: AgentBinariesI
       assertCurrent(ctx);
       requireManager();
       const holdGeneration = deps.profileHoldGeneration();
-      // The caller's signal aborts when its connection closes (the window gave up waiting):
-      // an install it no longer waits for must not be published behind its failure.
       const state = await ipc.install(undefined, input, () => assertWritableHere(ctx, holdGeneration), ctx.signal);
-      // The owner may move while the download runs; never hand the old account a state read
-      // after the switch.
       assertCurrent(ctx);
       return state;
     },

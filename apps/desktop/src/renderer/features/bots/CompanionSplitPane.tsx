@@ -53,9 +53,6 @@ const RemoteChat = lazy(() =>
 );
 const rootMatch = { matches: [], outlet: null, isDataRoute: false };
 
-/** Each visible chat needs its own params and query (thread jumps, settings, etc.).
- * Only the focused pane navigates the window; background canonical-session redirects
- * resolve inside their own pane, including when restoring a saved layout. */
 export default function CompanionSplitPane({
   target,
   focused,
@@ -125,8 +122,6 @@ export default function CompanionSplitPane({
         setBackground(path);
         return;
       }
-      // Validated companion gates may follow the same companion to its new
-      // computer, including a completed arrival on this computer.
       const nextBotId = matchPath('/bots/remote/:deviceId/:id', nextTarget ?? '')?.params.id
         ?? matchPath('/bots/:id', nextTarget ?? '')?.params.id;
       if (!nextTarget || !nextBotId || nextBotId !== (remote?.id ?? botId)) return;

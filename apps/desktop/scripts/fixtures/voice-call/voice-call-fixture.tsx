@@ -160,11 +160,8 @@ function Fixture({
     />
   );
   return (
-    // Reserve sidebar space without mounting the app: alignment belongs to
-    // the conversation column, not the full window.
     <div className={sidebar ? 'pl-[240px]' : undefined}>
       <main className="mx-auto flex h-screen max-w-[720px] flex-col gap-6 overflow-hidden p-4">
-        {/* Off its task the bar floats out-of-flow over routed content, as VoiceCallFloatingSlot does. */}
         {live && elsewhere && (
           <div data-voice-placement="top" className="companion-voice-floating-slot">
             {toolbar}

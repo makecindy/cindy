@@ -169,8 +169,6 @@ vi.mock('@/hooks/useCodexRateLimits', () => ({
     refreshing: mocks.codexQuotaRefreshing,
   }),
 }));
-// device-link 远程会话读被控端镜像 hook(#3789);本文件不铺隧道 API,镜像一律返回 null →
-// 远程会话只显示任务用量(与「不混入本机配额」的既有断言同义)。
 vi.mock('@/hooks/useRemoteDeviceUsage', () => ({
   useRemoteCodexAccountUsage: () => null,
   useRemoteCodexRefreshState: () => ({ failed: false, refreshing: false }),
@@ -302,8 +300,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Drain React work while jsdom is still alive; synchronous cleanup can leave
-  // scheduler callbacks accessing window after Vitest tears the environment down.
   await act(async () => {
     cleanup();
   });
@@ -366,8 +362,6 @@ it.each([
   expect(total.textContent).toContain('$3.00');
 });
 
-// PR #7031: replace the brittle three-route source regex with actual navigation.
-// Unit/jsdom: each selected provider has its own observable URL; gateway stays local.
 it.each<{
   vendorKey: 'cc' | 'codex' | 'pi';
   providerId: string;
@@ -401,8 +395,6 @@ it.each<{
   }
 });
 
-// PR #7031: service error mapping alone does not verify the real chip's visible
-// result. Unit/jsdom, no saved snapshot + an auth/network failure must end waiting.
 it.each(['auth', 'network'])('shows API account %s errors instead of waiting forever', async (error) => {
   mocks.providers = [{
     id: 'deepseek', auth: { method: 'apiKey' },
@@ -417,7 +409,6 @@ it.each(['auth', 'network'])('shows API account %s errors instead of waiting for
   expect(within(card).queryByText('等待额度数据')).toBeNull();
 });
 
-// 真实任务芯片和悬浮卡使用含未来到期、无重置的 Step Plan 快照，验证未打开悬浮卡也能走字（unit/jsdom）。
 it('ticks the Step Plan expiry on the closed chip and labels it separately from a real reset', async () => {
   mocks.providers = [{
     id: 'stepfun-plan',
@@ -452,11 +443,6 @@ it('ticks the Step Plan expiry on the closed chip and labels it separately from 
   expect(within(card).getByText('providerAccountUsage.stepFunPlan.resetsAt')).toBeTruthy();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard；失败后底栏不显示旧百分比，卡片标明最近一次读取失败。
-// - Bug 依据：PR #14976 当前 head 的 review #4774910172。
-// - 现有覆盖缺口：已有 stale 展示只测 Kimi/OpenCodeGo，没有 Bailian 分支。
-// - 最小失败输入与 tier：Bailian ready + stale 快照（已用 37%）；unit。
 it('switches the closed Coding Plan chip to its weekly window when the exhausted short window resets', async () => {
   mocks.providers = [{
     id: 'coding-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
@@ -514,11 +500,6 @@ it.each(['personal', 'coding'] as const)('shows retained Bailian %s quota only i
   expect(within(card).getByTestId('quota-window').textContent).toContain('63%');
 });
 
-// 测试价值
-// - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard; no credentials prompts connecting the Bailian account.
-// - Bug 依据：PR #14976 当前 review #4775002929。
-// - 现有覆盖缺口：chip 的未连接态沿用通用 API Key 错误文案。
-// - 最小失败输入与 tier：Bailian unavailable/no-credentials；unit。
 it('explains that Bailian must be connected before showing account quota', async () => {
   mocks.providers = [{
     id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
@@ -536,12 +517,6 @@ it('explains that Bailian must be connected before showing account quota', async
   expect(within(card).getByText('providerAccountUsage.bailian.error.no-credentials')).toBeTruthy();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard 渲染 MiMo Token Plan 任务底栏余量、悬浮卡
-//   credits 与到期时间（autoRenew=false）、官网入口，并在过期后隐藏旧余量、展示无窗口态。
-// - 需求依据：小米 MiMo Token Plan 个人版任务用量芯片与悬浮卡接入。
-// - 现有覆盖缺口：此前 TodaySpendChip 无 MiMo Token Plan 正常态与非自动续费过期态覆盖。
-// - 最小失败输入与 tier：有效快照（autoRenew=false）与已过期快照；unit/jsdom。
 it('renders MiMo Token Plan chip and popover with expiry and hides expired non-renewing cycles', async () => {
   mocks.providers = [{
     id: 'xiaomi-mimo-token-plan-cn',
@@ -603,8 +578,6 @@ it('renders MiMo Token Plan chip and popover with expiry and hides expired non-r
   const expiredCard = openCardFromHover().card;
   expect(within(expiredCard).getByText('quotaCard.noWindows')).toBeTruthy();
 
-  // PR #15817 review #4811054790: an auto-renewing plan whose refresh failed after resetsAt must
-  // also hide stale previous-cycle percentage and credits instead of showing outdated quota.
   expiredView.unmount();
   mocks.fetchProviderAccountUsage.mockResolvedValue({
     status: 'ready',
@@ -634,8 +607,6 @@ it('renders MiMo Token Plan chip and popover with expiry and hides expired non-r
   expect(within(staleExpiredCard).getByTestId('quota-status').textContent).toContain('providerAccountUsage.kimi.stale');
 });
 
-// Unit/jsdom: a real local task chip renders three provider windows and stops showing the
-// previous monthly credits at the reported period end, without requesting a new route.
 it('renders Command Code windows, live countdown, and monthly credits in the task popover', async () => {
   mocks.providers = [{
     id: 'command-code',
@@ -679,8 +650,6 @@ it('renders Command Code windows, live countdown, and monthly credits in the tas
   expect(within(card).getAllByRole('progressbar')).toHaveLength(2);
 });
 
-// #4907: QuotaHoverCard tests cover the threshold, but the real chip never supplied
-// the personal balance observation time. Unit/jsdom: stale balance 60 is sufficient.
 describe('TodaySpendChip credit snapshot time', () => {
   function creditSnapshot(observedAt: string): ModelAccessCreditUsage {
     return {
@@ -706,8 +675,6 @@ describe('TodaySpendChip credit snapshot time', () => {
     return screen.getByTestId('quota-hover-card');
   }
 
-  // Unit regression: the rendered chip and card must distinguish a disabled
-  // enterprise daily limit from a failed daily read; omitted flags retain legacy behavior.
   it.each([
     { dailyLimitEnabled: true, todaySpend: 3, daily: true, warning: false },
     { dailyLimitEnabled: true, todaySpend: null, daily: false, warning: true },
@@ -729,7 +696,6 @@ describe('TodaySpendChip credit snapshot time', () => {
   });
 
   it('shows the exact used amount instead of rounding sub-unit usage up to a whole unit', () => {
-    // #13698：2.48/3.00 的余额，真实已用 0.52；按整数取整会显示成 1（之前一轮显示 0）。
     mocks.creditSnapshot = {
       ...creditSnapshot(new Date().toISOString()),
       available: '2.48',
@@ -739,13 +705,11 @@ describe('TodaySpendChip credit snapshot time', () => {
     const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
     const trigger = screen.getByRole('button', { name: '用量明细' });
     expect(trigger.textContent).toContain(`${symbol}0.52/${symbol}3`);
-    // 余额用量卡片里的「账号已用」与账单页同口径：小于一个货币单位也保留到分。
     const card = openUsageCard();
     expect(within(card).getByText(`账号已用 ${symbol}0.52 · 总额 ${symbol}3`)).toBeTruthy();
   });
 
   it('rounds half-cent ledger amounts the same way as the billing page', () => {
-    // 账本支持 9 位小数；2.675 在半分边界上应进位到 2.68（账单页按十进制字符串四舍五入）。
     mocks.creditSnapshot = {
       ...creditSnapshot(new Date().toISOString()),
       available: '0.325',
@@ -847,8 +811,6 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(recovery.textContent).not.toContain('+80%');
   });
 
-  // F13 unit: exercise the task entry, where quota data and read details come
-  // from separate hooks. A detail read failure must keep the available meter.
   it('keeps task quota visible and connects its failed-read retry action', () => {
     mocks.codexAuthInjection = 'oauth-bearer';
     mocks.codexQuotaReadFailed = true;
@@ -1052,8 +1014,6 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(within(card).getByText('已触发套餐限额')).toBeTruthy();
   });
 
-  // Regression: an account-wide rejection caused by Fable must not label an Opus task limited.
-  // Existing coverage only exercised allowed_warning; this uses the real chip (unit/jsdom).
   it.each(['five_hour', 'seven_day'])('旧 %s 事件后分模型拒绝仍跟随当前模型', (oldClaim) => {
     const now = Date.now();
     const endpoint: ClaudeSubscriptionUsageSnapshot = {
@@ -1125,7 +1085,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
       fiveHour: { utilization: 25 }, sevenDay: { utilization: 76 },
       scoped: [{ modelDisplayName: 'Fable', utilization: 100, severity: 'critical' }],
     };
-    renderClaudeSubscriptionChip(); // Opus
+    renderClaudeSubscriptionChip();
     const trigger = screen.getByTestId('task-usage-trigger');
     expect(trigger.textContent).not.toContain('总周');
     expect(trigger.textContent).not.toContain('暂时受限');
@@ -1249,7 +1209,6 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(trigger.textContent).toContain('7天 剩余 66%');
   });
 
-  // Regression: Codex windows never colored on the chip, however little was left.
   it('Codex 窗口也按共用规则上色：剩 ≤10% 红、≤30% 黄', () => {
     mocks.codexAuthInjection = 'oauth-bearer';
     mocks.codexSnapshot = {
@@ -1354,7 +1313,6 @@ describe('TodaySpendChip Claude subscription popover', () => {
     const dashboardButton = within(card).getByRole('button', { name: '打开 Claude 用量页面' });
 
     fireEvent.mouseDown(dashboardButton);
-    // JSDOM 不执行鼠标按下后的浏览器默认聚焦动作，这里显式补齐真实点击序列。
     act(() => dashboardButton.focus());
     fireEvent.mouseUp(dashboardButton);
     fireEvent.click(dashboardButton);
@@ -1392,7 +1350,6 @@ describe('TodaySpendChip Claude subscription popover', () => {
     });
     expect(document.activeElement).toBe(dashboardButton);
 
-    // 卡片已开时再挂一个待执行的 hover-open timer，形态切换必须一并清掉。
     fireEvent.mouseEnter(trigger);
     rerender(
       <TodaySpendChip
@@ -1727,7 +1684,6 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(screen.queryByText('claude-opus-5[1m]')).toBeNull();
   });
 
-  // Unit, PR #14779: the status-card entry also collapsed a dated edition into the base model.
   it('shows separate charges for the base and dated Qwen editions', () => {
     setLatestUsageMessage({
       turnUsageDetails: {
@@ -1777,7 +1733,6 @@ describe('TodaySpendChip Claude subscription popover', () => {
     '所选独立账号显示自己的额度，不依赖本机 Codex 路由 %s',
     (route) => {
       mocks.codexAuthInjection = route;
-      // 本机 openai 连接已删除；两份独立账号仍能使用自己的订阅。
       mocks.providers = ['account-a', 'account-b'].map(
         (id) =>
           ({
@@ -1975,13 +1930,6 @@ describe('TodaySpendChip Claude subscription popover', () => {
   });
 });
 
-// 2026-11-30 用户裁决：任务选的是一条路由(或有几个账号的供应商)时，右下角只写这条路由一共「剩余 N%」——不写「平均」、不写
-// 重置时间，也不写任务此刻落在的那个账号的窗口；哪个账号快用完由路由去换、不提醒，只在有额度可以尽情用(快重置、还用不完)时多一个小饼图。
-// 悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额，再是全部来源。
-// 真实入口：TodaySpendChip 的 mixedBalance(余额由任务视图读好交进来，算法另有 routeBalances.test.tsx 约束)。
-// 覆盖缺口：此前指示器只会写单个账号的窗口。最小失败输入：一个 5 小时窗口已用完(被拒)的 Claude 账号 + 一份混合余额；
-// 再换成没给、读不到数的。失效后果：路由还有余量时指示器仍标红「暂时受限」，悬停看不到正在用的是哪个账号，
-// 或没有混合余额可写时把账号自己的窗口也弄丢。Tier: unit。
 describe('TodaySpendChip mixed balance', () => {
   const exhausted: ClaudeSubscriptionUsageSnapshot = {
     source: 'oauth-endpoint',
@@ -2006,22 +1954,17 @@ describe('TodaySpendChip mixed balance', () => {
 
     const trigger = screen.getByTestId('task-usage-trigger');
     expect(within(trigger).getByTestId('task-usage-mixed').getAttribute('data-mixed-remaining')).toBe('42');
-    // 只写「剩余 N%」：不写「平均」，不写重置时间。
     expect(within(trigger).getByTestId('task-usage-mixed').textContent).toBe('剩余 42%');
     expect(within(trigger).getByTestId('task-usage-expiring').textContent).toBe('modelGroups.balance.expiringShort');
-    // 这个账号自己的窗口和「暂时受限」都不写在外面：换账号是路由的事。
     expect(trigger.textContent).not.toContain('5h');
     expect(trigger.textContent).not.toContain('todaySpend.claude.temporarilyLimited');
     expect(trigger.querySelector('[class*="error-fg"]')).toBeNull();
 
     const { card } = openCardFromHover();
-    // 最上面：路由的名字和一共剩多少，紧跟着可以尽情用的那一份。
     expect(within(card).getByTestId('mixed-balance-header').textContent).toContain('Anthropic');
     expect(within(card).getByTestId('quota-expiring').textContent).toContain('ada@example.com');
-    // 正在用的这个账号照样写它自己的窗口(悬停要看得到是它用完了)。
     expect(card.textContent).toContain('modelGroups.balance.current');
     expect(within(card).getAllByRole('progressbar').length).toBeGreaterThanOrEqual(2);
-    // 全部来源各剩多少。
     const members = within(card).getByTestId('mixed-balance-members');
     expect(members.textContent).toContain('ada@example.com');
     expect(members.textContent).toContain('lin@example.com');
@@ -2032,7 +1975,6 @@ describe('TodaySpendChip mixed balance', () => {
     mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
     const view = render(<TodaySpendChip {...props} />);
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
-    // 读不到数的混合余额不算：照旧写这个账号的窗口。
     view.rerender(<TodaySpendChip {...props} mixedBalance={{ ...balance, left: null }} />);
     expect(screen.queryByTestId('task-usage-mixed')).toBeNull();
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');

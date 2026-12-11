@@ -61,8 +61,6 @@ vi.mock('@/lib/makerTransport', () => ({
   aroundMessagesByClientIdFor: vi.fn(async () => []),
   dismissErrorMessageFor: vi.fn(async () => undefined),
   isRemoteSession: vi.fn(() => false),
-  // useSessionEstimatedValue 的历史初值入口:本套测试全部按本机会话走,直接委托给
-  // 下方 messageService mock(既有用例继续用它驱动/断言调用次数)。
   estimatedSessionValueFor: vi.fn(async (sessionId: string) =>
     (await import('@/lib/messageService')).estimatedSessionValue(sessionId),
   ),
@@ -269,7 +267,6 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     );
     expect(panelSource).toContain('viewVisible={viewVisible}');
     expect(panelSource).toContain('chatRealtime={chatRealtime}');
-    // 参数跨行排版不影响契约：只要求同一会话仍把 chatRealtime 交给聊天 Hook。
     expect(sessionViewSource).toMatch(
       /useCCAgentChat\(confirmedSessionId, handleTitleUpdate, \{\s*chatRealtime,/,
     );
@@ -496,8 +493,6 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     expect(screen.getByTestId('estimated-value').textContent).toBe('5.79');
   });
 
-  // PR #11725: removing the oldest loaded row used to leave its value in the
-  // total. The window-sync unit tests cannot distinguish the identical trim.
   it('removes a committed deletion from the value even if a pending history read still includes it', async () => {
     const sessionId = sid('deleted-estimate');
     sessionIds.push(sessionId);

@@ -112,12 +112,10 @@ describe('createProjectIconDiskCache', () => {
     const uri = await cache1.storeManual('mac-1', sha, PNG_A);
     expect(uri).toMatch(/^file:\/\/\/cache\/project-icons\/m-[0-9a-f]{32}\.png$/);
 
-    // Simulate cold restart 30 days later: fresh cache instance reads persisted index & file.
     nowMs += 30 * 24 * 60 * 60_000;
     const cache2 = createProjectIconDiskCache(disk.io, { now: () => nowMs });
     expect(await cache2.lookupManual('mac-1', sha)).toBe(uri);
 
-    // Simulate OS purging the image file: lookup self-heals and returns null.
     disk.files.clear();
     expect(await cache2.lookupManual('mac-1', sha)).toBeNull();
   });
@@ -137,20 +135,17 @@ describe('createProjectIconDiskCache', () => {
     expect(stored.image).toMatch(/^file:\/\/\/cache\/project-icons\/a-[0-9a-f]{32}\.png$/);
     expect(disk.files.has('orphan-stray.png')).toBe(false);
 
-    // Restart after 20h: still fresh.
     nowMs += 20 * 60 * 60_000;
     const cache2 = createProjectIconDiskCache(disk.io, { now: () => nowMs });
     const freshHit = await cache2.lookupAuto('mac-1', 'local:/repo');
     expect(freshHit?.fresh).toBe(true);
     expect(freshHit?.result.image).toBe(stored.image);
 
-    // After 24h: still returns cached image, marked stale for SWR.
     nowMs += MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS;
     const staleHit = await cache2.lookupAuto('mac-1', 'local:/repo');
     expect(staleHit?.fresh).toBe(false);
     expect(staleHit?.result.image).toBe(stored.image);
 
-    // Empty auto icon expires after 60s.
     await cache2.storeAuto('mac-1', 'local:/empty', {
       image: null,
       source: '',
@@ -177,7 +172,6 @@ describe('createProjectIconDiskCache', () => {
     nowMs += 100;
     await cache.storeManual('mac-1', sha2, PNG_B);
     nowMs += 100;
-    // Touch sha1 so sha2 becomes the oldest.
     expect(await cache.lookupManual('mac-1', sha1)).not.toBeNull();
     nowMs += 100;
     await cache.storeManual('mac-2', sha3, PNG_A);

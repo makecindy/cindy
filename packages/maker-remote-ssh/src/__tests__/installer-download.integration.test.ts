@@ -16,8 +16,6 @@ describe('remote installer download policy', () => {
     bash = shell;
   });
 
-  // #14430: the readiness fixture always provided curl, masking wget's lack
-  // of SOCKS support. Run each shipped installer with isolated fake tools.
   it.each([
     ['SOCKS5', 'socks5://example.invalid', false, '', '', true],
     ['SOCKS5H', 'socks5h://example.invalid', false, '', '', true],

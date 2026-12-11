@@ -12,30 +12,22 @@ const BASE64_DECODE_TABLE = (() => {
   return table;
 })();
 
-/** 可注入的分块文件读取器；返回指定字节区间的 base64。 */
 export type MobileAttachmentChunkReader = (
   uri: string,
   position: number,
   length: number,
 ) => Promise<string>;
 
-/** 与 expo-file-system FileHandle 对齐的最小分块二进制句柄接口。 */
 export interface MobileAttachmentFileHandle {
   offset: number | null;
   readBytes(length: number): Promise<Uint8Array>;
   close(): void;
 }
 
-/** 可注入的文件句柄打开器（默认走 expo-file-system File.open 直读字节）。 */
 export type MobileAttachmentFileOpener = (
   uri: string,
 ) => Promise<MobileAttachmentFileHandle> | MobileAttachmentFileHandle;
 
-/**
- * 以固定大小分块计算本地文件 SHA-256，避免把完整附件加载进 Hermes 堆。
- * 本地 file:// 默认经 expo-file-system FileHandle.readBytes 直读字节，绕过 Base64 编解码与重复开关句柄；
- * 调用方注入 readChunk 或传入非 file:// URI 时走兼容分块读取路径。
- */
 export async function sha256MobileAttachmentFile(
   uri: string,
   expectedSize: number,
@@ -69,7 +61,6 @@ export async function sha256MobileAttachmentFile(
       try {
         handle.close();
       } catch {
-        // 句柄关闭失败不掩盖已产出的摘要或真实读取异常。
       }
     }
   }
@@ -87,7 +78,6 @@ export async function sha256MobileAttachmentFile(
   }
   return toHex(hash.digest());
 }
-/** 对内存上传 body 分块计算同语义摘要。 */
 export async function sha256MobileAttachmentBody(
   body: BodyInit,
   expectedSize: number,
@@ -135,8 +125,6 @@ async function openFileHandleNative(uri: string): Promise<MobileAttachmentFileHa
 
 async function readFileChunkBase64(uri: string, position: number, length: number): Promise<string> {
   const FileSystem = await import('expo-file-system/legacy');
-  // Expo legacy readAsStringAsync defines position/length in raw file bytes, even when Base64 is returned.
-  // The decoded-length check above also guards adapters with different offset semantics.
   return FileSystem.readAsStringAsync(uri, {
     encoding: FileSystem.EncodingType.Base64,
     position,
@@ -156,7 +144,6 @@ function toHex(bytes: Uint8Array): string {
   return out;
 }
 
-/** Hermes 兼容的 UTF-8 编码，避免附件上传依赖 TextEncoder 全局对象。 */
 function utf8Bytes(input: string): Uint8Array {
   const escaped = encodeURIComponent(input);
   const bytes: number[] = [];

@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：
- *   1. CloudComputerSlotProvider（云主机卡片状态、续费条、展开详情仅含系统/配置/SSH 无软件清单、
- *      疑似登录失效提示与 4 步 CloudComputerReconnectDialog、关机一键开机；设备卡片共享「⋯」菜单里的
- *      云操作行：「展开 / 收起详情」只在已打开的详情里提供，卡片上点它不会有反应，没有可用项时不出空组）；
- *   2. DeviceUpdateDialog（全设备远程更新弹窗：探测版本、切换空闲自动更新与更新时段、Host 说明）。
- * - Bug/规则依据：2026-12-02 Dash 确认的「1/2 全设备通用，3/4 云主机专属，界面不展示预装软件清单」；
- *   PR #15210 评审 P2（卡片「⋯」里的「展开详情」只切换状态、详情没打开时看不到任何变化）。
- * - 最小失败输入（菜单行）：一台运行中的云电脑，按卡片位置取菜单行，不应含 cloudComputer.details.expand。
- * - tier：unit（jsdom + 内存 electronAPI mock，无真实网络或计时器阻塞）。
- */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
@@ -203,7 +191,6 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
         'cloudComputer.details.expand',
       ],
     },
-    // Starting up with no console entry: nothing a card's menu could offer, so no empty group.
     { power: 'starting', place: 'card', rows: null },
   ] as const)('gives the shared device menu $place rows for a $power cloud computer', async ({ power, place, rows }) => {
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
@@ -302,18 +289,15 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
       </MemoryRouter>,
     );
 
-    // Lost-auth banner appears when server says running + reconnectable while Device Link is offline.
     expect(await screen.findByText('cloudComputer.banner.likelyLostAuth')).toBeTruthy();
     expect(screen.getByText('cloudComputer.badge')).toBeTruthy();
 
-    // Details show only System, Specs, SSH (never preinstalled software list).
     fireEvent.click(screen.getByRole('button', { name: /cloudComputer\.details\.expand/ }));
     expect(screen.getByText('cloudComputer.details.systemLabel')).toBeTruthy();
     expect(screen.getByText('cloudComputer.details.specsLabel')).toBeTruthy();
     expect(screen.getByText('cloudComputer.details.sshLabel')).toBeTruthy();
     expect(screen.queryByText(/Docker|Node\.js|uv|mise/i)).toBeNull();
 
-    // Open 4-step reconnect dialog and start reconnect.
     fireEvent.click(screen.getByRole('button', { name: /cloudComputer\.menu\.reconnect/ }));
     expect(await screen.findByText(/cloudComputer\.reconnect\.title/)).toBeTruthy();
     expect(screen.getByText('cloudComputer.reconnect.steps.windowTitle')).toBeTruthy();
@@ -371,7 +355,6 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
       />,
     );
 
-    // Checking spinners must emit numeric px SVG dimensions (never string tokens like "xs" that blow up to 300px).
     for (const svg of document.querySelectorAll('svg')) {
       expect(Number(svg.getAttribute('width'))).toBeGreaterThan(0);
       expect(Number(svg.getAttribute('height'))).toBeGreaterThan(0);
@@ -423,7 +406,6 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
       />,
     );
 
-    // Transitioning null -> target -> null exercises React hook ordering across dialog open/close.
     rerender(
       <DeviceUpdateDialog
         open
@@ -494,7 +476,6 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     await waitFor(() => expect(first.result.current.machines[0]?.name).toBe('新加坡云主机'));
     first.unmount();
 
-    // Reopening the modal mounts a fresh hook against the same bridge: frame 0 already has cached machines & loading=false.
     const second = renderHook(() => useCloudComputers({ enabled: true }));
     expect(second.result.current.loading).toBe(false);
     expect(second.result.current.machines[0]?.name).toBe('新加坡云主机');

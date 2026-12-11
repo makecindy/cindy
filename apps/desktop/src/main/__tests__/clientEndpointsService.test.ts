@@ -1,15 +1,3 @@
-/**
- * clientEndpointsService 单测(规则 14:依赖注入 + 内存 harness)。
- *
- * 校验语义(缺省字段归一/协议白名单/allowHttp)在 @cindy/maker-shared 侧已覆盖;
- * 这里只测 desktop 宿主层:清单来源解析(resolveEndpointSource 表驱动)、
- * 阻断式重试循环(失败 → prompt → 重试/退出,无静默降级、无烘焙合并)、
- * 弹框前的网络层自动重试(mac 首装瞬时失败自愈;配置事故不消耗预算)、
- * 失败 reason 带错误码、失败分类(network / config)、
- * 弹框前的分阶段诊断调用时机、
- * **用户显式确认的离线出口**(仅网络层失败给,配置事故绝不给)、
- * file 模式的 allowHttp 放行、init 前 getter 抛错(启动时序守卫)、sendSync IPC 形状。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,8 +39,6 @@ vi.mock('electron', () => ({
   clipboard: { writeText: clipboardWriteText },
   ipcMain: { on: ipcOn },
   net: { request: netRequest },
-  // netLog 是静态 import(architecture-invariants.md §2);captureEndpointNetLog 这条
-  // 路径由 captureNetLogAround 的注入式用例覆盖,这里只需让模块能加载。
   netLog: { startLogging: vi.fn(async () => {}), stopLogging: vi.fn(async () => {}) },
   session: { defaultSession: { resolveProxy: vi.fn(async () => 'DIRECT') } },
 }));
@@ -115,7 +101,6 @@ const FULL_MANIFEST = JSON.stringify({
   mobileUpdateBaseUrl: 'https://mobile-update.remote.example.com',
 });
 
-/** localhost http 清单(local 模式 endpoint.local.json 形态)。 */
 const LOCAL_MANIFEST = JSON.stringify({
   ...(JSON.parse(FULL_MANIFEST) as Record<string, unknown>),
   apiBaseUrl: 'http://localhost:3333',
@@ -247,7 +232,6 @@ describe('resolveEndpointSource(清单来源三选一)', () => {
     [
       'dev + 文件覆写(相对路径以仓根为基准)',
       { isPackaged: false, env: { XDT_ENDPOINT_MANIFEST_FILE: 'config/endpoint.local.json' } },
-      // path.resolve 在 Windows 上会给 '/repo' 补当前盘符,期望值同样经 resolve 归一。
       { kind: 'file', filePath: path.resolve(REPO_ROOT, 'config', 'endpoint.local.json') },
     ],
     [
@@ -324,13 +308,11 @@ describe('localhost 开发端点的 realm 固定', () => {
   });
 });
 
-/** 自动重试预算关掉的公共 deps 片段(测"一轮一次尝试"的原语义)。 */
 const NO_AUTO_RETRY = { autoRetryDelaysMs: [] as readonly number[] };
 
 const okFetch = (text: string) => async () => ({ ok: true as const, text });
 const failFetch = (detail: string) => async () => ({ ok: false as const, detail });
 
-/** promptRetry 现在收整个上下文对象;断言只钉住 reason 与失败分类。 */
 const promptedWith = (reason: string, kind: 'network' | 'config' = 'network') =>
   expect.objectContaining({ reason, kind });
 
@@ -478,7 +460,7 @@ describe('resolveClientEndpointsBlocking(阻断循环,清单即唯一事实源)'
   it('文件缺失(读取失败带 errno)进同一条阻断链路', async () => {
     const promptRetry = vi.fn().mockReturnValue('exit');
     const result = await resolveClientEndpointsBlocking({
-      fetchManifest: failFetch('ENOENT'), // file 模式读不到文件
+      fetchManifest: failFetch('ENOENT'),
       promptRetry,
       exitApp: vi.fn(),
       allowHttp: true,
@@ -530,7 +512,7 @@ describe('弹框前的自动重试(mac 首装瞬时失败自愈)', () => {
       sleep: async () => {},
     });
 
-    expect(fetchManifest).toHaveBeenCalledTimes(3); // 首发 + 2 次自动重试
+    expect(fetchManifest).toHaveBeenCalledTimes(3);
     expect(promptRetry).toHaveBeenCalledTimes(1);
     expect(promptRetry).toHaveBeenCalledWith(promptedWith('fetch-failed:timeout-15000ms'));
     expect(result).toBeNull();
@@ -540,10 +522,10 @@ describe('弹框前的自动重试(mac 首装瞬时失败自愈)', () => {
   it('用户点重试开的新一轮同样带完整预算', async () => {
     const fetchManifest = vi
       .fn<BlockingResolveDeps['fetchManifest']>()
-      .mockResolvedValueOnce({ ok: false, detail: 'ERR_FAILED' }) // 轮 1 首发
-      .mockResolvedValueOnce({ ok: false, detail: 'ERR_FAILED' }) // 轮 1 自动重试
-      .mockResolvedValueOnce({ ok: false, detail: 'ERR_FAILED' }) // 轮 2 首发
-      .mockResolvedValueOnce({ ok: true, text: FULL_MANIFEST }); // 轮 2 自动重试
+      .mockResolvedValueOnce({ ok: false, detail: 'ERR_FAILED' })
+      .mockResolvedValueOnce({ ok: false, detail: 'ERR_FAILED' })
+      .mockResolvedValueOnce({ ok: false, detail: 'ERR_FAILED' })
+      .mockResolvedValueOnce({ ok: true, text: FULL_MANIFEST });
     const promptRetry = vi.fn().mockReturnValue('retry');
 
     const result = await resolveClientEndpointsBlocking({
@@ -654,7 +636,7 @@ describe('弹框前的自动重试(mac 首装瞬时失败自愈)', () => {
         sleep,
       });
 
-      expect(fetchManifest).toHaveBeenCalledTimes(3); // 首发 + 2 次自动重试
+      expect(fetchManifest).toHaveBeenCalledTimes(3);
       expect(sleep).toHaveBeenCalledTimes(2);
     },
   );
@@ -675,7 +657,7 @@ describe('弹框前的自动重试(mac 首装瞬时失败自愈)', () => {
       sleep,
     });
 
-    expect(fetchManifest).toHaveBeenCalledTimes(3); // 首发 + 2 次自动重试
+    expect(fetchManifest).toHaveBeenCalledTimes(3);
     expect(sleep).toHaveBeenCalledTimes(2);
     expect(promptRetry).toHaveBeenCalledTimes(1);
     expect(result).toBeNull();
@@ -687,19 +669,12 @@ describe('失败分类与弹框前诊断', () => {
     ['fetch-failed', 'network'],
     ['fetch-failed:ERR_FAILED', 'network'],
     ['fetch-failed:timeout-15000ms', 'network'],
-    // 5xx 可能是瞬时故障:重试循环会重试,这里也给离线出口。
     ['fetch-failed:http-500', 'network'],
     ['fetch-failed:http-502', 'network'],
-    // 瞬时 4xx:限流 / 请求超时过一会儿就好,不能当配置事故——那会让一个正被限流的
-    // 用户既不能重试、又用不上手里那份可用缓存。
     ['fetch-failed:http-408', 'network'],
     ['fetch-failed:http-425', 'network'],
     ['fetch-failed:http-429', 'network'],
-    // 407 按 RFC 9110 §15.5.8 只可能来自代理,描述的是本机网络环境(代理凭据缺失/
-    // 过期)而不是清单部署错;公司代理没登录恰恰是离线出口最该生效的场景。
     ['fetch-failed:http-407', 'network'],
-    // 永久性 HTTP = 路径 / 权限 / 部署配置错。重试循环已因此不重试,分类必须一致,
-    // 否则同一失败会"配置错所以不重试"又"网络问题所以能用缓存绕过"。
     ['fetch-failed:http-301', 'config'],
     ['fetch-failed:http-403', 'config'],
     ['fetch-failed:http-404', 'config'],
@@ -728,7 +703,6 @@ describe('失败分类与弹框前诊断', () => {
       ...NO_AUTO_RETRY,
     });
 
-    // 一轮只诊断一次(自动重试期间不诊断,别把弹框前的等待翻倍)。
     expect(diagnose).toHaveBeenCalledTimes(1);
     expect(promptRetry.mock.calls[0][0]).toMatchObject({
       kind: 'network',
@@ -796,7 +770,6 @@ describe('失败分类与弹框前诊断', () => {
       fetchManifest: failFetch('ERR_FAILED'),
       promptRetry,
       exitApp,
-      // diagnose 是注入点:实现方忘了设超时不能让启动永久停在这里。
       diagnose: () => new Promise(() => {}),
       diagnosisBudgetMs: 30,
       ...NO_AUTO_RETRY,
@@ -858,7 +831,6 @@ describe('用户确认的离线出口', () => {
     expect(result?.authApiBaseUrl).toBe('https://auth.cached.example.com');
     expect(promptRetry.mock.calls[0][0]).toMatchObject({ offlineSavedAt: '2026/7/29 06:22' });
     expect(exitApp).not.toHaveBeenCalled();
-    // 只尝试了一次网络:离线是出口而不是"再试一次"。
     expect(fetchManifest).toHaveBeenCalledTimes(1);
   });
 
@@ -978,15 +950,12 @@ describe('用户确认的离线出口', () => {
       loadOfflineManifest: offlineCandidate,
       onResolved: netResolved,
     });
-    // 第三个参数必须是**校验通过的原文本身**:宿主要拿它原样落缓存,不能重新序列化
-    // (重新序列化会抹掉本构建还不认识的新字段,升级后离线启动就丢配置)。
     expect(netResolved).toHaveBeenCalledWith(expect.anything(), 'network', FULL_MANIFEST);
   });
 
   it('清单带本构建未知字段时,原文照样原样交给宿主落缓存', async () => {
     const withUnknownField = JSON.stringify({
       ...(JSON.parse(FULL_MANIFEST) as object),
-      // 前向兼容的发布模型:先上新字段的清单,再发认识它的客户端。
       futureApiBaseUrl: 'https://future.remote.example.com',
     });
     const onResolved = vi.fn();
@@ -1110,7 +1079,6 @@ describe('用户确认的离线出口', () => {
       .fn<BlockingResolveDeps['fetchManifest']>()
       .mockResolvedValueOnce({ ok: false, detail: 'ERR_FAILED' })
       .mockResolvedValueOnce({ ok: true, text: FULL_MANIFEST });
-    // 第一轮报告有缓存,用户点离线时缓存已经不可用(被清理 / 校验不过)。
     const loadOfflineManifest = vi
       .fn<NonNullable<BlockingResolveDeps['loadOfflineManifest']>>()
       .mockReturnValueOnce(null);
@@ -1177,14 +1145,11 @@ describe('netlog 抓取(captureNetLogAround)', () => {
       50,
     ).catch(() => 'threw');
 
-    // runWhileRecording 的异常向上抛,但 finally 里的 stop 必须已经发出。
     expect(file).toBe('threw');
     expect(stopLogging).toHaveBeenCalledTimes(1);
   });
 
   it('stop 超时不会锁死收尾:迟到成功的 start 仍会再尝试停止', async () => {
-    // 上一版一进 stopOnce 就把 stopped 置 true,于是 stop 超时后就再也不试了——
-    // 而 withDeadline 取消不了 Electron 侧操作,没停下的进程级抓包会继续录流量。
     const gate = (() => {
       let resolve!: () => void;
       const promise = new Promise<void>((r) => {
@@ -1195,7 +1160,7 @@ describe('netlog 抓取(captureNetLogAround)', () => {
     let stopCalls = 0;
     const stopLogging = vi.fn(async () => {
       stopCalls += 1;
-      if (stopCalls <= 2) return new Promise(() => {}); // 前两次(有界重试)都不 settle
+      if (stopCalls <= 2) return new Promise(() => {});
       return undefined;
     });
 
@@ -1205,9 +1170,9 @@ describe('netlog 抓取(captureNetLogAround)', () => {
       async () => {},
       10,
     );
-    expect(file).toBeNull(); // start 超时,本次放弃 netlog
+    expect(file).toBeNull();
 
-    gate.resolve(); // start 迟到成功 → 必须补一次 stop
+    gate.resolve();
     await new Promise((r) => setTimeout(r, 60));
     expect(stopCalls).toBeGreaterThanOrEqual(1);
   });
@@ -1225,12 +1190,10 @@ describe('netlog 抓取(captureNetLogAround)', () => {
       20,
     );
     expect(file).toBe('/tmp/n.json');
-    expect(calls).toBe(2); // NETLOG_STOP_ATTEMPTS
+    expect(calls).toBe(2);
   });
 
   it('前台重试耗尽后由后台定时重试兜底,直到确认停止', async () => {
-    // review 抓到:前台重试有界,耗尽后如果没有新的触发点,一次没停下的**进程级**抓包
-    // 就会继续录启动后的全部流量、文件无界增长。后台重试不占启动路径,但保证有人收尾。
     vi.useFakeTimers();
     try {
       let calls = 0;
@@ -1248,22 +1211,20 @@ describe('netlog 抓取(captureNetLogAround)', () => {
       );
       await vi.advanceTimersByTimeAsync(0);
       expect(await pending).toBe('/tmp/n.json');
-      expect(calls).toBe(2); // 前台预算就此用尽,启动流程不再多等
+      expect(calls).toBe(2);
 
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(calls).toBe(3); // 后台第 1 次
+      expect(calls).toBe(3);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(calls).toBe(4); // 后台第 2 次成功
+      expect(calls).toBe(4);
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(calls).toBe(4); // 停下之后不再排下一次
+      expect(calls).toBe(4);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('后台重试不设次数上限:节奏放缓但一直盯到确认停止', async () => {
-    // review 抓到:给后台重试设 12 次上限,等于"NetworkService 卡过一分钟再恢复"时
-    // 抓包在无人收尾的状态下录满整个进程生命周期 —— 正是这条兜底要防的事。
     vi.useFakeTimers();
     try {
       let logging = true;
@@ -1281,16 +1242,14 @@ describe('netlog 抓取(captureNetLogAround)', () => {
       const pending = captureNetLogAround(netLogApi, '/tmp/n.json', async () => {}, 20);
       await vi.advanceTimersByTimeAsync(0);
       await pending;
-      expect(stopLogging).toHaveBeenCalledTimes(2); // 前台预算
+      expect(stopLogging).toHaveBeenCalledTimes(2);
 
-      // 快节奏 6 次 + 慢节奏 6 次都失败之后,仍然有下一个触发点。
       await vi.advanceTimersByTimeAsync(6 * 5_000 + 6 * 30_000);
       const afterFastPhase = stopLogging.mock.calls.length;
       expect(afterFastPhase).toBe(2 + 12);
       await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
       expect(stopLogging.mock.calls.length).toBeGreaterThan(afterFastPhase);
 
-      // NetworkService 恢复后:确认停止,循环收手。
       logging = false;
       await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
       const settled = stopLogging.mock.calls.length;
@@ -1337,13 +1296,10 @@ describe('netlog 抓取(captureNetLogAround)', () => {
       10,
     );
 
-    // 超时先到:本次诊断放弃 netlog。
     expect(file).toBeNull();
     expect(run).not.toHaveBeenCalled();
     expect(stopLogging).not.toHaveBeenCalled();
 
-    // start 之后才成功 —— withDeadline 只解除等待,不取消 Electron 侧操作,
-    // 所以这里必须补一次 stop,否则抓包会一直录后续所有应用流量。
     gate.resolve();
     await new Promise((r) => setImmediate(r));
     expect(stopLogging).toHaveBeenCalledTimes(1);
@@ -1384,8 +1340,6 @@ describe('netlog 落盘路径(不得落到 cwd、不得用可预测名)', () => 
     ['空串(initLogger 建目录失败时的实际取值)', ''],
     ['纯空白', '   '],
   ])('%s → null,调用方跳过抓取', (_label, dir) => {
-    // path.join('', name) 会得到相对路径,落到 process.cwd()——dev 下正是仓库工作区,
-    // 会在被 Git 跟踪的目录里留生成物。
     expect(prepareEndpointNetLogFile(dir)).toBeNull();
   });
 
@@ -1395,18 +1349,15 @@ describe('netlog 落盘路径(不得落到 cwd、不得用可预测名)', () => 
     expect(path.isAbsolute(file)).toBe(true);
 
     const captureDir = path.dirname(file);
-    // 不是直接落在日志目录里,而是落在我们刚原子创建的随机名子目录里。
     expect(captureDir).not.toBe(logDir);
     expect(path.dirname(captureDir)).toBe(logDir);
     expect(path.basename(captureDir).startsWith('endpoint-netlog-')).toBe(true);
     expect(fs.lstatSync(captureDir).isDirectory()).toBe(true);
-    // 文件本身刻意不预创建:交给 Chromium 在这个私有目录里建,
-    // 所以不存在「独占创建后 close、Chromium 再按名字打开」那段可替换窗口。
     expect(fs.existsSync(file)).toBe(false);
   });
 
   it('私有目录仅属主可访问(POSIX)', () => {
-    if (process.platform === 'win32') return; // Windows 权限模型不同,目录名随机仍有效
+    if (process.platform === 'win32') return;
     const file = prepareEndpointNetLogFile(logDir)!.file;
     expect(fs.statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
   });
@@ -1418,7 +1369,6 @@ describe('netlog 落盘路径(不得落到 cwd、不得用可预测名)', () => 
   });
 
   it('每次准备前清掉本前缀旧产物(旧目录 + 两个历史版本的文件名)', () => {
-    // 第一版固定名与第二版唯一名的残留都要被清掉,否则唯一名会无界堆积。
     fs.writeFileSync(path.join(logDir, 'endpoint-netlog.json'), 'v1', 'utf8');
     fs.writeFileSync(path.join(logDir, `endpoint-netlog.${process.pid}.abc123.json`), 'v2', 'utf8');
     const first = prepareEndpointNetLogFile(logDir)!.file;
@@ -1434,9 +1384,7 @@ describe('netlog 落盘路径(不得落到 cwd、不得用可预测名)', () => 
   });
 
   it('日志目录 group/other 可写时跳过抓取(别的用户能抢目录项)', () => {
-    // 0700 子目录只保护内容,保护不了它在父目录里的目录项:父目录对别人可写,
-    // 别的用户就能把它 rename 掉、换上 symlink,把 Chromium 引到别处。
-    if (process.platform === 'win32') return; // Windows 用 ACL,mode 位判断无意义
+    if (process.platform === 'win32') return;
     fs.chmodSync(logDir, 0o777);
     expect(prepareEndpointNetLogFile(logDir)).toBeNull();
     fs.chmodSync(logDir, 0o700);
@@ -1461,13 +1409,11 @@ describe('netlog 产物事后核对(verifyEndpointNetLogCapture)', () => {
 
   it('目录项没被换过、目标是常规文件 → 通过', () => {
     const capture = prepareEndpointNetLogFile(logDir)!;
-    fs.writeFileSync(capture.file, '{}', 'utf8'); // 模拟 Chromium 写出的产物
+    fs.writeFileSync(capture.file, '{}', 'utf8');
     expect(verifyEndpointNetLogCapture(capture)).toBe(true);
   });
 
   it('目录项被换成 symlink → 不通过(产物丢弃)', () => {
-    // 这是攻击的真实形状:把我们创建的目录项换成指向别处的 symlink,好让 Chromium
-    // 写到别的地方去。lstat 不跟随 symlink,所以 isDirectory() 为 false。
     const capture = prepareEndpointNetLogFile(logDir)!;
     const captureDir = path.dirname(capture.file);
     const elsewhere = fs.mkdtempSync(path.join(logDir, 'elsewhere-'));
@@ -1478,15 +1424,9 @@ describe('netlog 产物事后核对(verifyEndpointNetLogCapture)', () => {
   });
 
   it('目录项换成了别的 inode → 不通过', () => {
-    // 用改过的 dirIno 直接表达"目录项已经不是我们创建的那个 inode"。
-    // 不通过 rm + mkdir 复现:那样在 ext4 上常常**复用同一个 inode 号**,断言会随文件
-    // 系统摇摆(CI 上就是这么红的)。inode 号复用也正是这道核对的已知局限:
-    // 它能抓住 symlink / 类型变化,抓不住"号被回收后重建"。
     const capture = prepareEndpointNetLogFile(logDir)!;
     fs.writeFileSync(capture.file, '{}', 'utf8');
-    // Windows 可能把 ino 暴露为 0；生产逻辑会有意跳过无法执行的 inode 身份核对。
     if (!capture.dirIno) return;
-    // 不用 +1：Windows 的 inode 可能超过 Number.MAX_SAFE_INTEGER，+1 后数值仍相等。
     const otherIno = capture.dirIno === 1 ? 2 : 1;
     const otherDev = capture.dirDev === 1 ? 2 : 1;
     expect(verifyEndpointNetLogCapture({ ...capture, dirIno: otherIno })).toBe(false);
@@ -1549,8 +1489,6 @@ describe('getter / IPC', () => {
     expect(getClientEndpoint('websiteUrl')).toBe('https://site.example.com');
   });
 
-  // unit: partial local-server tests must preserve real SSO realm separation;
-  // full-local startup previously pinned both realms to one authentication server.
   it('开发版只覆盖回环设备互联地址，两个区域的认证与模型端点保持独立', () => {
     const cn = { ...TEST_CLIENT_ENDPOINTS, authApiBaseUrl: 'https://auth.cn.example.com' };
     const global = { ...TEST_CLIENT_ENDPOINTS, authApiBaseUrl: 'https://auth.global.example.com' };
@@ -1782,8 +1720,6 @@ describe('isCloudInstanceServiceConfigured', () => {
   });
 });
 
-// A private manifest keeps its cloud endpoint across restarts and same-region account switches;
-// the other region never inherits it.
 describe('cloud instance endpoint in a local manifest', () => {
   it('survives restarts and same-region account switches only', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-endpoint-manifest-'));

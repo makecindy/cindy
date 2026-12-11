@@ -3,7 +3,6 @@ import { Trans, useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 
-/** 企业作者显式 Forge 安装时的 OIDC 窄确认；不承载通用能力审核。 */
 export function ForgeOidcInstallConfirmHost() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -81,7 +80,6 @@ export function ForgeOidcInstallConfirmHost() {
               confirmed,
             );
           } catch {
-            // main 侧超时或 owner boundary 会按未确认收口。
           }
         }
       })();

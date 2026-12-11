@@ -1,7 +1,6 @@
 import { extractIpcError } from '@/utils/ipcError';
 import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
 
-/** Stable Plugin Market IPC error codes → localized renderer copy keys. */
 export function pluginMarketOrganizationAccessErrorKey(
   code: string | null | undefined,
 ): string | null {
@@ -60,11 +59,9 @@ export function pluginMarketErrorKey(error: unknown): string {
   }
 }
 
-/** 自定义市场源管理（添加 / 刷新 / 移除）的 IPC 错误码 → 本地化文案 key。 */
 export function marketplaceSourceErrorKey(error: unknown): string {
   switch (extractIpcError(error)?.code) {
     case 'MARKET_SOURCE_INVALID':
-      // addSource 把 parse 的子码放进 detail 透传；内嵌凭证有独立引导文案。
       if (extractIpcError(error)?.message === 'CREDENTIALS_NOT_ALLOWED') {
         return 'settings.ghosts.market.sources.errors.credentialsNotAllowed';
       }

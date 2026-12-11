@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Browser-tier check of models whose enterprise supplier has not approved this member (BYOK directory v3
-// `upstreamAccess`, 2026-11-30 request: "改到这里正确提示我，她能不能用就行"). The rows stay visible but locked
-// with an apply badge; clicking one explains that only the member can apply and offers the apply link.
-// Minimal failing input: the locked rows disappear, can be chosen for the draft, or open the payment dialog.
 export default {
   name: 'model-selector-upstream-access', entry: './fixture.tsx', viewport: { width: 860, height: 660 },
   real: 'Production ModelSelector, rail, locked rows and the apply dialog',

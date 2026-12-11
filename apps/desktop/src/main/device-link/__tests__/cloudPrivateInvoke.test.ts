@@ -1,9 +1,3 @@
-/**
- * The private cloud channels (provider settings, prompt, IM settings) exist only when
- * a managed cloud runtime registers them, serve same-account computers only and keep their ordinary
- * behavior otherwise. The SSH access channel (device-link:ssh-access:v1) shares the same same-account admission and
- * is covered here so the heavy dispatcher graph loads once.
- */
 import { EventEmitter } from 'node:events';
 import {
   AgentNetSocket,
@@ -201,14 +195,6 @@ describe('cloud private invoke channel', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 dispatch 的 runInvoke 处理 device-link:ssh-access:v1：另一台电脑收到的回包，以及 SSH 访问
-//   被控端（这里是替身，行为见 ssh-access/__tests__/sshAccessTargetCore.test.ts）是否被调用、以哪个设备 id 被调用。
-// - Bug／规则依据：spec Protocol（只给同账号电脑、拒绝手机、沿用 REMOTE_DISABLED / ACCESS_REVOKED、被控端不在时
-//   [SSH_ACCESS_UNAVAILABLE]）；engineering-conventions §2（只回协议错误码，不带路径）。
-// - 现有覆盖缺口：新通道；上面的私有通道用例不覆盖手机、撤销与远控关。
-// - 最小失败输入：供应商分享受邀者；platform=ios；撤销名单里的设备；远控关；被控端未创建；被控端抛出带路径的普通错误。
-// - tier：unit（与本文件其它用例共用一次 dispatcher 加载）。
 describe('SSH access channel admission', () => {
   const call = (src: string, request: unknown = { action: 'status' }) =>
     runInvoke(src, { channel: SSH_ACCESS_CHANNEL, args: [request] });
@@ -245,14 +231,6 @@ describe('SSH access channel admission', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：经真实 dispatch.desktop 的 runInvoke 验证 `device-link:remote-terminal:v1` 的准入边界：
-//   共享任务访客与供应商分享受邀者一律被 CHANNEL_NOT_ALLOWED 拒绝；同账号手机可访问；撤权与总开关关闭拦截；
-//   内部异常仅回协议错误码，不泄露本机路径或堆栈。
-// - Bug／规则依据：docs/dev-rules/protocol-compatibility/device-link-remote-terminal.md。
-// - 现有覆盖缺口：新增远程终端通道，需要端到端验证 dispatch 层访客拒绝与协议错误收敛。
-// - 最小失败输入：sharedTaskPeer / providerShareGuestPeer / 撤销设备 / remoteControlEnabled=false / 含路径异常。
-// - tier：unit（与本文件共用一次 dispatcher 加载）。
 describe('Remote terminal channel admission', () => {
   const SHARED_GUEST = sharedTaskGuestPeer('share-1', 'member-1', 'guest-phone');
   const call = (src: string, request: unknown = { op: 'status' }) =>
@@ -350,7 +328,6 @@ describe('Remote terminal channel admission', () => {
     };
     __testing.setActiveClient(fakeClient as unknown as Parameters<typeof __testing.setActiveClient>[0]);
 
-    // 1) Cache hit invalidation on read + side-effect dedup preservation on write across toggle OFF -> ON.
     let readCount = 0;
     let writeCount = 0;
     let capturedSendPush: ((ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => void) | null = null;
@@ -382,12 +359,10 @@ describe('Remote terminal channel admission', () => {
     expect(readCount).toBe(1);
     expect(writeCount).toBe(1);
 
-    // Toggle remote terminal OFF then BACK ON.
     state.settings.remoteTerminalEnabled = false;
     invalidateRemoteTerminalAuthorization();
     state.settings.remoteTerminalEnabled = true;
 
-    // Retrying req-read-1 MUST NOT serve cached SECRET_1 from the previous auth epoch.
     await __testing.handleInvoke(fakeClient as never, 'phone', 'req-read-1', {
       channel: DL_REMOTE_TERMINAL_CHANNEL,
       args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
@@ -395,14 +370,12 @@ describe('Remote terminal channel admission', () => {
     expect(readCount).toBe(2);
     expect(JSON.stringify(sentResults[sentResults.length - 1]!.result)).not.toContain('SECRET_1');
 
-    // Retrying req-write-1 MUST still deduplicate without running write a second time.
     await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-1', {
       channel: DL_REMOTE_TERMINAL_CHANNEL,
       args: [{ op: 'write', sessionId: 'term_12345678', data: 'echo hi\r' }],
     });
     expect(writeCount).toBe(1);
 
-    // 2) Backpressure outbox recovery after toggle OFF -> ON must not leak queued terminal output.
     backpressureSend = true;
     await __testing.handleInvoke(fakeClient as never, 'phone', 'req-read-bp', {
       channel: DL_REMOTE_TERMINAL_CHANNEL,
@@ -425,8 +398,6 @@ describe('Remote terminal channel admission', () => {
       error: { code: 'IPC_ERROR', message: expect.stringContaining('REMOTE_TERMINAL_DISABLED') },
     });
 
-    // 3) Async push queue (via botPushChecks) must drop old-epoch data pushes across toggle OFF -> ON,
-    //    while still delivering `closed(disabled)` notifications.
     await __testing.handleInvoke(fakeClient as never, 'phone', 'req-open-1', {
       channel: DL_REMOTE_TERMINAL_CHANNEL,
       args: [{ op: 'open' }],
@@ -439,19 +410,15 @@ describe('Remote terminal channel admission', () => {
     });
     setRemoteBotSessionLookup(() => botGate);
     try {
-      // Queue a non-terminal push first so the botPushChecks queue is pending when terminal data arrives,
-      // or let bot lookup hold directly on the terminal data push.
       capturedSendPush!(DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
         sessionId: 'term_12345678',
         generation: 'g1',
         event: { type: 'data', seq: 1, chunk: 'SHOULD_NOT_DELIVER_AFTER_DISABLE' },
       });
-      // Toggle OFF then BACK ON while the push is still queued in botPushChecks.
       state.settings.remoteTerminalEnabled = false;
       invalidateRemoteTerminalAuthorization();
       state.settings.remoteTerminalEnabled = true;
 
-      // Closed notification must still be delivered.
       capturedSendPush!(DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
         sessionId: 'term_12345678',
         generation: 'g1',
@@ -525,23 +492,18 @@ describe('Remote terminal channel admission', () => {
     backpressureSend = false;
     setRemoteBotSessionLookup(() => botGate);
     try {
-      // Launch flushAuthorizedBotOutboxEntry; it suspends on botGate while holding the pre-revocation ok reply.
       __testing.flushRemoteInvokeResultOutbox();
 
-      // Revoke and immediately re-enable while the bot authorization callback is still pending.
       state.settings.remoteTerminalEnabled = false;
       invalidateRemoteTerminalAuthorization();
       state.settings.remoteTerminalEnabled = true;
 
-      // Resume the pending authorization check.
       releaseBotCheck();
       await new Promise<void>((resolve) => setImmediate(resolve));
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      // The old callback must NOT send the pre-revocation terminal output.
       expect(JSON.stringify(sentResults)).not.toContain('TOP_SECRET_BEFORE_REVOKE');
 
-      // Next outbox flush delivers REMOTE_TERMINAL_DISABLED from the replacement entry.
       __testing.flushRemoteInvokeResultOutbox();
       expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
       const delivered = sentResults.find((r) => r.requestId === 'req-read-bot-race');
@@ -553,7 +515,6 @@ describe('Remote terminal channel admission', () => {
       setRemoteBotSessionLookup(null);
     }
 
-    // Fail-closed guard: an output-bearing ok reply without remoteTerminalAuthEpoch must be rejected even when enabled.
     const beforeMissingEpoch = sentResults.length;
     __testing.sendInvokeResultSafe(
       fakeClient as never,
@@ -626,7 +587,6 @@ describe('Remote terminal channel admission', () => {
     expect(cached?.fingerprint.startsWith('sha256:')).toBe(true);
     expect(JSON.stringify(cached)).not.toContain('MASKED_SECRET_TOKEN_999');
 
-    // Survives toggle OFF -> ON and still deduplicates identical retry without executing write twice.
     state.settings.remoteTerminalEnabled = false;
     invalidateRemoteTerminalAuthorization();
     state.settings.remoteTerminalEnabled = true;
@@ -638,7 +598,6 @@ describe('Remote terminal channel admission', () => {
     expect(writeCount).toBe(1);
     expect(sentResults[sentResults.length - 1]!.result).toEqual({ ok: true, result: { ok: true } });
 
-    // Reusing the same requestId with different input still rejects as payload mismatch.
     await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-secret', {
       channel: DL_REMOTE_TERMINAL_CHANNEL,
       args: [{ op: 'write', sessionId: 'term_12345678', data: 'DIFFERENT_INPUT\r' }],
@@ -649,7 +608,6 @@ describe('Remote terminal channel admission', () => {
       error: { code: 'INTERNAL', message: 'request id reused with different payload' },
     });
 
-    // Backpressured write in outbox also strips plaintext terminal data.
     backpressureSend = true;
     await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-bp', {
       channel: DL_REMOTE_TERMINAL_CHANNEL,
@@ -736,7 +694,6 @@ describe('Remote terminal channel admission', () => {
       ok: false,
       error: { code: 'IPC_ERROR', message: expect.stringContaining('REMOTE_TERMINAL_DISABLED') },
     });
-    // Non-output-bearing write reply stays unguarded so write dedup/ack is unaffected.
     expect(writeGuard).toBeUndefined();
 
     capturedSendPush!(DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
@@ -756,7 +713,6 @@ describe('Remote terminal channel admission', () => {
     expect(dataPushGuard!.isAuthorized()).toBe(true);
     expect(closedPushGuard).toBeUndefined();
 
-    // Toggle OFF then immediately BACK ON: captured guards stay permanently invalid & transport scrub runs.
     state.settings.remoteTerminalEnabled = false;
     invalidateRemoteTerminalAuthorization();
     state.settings.remoteTerminalEnabled = true;
@@ -818,7 +774,6 @@ describe('Remote terminal channel admission', () => {
         expect(client.getStatus()).toBe('online');
       });
 
-      // Establish reliable links for two controllers: `phone-revoked` and `phone-other`.
       for (const peerId of ['phone-revoked', 'phone-other']) {
         emit('message', JSON.stringify({
           v: PROTOCOL_VERSION,
@@ -837,7 +792,6 @@ describe('Remote terminal channel admission', () => {
       await vi.waitFor(() => {
         expect(sentFrames.filter((f) => f.kind === 'link-accept')).toHaveLength(2);
       });
-      // Establish outbound link acceptance from `phone-revoked` too (bidirectional control).
       const outboundOpen = client.openLink('phone-revoked', {
         controllerName: 'Host',
         protocolVersion: 1,
@@ -863,7 +817,6 @@ describe('Remote terminal channel admission', () => {
       await outboundOpen;
       sentFrames.length = 0;
 
-      // Capture live push emitter per controller.
       const pushByPeer = new Map<string, (ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => void>();
       state.remoteTerminal!.handleInvoke.mockImplementation(async (src, req, sendPush) => {
         pushByPeer.set(src, sendPush);
@@ -885,8 +838,6 @@ describe('Remote terminal channel admission', () => {
         return { ok: true };
       });
 
-      // Apply soft socket backpressure so reliable messages enqueue into DeviceLinkClient's peer.pending
-      // without being written to the wire yet.
       fakeWs.bufferedAmount = Math.floor(MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES * 0.8);
 
       await __testing.handleInvoke(client as never, 'phone-revoked', 'req-read-a', {
@@ -898,7 +849,6 @@ describe('Remote terminal channel admission', () => {
         generation: 'g1',
         event: { type: 'data', seq: 2, chunk: 'LIVE_PHONE_A' },
       });
-      // Reverse control outbound invoke to `phone-revoked` shares peer.pending and must stay intact.
       const reverseInvoke = client.invoke('phone-revoked', {
         channel: 'maker:provider:list',
         args: [],
@@ -909,18 +859,14 @@ describe('Remote terminal channel admission', () => {
         args: [{ op: 'read', sessionId: 'term-phone-other', cursor: 0 }],
       });
 
-      // Nothing written yet because soft backpressure held them in peer.pending.
       expect(sentFrames).toHaveLength(0);
 
-      // Revoke ONLY `phone-revoked` (global remoteTerminalEnabled stays true!), then immediately restore it.
       state.settings.revokedControllers = ['phone-revoked'];
       client.closeLink('phone-revoked', 'revoked', 'inbound');
       forgetControllerInvokeState('phone-revoked');
       purgeRevokedController('phone-revoked');
-      // Restore authorization for `phone-revoked` while global toggle remains enabled.
       state.settings.revokedControllers = [];
 
-      // Release backpressure and let DeviceLinkClient flush peer.pending.
       fakeWs.bufferedAmount = 0;
       await vi.waitFor(() => {
         const toRevoked = sentFrames.filter((f) => f.dst === 'phone-revoked');
@@ -978,16 +924,6 @@ describe('Remote terminal channel admission', () => {
     }
   });
 
-  /** 测试价值
-   * - 生产入口与可观察结果：经真实 Desktop `wireInboundDispatch`（`dispatch.ts`）-> 真实 `DeviceLinkClient`（同账号控制端未协商可靠传输 `peer.reliable === false`）->
-   *   真实 `AgentNetSocket` -> 真实 `NativeTransport`（`binary-io`，与 Rust `engine.rs` 一致在同批同流短写后拒绝后续写入）：
-   *   在途 `remote-terminal` `read` 期间关闭远程终端开关，使 Desktop 在调用 `client.sendInvokeResult()` 前就完成预脱敏（`REMOTE_TERMINAL_DISABLED`）；
-   *   随后首条连接对替代回包本身仅接纳 0 字节或 48 字节前缀即断链，核验新连接接收端按完整长度前缀协议解码，同请求 ID 的禁用回包恰好送达 1 次且旧终端输出零送达。
-   * - Bug 依据：PR #15381 第 21 轮评审（#6188326606），此前 Desktop 预脱敏后以普通 `sendInvokeResult` 发出、非可靠链路走普通 `ws.send`，丢失了 `handoffOnClose` 移交标记。
-   * - 现有覆盖缺口：第 20 轮用例从 `socket.sendGuarded` 起步，未覆盖 Desktop 预脱敏 + 非可靠链路 `sendInvokeResult` 入口。
-   * - 最小失败输入：1 个非可靠同账号控制端发起挂起的 `read`，在途关闭远程终端后放行敏感输出，首连接对替代回包本身返回 0 B / 48 B 后断链重拨。
-   * - tier：unit，真实 Desktop `dispatch.ts` + `DeviceLinkClient` + `AgentNetSocket` + `NativeTransport`（`binary-io`）。
-   */
   it.each(['zero-bytes', 'prefix-short-write'] as const)(
     'preserves handoffOnClose when Desktop pre-sanitizes an in-flight read reply on a non-reliable peer (%s)',
     async (mode) => {
@@ -1095,7 +1031,6 @@ describe('Remote terminal channel admission', () => {
           const writes = decoded.writes ?? [];
           let offset = 0;
           const written: number[] = [];
-          // Match Rust engine.rs:576: once (connId, streamId) short-writes in a batch, later writes to it return 0.
           const shortStreams = new Set<string>();
           for (const [connId, streamId, len] of writes) {
             const slice = inputPayload.subarray(offset, offset + len);
@@ -1218,7 +1153,6 @@ describe('Remote terminal channel admission', () => {
         await vi.advanceTimersByTimeAsync(60);
         expect(nextConnId).toBe(1);
 
-        // 1) Non-reliable same-account controller opens link (NO reliable-transport capability!).
         inboundQueue.push(frameEnvelope({
           v: PROTOCOL_VERSION,
           kind: 'link-open',
@@ -1234,7 +1168,6 @@ describe('Remote terminal channel admission', () => {
         transport.wake();
         await vi.advanceTimersByTimeAsync(40);
 
-        // 2) Controller sends remote-terminal `read`, which stays in flight inside Desktop dispatch.ts.
         const reqId = `req-dt-presan-${mode}`;
         inboundQueue.push(frameEnvelope({
           v: PROTOCOL_VERSION,
@@ -1250,13 +1183,10 @@ describe('Remote terminal channel admission', () => {
         await vi.advanceTimersByTimeAsync(40);
         expect(resolveInFlightRead).not.toBeNull();
 
-        // 3) Turn OFF remote terminal WHILE `read` is in flight -> Desktop dispatch.ts will pre-sanitize
-        //    the output into REMOTE_TERMINAL_DISABLED BEFORE calling client.sendInvokeResult()!
         state.settings.remoteTerminalEnabled = false;
         invalidateRemoteTerminalAuthorization();
         replacementBackpressureActive = true;
 
-        // Resolve the in-flight read with sensitive output; dispatch.ts swaps it to REMOTE_TERMINAL_DISABLED.
         resolveInFlightRead!({
           version: 1,
           sessionId: 'term_12345678',
@@ -1271,11 +1201,9 @@ describe('Remote terminal channel admission', () => {
         });
         await vi.advanceTimersByTimeAsync(40);
 
-        // Assert conn1 explicitly attempted the replacement frame and accepted ONLY 0 or 48 bytes!
         expect(replacementAttemptedOnConn1).toBe(true);
         expect(replacementAcceptedOnConn1).toBe(mode === 'zero-bytes' ? 0 : 48);
 
-        // 4) Conn1 drops (written=-1 + gone in poll) -> AgentNetSocket hands off replacement & redials conn2!
         conn1Gone = true;
         transport.wake();
         await vi.advanceTimersByTimeAsync(80);
@@ -1300,14 +1228,6 @@ describe('Remote terminal channel admission', () => {
     },
   );
 
-  /** 测试价值
-   * - 生产入口与可观察结果：经独立 Remote Daemon 业务转发入口 `dispatchDaemonBusinessInvoke`（`dispatch.ts`）发起 `device-link:remote-terminal:v1` 的 `open` / `read` 请求，
-   *   即使本机 `remoteTerminalEnabled === true` 且同账号控制端有效，也必须在进入 `runInvoke` / 创建终端会话前同步拒绝并抛出 `[REMOTE_TERMINAL_UNAVAILABLE]`，且零触发底层 `remoteTerminal.handleInvoke`、零泄露输出。
-   * - Bug 依据：PR #15381 第 25 轮评审（#6193448093），`origin/main` 合并 #15119 后新增的 `dispatchDaemonBusinessInvoke` 仅拦 `REMOTE_DESKTOP_CHANNEL`，允许了 `REMOTE_INVOKE_ALLOWLIST` 中的 `DL_REMOTE_TERMINAL_CHANNEL`，会绕过嵌入式 Device Link 的 `sendGuard` 撤权/脱敏护栏。
-   * - 现有覆盖缺口：此前用例只测嵌入式 `wireInboundDispatch` / `runInvoke`，未覆盖独立 Remote Daemon 转发入口。
-   * - 最小失败输入：1 个同账号控制端在开启 `remoteTerminalEnabled` 时通过 `dispatchDaemonBusinessInvoke` 调用 `open` 与 `read`。
-   * - tier：unit，真实 `dispatchDaemonBusinessInvoke` 入口。
-   */
   it('refuses remote-terminal open/read via dispatchDaemonBusinessInvoke in remote daemon mode', async () => {
     state.settings.remoteControlEnabled = true;
     state.settings.remoteTerminalEnabled = true;

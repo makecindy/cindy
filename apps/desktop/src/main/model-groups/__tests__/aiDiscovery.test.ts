@@ -1,7 +1,3 @@
-/**
- * 2026-12-02 回归：验证 AI 模型发现层（aiDiscovery）严格区分自定义路由与合并供应商路由、
- * 过滤隐藏路由、脱敏展示模型简称（绝不泄露供应商名/邮箱/账号/设备名）、展开合并来源并计算可用性。
- */
 import type { ProviderView } from '@cindy/model-providers';
 import { describe, expect, it } from 'vitest';
 
@@ -10,7 +6,6 @@ import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 import { buildAiModelGroupDiscovery } from '../aiDiscovery';
 
 describe('buildAiModelGroupDiscovery', () => {
-  // Keep all account data synthetic while exercising the same redaction contract.
   const fixtureEmail = 'route-account@example.test';
   const fixtureProviderId = `anthropic~fixture-account:${fixtureEmail}`;
   const fixtureProviderName = `Synthetic Subscription (${fixtureEmail})`;
@@ -121,7 +116,6 @@ describe('buildAiModelGroupDiscovery', () => {
         id: 'offline-custom',
         name: '已断连路由',
         models: ['GPT-5.4 Mini'],
-        // Older custom routes without an explicit effort still expose the route default.
         effort: 'medium',
         strategy: 'order',
         sources: 1,

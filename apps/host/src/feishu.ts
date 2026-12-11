@@ -25,7 +25,6 @@ export interface HostFeishuPorts {
   attach(im: Feishu): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
   onStatusInvalidated?(): void;
-  /** Test seam replacing FeishuIM. The Host entry points and owner vault still run. */
   createIm?: typeof createPersonalFeishuTransport;
 }
 
@@ -40,17 +39,18 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     if (!ports.isCurrent()) return false;
     try { ports.assertWritable(); return true; } catch { return false; }
   };
-  const { secrets } = createOwnerScopedImSecretStore({
+  const createSecrets = (readOnlyRecovery: boolean) => createOwnerScopedImSecretStore({
+    readOnlyRecovery,
     userDataDir: () => ports.profileDir,
     ownerStorageKey: () => available() ? dataOwnerStorageKey(ports.ownerId) : null,
     isAvailable: available,
     encrypt: value => ports.credentials.encrypt(value),
     decrypt: value => ports.credentials.decrypt(value),
-  });
+  }).secrets;
+  const secrets = createSecrets(false);
+  const readStatusSecret = createSecrets(true).read;
   const safeLog: NonNullable<ImHost['createLogger']> = () => {
     const scoped = createLogger('host:feishu-transport');
-    // SDK and Open Platform errors may contain the app secret. Keep transport
-    // diagnostics in the owner log without forwarding arbitrary platform text.
     return {
       trace() {}, debug() {},
       info: () => scoped.info('Feishu transport event'),
@@ -65,8 +65,6 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     paths: { feishuMediaDir: path.join(ports.profileDir, 'cc-agent', 'feishu-media') },
     media: ports.media,
     files: ports.files,
-    // Personal credentials are entered with the CLI; app registration stays in
-    // the Desktop UI and this Host never uses its HTTP registration endpoint.
     async httpPostForm() { throw new Error('Feishu app registration is unavailable in Host'); },
     createLogger: safeLog,
   };
@@ -98,9 +96,9 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   });
   const project = (nativeClient = false) => {
     const status = im.getStatus();
-    const appId = secrets.read('feishu_bot_app_id');
-    const appSecret = secrets.read('feishu_bot_app_secret');
-    const service = secrets.read('feishu_bot_service');
+    const appId = readStatusSecret('feishu_bot_app_id');
+    const appSecret = readStatusSecret('feishu_bot_app_secret');
+    const service = readStatusSecret('feishu_bot_service');
     const ownerOpenId = im.getOwnerOpenId();
     return {
       status: { kind: status.kind, ...(status.kind === 'error' ? { code: 'FEISHU_CONNECTION_FAILED' } : {}) },

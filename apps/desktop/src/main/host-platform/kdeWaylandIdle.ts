@@ -26,8 +26,6 @@ function compositorSocket(): string | undefined {
   return path.join(runtime, display);
 }
 
-// Probe only system-managed locations. Only a missing executable permits
-// trying the next location; a failed or ambiguous lock query must deny input.
 function plasmaUnlocked(): boolean {
   for (const executable of ['/usr/bin/gdbus', '/run/current-system/sw/bin/gdbus', '/nix/var/nix/profiles/default/bin/gdbus']) {
     try {
@@ -43,7 +41,6 @@ function plasmaUnlocked(): boolean {
   return false;
 }
 
-/** The Wayland seat owns input activity even when Electron or the target uses X11. */
 export function createComputerIdleReader(
   electronIdle: () => number,
   screenLocked: () => boolean,
@@ -71,13 +68,11 @@ export function createComputerIdleReader(
   return {
     start() {
       if (!isKdeWaylandSession()) return;
-      try { currentMonitor()?.start(); } catch { /* The guard retries at its next sample. */ }
+      try { currentMonitor()?.start(); } catch { }
     },
     sample() {
       if (!isKdeWaylandSession()) return electronIdle();
       try {
-        // A locked seat can be idle. Require a positive answer from Plasma's
-        // locker, then drain the compositor queue before returning an idle time.
         if (screenLocked()) return unknown();
         if (!plasmaUnlocked()) return unknown();
         return currentMonitor()?.sample() ?? NaN;

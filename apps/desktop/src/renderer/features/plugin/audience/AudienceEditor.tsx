@@ -1,7 +1,3 @@
-/**
- * Visibility audience editor: all members, or specific departments / members / emails.
- * Shared by the publish confirmation screen and the team plugin detail (#1541).
- */
 import { Plus } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -30,30 +26,17 @@ export function AudienceEditor({
 }: {
   draft: AudienceDraft;
   onChange: (draft: AudienceDraft) => void;
-  /** Names from the conversation that could not be matched to one department or member. */
   unresolved?: readonly PublisherAudienceUnresolved[];
   api: Pick<PluginAuthorRendererApi, 'departments' | 'departmentMembers' | 'searchColleagues'>;
   disabled?: boolean;
-  /** The surrounding dialog already names the field (修改可见范围): keep the legend for screen readers only. */
   hideLegend?: boolean;
-  /**
-   * The department list owned by the surrounding page (the team detail). The editor then only reads
-   * its data / status and asks it to load; it keeps no copy, failure or request of its own. Without
-   * it (the confirmation screen) the editor owns the list itself.
-   */
   departments?: OwnedRead<AuthorDepartment[]>;
-  /** Tells that owner whether this editor needs the list now (its recovery only runs while needed). */
   onNeedsDepartmentsChange?: (needed: boolean) => void;
 }) {
   const { t } = useTranslation();
   const radioName = useId();
   const [pickerOpen, setPickerOpen] = useState(false);
-  // Department names are only needed once something department-related is on screen: the picker is
-  // open or the draft has departments. The first read is asked of the owner then, and a failure
-  // only recovers while this holds (a cancelled picker leaves the failure without reading).
   const needsDepartments = pickerOpen || draft.departmentIds.length > 0;
-  // One owner for the department list: the surrounding page's, or this editor's own (which then
-  // reads, recovers and retries exactly like any other owner; it never reads when a page owns it).
   const ownDepartments = useOwnedRead(() => api.departments(), useWindowShown(), !ownerDepartments && needsDepartments);
   const source = ownerDepartments ?? ownDepartments;
   const departments = source.data;
@@ -64,16 +47,11 @@ export function AudienceEditor({
   useEffect(() => {
     reportNeed.current?.(needsDepartments);
   }, [needsDepartments]);
-  // Closing the dialog (unmounting the editor) ends its need.
   useEffect(() => () => reportNeed.current?.(false), []);
   useEffect(() => {
     if (needsDepartments && source.status === 'idle') loadDepartments();
   }, [needsDepartments, source.status, loadDepartments]);
 
-  // The draft replaced from outside while the picker is open (the team detail took a change made
-  // elsewhere as its new base): close the picker so its copy of the old draft cannot come back as
-  // a change; the dialog says the audience changed and the picker reopens on the latest one
-  // (Greptile r4750583744). Edits made in the picker only reach the draft once it closes.
   const draftAtOpen = useRef(draft);
   useEffect(() => {
     if (!pickerOpen) {
@@ -86,9 +64,6 @@ export function AudienceEditor({
   const complete = audienceOf(draft) !== null;
   const overLimit = audienceOverLimit(draft);
   const empty = draftItemCount(draft) === 0;
-  // Choosing 指定部门和成员 with nothing selected only opens the picker (product prototype): the
-  // choice switches when the picker confirms, so no empty-selection error flashes behind the opening
-  // picker and cancelling keeps 全部成员.
   const choose = (mode: AudienceDraft['mode']) => {
     if (mode === draft.mode) return;
     if (mode === 'matchAny' && empty) setPickerOpen(true);

@@ -9,7 +9,6 @@ import {
   type FullAccessConfirmationCopy,
 } from "./fullAccessConfirmationCopy";
 
-/** 生效语言(手动选择优先,否则系统语言)选择手机端 Full access 确认文案;未覆盖的语言使用英文。 */
 export function getFullAccessConfirmationCopy(
   languageTag = getManualLocaleOverride() ??
     getLocales()[0]?.languageTag ??
@@ -27,15 +26,10 @@ type ShowAlert = (
 ) => void;
 
 export interface FullAccessConfirmationOptions {
-  /** 仅用于把新建任务默认权限恢复为该 agent 上一次明确选过的档位。 */
   restoringRememberedChoice?: boolean;
   showAlert?: ShowAlert;
 }
 
-/**
- * 手机端进入 Full access 的确认。只有新建任务恢复该 agent 上一次明确选择的权限时
- * 直接沿用；其它从非 Full access 进入 Full access 的操作每次都确认。
- */
 export function confirmFullAccessChange(
   currentMode: unknown,
   nextMode: unknown,

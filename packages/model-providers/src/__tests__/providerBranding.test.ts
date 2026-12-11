@@ -1,4 +1,3 @@
-/** Provider branding contract shared by desktop and mobile. */
 import { describe, expect, it } from 'vitest';
 
 import { BUNDLED_CATALOG } from '../catalog.js';
@@ -38,6 +37,15 @@ describe('provider branding', () => {
   it('does not brand lookalike ChatGPT endpoints as OpenAI', () => {
     expect(resolveProviderLogoKind('custom', {
       codex: { upstream: 'https://chatgpt.com.example.org/v1' },
+    })).toBeNull();
+  });
+
+  it('matches regional Vertex AI hosts without matching arbitrary dotted prefixes', () => {
+    expect(resolveProviderLogoKind('custom-vertex', {
+      pi: { upstream: 'https://us-central1-aiplatform.googleapis.com/v1' },
+    })).toBe('google');
+    expect(resolveProviderLogoKind('custom-vertex', {
+      pi: { upstream: 'https://evil.example-aiplatform.googleapis.com/v1' },
     })).toBeNull();
   });
 
@@ -85,8 +93,6 @@ describe('provider branding', () => {
 
   it('keeps preset branding after a user-facing provider id changes', () => {
     for (const preset of BUNDLED_CATALOG.presets ?? []) {
-      // Self-hosted presets can be moved to any host; after the id is renamed there is
-      // intentionally no trustworthy hostname from which to infer the vendor mark.
       if (Object.values(preset.runtimes).some((runtime) => runtime?.baseUrlEditable)) continue;
       const routing: Record<string, { upstream: string }> = {};
       for (const [agent, runtime] of Object.entries(preset.runtimes)) {

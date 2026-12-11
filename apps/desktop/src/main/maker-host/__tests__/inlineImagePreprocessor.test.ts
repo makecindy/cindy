@@ -9,8 +9,6 @@ import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { createInlineImagePreprocessor } from '../inlineImagePreprocessor.js';
 
-// Unit: PR 2's public proxy callback. Existing resizer tests do not cover the
-// learned MIME denial, runtime switch, abort, or cached callback behavior.
 describe('inline image preprocessor', () => {
   const source = () => sharp({ create: { width: 128, height: 128, channels: 3, background: 'white' } }).png({ compressionLevel: 0 }).toBuffer();
   it('caches stable output and honors learned WebP denial on the same input', async () => {
@@ -46,7 +44,6 @@ describe('inline image preprocessor', () => {
   });
 });
 
-// PR 2 performance contract: abort must not release a still-running encoder slot.
 it('caps encoding at two jobs even when a running caller aborts', async () => {
   const releases: Array<() => void> = [];
   const encode = vi.fn(async request => {
@@ -67,8 +64,6 @@ it('caps encoding at two jobs even when a running caller aborts', async () => {
   await Promise.all(jobs);
 });
 
-// Unit: preview encoding can stall without a caller abort. An oversized JPEG
-// signature and a deferred encoder expose the timeout and late cache behavior.
 it('falls back within five seconds and shares the still-running preview', async () => {
   const bytes = Buffer.alloc(300_001);
   bytes.set([0xff, 0xd8, 0xff]);
@@ -96,8 +91,6 @@ it('falls back within five seconds and shares the still-running preview', async 
   }
 });
 
-// Unit regression: resizer and proxy used separate provenance registries, causing
-// two lossy JPEG encodes. Real resizer output must bypass the proxy encoder.
 it('does not encode a JPEG again after the user-attachment resizer', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'image-resizer-proxy-'));
   try {
@@ -155,8 +148,6 @@ it('bypasses encoding while disabled and reuses the result after reenabling', as
   expect(encode).toHaveBeenCalledOnce();
 });
 
-// Unit: user decision to keep JPEG byte-for-byte in prepare. Existing provenance
-// coverage only checked resizer outputs, not untouched q95/q85 or EXIF sources.
 it.each([{ quality: 95 }, { quality: 85 }, { quality: 95, orientation: 6 }])(
   'preserves JPEG $quality / $orientation before encoding, but still tightens originals',
   async ({ quality, orientation }) => {
@@ -182,9 +173,6 @@ it.each([{ quality: 95 }, { quality: 85 }, { quality: 95, orientation: 6 }])(
   },
 );
 
-// Unit regression: repeat turns with the same inline base64 PNG must hit the
-// raw-base64 index without invoking sharp or decoding base64 again, while still
-// honoring deniedMimeTypes and runtime disable switches.
 it('hits the raw-base64 cache on repeat controlRequestSize calls without re-encoding or bypassing denial/disable', async () => {
   let enabled = true;
   const encode = vi.fn(compressImageBuffer);
@@ -204,7 +192,6 @@ it('hits the raw-base64 cache on repeat controlRequestSize calls without re-enco
   expect(first).not.toBeNull();
   expect(encode).toHaveBeenCalledTimes(1);
 
-  // Second call hits base64Cache directly; Buffer.from(..., 'base64') is skipped.
   const bufferFromSpy = vi.spyOn(Buffer, 'from');
   const second = await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   const base64DecodeCalls = bufferFromSpy.mock.calls.filter((args: readonly unknown[]) => args[1] === 'base64');
@@ -214,12 +201,10 @@ it('hits the raw-base64 cache on repeat controlRequestSize calls without re-enco
   expect(encode).toHaveBeenCalledTimes(1);
   expect(prepareSpy).toHaveBeenCalledTimes(2);
 
-  // Runtime disable bypasses the base64 cache immediately.
   enabled = false;
   expect(await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve)).toBeNull();
   enabled = true;
 
-  // Learned WebP denial misses the WebP-allowed entry and encodes PNG instead.
   const denied = await controlRequestSize(raw, 'anthropic', {
     allowRemoval: false,
     preprocessor: processor,
@@ -229,9 +214,6 @@ it('hits the raw-base64 cache on repeat controlRequestSize calls without re-enco
   expect(encode).toHaveBeenCalledTimes(2);
 });
 
-// Unit regression: base64Cache must not retain or serve PreparedImage entries
-// after the primary 64 MiB byte budget (raw bytes + 4/3 base64 copy) evicts them,
-// nor alias outputs whose combined raw + base64 footprint exceeds 64 MiB.
 it('cascades primary 64 MiB cache evictions to base64Cache without retaining evicted buffers', async () => {
   const mkBody = (bytes: Buffer) => Buffer.from(JSON.stringify({
     messages: [{ role: 'user', content: [
@@ -245,8 +227,6 @@ it('cascades primary 64 MiB cache evictions to base64Cache without retaining evi
   let seq = 0;
   const encode = vi.fn(async ({ bytes }: Parameters<typeof compressImageBuffer>[0]) => {
     seq++;
-    // 15 MiB raw -> 15 + 20 = 35 MiB budgeted (2 entries = 70 MiB > 64 MiB cap).
-    // 28 MiB raw -> 28 + 37.3 = 65.3 MiB budgeted (single entry > 64 MiB cap).
     const size = bytes.equals(pngTooLarge) ? 28 * 1024 * 1024 : 15 * 1024 * 1024;
     return {
       bytes: Buffer.alloc(size, seq),
@@ -261,20 +241,16 @@ it('cascades primary 64 MiB cache evictions to base64Cache without retaining evi
   const route = { providerId: 'openai', modelId: 'gpt-6-astra' };
   const preserve = async () => '/tmp/unused-evict.png';
 
-  // Populate A (15 MiB raw / 35 MiB budgeted), then verify repeat hits base64Cache without re-encoding.
   await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   expect(encode).toHaveBeenCalledTimes(1);
 
-  // Inserting B (15 MiB raw / 35 MiB budgeted) exceeds the 64 MiB cap and must evict A from both caches.
   await controlRequestSize(mkBody(pngB), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   expect(encode).toHaveBeenCalledTimes(2);
 
-  // Re-submitting A must miss base64Cache and re-invoke encode.
   await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   expect(encode).toHaveBeenCalledTimes(3);
 
-  // Outputs whose raw + 4/3 base64 copy exceed 64 MiB are not cached in primary or base64Cache.
   await controlRequestSize(mkBody(pngTooLarge), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   await controlRequestSize(mkBody(pngTooLarge), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
   expect(encode).toHaveBeenCalledTimes(5);

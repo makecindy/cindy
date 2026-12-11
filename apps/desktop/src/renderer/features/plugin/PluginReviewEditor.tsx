@@ -44,7 +44,6 @@ export function PluginReviewEditor(props: PluginReviewEditorProps) {
   const targetKey = 'ownerKey' in props.request ? pluginReviewKey(props.request) : null;
   const binding = useRef({ targetKey, owner });
   if (binding.current.targetKey !== targetKey) binding.current = { targetKey, owner };
-  // A resolved target belongs to the account that opened the editor.
   if (targetKey && !isDataOwnerGenerationCurrent(binding.current.owner)) return null;
   return <PluginReviewEditorWithTarget key={JSON.stringify([owner.dataOwnerId, owner.generation])} {...props} />;
 }

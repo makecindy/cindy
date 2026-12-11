@@ -1,15 +1,6 @@
 import type { VoiceTimelineEvent } from '@cindy/voice-input-core';
 import { mobileDebugLog, type MobileDebugLevel } from '@/debug/mobileDebugLog';
 
-/**
- * Voice-input diagnostics for the phone-local Debug log (Settings → 调试), and
- * the Metro console in development builds.
- *
- * Privacy boundary: dictated text is user content and is never recorded, not
- * even in development. Events carry types, timings, reason codes, provider ids
- * and character counts only — enough to follow a run from tap to refinement
- * without knowing what was said.
- */
 export type MobileVoiceDiagnosticFields = Record<
   string,
   string | number | boolean | undefined | readonly string[]
@@ -26,7 +17,6 @@ export function logMobileVoice(
   log('[mobile-voice]', message, fields);
 }
 
-// Refiner rejection reasons are codes. Anything else is an error message.
 const REFINE_REJECTION_CODES = new Set([
   'empty_input',
   'empty_output',
@@ -55,12 +45,6 @@ const FAILURE_PATTERNS: Array<[RegExp, string]> = [
   [/network|socket|connect|closed|连接|中断/i, 'connection'],
 ];
 
-/**
- * A fixed failure code for logs. Never returns the message itself: error text
- * can quote a provider response (a malformed refinement embeds the model's
- * output), which may contain dictated words. Structured API errors keep their
- * server code and HTTP status, which are enums, not content.
- */
 export function classifyMobileVoiceFailure(error: unknown): string {
   if (error && typeof error === 'object') {
     const { code, status } = error as { code?: unknown; status?: unknown };
@@ -93,11 +77,6 @@ type RunTrace = {
   refineRequests: number;
 };
 
-/**
- * Projects controller timeline events into text-free diagnostics and emits a
- * per-run latency summary at submit and at the refinement outcome (mirrors
- * desktop's "latency summary" / "refinement latency summary").
- */
 export function createMobileVoiceTimelineRecorder(context: {
   provider: string;
 }): (event: VoiceTimelineEvent) => void {
@@ -113,7 +92,6 @@ export function createMobileVoiceTimelineRecorder(context: {
         refineRequests: 0,
       };
       runs.set(event.runId, trace);
-      // A session is created per recording; keep only the latest few runs.
       if (runs.size > 4) runs.delete(runs.keys().next().value as string);
     }
     if (!trace.events.has(event.type)) trace.events.set(event.type, event.at);
@@ -126,12 +104,9 @@ export function createMobileVoiceTimelineRecorder(context: {
 
   return (event) => {
     const trace = traceFor(event);
-    // Ids are UUIDs or, without crypto.randomUUID (React Native), a fixed
-    // "voice-" prefix plus time and random parts: the tail is what differs.
     const runId = shortRunId(event.runId);
     switch (event.type) {
       case 'draft_changed':
-        // Every ASR partial lands here; count instead of logging each one.
         if (event.source === 'refinement') {
           trace.refinementDrafts += 1;
           logMobileVoice('debug', 'pause refinement shown', { runId, chars: chars(event.text) });
@@ -215,7 +190,6 @@ export function createMobileVoiceTimelineRecorder(context: {
       case 'refine_rejected': {
         const accepted = event.type === 'refine_accepted';
         const stopAt = trace.events.get('stop_clicked');
-        // "no_change" means the dictation was already clean — a normal outcome.
         const expected =
           accepted || (event.type === 'refine_rejected' && event.reason === 'no_change');
         logMobileVoice(expected ? 'info' : 'warn', 'refinement latency summary', {

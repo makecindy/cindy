@@ -1,16 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：evaluateGlobalMemoryTidyPlan / buildGlobalMemoryTidyPrompt /
- *   createGlobalMemoryTidyCoordinator（全局记忆与技能定期/手动整理主入口），核对频率节制、
- *   记忆开关严格遵守、无积压零调用、每次最多 4 伙伴上限、全局技能/跨伙伴摘要注入、自动归档、
- *   Git 快照与失败不推进水位。
- * - 规则依据：伙伴记忆 v3 设计——以单一宿主管控的低频（默认 weekly、可调 biweekly/monthly/off）
- *   整理取代每伙伴每日定时任务；关闭记忆开关的伙伴绝不扫描或修改；无积压不调模型；出错不吞积压。
- * - 现有覆盖缺口：新增的全局整理编排器，无既有覆盖。
- * - 最小失败输入：包含 memoryEnabled=false、0 积压、超 30 条人类消息、MEMORY.md 超过 2KB、
- *   5 个有积压伙伴（验证 4 上限）、cadence=off、成功/NO_CHANGES/失败三类执行回报。
- * - tier：unit（临时目录真实文件 I/O，LLM 执行器与消息计数经显式依赖注入，无真实等待，耗时 < 200ms）。
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -70,7 +57,6 @@ describe('globalMemoryTidy', () => {
       activeBots.push(bot);
     }
 
-    // Add a global skill to verify cross-skill reference injection.
     const skillFolder = path.join(globalSkillsDir, 'pdf-helper');
     await fs.mkdir(skillFolder, { recursive: true });
     await fs.writeFile(
@@ -85,7 +71,6 @@ describe('globalMemoryTidy', () => {
       return 0;
     });
 
-    // 1. Only disabled + idle => no backlog, zero scan of disabled buddy.
     const idlePlan = await evaluateGlobalMemoryTidyPlan({
       teammates: [disabled, idle],
       state: defaultTidyState(),
@@ -98,7 +83,6 @@ describe('globalMemoryTidy', () => {
     expect(idlePlan.reason).toBe('no-backlog');
     expect(countHumanMessages).not.toHaveBeenCalledWith('bot-off', expect.any(Number));
 
-    // 2. Five active buddies => capped to TIDY_MAX_BOTS_PER_RUN (4), bot-1 ranked #1 (messages + oversized MEMORY.md).
     const activePlan = await evaluateGlobalMemoryTidyPlan({
       teammates: [disabled, idle, ...activeBots],
       state: defaultTidyState(),
@@ -149,12 +133,10 @@ describe('globalMemoryTidy', () => {
       now: () => clock,
     });
 
-    // Default cadence is weekly and is NOT persisted as an override on disk until customized.
     const initialStatus = await coordinator.getStatus();
     expect(initialStatus.cadence).toBe(DEFAULT_MEMORY_TIDY_CADENCE);
     expect(initialStatus.isCustomCadence).toBe(false);
 
-    // 1. First automatic run executes, archives session, snapshots teammate, advances watermark.
     const first = await coordinator.run({ manual: false });
     expect(first.outcome).toBe('updated');
     expect(first.touchedBots).toEqual(['Mimi']);
@@ -167,27 +149,23 @@ describe('globalMemoryTidy', () => {
     expect('cadenceOverride' in persistedAfterDefaultRun).toBe(false);
     expect('cadence' in persistedAfterDefaultRun).toBe(false);
 
-    // 2. One day later => weekly cadence not due yet => zero LLM calls.
     clock += DAY_MS;
     const tooSoon = await coordinator.run({ manual: false });
     expect(tooSoon.outcome).toBe('skipped');
     expect(tooSoon.summary).toBe('cadence-not-due');
     expect(executeTidyPrompt).toHaveBeenCalledOnce();
 
-    // 3. Switch cadence to off => persisted as override; even after 30 days, automatic run skips, manual still works.
     const offStatus = await coordinator.setCadence('off');
     expect(offStatus.isCustomCadence).toBe(true);
     clock += 30 * DAY_MS;
     expect((await coordinator.run({ manual: false })).summary).toBe('cadence-off');
 
-    // 4. Manual run returning NO_CHANGES => skips snapshot, marks idle.
     executeTidyPrompt.mockResolvedValueOnce({ ok: true, output: 'NO_CHANGES', sessionId: 'tidy-sess-2' });
     const quiet = await coordinator.run({ manual: true });
     expect(quiet.outcome).toBe('idle');
     expect(snapshotTeammate).toHaveBeenCalledOnce();
     expect(archiveSession).toHaveBeenCalledWith('tidy-sess-2');
 
-    // 5. Resetting cadence (null) removes override and restores default; failed run uses 6h backoff without shifting lastRunAt.
     const resetStatus = await coordinator.setCadence(null);
     expect(resetStatus.cadence).toBe(DEFAULT_MEMORY_TIDY_CADENCE);
     expect(resetStatus.isCustomCadence).toBe(false);
@@ -206,13 +184,11 @@ describe('globalMemoryTidy', () => {
     expect(afterError.lastRunAt).toBe(prevLastRunAt);
     expect(afterError.lastErrorAt).toBe(clock);
 
-    // Within 6h error backoff => skipped with error-backoff.
     clock += 60 * 60 * 1000;
     const inBackoff = await coordinator.run({ manual: false });
     expect(inBackoff.outcome).toBe('skipped');
     expect(inBackoff.summary).toBe('error-backoff');
 
-    // After 6h error backoff => automatic retry runs without waiting 7 days, and clears lastErrorAt on success.
     clock += TIDY_ERROR_RETRY_BACKOFF_MS;
     executeTidyPrompt.mockResolvedValueOnce({ ok: true, output: 'NO_CHANGES', sessionId: 'tidy-sess-4' });
     const recovered = await coordinator.run({ manual: false });
@@ -249,12 +225,10 @@ describe('globalMemoryTidy', () => {
       now: () => clock,
     });
 
-    // First skipped run establishes a stable baselineAt that does NOT slide forward 20 days later.
     expect((await coordinator.run({ manual: false })).outcome).toBe('skipped');
     const firstSince = seenSince[0]!;
     clock += 20 * DAY_MS;
 
-    // Start second run and flip cadence to 'off' while LLM execution is in flight.
     const runStartClock = clock;
     const inFlight = coordinator.run({ manual: false });
     await runEntered;
@@ -265,13 +239,10 @@ describe('globalMemoryTidy', () => {
     expect(res.outcome).toBe('updated');
 
     const finalState = await readGlobalMemoryTidyState(root);
-    // Cadence change made during run() MUST NOT be overwritten back to default.
     expect(finalState.cadenceOverride).toBe('off');
     expect(resolveEffectiveCadence(finalState)).toBe('off');
-    // Because hasConcurrentActivity returned true, filesSince stays at runStartClock (not runStartClock + 60_000).
     expect(finalState.bots['bot-race']!.filesSince).toBe(runStartClock);
 
-    // Legacy state files: default `cadence: 'weekly'` is not frozen as override, while non-default `cadence: 'monthly'` migrates.
     await fs.writeFile(
       path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE),
       JSON.stringify({ version: 1, cadence: 'weekly', baselineAt: 1, lastRunAt: 0, lastErrorAt: 0, lastOutcome: null, lastSummary: '', lastTouchedBots: [], bots: {}, globalSkillsReviewedAt: 0 }),
@@ -284,9 +255,6 @@ describe('globalMemoryTidy', () => {
     expect((await readGlobalMemoryTidyState(root)).cadenceOverride).toBe('monthly');
   });
 
-  // 依据：PR #14634 评审回归（已配置 ACP 时后台记忆整理不能把内容发给目录首项的另一家供应商）。
-  // 覆盖缺口：此前仅按 available[0] 回退，未优先匹配草稿中已保存且仍可用的本机内置路由。
-  // 最小失败输入（unit）：current 为 ACP（或远端路由），目录首项为 Claude、第二项为 Codex，已存本机回退为 Codex。
   it('prefers the saved available local built-in fallback over the first catalog entry when ACP or a remote route is active', () => {
     const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
     const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
@@ -298,13 +266,11 @@ describe('globalMemoryTidy', () => {
       model: 'gpt-5.4',
       providerId: 'openai',
     });
-    // Remote built-in default also honors the saved local Codex fallback rather than jumping to Claude.
     expect(selectLocalTidyRoute({ ...inspected, current: { ...claude, agentDeviceId: 'remote-pc' } }, codex)).toEqual({
       agentKind: 'codex',
       model: 'gpt-5.4',
       providerId: 'openai',
     });
-    // When the saved local fallback is no longer available in the catalog, fall back to the first available local built-in entry.
     expect(selectLocalTidyRoute({ current: acp, available: [{ route: claude }, { route: acp }] }, codex)).toEqual({
       agentKind: 'claude-code',
       model: 'claude-sonnet-4-6',

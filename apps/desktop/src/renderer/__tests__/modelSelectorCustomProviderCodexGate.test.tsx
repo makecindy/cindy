@@ -1,18 +1,9 @@
 // @vitest-environment jsdom
 
-/**
- * modelSelectorCustomProviderCodexGate.test.tsx
- * ---------------------------------------------------------------------------
- * #1568 回归:未登录(hasSavedKey=false)时,codex/ 前缀的本机 key gate 只应作用于
- * XD 网关折扣路由;自定义(user)供应商目录里的同前缀模型按其供应商自身状态判定,
- * 不得因缺少 Cindy AI 网关 key 被置灰。
- */
-
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -82,7 +73,6 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
   useAgentCapabilities: () => ({ capabilities: null, loading: false, error: null }),
 }));
 
-// 未登录:本机没有 Cindy AI/XD 网关 key。
 vi.mock('@/hooks/useApiKey', () => ({
   useApiKey: () => ({ hasSavedKey: false }),
 }));
@@ -229,9 +219,6 @@ describe('ModelSelector codex/ key gate scope (#1568)', () => {
     expect(gatewayRow?.getAttribute('aria-disabled')).toBe('true');
   });
 
-  // 回归: 自定义/组织供应商目录里带 codex/ 或 openai-codex/ 前缀的模型不得套用 XD 网关
-  // 折扣路由的七色彩虹渐变(--model-budget-gradient), 仅 XD 网关折扣模型与无来源兼容态保留。
-  // 生产入口: ModelSelector 触发器标签样式; 规则: DESIGN.md Model-budget spectrum; tier: unit (jsdom)。
   it.each([
     ['XD gateway codex/ model keeps budget gradient', 'xd', 'codex/gpt-5.5', 'GPT-5.5', true],
     ['custom user provider codex/ model uses normal text', 'custom-litellm', 'codex/gpt-5.6-sol', 'codex/gpt-5.6-sol', false],
@@ -270,18 +257,6 @@ describe('ModelSelector codex/ key gate scope (#1568)', () => {
   });
 });
 
-// Production entry/result: a real ModelSelector and ConfirmDialogProvider route
-// a requires_payment row to billing only after the user's confirmation.
-// Historical bug: modelSelectorPaymentNavigation used to guard the HashRouter
-// boundary: pushState(pathname) does not make the Desktop hash router navigate.
-// Coverage gap: UnifiedModelPanel tests stop at onPaymentRequired; the removed
-// source test never clicked the confirmation or observed the resulting URL.
-// Minimal input: one paid model, cancel once, then accept; tier: unit (jsdom).
-// Reuse this file's real selector harness; no new environment or real waits.
-// Standalone (2026-10-16): 3 passed; pnpm exec vitest run <this file>
-// --maxWorkers=1: 5.93s process wall, 4.92s Vitest (3.64s collect, 474ms tests).
-// This existing selector harness's module collection dominates the 5s target;
-// the new case shares those imports and uses fake time for the provider queue.
 it('keeps a paid-model cancellation on the current route, then confirms the billing hash route', async () => {
   const originalHref = window.location.href;
   const originalHistoryState = window.history.state;
@@ -318,7 +293,6 @@ it('keeps a paid-model cancellation on the current route, then confirms the bill
     expect(window.location.hash).toBe('#/model-selector');
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
-    // The real provider drains its dismissed-dialog queue after 200ms.
     await act(async () => { vi.advanceTimersByTime(200); });
     await act(async () => {
       fireEvent.click(screen.getByRole('option', { name: /Paid model/ }));
@@ -338,14 +312,6 @@ it('keeps a paid-model cancellation on the current route, then confirms the bill
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 ModelSelector + ConfirmDialogProvider 里，组织供应商上游要求本人
-//   申请的锁定行显示「需申请」锁定徽标；点击不选中模型，弹出申请提示，主按钮经 openExternal
-//   打开 applyUrl；没有链接时只有一个关闭按钮。不走付费文案，也不跳转计费页。
-// - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md。
-// - 现有覆盖缺口：上一条只覆盖付费锁定行与计费跳转。
-// - 最小失败输入：一个 requires_payment + upstreamAccess 的模型，有 / 无 applyUrl 各一次。
-// - tier：unit（jsdom；复用本文件的选择器夹具，无真实等待）。
 it.each(['https://apply.example.test/22', undefined])(
   'shows a supplier-application lock and opens its apply link (%s)',
   async (applyUrl) => {
@@ -411,8 +377,6 @@ it.each(['https://apply.example.test/22', undefined])(
 );
 
 
-// Production hook and picker, with the preload request substituted. A daemon or
-// connection refusal must tell the user what to fix on the SSH host. Tier: unit (jsdom).
 describe.each([true, false])('SSH model picker hints (unified = %s)', (unifiedPanel) => {
   it.each([
     ['REMOTE_CODEX_NOT_INSTALLED', 'codexNotInstalled'],

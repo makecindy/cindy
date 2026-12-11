@@ -12,19 +12,13 @@ import {
   type CloudProviderSettingsRequest,
   type CloudProviderSettingsWriteReceipt,
 } from '../../../shared/cloudProviderSettings';
-/** Same key as the visibility preferences and the provider list's overrides. */
 const visibilityPreferenceKey = (agent: string, providerId: string, modelId: string) => `${agent}:${providerId}:${modelId}`;
 
 type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-/** Writes carry the catalog's owner generation and, for visibility, its revision. */
 export type CloudProviderWrite = Without<
   Exclude<CloudProviderSettingsRequest, { op: 'list' }>,
   'ownerGeneration' | 'revision'
 >;
-/**
- * `unsupported`: the instance runtime predates the channel, or this account does not own the
- * instance. The page then keeps the ticket-only authorization list.
- */
 export type CloudProviderCatalogStatus = 'loading' | 'ready' | 'unsupported' | 'unavailable';
 
 function isCatalog(value: unknown): value is CloudProviderSettingsList {
@@ -47,7 +41,6 @@ function isCatalog(value: unknown): value is CloudProviderSettingsList {
   );
 }
 
-/** The instance's provider catalog over the private DeviceLink channel. */
 export function useCloudProviderCatalog({
   deviceId,
   online,
@@ -78,7 +71,6 @@ export function useCloudProviderCatalog({
     setList(next);
     setVisibilityVersion((version) => version + 1);
   };
-  // Moves when a write is sent and when it is answered; a read records where it started.
   const writes = useRef(0);
   const reading = useRef<{ after: number; list: Promise<CloudProviderSettingsList | undefined> } | null>(null);
   const read = useCallback(async (): Promise<CloudProviderSettingsList | undefined> => {
@@ -96,11 +88,9 @@ export function useCloudProviderCatalog({
       const code = extractIpcError(error)?.code;
       if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' || code === 'PERMISSION_DENIED')
         setStatus('unsupported');
-      // A failed refresh keeps the last catalog, as the local page keeps its last snapshot.
       else setStatus(listRef.current ? 'ready' : 'unavailable');
     }
   }, [deviceId, online, invoke]);
-  /** Rereads the list; resolves with it once accepted (a caller can check a result right away). */
   const load = useCallback((): Promise<CloudProviderSettingsList | undefined> => {
     const list = read();
     const entry = { after: writes.current, list };
@@ -110,7 +100,6 @@ export function useCloudProviderCatalog({
     });
     return list;
   }, [read]);
-  /** A reread that joins one already started after the last write was answered. */
   const reload = useCallback(
     () => (reading.current?.after === writes.current ? reading.current.list : load()),
     [load],
@@ -124,7 +113,6 @@ export function useCloudProviderCatalog({
     if (active && online) void load();
   }, [active, online, refresh, load]);
 
-  /** One write; resolves with the receipt and applies its visibility or effort result. */
   const send = useCallback(
     async (request: CloudProviderWrite): Promise<CloudProviderSettingsWriteReceipt> => {
       const current = listRef.current;
@@ -157,7 +145,6 @@ export function useCloudProviderCatalog({
     [invoke, load, online],
   );
 
-  /** Resolves false when the instance refused the write; the catalog is then reread. */
   const write = useCallback(
     async (request: CloudProviderWrite): Promise<boolean> => {
       const current = listRef.current;
@@ -169,7 +156,6 @@ export function useCloudProviderCatalog({
         await send(request);
         return true;
       } catch {
-        // Owner, revision and catalog changes all resolve the same way: show the instance's state.
         await load();
         return false;
       }
@@ -185,7 +171,6 @@ export function useCloudProviderCatalog({
     const modelCall =
       (call: CloudModelCall) =>
       async (target: unknown, value?: unknown): Promise<never> => {
-        // Runtimes before the model panel calls answer as unsupported; the panel shows its error.
         if (!supported.has('model-call')) throw new Error('UNSUPPORTED');
         const { providerId, agent, modelId, relatedTargets } = target as {
           providerId: string;
@@ -235,11 +220,9 @@ export function useCloudProviderCatalog({
         visibility.status === 'ready' &&
         Object.hasOwn(visibility.overrides, visibilityPreferenceKey(agent, providerId, modelId)),
       async setModelDisable(input) {
-        // Hiding a provider from the picker is a preference of the computer showing the picker.
         if (input.kind === 'provider-hidden') throw new Error('UNSUPPORTED');
         if (!(await write({ op: 'model-disable', ...input }))) throw new Error('WRITE_FAILED');
       },
-      // Same lookup as this device: the global slot first, the source copy as fallback.
       getEffort: (agent, providerId, modelId) =>
         (efforts[`${agent}:*`]?.[modelId] ?? efforts[`${agent}:${providerId}`]?.[modelId]) as
           Effort | undefined,
@@ -275,7 +258,6 @@ export function useCloudProviderCatalog({
 
   return {
     status,
-    /** The instance's settings owner generation the shown list was read under. */
     ownerGeneration: list?.ownerGeneration ?? null,
     providers: (list?.providers ?? []) as ProviderView[],
     providerOrder: list?.providerOrder ?? [],

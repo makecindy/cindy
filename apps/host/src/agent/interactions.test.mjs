@@ -61,8 +61,6 @@ test('publishes the request and resolves the decision the client returns', async
   assert.deepEqual(events[0], {
     type: 'interaction_request',
     sessionId: 'task-1',
-    // The desktop's boundary request: a permission request carries its (here absent) tool input
-    // through the same redaction before it leaves.
     request: { requestId: 'req-1', kind: 'permission', input: undefined },
   });
   assert.deepEqual(broker.pending('task-1').map((entry) => entry.requestId), ['req-1']);
@@ -84,8 +82,6 @@ test('publishes the request and resolves the decision the client returns', async
   assert.deepEqual(broker.pending('task-1'), []);
 });
 
-// Unit regression at the Host's real SDK listener and App answer entry. A
-// simultaneous IM answer must share the pause and final-decision boundary.
 test('IM and App share one permission across pause, cancellation and takeover', async t => {
   const events = [];
   const broker = createInteractionBroker({ hub: { publish: event => events.push(event) } });
@@ -170,8 +166,6 @@ test('unknown requests are rejected instead of silently accepted', () => {
   assert.equal(broker.respond('task-3', 'missing', { kind: 'permission', behavior: 'allow' }), false);
 });
 
-// Shared-router regressions: a cancellation must retain the request kind, and
-// timer-triggered questions must follow Desktop's unattended-turn policy.
 test('questions and plan reviews use shared cancellation and unattended rules', async () => {
   const broker = createInteractionBroker({ hub: { publish() {} } });
   const session = createSession('background');
@@ -191,7 +185,6 @@ test('questions and plan reviews use shared cancellation and unattended rules', 
       { kind: 'ask_user_question', answers: {}, dismissed: true });
     assert.deepEqual(broker.pending(session.id), []);
 
-    // Non-blocking async questions stay open during a scheduled turn so the user can answer later.
     const asyncPending = session.listener({
       requestId: 'timer-async',
       kind: 'ask_user_question',
@@ -211,8 +204,6 @@ test('questions and plan reviews use shared cancellation and unattended rules', 
   } finally { end(); broker.dispose(); }
 });
 
-// Two clients may answer concurrently. A rejected payload or an editing receipt
-// cannot consume the question; only one final answer can resume its provider.
 test('rejects mismatched answers and consumes the first valid answer exactly once', async () => {
   const broker = createInteractionBroker({ hub: { publish() {} } });
   const session = createSession();
@@ -243,9 +234,6 @@ test('an owner change denies a stale answer without publishing into the new acco
   broker.dispose();
 });
 
-// A permission request's tool input leaves the Host (the hub, then the event stream and the device
-// link, and the pending snapshot for reconnecting clients) through the desktop's tool-input
-// redaction; the decision still resolves the original request. Fixture credentials only.
 test('permission requests leave the Host with the desktop tool-input redaction', { timeout: 60_000 }, async () => {
   const events = [];
   const broker = createInteractionBroker({ hub: { publish: (event) => events.push(event) } });
@@ -263,7 +251,6 @@ test('permission requests leave the Host with the desktop tool-input redaction',
   assert.equal(input.args.proxyServer.includes('fixture-pass'), true, 'the original stays with the Host');
   assert.equal(broker.respond('task-proxy', 'req-proxy', { kind: 'permission', behavior: 'deny' }), true);
   assert.equal((await decision).behavior, 'deny');
-  // Questions are not tool calls and pass unchanged, as on the desktop.
   const question = { requestId: 'req-question', kind: 'ask_user_question', questions: [] };
   void session.listener(question);
   await Promise.resolve();
@@ -271,11 +258,6 @@ test('permission requests leave the Host with the desktop tool-input redaction',
   broker.dispose();
 });
 
-// Unit, the broker's real attach and detach: a task stopped with its cards pending (main.ts passes the
-// abort's reason to detach). Rule: each card gets the desktop's default decision for a card closed
-// without an answer (register.ts defaultDecisionForPending), the same one the clients are told.
-// Gap: the broker had its own fallback, whose permission decision also carried dismissed: true.
-// Minimal input: one pending card of each kind, then the task's abort.
 test('a stopped task closes its pending cards with the desktop\'s default decisions', async () => {
   const events = [];
   const broker = createInteractionBroker({ hub: { publish: event => events.push(event) } });
@@ -290,8 +272,6 @@ test('a stopped task closes its pending cards with the desktop\'s default decisi
   assert.deepEqual(events.filter(event => event.type === 'interaction_dismissed').map(event => event.decision), expected);
 });
 
-// Unit regression: Host broker must match Desktop's ask_user decision normalization —
-// strip client-forged answeredBy, sanitize skippedKeys, and mark empty {} closes as dismissed.
 test('broker strips forged answeredBy, keeps valid skippedKeys, and marks empty ask_user close dismissed', async () => {
   const broker = createInteractionBroker({ hub: { publish() {} } });
   const session = createSession('ask-norm');

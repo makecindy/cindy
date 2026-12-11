@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：project.ts 的 readProjectValues（主力电脑上传）与 applyProjectRules /
- *   applyProjectAutomations（接管时写入）。主力电脑上传的规则与自动化到了新电脑，项目里得到同样的
- *   AGENTS.md（记一个版本）、同样的自动化与暂停状态；再到达一次什么都不重写；墓碑删除同一条。
- * - 规则依据：cloud-companions.md §2.1（规则与自动化随行、项目文件留在主力电脑、按 configId 幂等、
- *   带别的电脑检查命令的先暂停、读不出来不墓碑）。
- * - 现有覆盖缺口：新增的两个云端键此前不存在；materialize.test.ts 只覆盖把行交给宿主。
- * - 最小失败输入：一条暂停的自动化、一条带检查命令、一条运行位置指向接手电脑；自动化文件读失败。
- * - tier：unit（内存 fake 的文件与调度器，无 Electron）。
- */
 import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
 import { MEMORY_REVIEW_HOOK_COMMAND } from '../../maker-ipc/botProjectMemoryReview.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -46,7 +35,6 @@ const daily = { id: 'daily-report', name: 'Daily report', prompt: 'Write it', cr
 const check = { id: 'watch-repo', name: 'Watch', prompt: 'Look', cronExpr: '*/30 * * * *', preRunHook: { command: 'node check.mjs' } };
 const review = { id: 'teammate-memory-review', name: 'Review', prompt: 'Keep', cronExpr: '30 3 * * *' };
 
-/** What the home uploads, as the rows the new computer reads back. */
 async function upload(home: ReturnType<typeof fakeProject>) {
   const values = await readProjectValues('bot_mia', home.io, 'laptop');
   return { values, rules: values.find(v => v.key === 'companion.project-rules.v1')?.value as { content: string } | undefined,
@@ -61,7 +49,6 @@ describe('teammate project setup through the cloud', () => {
     expect(sent.values.map(v => v.key).sort()).toEqual(['companion.automation.v1:daily-report', 'companion.automation.v1:teammate-memory-review',
       'companion.automation.v1:watch-repo', 'companion.project-rules.v1']);
 
-    // The new main computer ("desk") already made its own memory review during the upgrade.
     const here = fakeProject({ rules: '# template\n', automations: [{ config: review, paused: false }] });
     const assertCurrent = vi.fn();
     await applyProjectRules({ botId: 'bot_mia', content: sent.rules!.content, io: here.io, assertCurrent });
@@ -69,7 +56,6 @@ describe('teammate project setup through the cloud', () => {
 
     expect(here.rules()).toBe('# Mia · project rules\n- Be brief\n');
     expect(here.io.snapshot).toHaveBeenCalledOnce();
-    // "Run on desk" from the old home is this computer now; the check saved on the laptop arrives paused.
     expect(Object.fromEntries([...here.automations].map(([id, entry]) => [id, entry]))).toEqual({
       'teammate-memory-review': { config: review, paused: false },
       'daily-report': { config: { ...daily, agentDeviceId: undefined }, paused: true },
@@ -87,8 +73,6 @@ describe('teammate project setup through the cloud', () => {
     expect(here.io.setAutomationPaused).not.toHaveBeenCalled();
   });
 
-  // #16234: the startup migration removed the hook. A stale same-device cloud
-  // value must not recreate an active project schedule after that migration.
   it('keeps the retired review out on repeated arrivals and preserves same-id customizations', async () => {
     const here = fakeProject();
     const config = { ...botProjectMemoryReview({ botId: 'bot_mia', displayName: 'Mia',
@@ -116,7 +100,6 @@ describe('teammate project setup through the cloud', () => {
     expect(here.automations.get(config.id)).toEqual({ config: custom, paused: true });
     expect((await readProjectValues('bot_mia', here.io, 'desk'))[0]?.customReview).toBe(true);
 
-    // A same-path script may have been customized outside the project file.
     here.automations.clear();
     here.io.hasRetiredReviewCheck.mockResolvedValue(false);
     await arrive();
@@ -145,8 +128,6 @@ describe('teammate project setup through the cloud', () => {
     expect(await readProjectValues('bot_mia', fakeProject({ rules: 'rules', isProject: false }).io, 'laptop')).toEqual([]);
   });
 
-  // PR #9314 review: the upgrade left unfinished V1 work in CARRYOVER.md and pointed the rules at it,
-  // but only the rules travelled: on the next main computer the rules pointed to a missing file.
   it('takes the unfinished V1 work along with the rules', async () => {
     const home = fakeProject({ rules: '# rules\nSee CARRYOVER.md\n', carryover: '# Carried over\n- [ ] Ship the fix\n' });
     const sent = await readProjectValues('bot_mia', home.io, 'laptop');

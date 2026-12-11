@@ -43,7 +43,6 @@ let teamInFlight: { owner: string; task: Promise<OrganizationReviewSnapshot> } |
 let publicServerReads: ServerReadsCache | null = null;
 let teamServerReads: ServerReadsCache | null = null;
 const readSchema = z.object({ version: z.literal(1), read: z.record(z.string(), z.string()) });
-// Organization plugins (#1541) join the same list and read markers under the `org:` prefix.
 const organization = createOrganizationReviewUpdates({ api: createPluginAuthorApi, ownerKey: pluginAuthorOwnerKey });
 
 function readFile(): string {
@@ -112,8 +111,6 @@ function decision(pluginId: string, value: SubmissionView | AuthorHistoryEvent):
 }
 async function latestDecision(api: ContributionApi, plugin: MyPluginSummary): Promise<Decision | null> {
   const current = plugin.latestSubmission && decision(plugin.pluginId, plugin.latestSubmission);
-  // Compare server events with the latest review: either can be the newest result.
-  // A pending/cancelled version must not hide an older unread decision.
   const detail = await api.detail(plugin.pluginId);
   let history = detail.history;
   const cursors = new Set<string>();
@@ -128,7 +125,6 @@ async function latestDecision(api: ContributionApi, plugin: MyPluginSummary): Pr
     history = await api.history(plugin.pluginId, history.nextCursor);
   }
 }
-/** Public-market results; rereads only when the public change token moves. */
 async function refreshPublic(api: ContributionApi): Promise<ReviewCache> {
   const owner = api.owner;
   const token = await api.changes();
@@ -183,7 +179,6 @@ async function syncServerReads(
     onTokenUpdated?: (readUpdatedAt: string | null) => void;
   },
 ): Promise<Record<string, string>> {
-  // Older servers omit `readUpdatedAt` on `/changes`: skip remote sync without probing 404.
   if (tokenReadUpdatedAt === undefined || !transport.fetch) return {};
   let serverCache = getServerReadsCache(slice);
   if (tokenReadUpdatedAt === null) {
@@ -202,7 +197,6 @@ async function syncServerReads(
     } catch (error) {
       if (isAuthOrOwnerError(error)) throw error;
       if (isUnsupportedReadSyncError(error)) return {};
-      // Preserve last known remote markers for this owner during transient server errors.
       return serverCache?.owner === owner ? serverCache.reads : {};
     }
   }
@@ -212,8 +206,6 @@ async function syncServerReads(
   const localMarkers = readMarkers(file);
   assertContributionOwner(owner);
 
-  // Backfill local read markers (from pre-upgrade clients or brief offline reads) that match the
-  // current server decision, so other clients of the same account stop re-lighting cleared dots.
   if (!isPassiveSharedUserDataInstance() && transport.push) {
     const missing: ContributionReviewReadInput[] = [];
     for (const item of decisions) {
@@ -245,7 +237,6 @@ async function syncServerReads(
     }
   }
 
-  // Mirror synced remote markers into the local cache so offline restarts retain them too.
   if (!isPassiveSharedUserDataInstance()) {
     assertContributionOwner(owner);
     const freshLocal = readMarkers(file);
@@ -271,7 +262,6 @@ function toUpdates(owner: string, decisions: Decision[], serverReads: Record<str
   }));
 }
 
-/** Public-market review results. Organization results are a separate call (see below). */
 export async function reviewUpdates(): Promise<PluginReviewUpdate[]> {
   const api = new ContributionApi();
   if (inFlight?.owner === api.owner) return inFlight.task;
@@ -293,10 +283,6 @@ export async function reviewUpdates(): Promise<PluginReviewUpdate[]> {
   finally { if (inFlight?.task === task) inFlight = null; }
 }
 
-/**
- * Organization ("团队共享") review results, read independently of the public ones so a slow or
- * failing side never holds back or drops the other (#1541). Shares the public read markers.
- */
 export async function organizationReviewUpdates(): Promise<OrganizationReviewSnapshot> {
   const owner = contributionOwnerKey();
   if (teamInFlight?.owner === owner) return teamInFlight.task;
@@ -336,8 +322,6 @@ export async function markReviewRead(pluginId: string, key: string): Promise<voi
   read[pluginId] = key;
   writeMarkers(file, read);
 
-  // Acknowledge the local write immediately. Foreground refreshes reconcile remote markers
-  // and backfill failed writes, without racing to install a snapshot from this request.
   const slice = isTeam ? 'team' : 'public';
   const readUpdatedAt = isTeam ? organization.readUpdatedAt() : cache?.token.readUpdatedAt;
   if (readUpdatedAt === undefined) return;

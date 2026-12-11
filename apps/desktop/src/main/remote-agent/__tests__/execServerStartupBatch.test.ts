@@ -1,11 +1,3 @@
-/**
- * Production startup batch: serial manifest probes must become pipelined native RPCs,
- * without treating existing/denied/unknown paths as absent (remote adaptation contract).
- * Existing mirror tests cover static absence, not speculative replies or invalidation.
- * Minimal input: one manifest metadata query plus out-of-order native replies. Unit tier,
- * no filesystem/socket/process; real process timing is in startupProbe.e2e.test.ts.
- * Standalone measured wall time: 265ms.
- */
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -70,15 +62,11 @@ describe('native startup manifest batching', () => {
     const f = fixture();
     const original = query('original');
     expect(f.batch.request(original)).toBe(true);
-    // The tunnel permits replies larger than the 16 KiB request optimization budget.
     expect(f.reply(uri(base), { error: { code: -32001, message: 'x'.repeat(20 * 1024) } })).toBe(true);
     expect(f.forwarded).not.toContain(original);
     expect(JSON.parse(f.answered[0])).toMatchObject({ id: 'original', error: { code: -32001 } });
   });
 
-  // Production entry with controlled 4.4s round trips; the old path discarded a
-  // successful prefetch and made the waiting query pay a second identical RPC.
-  // Unit tier, no real waiting/socket/process; adjacent tests only covered absence.
   it('delivers an existing manifest after one slow round trip and re-queries after startup invalidation', async () => {
     vi.useFakeTimers();
     try {

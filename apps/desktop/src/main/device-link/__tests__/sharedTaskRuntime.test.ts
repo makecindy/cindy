@@ -39,7 +39,6 @@ vi.mock('../sharedTaskHost.js', () => ({
     restore = vi.fn(async () => undefined);
     needsAuthorityRefresh = vi.fn(() => false);
     closeLocallyForBoundary = vi.fn(async () => ['sharedTask-a', 'sharedTask-b']);
-    // The real Host disposes each existing grant through this callback.
     dispose = vi.fn(async () => { this.options.revoke('sharedTask-a'); });
     constructor(readonly options: HostRecord['options']) { state.hosts.push(this); }
   },
@@ -137,7 +136,6 @@ describe('shared runtime stable owner recommit', () => {
     await closeSharedTaskForTask('session', {});
     expect(state.journalClose).toHaveBeenCalledOnce();
   });
-  // Every online Desktop runs this; idle hosts must not read the server each tick.
   it('reads the server once per start or reconnect, then only while the host needs authority', async () => {
     const relay = start();
     const host = state.hosts[0];
@@ -149,27 +147,21 @@ describe('shared runtime stable owner recommit', () => {
     await vi.advanceTimersByTimeAsync(35_000);
     expect(serverReads()).toBe(3);
     host.needsAuthorityRefresh.mockReturnValue(false);
-    // A reconnect that finished between ticks is never observed offline.
     relay.getConnectionEpoch = () => 2;
     host.restore.mockRejectedValueOnce(new Error('offline'));
     state.forgetList.mockClear();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(serverReads()).toBe(4);
-    // The reconnect sync must not reuse a list cached before the reconnect.
     expect(state.forgetList).toHaveBeenCalledOnce();
-    // Fault radius: a reconnect, even with a failed sync, is answered by an HTTP
-    // read only; no relay restart and no peer/share revocation.
     expect(relay.start).not.toHaveBeenCalled();
     expect(relay.stop).not.toHaveBeenCalled();
     expect(relay.revoke).not.toHaveBeenCalled();
-    // A failed sync retries after the server interval, not on every local tick.
     await vi.advanceTimersByTimeAsync(25_000);
     expect(serverReads()).toBe(4);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(serverReads()).toBe(5);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(serverReads()).toBe(5);
-    // A clock set back an hour must not postpone the next needed read.
     host.needsAuthorityRefresh.mockReturnValue(true);
     vi.setSystemTime(Date.now() - 3_600_000);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -202,7 +194,6 @@ describe('shared runtime stable owner recommit', () => {
     const closing = closeSharedTasksBeforeLogout();
     expect(state.captureClose).toHaveBeenCalledExactlyOnceWith('owner', 'global');
     expect(state.close).not.toHaveBeenCalled();
-    // Another binding cannot change which host/journal this cleanup stops.
     finish();
     await closing;
     expect(outgoing.dispose).toHaveBeenCalledOnce();

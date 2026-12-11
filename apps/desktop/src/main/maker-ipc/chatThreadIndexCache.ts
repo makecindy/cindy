@@ -44,7 +44,6 @@ function isValidIndex(value: unknown, roomId: string): value is CachedRoomThread
     && typeof e.rootResolved === 'boolean' && isSeq(e.latestSeq));
 }
 
-/** Disposable per-room 话题 index cache: memory LRU + coalesced async atomic disk persistence. */
 export function createChatThreadIndexCache(endpoint: string, actorId: () => string, current: () => boolean) {
   const memory = new Map<string, CachedRoomThreadIndex | null>();
   const loading = new Map<string, Promise<CachedRoomThreadIndex | null>>();

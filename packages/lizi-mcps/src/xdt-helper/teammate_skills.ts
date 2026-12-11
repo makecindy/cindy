@@ -2,24 +2,19 @@ import { z } from "zod";
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
 import { okPayload } from "./_payload.js";
 
-/**
- * Teammate core topics outside the always-on core (cindy-bots-runtime.md §6「伙伴技能分层」). The core
- * prompt lists names and one line each; the full text is read with `read_teammate_skill` only when
- * the work needs it, so it stays out of every turn's context and reaches remote runtimes too.
- */
 export interface TeammateSkillText {
   name: string;
   description: string;
   body: string;
 }
 
-/** Core details: always available, read only when the work needs them. */
 export const TEAMMATE_CORE_TOPICS: Readonly<Record<string, TeammateSkillText>> = {
   tasks: {
     name: "tasks",
     description: "Opening tasks, getting their results back, and other computers.",
     body: [
       "Prefer completing work in the current chat. When the user asks for an independent task, or the work needs separate execution, an isolated workspace or parallel delivery, open an ordinary task with `send_to_session` (omit target to create one; pass a title, project_path and working_dir as needed). Say what is wanted and how to tell it is done; the task can read this chat with `get_chat_history` for background. When you need its result, ask it to send the result back to this chat with `send_to_session`. You remain responsible for reviewing and presenting the result; follow up by sending to the same task, not by opening another one.",
+      "When messaging an existing task with `send_to_session`, check `get_task_digest` first when unsure what it is currently running or whether messages are queued (and `list_session_queue` if `queued_count > 0`), then choose `delivery` based on intent: keep default `queue` for independent follow-up work or next steps after the current turn finishes; use `delivery: \"steer\"` for mid-turn corrections, stopping wrong direction, or urgent context the running turn depends on (if the task is idle it starts normally; if steering is unavailable it falls back to queueing safely). When a queued receipt shows `other_queued_messages` that are stale or conflicting, use `update/cancel/steer/move_session_queued_message` instead of stacking contradictory messages. Use `stop_session_turn` before sending only when the current turn must be abandoned completely.",
       "When work belongs to a different development project, use list_projects and start or continue its ordinary task with send_to_session. The group thread keeps the result and task reference. Creating a project is a separate create_project operation.",
       "For other task operations (queue, steer, stop, archive, runtime), query `get_capabilities` key `self-management` for the supported local and remote scope.",
       "You can also work on the user's other computers that allow remote control, through collaboration. `get_workspace_info` lists them as `execution_devices`; `create_worker` with `execution_device_id` runs that work, its directory and its commands on that computer, and never falls back to this one. A computer that is offline or has remote control turned off is unavailable.",
@@ -80,7 +75,6 @@ export const TEAMMATE_CORE_TOPICS: Readonly<Record<string, TeammateSkillText>> =
 
 const READ_NAMES = Object.keys(TEAMMATE_CORE_TOPICS);
 
-/** `read_teammate_skill`: the on-demand half of the teammate core. */
 export function registerTeammateSkillReader(registry: XdtHelperToolRegistry): void {
   registry.register({
     name: "read_teammate_skill",

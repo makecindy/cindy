@@ -22,15 +22,8 @@ type Pending = {
   timer: ReturnType<typeof setTimeout>;
 };
 
-/** A worker idle this long is stopped; the next dictation starts it again. */
 const IDLE_SHUTDOWN_MS = 10 * 60_000;
 
-/**
- * Owns the speaker-gate worker thread. The worker is started on first use,
- * loads the models once, and exits after a quiet period. A crashed worker
- * rejects everything in flight (the gate then fails open) and is restarted on
- * the next call.
- */
 export class SpeakerEngineHost {
   private worker: Worker | null = null;
   private loadedModels: ModelPaths | null = null;
@@ -46,7 +39,6 @@ export class SpeakerEngineHost {
     private readonly requestTimeoutMs = 15_000,
   ) {}
 
-  /** Starts the worker and loads models ahead of the first chunk. */
   warm(): Promise<void> {
     return this.ensureReady();
   }
@@ -74,7 +66,6 @@ export class SpeakerEngineHost {
     };
   }
 
-  /** Stops the worker (models deleted, app quitting). */
   shutdown(reason = 'shutdown'): void {
     this.clearIdleTimer();
     const worker = this.worker;
@@ -104,7 +95,6 @@ export class SpeakerEngineHost {
     this.loadedModels = models;
     const ready = this.send({ op: 'init', ...models }).then(() => undefined);
     this.readyPromise = ready;
-    // A failed load must not stick: the next call tries a fresh worker.
     ready.catch(() => {
       if (this.readyPromise === ready) this.shutdown('init_failed');
     });
@@ -116,8 +106,6 @@ export class SpeakerEngineHost {
     try {
       worker = this.ensureWorker();
     } catch (error) {
-      // A worker that cannot even start must reject like any other failure,
-      // so the gate fails open instead of breaking dictation start.
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
     const id = this.nextId++;
@@ -161,7 +149,6 @@ export class SpeakerEngineHost {
     };
     worker.on('error', onGone);
     worker.on('exit', (code) => onGone(new Error(`speaker worker exited (${code})`)));
-    // An idle worker must not keep the app alive on quit.
     worker.unref();
     this.worker = worker;
     return worker;

@@ -46,7 +46,6 @@ function identity() {
 let revision = 0;
 let active: AbortController | undefined;
 let sending = false;
-// Frequent turns using the same model should not re-read the grants file.
 let seenChoices: { owner: string; day: string; models: Set<string> } | undefined;
 export function interruptTokenReporting() {
   revision++;
@@ -66,8 +65,6 @@ export function revokeAllTokenReporting() {
       )
       .catch(() => log.warn('Local first-day window cleanup deferred'));
 }
-// Share enrollment across startup, selection and the periodic reporter. Otherwise two
-// first visits to the same profile could install different generations in its SQLite worker.
 let enrollment:
   | {
       owner: string;
@@ -131,8 +128,6 @@ export function prepareTokenReporting() {
 
 function encodeChoiceEntry(model: string, harness: string, modelFamily?: ModelFamily) {
   const base = harness === 'unknown' ? model : `h:${harness}:${model}`;
-  // Keep ordinary public choices on their legacy keys. An explicit Magpie family
-  // that differs from the public ID needs to survive decoding from the local ledger.
   return modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown' &&
     (model === 'other' || model === 'byok' || modelFamily !== inferPublicModelFamily(model))
     ? `${base}:f:${modelFamily}`
@@ -163,7 +158,6 @@ function decodeChoiceEntry(entry: string): {
   return { model, harness, modelFamily };
 }
 
-// Capture permission and owner at dispatch. Keep just one public choice per UTC day and harness.
 export function captureModelChoice(
   rawModel: string,
   rawHarness?: string,

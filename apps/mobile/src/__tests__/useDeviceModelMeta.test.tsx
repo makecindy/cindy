@@ -89,7 +89,6 @@ describe('useDeviceModelMeta', () => {
     expect(apiKeyStatus).toBe('unknown');
     expect(h.getModelPricing).not.toHaveBeenCalled();
 
-    // First online attempt fails transiently.
     h.statusByDevice.set('devA', 'online');
     h.getModelPricing.mockRejectedValueOnce(new Error('timeout'));
     h.getApiKeyPresent.mockRejectedValueOnce(new Error('timeout'));
@@ -100,7 +99,6 @@ describe('useDeviceModelMeta', () => {
     expect(apiKeyStatus).toBe('unknown');
     expect(h.getModelPricing).toHaveBeenCalledTimes(1);
 
-    // Reconnect bumps connectionEpoch -> automatically retries and populates state.
     h.epochByDevice.set('devA', 2);
     await act(async () => {
       root.render(createElement(Probe, { deviceId: 'devA' }));
@@ -126,7 +124,6 @@ describe('useDeviceModelMeta', () => {
     expect(apiKeyStatus).toBe('unknown');
     expect(h.getModelPricing).toHaveBeenCalledTimes(1);
 
-    // Next epoch loads new account's metadata.
     h.epochByDevice.set('devA', 2);
     await act(async () => {
       root.render(createElement(Probe, { deviceId: 'devA' }));
@@ -134,7 +131,6 @@ describe('useDeviceModelMeta', () => {
     expect(pricing).toEqual(PRICING);
     expect(h.getModelPricing).toHaveBeenCalledTimes(2);
 
-    // Single-device eviction while online refreshes immediately.
     h.getModelPricing.mockResolvedValueOnce({ 'claude-4': { inputUsdPerMtok: 3, outputUsdPerMtok: 15 } });
     await act(async () => {
       evictDeviceModelMeta('devA');
@@ -153,7 +149,6 @@ describe('useDeviceModelMeta', () => {
     expect(h.getModelPricing).toHaveBeenCalledTimes(1);
     expect(h.getApiKeyPresent).toHaveBeenCalledTimes(1);
 
-    // Simulate markDeviceAccessRevoked('devA') while relay link remains 'online'.
     await act(async () => {
       revokedDevicesStore.markRevoked('devA');
       evictDeviceModelMeta('devA');
@@ -163,14 +158,12 @@ describe('useDeviceModelMeta', () => {
     expect(h.getModelPricing).toHaveBeenCalledTimes(1);
     expect(h.getApiKeyPresent).toHaveBeenCalledTimes(1);
 
-    // Repeated eviction while still revoked must never trigger an RPC loop.
     await act(async () => {
       evictDeviceModelMeta('devA');
     });
     expect(h.getModelPricing).toHaveBeenCalledTimes(1);
     expect(h.getApiKeyPresent).toHaveBeenCalledTimes(1);
 
-    // Once access is re-granted, metadata loads cleanly again.
     await act(async () => {
       revokedDevicesStore.clearRevoked('devA');
     });

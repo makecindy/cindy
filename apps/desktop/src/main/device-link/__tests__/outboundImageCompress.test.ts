@@ -1,7 +1,3 @@
-/**
- * outboundImageCompress.test.ts — 出方向图片压缩的策略与守卫:
- * 格式分派 / skip 规则 / 防膨胀 / 失败回退。变换经 deps 注入,不触碰 sharp。
- */
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../../logger', () => ({
@@ -57,9 +53,6 @@ describe('compressOutboundImage', () => {
     const transform = vi.fn<OutboundImageTransform>().mockResolvedValue(out);
     const result = await compressOutboundImage(bigJpeg, 'image/jpeg', { transform });
     expect(transform).toHaveBeenCalledTimes(1);
-    // Avoid deep-equality walking the 2 MiB input buffer under the full desktop
-    // test suite; verify the buffer identity separately and keep the remaining
-    // transform options covered by a small object comparison.
     expect(transform).toHaveBeenCalledTimes(1);
     const transformInput = transform.mock.calls[0]?.[0];
     expect(transformInput?.bytes).toBe(bigJpeg);

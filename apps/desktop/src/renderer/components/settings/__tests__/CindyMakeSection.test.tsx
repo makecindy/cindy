@@ -157,7 +157,6 @@ function harness(
     cancelCindyMakeSource: api.cancelCindyMakeSource,
   });
   const starts = () => api.executeDesktopCommand.mock.calls.filter(([, ctx]) => !ctx.doctorAction);
-  /** Main's global source broadcast, whichever window or workflow drives the job. */
   const pushSource = async (status: MakeSourceStatus) => {
     await act(async () => {
       api.getCindyMakeSourceStatus.mockResolvedValue(status);
@@ -197,7 +196,6 @@ function renderVersions(ui: Parameters<typeof render>[0]) {
   );
 }
 
-/** Environment-specific cases explicitly enter the second tab after opening Settings. */
 function renderEnvironment(ui: Parameters<typeof render>[0]) {
   const view = renderVersions(ui);
   fireEvent.click(screen.getByRole('tab', { name: 'settings.cindyMake.tabs.environment' }));
@@ -252,7 +250,6 @@ describe('Settings > Cindy Make', () => {
       ),
     ).toBeTruthy();
     expect(await screen.findByText('0.1.99')).toBeTruthy();
-    // Sync is the one place the personal version moves; generating has no sync switch.
     expect(
       screen.queryByRole('switch', { name: 'settings.cindyMake.syncBeforeBuild.ariaLabel' }),
     ).toBeNull();
@@ -375,7 +372,6 @@ describe('Settings > Cindy Make', () => {
       .getByText('cindyMake.summary.technical')
       .closest('details') as HTMLDetailsElement;
     expect(details.open).toBe(false);
-    // The summary sits outside the technical details; hashes, local main and the folder sit inside.
     expect(details.contains(within(card).getByText('cindyMake.summary.personal'))).toBe(false);
     expect(details.contains(within(card).getByText('cindyMake.overview.localMain'))).toBe(true);
     expect(details.contains(within(card).getByText('/managed/source'))).toBe(true);
@@ -457,7 +453,6 @@ describe('Settings > Cindy Make', () => {
         await h.pushState({ source, upstreamMerge: { ...current, status }, personalSync: running });
         expect(within(card).getByText('cindyMake.sync.step.official')).toBeTruthy();
         expectVersionsVisible(card);
-        // One line says what Sync does; no second, technical status for the same work.
         expect(within(card).queryByText('cindyMake.merge.status.' + status)).toBeNull();
         expect(within(card).queryByText('settings.cindyMake.source.status.ready')).toBeNull();
         expect(
@@ -480,7 +475,6 @@ describe('Settings > Cindy Make', () => {
         expect(within(card).queryByText('cindyMake.merge.status.failed')).toBeNull();
         expect(within(card).getByText('cindyMake.sync.errors.failed')).toBeTruthy();
       } else expect(within(card).getByText('cindyMake.sync.doneDevelopment')).toBeTruthy();
-      // The result stays in the card; Sync does not add a toast on top.
       expect(toast.success).not.toHaveBeenCalled();
       expect(toast.error).not.toHaveBeenCalled();
       view.unmount();
@@ -570,7 +564,6 @@ describe('Settings > Cindy Make', () => {
       expect(within(card).getByRole('status').textContent).toBe(`cindyMake.merge.status.${status}`);
       expect(within(card).queryByText('cindyMake.overview.comparison.mainAhead')).toBeNull();
     }
-    // A conflict waits on Sync's line, whoever started the update.
     await h.pushState({
       source,
       upstreamMerge: { ...merge, status: 'resolving', hasWorkspace: true, sessionId: 'task' },
@@ -585,7 +578,6 @@ describe('Settings > Cindy Make', () => {
     expect(within(card).getAllByText('d'.repeat(12))).toHaveLength(1);
     expect(within(card).queryByText('b'.repeat(12))).toBeNull();
     expect(within(card).queryByText('c'.repeat(12))).toBeNull();
-    // The plain-language summary announces the status; the technical comparison stays silent.
     expect(within(card).getByRole('status').textContent).toBe(
       'cindyMake.summary.included.unverified',
     );
@@ -666,13 +658,11 @@ describe('Settings > Cindy Make', () => {
     const card = screen.getByRole('region', { name: 'settings.cindyMake.source.title' });
     expect(within(card).getByText('cindyMake.sync.waiting.working.official')).toBeTruthy();
     expect(within(card).getByRole('button', { name: 'cindyMake.merge.openTask' })).toBeTruthy();
-    // Sync itself waits: pressing it again would only show the same conflict.
     expect(
       within(card).getByRole('button', { name: 'cindyMake.sync.action' }).hasAttribute('disabled'),
     ).toBe(true);
     expect(confirmMerge).not.toHaveBeenCalled();
 
-    // Abandoning asks once, then gives the decision to Main.
     confirmMerge.mockResolvedValueOnce(false);
     fireEvent.click(within(card).getByRole('button', { name: 'cindyMake.sync.abandon.action' }));
     await waitFor(() => expect(confirmMerge).toHaveBeenCalledOnce());
@@ -795,7 +785,6 @@ describe('Settings > Cindy Make', () => {
     });
     const card = screen.getByRole('region', { name: 'settings.cindyMake.source.title' });
     expect(within(card).getByText('cindyMake.sync.waiting.missing')).toBeTruthy();
-    // No resolve button of the old lifecycle next to Sync.
     expect(screen.queryByRole('button', { name: 'cindyMake.merge.resolve' })).toBeNull();
     confirmMerge.mockResolvedValueOnce(false);
     fireEvent.click(within(card).getByRole('button', { name: 'cindyMake.sync.accept.action' }));
@@ -1252,7 +1241,6 @@ describe('Settings > Cindy Make', () => {
       ).toBeNull();
       fireEvent.click(within(sourceCard).getByText('settings.cindyMake.source.stop'));
       expect(h.api.cancelCindyMakeSource).toHaveBeenCalledTimes(1);
-      // Settings itself never started a doctor run for this job.
       expect(h.starts().filter(([name]) => name === 'cindy-make')).toHaveLength(0);
       await h.pushSource({ status: 'cancelled', path: 'C:\\managed\\source', error: 'cancelled' });
       expect(within(sourceCard).getByText('settings.cindyMake.source.retry')).toBeTruthy();

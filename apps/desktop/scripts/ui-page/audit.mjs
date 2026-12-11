@@ -1,7 +1,3 @@
-/**
- * Generic checks every variant receives, evaluated inside the page. Errors fail the
- * variant; warnings are reported for the agent to judge against the screenshots.
- */
 export function pageAudit() {
   const describe = (el) => {
     const testId = el.getAttribute('data-testid');
@@ -22,9 +18,6 @@ export function pageAudit() {
       continue;
     const style = getComputedStyle(el);
     if (style.visibility === 'hidden' || style.opacity === '0') continue;
-    // Standard screen-reader-only text is intentionally clipped, not visually truncated.
-    // Keep auditing ordinary clipped labels, including elements with an sr-only class
-    // that is not actually hidden by CSS.
     if (style.position === 'absolute' && parseFloat(style.width) <= 1
       && parseFloat(style.height) <= 1 && style.clip === 'rect(0px, 0px, 0px, 0px)') continue;
     const overflowX = el.scrollWidth > el.clientWidth + 1 && /hidden|clip/.test(style.overflowX);
@@ -36,8 +29,6 @@ export function pageAudit() {
       if (!el.closest('[title]')) truncatedWithoutTitle.push(item);
     } else if (overflowX || overflowY) clipped.push({ ...item, axis: overflowX ? 'x' : 'y' });
   }
-  // Model fields (ModelSelector triggerVariant="field") are at least 200px unless the whole row they sit
-  // in is narrower (MODEL_FIELD_MIN_WIDTH_PX): a squeezed field means its row should have wrapped.
   const narrowModelFields = [];
   for (const field of document.body.querySelectorAll('[data-model-field]')) {
     const box = field.getBoundingClientRect();
@@ -50,8 +41,6 @@ export function pageAudit() {
     if (box.width + 0.5 < Math.min(200, room))
       narrowModelFields.push(`${field.getAttribute('aria-label') || describe(field)} is ${Math.round(box.width)}px (row ${Math.round(room)}px)`);
   }
-  // Single-line Cindy Buttons (fixed height) should neither wrap into cramped lines nor
-  // overflow their pill frame when localized copy grows longer than the container.
   const wrappedOrOverflowingButtons = [];
   for (const btn of document.body.querySelectorAll('.cindy-button')) {
     if (wrappedOrOverflowingButtons.length >= 20) break;
@@ -99,16 +88,12 @@ export function pageAudit() {
     }
   }
   const runtime = window.__uiPage;
-  // Three or more segments read as a key on their own; two-segment text (`bots.send`, but also
-  // `example.com`) counts only when it is an actual translation key.
   const rawKeys = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walker.nextNode() && rawKeys.length < 20) {
     const value = walker.currentNode.textContent.trim();
     if (!/^[a-z][a-zA-Z0-9_-]*(\.[a-zA-Z0-9_-]+)+$/.test(value)) continue;
     const knownKey = runtime.isTranslationKey?.(value);
-    // Version badges are data, not unresolved translation keys. A known key
-    // still wins, so this exception cannot hide an actual requested translation.
     if (!knownKey && /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(value)) continue;
     if (/(\.[^.]+){2,}/.test(value) || knownKey) rawKeys.push(value);
   }

@@ -40,14 +40,6 @@ const FORBIDDEN_REFRESH_TOKEN_KEYS = new Set([
 const RELAY_CERT_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 const RELAY_CERT_UNKNOWN_SIGNER_MIN_MS = 5_000;
 
-/**
- * Optional encrypted OS credential store port for revocable device-scoped
- * credentials (`agent-net` / `self-hosted-relay`).
- *
- * Security invariant (`docs/dev-rules/credentials-and-local-storage.md`):
- * - NEVER backed by a custom plaintext file.
- * - NEVER stores `delegated-relay` short-lived account tokens or `refreshToken`.
- */
 export interface RevocableEdgeCredentialStore {
   read(): Promise<Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' | 'self-hosted-relay' }> | null>;
   write(config: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' | 'self-hosted-relay' }>): Promise<void>;
@@ -103,7 +95,6 @@ function assertNonEmptyString(raw: unknown, label: string): string {
 function sanitizeAgentNetForPersistence(
   config: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>,
 ): Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }> {
-  // Never persist memory-only fallback account tokens.
   return {
     mode: 'agent-net',
     deviceName: config.deviceName,
@@ -149,20 +140,6 @@ function buildAgentNetIdentity(
   };
 }
 
-/**
- * Production network edge controller for Cindy Remote Daemon (Scheme B-精简).
- *
- * Security & ownership invariants:
- * - Never accepts, stores, or refreshes account `refreshToken`.
- * - Supports revocable device-scoped authorization (`agent-net` device certificate
- *   or `self-hosted-relay` credential) so remote desktop remains reachable even when
- *   Cindy Desktop / Host exits or restarts.
- * - Supports short-lived memory-only `delegated-relay` access tokens for legacy V1
- *   official relay compatibility across Cindy upgrades; refreshes in place without
- *   interrupting active WebRTC remote desktop sessions.
- * - Immediately tears down the edge, stops active remote desktop, and clears all
- *   credentials on explicit logout, device removal (`4410`), or remote-control revoke.
- */
 export class RemoteDaemonEdgeManager {
   private readonly daemon: RemoteDaemonServer;
   private readonly credentialStore?: RevocableEdgeCredentialStore;
@@ -172,7 +149,6 @@ export class RemoteDaemonEdgeManager {
   private readonly now: () => number;
 
   private activeEdge: DeviceLinkEdge | null = null;
-  /** Connection epoch carried across edge rebuilds so guards from an old edge never match. */
   private connectionEpochFloor = 0;
   private activeConfig: RemoteDaemonEdgeConfig | null = null;
   private activeIssue: string | null = null;
@@ -208,12 +184,6 @@ export class RemoteDaemonEdgeManager {
     return this.activeIssue;
   }
 
-  /**
-   * Boot-time initialization for standalone/service daemon startup:
-   * 1. Restores any valid, unexpired revocable device credential from an OS-encrypted store.
-   * 2. Or honors explicit headless/service env (`CINDY_REMOTE_DAEMON_EDGE_WS_URL` +
-   *    `CINDY_REMOTE_DAEMON_EDGE_TOKEN`) for automated verification / self-hosted setups.
-   */
   async startFromEnvOrStore(): Promise<boolean> {
     if (this.disposed || !this.daemon.hasAuthorizationSettings()) return false;
     if (this.credentialStore) {
@@ -224,7 +194,6 @@ export class RemoteDaemonEdgeManager {
           return true;
         }
       } catch {
-        /* ignore corrupt/expired stored credential and wait for upstream attach */
       }
     }
 
@@ -339,7 +308,6 @@ export class RemoteDaemonEdgeManager {
           : {}),
         ...(fallbackRelayIdentity ? { fallbackRelayIdentity } : {}),
       };
-      // Validate cryptographic certificate and expiry eagerly (fail-closed).
       buildAgentNetIdentity(normalized, this.now());
       return normalized;
     }
@@ -360,7 +328,6 @@ export class RemoteDaemonEdgeManager {
       throw error;
     }
 
-    // Zero-drop in-place refresh for short-lived delegated V1 tokens on the same relay.
     if (
       this.activeEdge &&
       this.activeConfig?.mode === 'delegated-relay' &&
@@ -426,14 +393,12 @@ export class RemoteDaemonEdgeManager {
       return;
     }
 
-    // Persist ONLY revocable device-scoped credentials when an encrypted store is supplied.
     if (this.credentialStore) {
       if (next.mode === 'agent-net') {
         await this.credentialStore.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
       } else if (next.mode === 'self-hosted-relay') {
         await this.credentialStore.write(next).catch(() => {});
       } else {
-        // Delegated short-lived account tokens are NEVER persisted; clear prior revocable store.
         await this.credentialStore.clear().catch(() => {});
       }
     }
@@ -459,7 +424,6 @@ export class RemoteDaemonEdgeManager {
     const onConnectionIssue = (issue: { kind: string; detail?: string } | null) => {
       this.activeIssue = issue?.kind ?? null;
       this.daemon.setEdgeIssue(this.activeIssue);
-      // Server-side device removal (4410 / DEVICE_REVOKED): fail-closed immediately.
       if (issue?.kind === 'device-removed') {
         void this.revoke('device-removed');
       }
@@ -504,7 +468,6 @@ export class RemoteDaemonEdgeManager {
       });
     }
 
-    // `agent-net`: revocable Ed25519/X25519 device certificate.
     const signedFallback = config.fallbackAuthorizationScheme === 'CindyRelay';
     const fallbackIdentity = signedFallback && config.fallbackWsUrl && config.fallbackAccessToken && config.fallbackRelayIdentity
       ? {
@@ -615,7 +578,6 @@ export class RemoteDaemonEdgeManager {
         );
         authenticator.setCertificates(certs);
       } catch {
-        /* retry on next interval or unknown signer */
       }
     };
     const scheduleRefresh = (minIntervalMs: number) => {

@@ -1,7 +1,4 @@
-/**
- * xdt-helper/list_workers.ts —— 列出当前 workflow 所有 worker。
- */
-
+import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { z } from 'zod';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
@@ -14,7 +11,6 @@ export interface WorkerSummary {
   workerId: string;
   sessionId: string;
   role: string;
-  /** 'acp' = 插件引擎 Worker。 */
   agent: ControlWorkerEngine;
   model: string;
   effort: string | null;
@@ -24,7 +20,7 @@ export interface WorkerSummary {
   idleSince: string | null;
 }
 
-export interface ListWorkersDeps extends Pick<WorkerBatchContext, 'getWorkerBatchStore'> {
+export interface ListWorkersDeps extends OrcaRosterReceipt, Pick<WorkerBatchContext, 'getWorkerBatchStore'> {
   sessionId: string | undefined;
   getSessionContext?: () => {
     sessionId?: string;
@@ -53,6 +49,7 @@ export function registerListWorkersTool(
       }
       const store = deps.getWorkerBatchStore?.();
       if (wait_for_batch) await waitForWorkerCreationBatch(store, ctx.sessionId, wait_for_batch);
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.listWorkers({ leadSessionId: ctx.sessionId });
       if (!result.ok) {
         if (result.errorCode === 'HOST_NOT_READY') {
@@ -61,6 +58,7 @@ export function registerListWorkersTool(
         return errorPayload('INTERNAL', result.message);
       }
       const batches = store === deps.getWorkerBatchStore?.() ? readWorkerCreationBatches(store, ctx.sessionId) : [];
+      receipt?.confirmRoster(result.workers);
       return okPayload({
         ...(batches.length ? { creation_batches: batches } : {}),
         workers: result.workers,

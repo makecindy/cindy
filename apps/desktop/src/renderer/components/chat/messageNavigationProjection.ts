@@ -2,7 +2,6 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 import { deriveNavRailEntries, type NavRailEntry } from './messageNavRailModel';
 import { isStreamingTextOnlyUpdate } from './streamingMessageProjection';
 
-// 预览署名实际读取的来源字段。流式时历史行会换成浅拷贝，按字段比较才能复用；字段本身的引用不变。
 const SENDER_FIELDS = ['sourceDevice', 'sourcePlugin', 'automationOrigin', 'hookSource', 'sharedAuthorName', 'createdAt'] as const;
 
 function sameSender(before: NavRailEntry, after: NavRailEntry): boolean {
@@ -28,7 +27,6 @@ function sameEntries(before: readonly NavRailEntry[], after: readonly NavRailEnt
   );
 }
 
-/** One mounted task owns the cache; the existing model remains the only source of excerpt rules. */
 export function createMessageNavigationProjection(derive = deriveNavRailEntries) {
   const empty: NavRailEntry[] = [];
   let previous:
@@ -53,8 +51,6 @@ export function createMessageNavigationProjection(derive = deriveNavRailEntries)
       previous = { ...previous, messages, entries };
       return entries;
     }
-    // Steer belongs to the current question; synthetic/system/empty user rows
-    // close ownership too, so include them when selecting the last boundary.
     const tailStart = Math.max(
       0,
       messages.findLastIndex((row) => row.role === 'user' && row.delivery !== 'steer'),

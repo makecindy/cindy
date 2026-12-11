@@ -70,14 +70,14 @@ describe('bounded owner background steps', () => {
   );
 });
 
-// Exercise the actual bootstrap pipeline and its timer/wakeup market entrypoint,
-// not a second copy of the orchestration used only by tests.
 function pipeline() {
   const source = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
-  const setup = source.slice(
-    source.indexOf('const ownerBackgroundLog ='),
-    source.indexOf('// ── Custom protocol registration'),
-  );
+  const setupStart = source.indexOf('const ownerBackgroundLog =');
+  const setupEnd = source.indexOf('protocol.registerSchemesAsPrivileged([', setupStart);
+  if (setupStart < 0 || setupEnd <= setupStart) {
+    throw new Error('ownerBackgroundLog setup block not found');
+  }
+  const setup = source.slice(setupStart, setupEnd);
   const sync = source.slice(
     source.indexOf('function syncPluginMarketForActiveOwner('),
     source.indexOf('function parseOptionalDeviceLinkDeviceId('),
@@ -157,9 +157,6 @@ function pipeline() {
 }
 
 describe('production background pipeline', () => {
-  // PR #6667: foreground metadata checks must not reset the full-maintenance
-  // clock or take its writer slot. Fake time verifies the real bootstrap entry
-  // without waiting or introducing any plugin/disk work on focus.
   it('keeps periodic maintenance due during continuous foreground checks', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
@@ -282,18 +279,15 @@ describe('production background pipeline', () => {
       await expect(run.coordinator.ensure('startup')).resolves.toBe('completed');
       expect(run.syncMarket).toHaveBeenCalledTimes(1);
 
-      // No 1s/5s/15s/60s coordinator retries fire during the 60s Retry-After window.
       await vi.advanceTimersByTimeAsync(60_000);
       expect(run.syncMarket).toHaveBeenCalledTimes(1);
       expect(run.builtin).toHaveBeenCalledTimes(1);
       expect(run.oauth).toHaveBeenCalledTimes(1);
 
-      // Fires once after Retry-After + jitter (2_000ms when Math.random() === 0) and succeeds.
       await vi.advanceTimersByTimeAsync(2_000);
       expect(run.syncMarket).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
 
-      // Owner switch cancels any newly scheduled compensation retry.
       run.syncMarket.mockImplementationOnce(async (_trigger: string | undefined, options?: RateLimitOptions) => {
         options?.onRateLimited?.({ retryAt: Date.now() + 60_000, suppressedByCooldown: false });
         return 'failed';

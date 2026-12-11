@@ -1,4 +1,3 @@
-// guard: protocol-compatibility.md: list bootstrap flags and schedule-index invalidation must agree across Home, device detail and event adapters; static wire/call-site contract.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -24,7 +23,6 @@ describe('mobile remote session bootstrap', () => {
     expect(detailSource.split(sharedLoad)).toHaveLength(3);
     expect(detailSource).not.toContain('{ force: true }');
     expect(eventSource).toContain('projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread');
-    // Events invalidate the shared index centrally (and keep the task-page binding record current).
     expect(eventSource).toContain('noteScheduleEventInIndexCache(deviceId, {');
     expect(eventSource).toContain('invalidate: projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread,');
     const indexSource = readFileSync(resolve(process.cwd(), 'src/session/scheduleIndex.ts'), 'utf8');

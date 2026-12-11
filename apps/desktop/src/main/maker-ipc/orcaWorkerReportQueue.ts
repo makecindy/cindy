@@ -7,23 +7,11 @@ import {
   type SessionQueueControlDeps,
 } from './sessionQueueControl.js';
 
-/** Old Hosts wrote several reports as one row; those rows retain their count
- * and cannot be mistaken for a single withdrawable Worker report. */
 function autoBridgeReportCount(item: AgentInputQueuedMessage): number {
   if (item.origin?.kind !== 'orca') return 1;
   const count = item.origin.autoBridgeBatchCount;
   return count !== undefined && Number.isSafeInteger(count) && count > 0 ? count : 1;
 }
-
-/**
- * Worker 管理「自己发给 Lead、还排在 Lead 队列里没被读到」的回报：查看、改写、撤回、合并。
- *
- * 与 Lead 管理自己发给 Worker 的排队消息对称，但可见范围更窄：Worker 只看得到、也只动得了
- * 自己发的条目，Lead 队列里用户与其他 Worker 的消息只给总数，不给正文（2026-11-10 产品决策）。
- * 调用方身份由 orca_worker_bridge 的 resolveWorkerLink 核实后传入，这里不再信任模型参数。
- *
- * 契约见 docs/dev-rules/orca-team-architecture.md「消息派发与 auto-bridge」第 12 条。
- */
 
 export type WorkerReportQueueFailureCode =
   | 'QUEUED_MESSAGE_NOT_FOUND'
@@ -34,7 +22,6 @@ export type WorkerReportQueueFailureCode =
   | 'INVALID_ARGS'
   | 'INTERNAL';
 
-/** 核实过的 Worker 身份（来自持久化的 worker link）。 */
 export interface WorkerReportQueueIdentity {
   workerId: string;
   workerSessionId: string;
@@ -43,19 +30,15 @@ export interface WorkerReportQueueIdentity {
 
 export interface WorkerQueuedReport {
   queuedMessageId: string;
-  /** Lead 整个等待队列里的下标（0 = 下一条），用于判断自己的几条回报是否相邻。 */
   position: number;
   content: string;
-  /** true = 正在投递，不能再改写 / 撤回。 */
   consuming: boolean;
 }
 
 export interface WorkerReportQueueStatus {
   leadIsWorking: boolean;
-  /** 现在发给 Lead 的新消息会不会排队。 */
   willQueue: boolean;
   queuePaused: boolean;
-  /** Lead 队列里全部等待中的消息数，含 Worker 看不到正文的条目。 */
   queuedCount: number;
   reports: WorkerQueuedReport[];
 }
@@ -64,7 +47,6 @@ export type WorkerReportQueueFailure = {
   ok: false;
   errorCode: WorkerReportQueueFailureCode;
   message: string;
-  /** 合并失败时附最新队列，供 Worker 重新判断。 */
   status?: WorkerReportQueueStatus;
 };
 
@@ -93,14 +75,11 @@ export interface OrcaWorkerReportQueueDeps
       targets: readonly AgentInputQueuedMessage[],
     ) => AgentInputQueuedMessage | null,
   ): boolean;
-  /** Worker 当前的 role，用于重建回报前缀；查不到返回 undefined。 */
   resolveWorkerRole(workerId: string): Promise<string | undefined>;
-  /** 撤回这条回报后，Worker 当前这次派活还剩不剩回报；见 OrcaTeamService 的同名方法。 */
   reportWithdrawalStanding(
     workerSessionId: string,
     queuedMessageId: string,
   ): WorkerReportWithdrawalStanding;
-  /** 合并保留下来的回报接替被合并掉的、属于当前派活的回报。 */
   adoptQueuedReport(workerSessionId: string, queuedMessageId: string): void;
   log: { info: (message: string, meta?: Record<string, unknown>) => void };
 }
@@ -119,19 +98,15 @@ export interface OrcaWorkerReportQueue {
 }
 
 export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): OrcaWorkerReportQueue {
-  // 只用改写与撤回：定位、consuming 拒绝与竞态复核沿用公共事务边界。Worker 不能调序，
-  // 转插话在发送时用 delivery=steer 选择，因此这两项不接宿主能力。
   const queueControl = createSessionQueueControlService({
     getSnapshot: deps.getSessionQueueSnapshot,
     replaceQueuedMessage: deps.replaceQueuedMessage,
     removeQueuedMessage: deps.removeQueuedMessage,
     steerQueuedMessage: async () => ({ kind: 'gone' }),
     moveQueuedMessage: () => null,
-    // Worker 回报队列不接停点；hold 会因回读不到 held 而判失败，不会静默成功。
     holdQueuedMessage: () => undefined,
     releaseQueueHold: () => undefined,
   });
-  // 同一个 Worker 的写操作串行执行：并行撤回两条时，各自都会把对方当成「还有一条留着」。
   const mutationTails = new Map<string, Promise<unknown>>();
 
   function serialized<T>(workerSessionId: string, task: () => Promise<T>): Promise<T> {
@@ -145,12 +120,6 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
     return current;
   }
 
-  /**
-   * 老快照没有 senderSessionId：无法证明是这个 Worker 发的，一律不开放。失败轮的续跑／重发
-   * 副本沿用了原回报的来源，但那是 Lead 自己的恢复输入，不算 Worker 的回报。
-   * 多 Worker 合批是系统产物：首条 senderSessionId 仅作团队授权证据，不代表整批所有权，
-   * 任何单个 Worker 都不得查看／改写／撤回／合并整批，避免首个 Worker 覆盖其他 Worker 的报告。
-   */
   function isOwnReport(item: AgentInputQueuedMessage, identity: WorkerReportQueueIdentity): boolean {
     return (
       isOrcaCollaborationMessage(item) &&
@@ -236,8 +205,6 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
         const isQueuedReport = status.reports.some(
           (report) => report.queuedMessageId === params.queuedMessageId,
         );
-        // 回报被接收（含入队）时已经结清「这次派活欠 Lead 一份回报」，撤回后不会再自动补报。
-        // 所以这次派活唯一的回报不能撤；没有派活在跑时无账可查，至少要留一条回报在队列里。
         const standing = isQueuedReport
           ? deps.reportWithdrawalStanding(params.workerSessionId, params.queuedMessageId)
           : null;
@@ -249,7 +216,6 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
               'this is the only report of yours the Lead will receive; rewrite it with update_queued_report instead of withdrawing it',
           };
         }
-        // coordinator.remove 负责结清该条排队时登记的 accepted 回调。
         const controlled = await queueControl.cancel({
           sessionId: params.leadSessionId,
           queuedMessageId: params.queuedMessageId,
@@ -286,11 +252,7 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
             message: 'lead queue could not be restored; no messages were changed',
           };
         }
-        // 重建所需的异步读取必须在同步临界区之前完成。
         const role = await deps.resolveWorkerRole(params.workerId);
-        // 被合并掉的回报会经丢弃钩子销账；其中若有属于当前派活的，保留下来的那条要接替它的
-        // 账，否则合并后的回报会被当成更早派活的而放行撤回，Lead 就收不到本次结果。
-        // 必须在合并前判断：销账发生在合并之内。
         const carriesCurrentAssignment = params.queuedMessageIds.some((id) => {
           const standing = deps.reportWithdrawalStanding(params.workerSessionId, id);
           return standing === 'covered' || standing === 'last';

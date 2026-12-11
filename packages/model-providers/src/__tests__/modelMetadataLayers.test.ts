@@ -419,7 +419,6 @@ it("keeps local packaging names outside supplier public identity fallback", () =
   expect(resolveModelMetadata(r, "unknown", "model:local")).toEqual({});
   expect(resolveModelMetadata(r, "unknown", "vendor/model").name).toBe("Model");
   expect(resolveModelMetadata(r, "unknown", "model").name).toBe("Model");
-  // Local modelRef continues resolving explicitly; only public aliases opt cloud IDs in.
   expect(
     resolveModelMetadata(r, "unknown", r.localModels.models[0].modelRef!).name,
   ).toBe("Model");

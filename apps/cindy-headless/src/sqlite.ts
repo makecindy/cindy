@@ -1,7 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type Database from 'better-sqlite3';
 
-/** Adapter for Maker Core's small better-sqlite3-compatible surface. */
 export function openHeadlessSqlite(filePath: string): Database.Database {
   const database = new DatabaseSync(filePath);
   const compatible = {

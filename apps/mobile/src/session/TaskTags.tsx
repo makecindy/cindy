@@ -136,8 +136,6 @@ export function TaskTagDots({
       })}
     </View>
   );
-  // List dots are display-only; touches and long presses belong to the task row.
-  // Header dots can explicitly open task details, without a separate popover.
   return onPress ? (
     <Pressable
       accessibilityRole="button"
@@ -163,7 +161,6 @@ export function TaskTagDots({
     </View>
   );
 }
-/** Read-only labels beside the title; selection remains in the task menu. */
 export function TaskTagLabels({ tags = [] }: { tags?: TaskTag[] }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -272,7 +269,6 @@ export interface TaskTagSwatchState {
   name: string;
   color: string;
   checkColor: string;
-  /** White and uncolored swatches need an outline to stay visible on light surfaces. */
   outlined: boolean;
   selected: boolean;
 }
@@ -290,11 +286,9 @@ export interface TaskTagsCompactState {
 
 export type TaskTagsPage = 'list' | 'add' | 'edit' | 'delete';
 
-/** Shared editor state for platform renderers; transport and mutations stay in the panel. */
 export interface TaskTagsExpandedState {
   page: TaskTagsPage;
   tags: TaskTagSwatchState[];
-  /** Mutations in flight, offline, or the panel is read-only. */
   disabled: boolean;
   loading: boolean;
   message?: string;
@@ -304,7 +298,6 @@ export interface TaskTagsExpandedState {
   onToggle(id: string): void;
   onEdit(id: string): void;
   onAdd(): void;
-  /** Move the row at `from` so that it ends at index `to`. */
   onMove(from: number, to: number): void;
   form: {
     name: string;
@@ -344,7 +337,6 @@ export function TaskTagsPanel({
   onExpandedChange: (value: boolean) => void;
   renderCompact?: (state: TaskTagsCompactState) => ReactNode;
   renderExpanded?: (state: TaskTagsExpandedState) => ReactNode;
-  /** Reports the expanded page so a native sheet header can title it and go back. */
   onPageChange?: (page: TaskTagsPage | null, back: () => void, backDisabled: boolean) => void;
   showDone?: boolean;
 }) {
@@ -680,7 +672,6 @@ export function TaskTagsPanel({
     }
     if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
     dragFrame.current = null;
-    // Snap visually before committing the reordered array, so release never jumps back.
     dragY.value = withTiming(
       (active.to - active.from) * 44 - dragScroll.value,
       { duration: motionDuration.fast, easing: Easing.bezier(...motionEasing.move), reduceMotion: ReduceMotion.System },
@@ -829,7 +820,6 @@ export function TaskTagsPanel({
   backRef.current = back;
   const stableBack = useCallback(() => backRef.current(), []);
   const reportedPage = expanded ? page : null;
-  // Back is a no-op while the form is saving; the header must show that, not just ignore taps.
   const backDisabled = reportedPage !== null && formOpen && !deletion && busy;
   const pageListener = useRef(onPageChange);
   pageListener.current = onPageChange;
@@ -848,7 +838,6 @@ export function TaskTagsPanel({
     outlined: tag.color === 'white' || tag.color === 'none',
     selected: selected.some((item) => item.id === tag.id),
   });
-  // The native shortcut row shares transport, cache and mutations with the editor.
   if (!expanded && renderCompact) {
     const reason = blocked ? 'offline' : error || (!hasCatalog && busy ? 'loading' : '');
     return renderCompact({
@@ -875,8 +864,6 @@ export function TaskTagsPanel({
       disabled: busy || blocked,
       loading: !hasCatalog && busy,
       message: reason ? t(`taskTags.${reason}`) : undefined,
-      // Retry re-reads the catalog, so only offer it for a failed read. A failed write
-      // (create / save / delete) must not look retried by a button that only refreshes.
       canRetry:
         !blocked &&
         !busy &&
@@ -1012,7 +999,6 @@ export function TaskTagsPanel({
         }}
       >
         {formOpen && !deletion && (
-          // 统一返回键:共享 ScreenBackButton(44pt、ChevronLeft、统一按压态)。
           <ScreenBackButton
             onPress={busy ? undefined : closeEditor}
             testID="taskTags.back"
@@ -1021,8 +1007,6 @@ export function TaskTagsPanel({
         <Text
           style={[
             { flex: 1 },
-            // 两种形态是两个角色,各自整行照抄 §3:收起 = 短元数据 12/18 · 400 · 二级色;
-            // 展开 = 面板顶栏标题 16/22 · 600 · 主色。每档都配行高。
             expanded ? taskTagsHeadingExpanded(colors) : taskTagsHeadingCollapsed(colors),
           ]}
         >
@@ -1141,9 +1125,6 @@ export function TaskTagsPanel({
         <View ref={viewportRef} collapsable={false}>
           <ScrollView
             ref={listRef}
-            // This list is rendered inside the Android native action-sheet
-            // ScrollView; opt into Android's nested-scroll contract on both
-            // sides so tag scrolling remains usable at either edge.
             nestedScrollEnabled
             scrollEnabled={!draggedId}
             scrollEventThrottle={16}

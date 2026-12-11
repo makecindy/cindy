@@ -1,6 +1,5 @@
 import type { DesktopInput } from '@cindy/device-link';
 
-// Coordinate actual input, not the lifetime of a remote desktop connection.
 const humans = new Set<HumanDesktopInput>();
 const actions = new Set<Promise<void>>();
 const waiters: Array<() => void> = [];
@@ -15,9 +14,6 @@ export const isAgentDesktopInputActive = (): boolean => actions.size > 0;
 export const hasRemoteDesktopInput = (): boolean => humans.size > 0;
 export const isHumanDesktopInputActive = (): boolean => [...humans].some((human) => human.busy);
 
-/** Pause new input only after every native gesture/action has finished. This
- * lease belongs to the signed client, not the Node task runtime. A failed
- * upgrade releases it; exiting a client cannot transfer a held key. */
 export function pauseDesktopInputForClientUpgrade(): { release(): void } | null {
   if (upgradePause || actions.size || waiters.length || isHumanDesktopInputActive()) return null;
   const token = Symbol('client-upgrade');
@@ -35,7 +31,6 @@ function assertInputNotPaused(): void {
     'Desktop is reconnecting during an upgrade. No input was dispatched.');
 }
 
-/** Tracks queued native input and held gestures for one input-helper generation. */
 export class HumanDesktopInput {
   private held = new Set<string>();
   private pending = 0;
@@ -64,8 +59,6 @@ export class HumanDesktopInput {
         else this.held.delete(id);
       }
     }
-    // Reserve human priority immediately. Let an already-dispatched primitive
-    // finish before moving focus; the Agent yields before its next text chunk.
     const ready = Promise.all([...actions]).then(() => undefined);
     let completed = false;
     return {
@@ -83,7 +76,6 @@ export class HumanDesktopInput {
     this.stopping = true;
   }
 
-  // Called only after native release/exit, never merely when key-up is queued.
   release(): void {
     this.released = true;
     humans.delete(this);
@@ -94,7 +86,6 @@ function inputError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });
 }
 
-/** FIFO admission for one logical input (including all of its text chunks). */
 export function withAgentDesktopInput<T>(
   run: (assertCurrent: () => void) => Promise<T>,
   options: { signal?: AbortSignal; assertCurrent?: () => void } = {},
@@ -137,7 +128,6 @@ async function runOwnedInput<T>(
       'Remote desktop input is active. Yield briefly, then get fresh window state before retrying; the remote connection can stay open.',
     );
   }
-  // Validate after waiting, atomically with ownership acquisition.
   validate?.();
   const startedAt = revision;
   let finish!: () => void;
@@ -157,7 +147,6 @@ async function runOwnedInput<T>(
   } finally {
     actions.delete(done);
     finish();
-    // A refused waiter does not own input; keep draining until one does.
     while (actions.size === 0 && waiters.length > 0) waiters.shift()!();
   }
 }

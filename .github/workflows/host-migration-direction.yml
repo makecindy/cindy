@@ -1,0 +1,135 @@
+name: host-migration-direction
+
+# 观察期：PR 改到桌面主进程时，报告 Host 待迁通道实现与持久化写入方的增量，只写 Step Summary，不阻塞合并。
+# 判定、容差与豁免见 scripts/check-host-migration-direction.mjs 和 docs/host/migration-direction-baseline.json。
+# 各步骤失败都只记进摘要、任务照常通过；唯一例外是 PR 改了检查器本身而它的单测失败，这时任务失败。
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - apps/desktop/src/main/**
+      - docs/host/migration-direction-baseline.json
+      - scripts/check-host-migration-direction.mjs
+      - scripts/__tests__/check-host-migration-direction.test.mjs
+      - .github/workflows/host-migration-direction.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-migration-direction-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    name: check:host-migration-direction (report-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: ${{ !github.event.pull_request.draft }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Resolve comparison base commit
+        id: base
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          COMPARE_BASE=$BASE_SHA
+          if git rev-parse --verify 'HEAD^2^{commit}' >/dev/null 2>&1; then
+            COMPARE_BASE=$(git rev-parse HEAD^1)
+          elif ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          fi
+          echo "COMPARE_BASE=$COMPARE_BASE" >> "$GITHUB_ENV"
+
+      - name: Setup pnpm
+        id: pnpm
+        continue-on-error: true
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        id: node
+        continue-on-error: true
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        id: install
+        continue-on-error: true
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Test the direction check
+        id: selftest
+        continue-on-error: true
+        run: node --test scripts/__tests__/check-host-migration-direction.test.mjs
+
+      - name: Report migration direction
+        id: analyze
+        if: steps.base.outcome == 'success'
+        continue-on-error: true
+        run: |
+          node scripts/check-host-migration-direction.mjs --base "$COMPARE_BASE" --head HEAD --report-only \
+            --json "$RUNNER_TEMP/host-migration-direction.json" | tee "$RUNNER_TEMP/host-migration-direction.txt"
+
+      - name: Write summary
+        if: ${{ always() }}
+        env:
+          OUTCOMES: >-
+            Checkout=${{ steps.checkout.outcome }}
+            比较基点=${{ steps.base.outcome }}
+            pnpm=${{ steps.pnpm.outcome }}
+            Node.js=${{ steps.node.outcome }}
+            安装依赖=${{ steps.install.outcome }}
+            检查器单测=${{ steps.selftest.outcome }}
+            方向分析=${{ steps.analyze.outcome }}
+          SELFTEST: ${{ steps.selftest.outcome }}
+        run: |
+          block=false
+          unfinished=''
+          status=0
+          git diff --quiet "$COMPARE_BASE" HEAD -- scripts/check-host-migration-direction.mjs \
+            scripts/__tests__/check-host-migration-direction.test.mjs || status=$?
+          case "$status" in
+            0) ;;
+            1) if [ "$SELFTEST" = failure ]; then block=true; fi ;;
+            *) unfinished="、检查器差异（git diff $status）" ;;
+          esac
+          {
+            echo '## Host 迁移方向（观察期，仅报告）'
+            echo
+            if [ "$block" = true ]; then
+              echo '本 PR 改了检查器，而检查器单测失败，本任务判为失败。'
+              echo
+            fi
+            for pair in $OUTCOMES; do
+              if [ "${pair#*=}" != success ]; then unfinished="$unfinished、${pair%%=*}（${pair#*=}）"; fi
+            done
+            if [ -n "$unfinished" ]; then
+              echo "未完成的步骤：${unfinished#、}。原因见对应步骤日志。"
+              echo
+            fi
+            if [ -s "$RUNNER_TEMP/host-migration-direction.txt" ]; then
+              echo '~~~~text'
+              cat "$RUNNER_TEMP/host-migration-direction.txt"
+              echo '~~~~'
+            else
+              echo '方向分析没有输出。'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$block" = false ]

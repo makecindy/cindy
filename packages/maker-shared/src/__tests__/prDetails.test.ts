@@ -1,16 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：prDetails 的纯函数，即桌面 PR 浮窗与手机 PR 详情抽屉显示的 CI 列表、
- *   审批人与评论数，以及发往电脑端 `get_pr_details` 的参数。
- * - 规则依据：CI 列表与卡片计数同一归类口径（电脑端 summarizeChecks）；宁可退回汇总也不展示
- *   不完整列表（漏掉失败项或更晚的表态）；外开链接只能落在本 PR 所在仓库；评论总数缺省 /
- *   null / 小于未解决数时不显示总数；评论数变化不让详情作废。
- * - 现有覆盖缺口：新模块，此前没有任何代码把 GitHub 明细行变成面板行。
- * - 最小失败输入：CANCELLED 被当成运行中；他站 detailsUrl 变成可点链接；后来的普通评论抹掉
- *   批准；超过 300 行或 partial 的回包被当作全部；电脑端回答的是更新的 head；commentCount=1
- *   而 unresolvedCount=2；一类明细抛错连带另一类也丢失；第二页仍带 freshness=refresh。
- * - tier：unit（纯函数 + 内存 fake read，无 IO、无计时器）。实测耗时 < 1s。
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { PrStatusResult } from '../sessionPrRefs';
 import {

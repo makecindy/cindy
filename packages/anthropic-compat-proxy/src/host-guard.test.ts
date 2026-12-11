@@ -29,7 +29,6 @@ describe('isLoopbackHost', () => {
   });
 
   it('rejects near-loopback lookalikes that are not the exact allowlist', () => {
-    // 故意收窄:整个 127.0.0.0/8 段、IPv4-mapped IPv6、以及空串都不算 loopback。
     expect(isLoopbackHost('127.0.0.2')).toBe(false);
     expect(isLoopbackHost('127.1.2.3')).toBe(false);
     expect(isLoopbackHost('::ffff:127.0.0.1')).toBe(false);
@@ -42,13 +41,11 @@ describe('resolveListenHost', () => {
     for (const host of ['127.0.0.1', '::1', 'localhost']) {
       const allowed = resolveListenHost(host, false);
       expect(allowed).toEqual({ ok: true, host });
-      // 逃生阀开着也不该给 loopback 加警告(它本就安全)。
       expect(resolveListenHost(host, true)).toEqual({ ok: true, host });
     }
   });
 
   it('normalizes surrounding whitespace and returns trimmed host', () => {
-    // ok: true 时返回的 host 必须已 trim,可直接用于 server.listen()
     expect(resolveListenHost('  127.0.0.1  ', false)).toEqual({ ok: true, host: '127.0.0.1' });
     expect(resolveListenHost('  ::1\n', false)).toEqual({ ok: true, host: '::1' });
   });

@@ -1,18 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：Desktop proxy → 真实 HTTP → Host 通用 route → 生产绑定（provider-catalog）。
- * - 依据／缺口：4G-3 首次把 provider presets 与本机 CLI 扫描移到 Host。既有 route 测试只验证表结构，
- *   没有覆盖 hold 下读取、扫描失败降级、读中切号和非法参数。
- * - 最小失败输入：扫描抛错、扫描中切 owner、presets 带多余参数、过期 ctx 直连绑定。
- * - 首轮复审补充（review-r1）：用生产扫描器 scanHostLocalCli 走同一 HTTP 入口。hold 中绑定只剩
- *   native-provider-auth.json.bak 时扫描只在内存里读，不改名恢复、不建 mutation-lock.db；
- *   sharedWithCindy 与桌面同一判据（localCliCredentialShare）：别的 owner 的绑定、已断开的标记、
- *   inode 不同但留着旧共享标记、CODEX_HOME 指向另一目录，四种情况都是 false。
- * - 第二轮复审补充（review-r2）：Codex 失效标记在扫描里只看是否存在（一次 lstat），不解析、不修复。
- *   hold 中损坏的标记逐字留在原处；带摘要的普通标记不再让扫描打开 auth.json（读取计数为 0）；
- *   持久断开后就地刷新 CLI 登录，仍显示未沿用。
- * - tier：进程内联调；隔离 HOME 与临时 profile，单 loopback HTTP listener，无 Electron、不读真实 CLI。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -33,7 +18,8 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import type { LocalCliDetection } from '../../../desktop/src/shared/localCliDetect.ts';
-import { providerCatalogIpcBindings } from './provider-catalog.ts';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostCindyCodexHome, scanHostLocalCli } from '../agent/local-cli-scan.ts';
 import { HOST_TEST_SYSTEM_CODEX_AUTH_ENV } from '../agent/codex-system-login.ts';
 import { CODEX_USER_DISCONNECT_REASON, writeInvalidatedSystemCodexAuthMarker } from '../../../desktop/src/main/maker-host/codex-auth-invalidation.ts';
@@ -79,16 +65,15 @@ async function fixture(context: TestContext, {
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
   };
-  const bindings = providerCatalogIpcBindings({
+  const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({
     providerCatalog: {
       listPresets: () => PRESETS,
       getModelRegistry: () => REGISTRY,
       scanLocalCli,
       getPendingClaudeStartupProbe: () => held ? undefined : getPendingClaudeStartupProbe(),
-      isOwnerCurrent,
-      isOwnerBoundaryPending: () => false,
     },
-  });
+    ownerIngress: { isOwnerCurrent, isOwnerBoundaryPending: () => false },
+  }))['provider-catalog'];
   const events: RouteEvent[] = [];
   const route = createHostIpcRoute({
     instanceId: INSTANCE,
@@ -189,12 +174,6 @@ test('a stale binding context is refused before any catalog read', { timeout: 10
   h.assertNoMismatch();
 });
 
-/**
- * The production Host scanner behind the route. Cindy's codex-home lives in the profile; the CLI
- * home the scan reports is set through CODEX_HOME to a temporary directory, so nothing under the
- * real (or the isolated) home is touched. `link` makes Cindy's auth.json the CLI's own file, as
- * reconcile does when both sides hold the same account.
- */
 async function realScan(t: TestContext, getPendingClaudeStartupProbe?: () => Promise<void> | undefined) {
   let profile = '';
   const h = await fixture(t, { scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profile)), getPendingClaudeStartupProbe });
@@ -218,7 +197,6 @@ async function realScan(t: TestContext, getPendingClaudeStartupProbe?: () => Pro
     resetClaudeCliLoginStatusForTest();
   });
   process.env.CODEX_HOME = cliHome;
-  // What the Host reconciles with in a source run: the same CLI login, by its default path.
   process.env[HOST_TEST_SYSTEM_CODEX_AUTH_ENV] = cliAuth;
   const link = (target: string) => { fs.rmSync(localAuth, { force: true }); fs.linkSync(target, localAuth); };
   link(cliAuth);
@@ -256,7 +234,6 @@ test('a cold scan reuses the in-flight Claude startup probe unless the profile i
 
 test('a local CLI scan during a hold reads a binding left only as a backup without restoring it', { timeout: 10000 }, async t => {
   const f = await realScan(t);
-  // Claude Code reports a login, so its binding is read as well.
   publishClaudeCliLoginStatus({ loggedIn: true });
   f.bind({ openai: 'owner-a', anthropic: 'owner-a' });
   fs.renameSync(f.binding, `${f.binding}.bak`);
@@ -291,13 +268,11 @@ test('sharedWithCindy follows the desktop judgment and is false whenever Cindy i
   fs.rmSync(path.join(f.cindyHome, 'auth-invalidated-system.json'));
   assert.equal((await codex()).sharedWithCindy, true);
 
-  // Cindy's copy was replaced by its own file; the old shared flag is no proof any more.
   f.bind({ openai: 'owner-a', sharedSystemCredential: { openai: 'owner-a' } });
   fs.rmSync(f.localAuth);
   fs.writeFileSync(f.localAuth, 'synthetic-isolated-login');
   assert.equal((await codex()).sharedWithCindy, false, 'a different file with a stale shared flag');
 
-  // The scan reports the CLI under CODEX_HOME; Cindy shares the default login, not that one.
   f.link(f.cliAuth);
   f.h.hold(true);
   process.env.CODEX_HOME = f.otherCliHome;
@@ -307,10 +282,6 @@ test('sharedWithCindy follows the desktop judgment and is false whenever Cindy i
   f.h.assertNoMismatch();
 });
 
-/**
- * Counts every way a module can open a file for its bytes, for the listed paths only. The scan
- * may stat credential files; reading them is the defect this guards against.
- */
 function countContentReads(t: TestContext, files: string[]) {
   const watched = new Set(files.map(file => path.resolve(file)));
   const hits: string[] = [];
@@ -351,7 +322,6 @@ test('the scan never opens a credential file for its contents, even with a diges
   const f = await realScan(t);
   f.bind({ openai: 'owner-a' });
   const markerFile = path.join(f.cindyHome, 'auth-invalidated-system.json');
-  // An ordinary invalidation marker with digests, written by the production writer.
   assert.ok(writeInvalidatedSystemCodexAuthMarker(f.cindyHome, f.cliAuth, 'refresh_token_reused', f.localAuth));
   assert.ok(JSON.parse(fs.readFileSync(markerFile, 'utf8')).sha256, 'the fixture marker carries a digest');
   const reads = countContentReads(t, [f.cliAuth, f.localAuth, path.join(f.otherCliHome, 'auth.json')]);
@@ -366,7 +336,6 @@ test('the scan never opens a credential file for its contents, even with a diges
 test('a durable Codex disconnect still reads as not shared after the CLI login is refreshed in place', { timeout: 10000 }, async t => {
   const f = await realScan(t);
   const codex = async () => (await f.scan())['codex-cli'];
-  // The user disconnected; the binding and the old link are still there (disconnect not finished).
   f.bind({ openai: 'owner-a' });
   assert.ok(writeInvalidatedSystemCodexAuthMarker(f.cindyHome, f.cliAuth, CODEX_USER_DISCONNECT_REASON, f.localAuth));
   assert.equal((await codex()).sharedWithCindy, false);

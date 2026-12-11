@@ -31,7 +31,6 @@ function resetLabel(source: Source, now: number, strings: Strings, compact: bool
 
 function QuotaTube({ source, small, dense, stale, panel, opening }: {
   source: Source; small: boolean; dense: boolean; stale: boolean; panel: boolean;
-  /** Position in the row when the liquid plays the opening; absent, it is drawn still. */
   opening?: number;
 }) {
   const { colors, mode } = useTheme();
@@ -45,8 +44,6 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   const cycleLiquid = cycleFraction > fill + 0.01 ? Math.max(liquid + 2, innerHeight * cycleFraction) : 0;
   const partialCycleCap = cycleFraction < 0.985;
   const alert = source.level === 'error' ? colors.quotaBarCrit : source.level === 'warn' ? colors.quotaBarWarn : null;
-  // With plenty left the widget's liquid is teal. The menu bar panel's is its ink at an
-  // opacity, so the well shows through and only a low level brings color.
   const tint = alert ?? (panel ? colors.textPrimary : colors.quotaWidgetPlenty);
   const tintOpacity = alert || !panel ? 1 : mode === 'dark' ? 0.72 : 0.46;
   return <Svg width={width} height={height} accessible={false} opacity={stale ? 0.45 : 1}>
@@ -61,7 +58,6 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
         </ClipPath>
       )}
     </Defs>
-    {/* Tube wall: a hairline like the widget's, slightly heavier when emphasized (registered geometry). */}
     <Rect x={0.5} y={0.5} width={width - 1} height={height - 1} rx={corner} fill={'url(#well' + id + ')'}
       stroke={source.emphasized ? colors.borderStrong : colors.borderTranslucent} strokeWidth={source.emphasized ? 1.25 : 1} />
     <G clipPath={'url(#clip' + id + ')'}>
@@ -69,7 +65,6 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
         `M${i * 7 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.borderTranslucent} strokeWidth={iconStroke.regular} />}
       {cycleLiquid > 0 && (
         <G clipPath={'url(#cycle' + id + ')'}>
-          {/* Recovery level: a 1pt hatch and dashed edge like the widget's (registered geometry, not icon strokes). */}
           <Rect x={inset} y={height - inset - cycleLiquid} width={innerWidth} height={cycleLiquid + 4} fill={colors.textSecondary} fillOpacity={0.1} />
           <Path d={Array.from({ length: Math.ceil((height + width) / 6) }, (_, i) =>
             `M${i * 6 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.textSecondary} strokeOpacity={0.24} strokeWidth={1} />
@@ -91,12 +86,6 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   </Svg>;
 }
 
-/**
- * `stale` dims every tube: the whole snapshot is old, not only the sources the computer marked.
- * `palette` picks whose colors the tubes wear: the Home Screen widget's or the menu bar panel's.
- * `opening` plays the menu bar panel's opening once: rising liquid and numbers counting up,
- * read in the snapshot's `locale`.
- */
 export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, locale = 'en-US' }: {
   sources: Source[]; strings: Strings; compact?: boolean; stale?: boolean; palette?: 'widget' | 'panel'; opening?: boolean; locale?: string;
 }) {
@@ -176,7 +165,6 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   identity: { alignItems: 'center', marginTop: spacing.sm, gap: spacing.xs, width: '100%' },
   compactIdentity: { marginTop: spacing.xs, gap: 0 },
   markSlot: { height: iconSize.lg, alignItems: 'center', justifyContent: 'center' },
-  // 到重置时用不完：「尽情用」的邀请色(2026-12-05 用户裁决)，不随离重置的远近变黄变红。
   quotaResetSpare: { color: c.quotaBarSpare },
   name: { ...textStyles.micro, color: c.textSecondary, textAlign: 'center', width: '100%' },
   when: { ...textStyles.micro, color: c.textSecondary, fontWeight: fontWeight.medium, textAlign: 'center', fontVariant: ['tabular-nums'], width: '100%' },

@@ -10,37 +10,23 @@ import type { ModelAccessStatus } from '../../../desktop/src/shared/modelAccess.
 import { heldCredentialMessage } from './held-credentials.js';
 import { holdError } from './profile-hold.js';
 
-/** The same credential state machine and owner metadata used by Desktop. The
- * gateway object is live: running adapters never retain a replaced API key. */
 export function createHostModelAccess(options: {
   ownerId: string; region: AuthRegion;
   readKey(): string | null; writeKey(value: string): boolean;
   request(path: string, method: 'GET' | 'POST'): Promise<CredentialsPayload>;
   publish(status: ModelAccessStatus): void;
   onKeyChanged(): void;
-  /** Coexistence plan A: a Cindy desktop app running on its own uses this profile. */
   isProfileHeld(): boolean;
-  /** Raised each time such a hold begins (input-queue.mjs profileHoldGeneration). */
   profileHoldGeneration(): number;
 }) {
   const owner = activeOwnerScopeKey();
   const log = createLogger('host-model-access');
-  // The process-wide store, as the desktop's model access uses: shared readers such as
-  // effectiveXdGatewayBaseUrl (the one-shot requests) then see what this sync writes.
   const metadata = getModelAccessCredentialsStore();
   let closed = false;
   const replaced = new Set<string>();
   const current = () => !closed && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   const check = () => { if (!current()) throw new Error('MODEL_ACCESS_OWNER_CHANGED'); };
   const enabled = () => current() && !isProviderDisabled(readModelDisableOverrides(), 'xd');
-  // Coexistence plan A: while held, nothing here writes the Cindy AI Key or the owner's
-  // model-access-credentials.json, both shared with the desktop (held-credentials.ts). No
-  // synchronization starts or makes its next attempt while held; the skipped one runs once when the
-  // hold ends (resumeAfterProfileHold). A round's answer is dropped if a hold began after admission,
-  // even if it has already ended: the answer is not saved, and a fresh round runs.
-  // Known limit: a hold that begins between the last check below and the GET reaching the network
-  // still lets that one read go out; nothing it answers is saved. Checking it in the same synchronous
-  // step as the dispatch needs the server API's dispatch hook (with model-access:rotate, after 4G-5a).
   const held = () => options.isProfileHeld();
   let pendingSync: 'silent' | 'normal' | null = null;
   const heldRefusal = () => holdError(heldCredentialMessage('the Cindy AI Key is not synchronized'));
@@ -105,10 +91,8 @@ export function createHostModelAccess(options: {
   };
   return {
     gateway, sync, reportRejectedKey: rejection.reportUsedKey,
-    /** An agent turn ended on a rejected Cindy AI Key without saying which key it used. */
     reportCurrentKeyRejected: rejection.reportCurrentKey,
     isReplacedKey: (value: string) => current() && replaced.has(keyFingerprint(value)),
-    /** The window's retry (model-access:retry): 409 when a hold kept its answer from being saved. */
     async retry() {
       check();
       if (held()) { defer(false); throw heldRefusal(); }
@@ -120,7 +104,6 @@ export function createHostModelAccess(options: {
       if (crossedHold()) throw heldRefusal();
       return status;
     },
-    /** The hold ended (main.ts onInputReleased): the synchronization it skipped runs once, for this owner only. */
     resumeAfterProfileHold: resume,
     async start() {
       check(); sync.handleAuthChange({ isAuthenticated: true, userId: options.ownerId, realm: options.region });

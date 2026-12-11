@@ -1,7 +1,3 @@
-/**
- * 伙伴自有 IM 连接运行时: 添加 → 起实例 → 交凭证建连; 连不上整条撤销(记录 + 凭证);
- * 移除 → 归档专线、解绑、清凭证、注销编排器; 停止只放实例不删记录。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +20,6 @@ const h = vi.hoisted(() => ({
   sent: [] as Array<{ channel: string; payload: unknown }>,
   ownerKey: 'owner-a',
   drainWechat: vi.fn(async (update: () => void, isCurrent: () => boolean) => { if (isCurrent()) update(); }),
-  /** 每次 Telegram setConfig 落盘前调用(测并发添加 / 建连期间切账号)。 */
   beforeTelegramSetConfig: null as (() => Promise<void> | void) | null,
 }));
 
@@ -48,7 +43,6 @@ vi.mock('../../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.ownerKey,
   isAppSessionBoundaryPending: () => false,
 }));
-// 记录存储(.js 说明符)与凭证存储(无后缀说明符)解析到同一个模块: 一份 mock 同时提供两者。
 vi.mock('../../ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-a', ...parts),
   ownerScopedImSecrets: {
@@ -147,7 +141,6 @@ function fakeTelegram(prefix: string, opts: { connect: boolean }) {
     setConfig: vi.fn(async (payload: { token: string; ownerUserId: string }) => {
       await h.beforeTelegramSetConfig?.();
       if (telegramSaveTimesOutOnce) {
-        // 传输层握手超时: 凭证已回滚, 只把「是超时」报上来。
         telegramSaveTimesOutOnce = false;
         set({ kind: 'error', reason: 'handshake timed out', code: 'network' } as typeof status);
         return { status, ownerUserId: null, botUsername: null, saveErrorStatus: status, saveTimedOut: true };
@@ -161,7 +154,6 @@ function fakeTelegram(prefix: string, opts: { connect: boolean }) {
         return { status, ownerUserId: null, botUsername: null, saveErrorStatus: status };
       }
       set({ kind: 'connected', appId: '777' });
-      // 原来的网关还在轮询同一个 token: Telegram 在连上之后才回 409。
       if (telegramConflictAfterConnect) setTimeout(() => set({ kind: 'conflict' }), 0);
       return { status, ownerUserId: payload.ownerUserId, botUsername: 'mia_bot' };
     }),
@@ -177,7 +169,6 @@ function fakeTelegram(prefix: string, opts: { connect: boolean }) {
 
 type FakeStatus = { kind: string; appId?: string; reason?: string; code?: string };
 
-/** 企业微信: 凭证同步落盘, 建连异步(下一拍才到终态)。 */
 function fakeWecom(prefix: string, opts: { connect: boolean }) {
   const handlers = new Set<StatusHandler>();
   let status: FakeStatus = { kind: 'idle' };
@@ -217,7 +208,6 @@ function fakeWecom(prefix: string, opts: { connect: boolean }) {
   };
 }
 
-/** 钉钉: 先连通再落盘, 连不上抛错。 */
 function fakeDingTalk(prefix: string, opts: { connect: boolean }) {
   const handlers = new Set<StatusHandler>();
   let status: FakeStatus = { kind: 'idle' };
@@ -252,7 +242,6 @@ function fakeDingTalk(prefix: string, opts: { connect: boolean }) {
   };
 }
 
-/** Discord: status.appId 是展示用的 bot 标签, 路由身份是 botContextId(应用 id)。 */
 function fakeDiscord(prefix: string, opts: { connect: boolean }) {
   const handlers = new Set<StatusHandler>();
   let status: FakeStatus = { kind: 'idle' };
@@ -324,8 +313,6 @@ let telegramConflictAfterConnect = false;
 let telegramSaveTimesOutOnce = false;
 
 describe('bot im connection runtime', () => {
-  // Unit. The companion add IPC starts a transport independently of cold startup.
-  // Client mode must reject a normal Telegram add before recording or starting it.
   it('rejects a client-mode companion connection before writing or starting it', async () => {
     registerBotImConnectionIpc();
     const handler = h.ipcHandlers.get('botImConnection:add')!;
@@ -342,8 +329,6 @@ describe('bot im connection runtime', () => {
     }
   });
 
-  // Electron IPC 安全规则 §5：新增归档入口不能绕过 sender/payload 校验；旧测试只覆盖连接生命周期。
-  // unit：注册真实 handler，以非法 sessionId 作为最小输入，拒绝后无归档写入。
   it('validates archive IPC payload before entering the lane runtime', async () => {
     registerBotImConnectionIpc();
     const handler = h.ipcHandlers.get('botImConnection:archive-lane')!;
@@ -353,10 +338,6 @@ describe('bot im connection runtime', () => {
     expect(h.archiveCalls).toEqual([]);
   });
 
-  // PR #6959: the real IPC handler must encode storage failures without leaking
-  // filesystem paths, while retaining domain/owner errors. Existing coverage
-  // only rejects synchronous invalid inputs. Unit: inject failure at archive
-  // persistence after real connection/link ownership checks, without Electron.
   it.each([
     { failure: new Error('ARCHIVE_CAPACITY_REACHED'), code: 'PRECONDITION_FAILED', message: 'ARCHIVE_CAPACITY_REACHED' },
     { failure: new Error('OWNER_CHANGED'), code: 'PRECONDITION_FAILED', message: 'OWNER_CHANGED' },
@@ -455,8 +436,6 @@ describe('bot im connection runtime', () => {
     });
   });
 
-  // #6439: persisted connections can fail init and remain in instances. Exercise
-  // the real store/start/select lifecycle (unit) instead of a selector replica.
   it('skips failed and ownerless Feishu connections without changing the resolved recipient', async () => {
     const states = [
       { kind: 'error', owner: 'ou_failed' },
@@ -490,15 +469,12 @@ describe('bot im connection runtime', () => {
     await startBotImConnections();
     expect(getBotFeishuTransport('bot-mia')?.getOwnerOpenId()).toBe('ou_target');
     states[2]!.kind = 'error';
-    // A later tool phase must not retry a resolved target through another owner.
     expect(getBotFeishuTransport('bot-mia', 'ou_target')).toBeNull();
     expect(getBotFeishuTransport('unrelated-bot')).toBeNull();
     await stopBotImConnections();
     expect(getBotFeishuTransport('bot-mia')).toBeNull();
   });
 
-  // Startup used to await each connection in turn, so one unreachable transport
-  // delayed every later connection. Minimal failing input: the first record's init never settles.
   it('starts every recorded connection without waiting for a stalled one', async () => {
     await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' }, { now: () => 1 });
     await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' }, { now: () => 2 });
@@ -545,7 +521,6 @@ describe('bot im connection runtime', () => {
     ]);
     const on = await setBotImConnectionGroupMode(id, '-1001', 'always');
     expect(on.groups[0]?.activation).toBe('always');
-    // 传输层的行为 getter 读的是记录正本: 这里立刻能看到, 不需要重启实例。
     expect(listBotImConnections()[0]?.groupActivation).toEqual({ '-1001': 'always' });
     expect(__testing.instances.get(id)?.record.groupActivation).toEqual({ '-1001': 'always' });
     const off = await setBotImConnectionGroupMode(id, '-1001', 'mention');
@@ -562,7 +537,6 @@ describe('bot im connection runtime', () => {
       botId: 'bot-mia', channel: 'telegram', token: '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef', ownerUserId: '42',
     });
 
-    // 存量 / 新连接：没有字段 = 不开放任何频道。
     expect(listBotImDiscordChannels(mia.connection.id)).toMatchObject({
       connectionId: mia.connection.id, online: true, access: { channels: [] },
       guilds: [{ id: guild, channels: [{ id: channel, permissions: { send: true } }] }],
@@ -572,37 +546,30 @@ describe('bot im connection runtime', () => {
       channels: [{ guildId: guild, channelId: channel, allowMembers: true }, { guildId: 'junk', channelId: channel }],
     });
     expect(saved.access).toEqual({ channels: [{ guildId: guild, channelId: channel, allowMembers: true }] });
-    // 传输层的白名单 getter 读的是连接记录正本；运行中的实例记录同步更新，另一条连接不受影响。
     expect(connectionStore.readBotImConnection(mia.connection.id)?.discordChannelAccess).toEqual(saved.access);
     expect(__testing.instances.get(mia.connection.id)?.record.discordChannelAccess).toEqual(saved.access);
     expect(listBotImDiscordChannels(zed.connection.id).access).toEqual({ channels: [] });
 
-    // 服务器级设置与白名单形状版本：旧电脑读不到 accessVersion，远程页据此拒绝编辑。
     const guildLevel = await setBotImDiscordChannelAccess(mia.connection.id, {
       channels: [],
       guilds: [{ guildId: guild, enabled: true, mode: 'all', allowMembers: true }],
     });
     expect(guildLevel).toMatchObject({ accessVersion: 2, access: { guilds: [{ guildId: guild, mode: 'all', allowMembers: true }] } });
 
-    // 清空白名单后字段不落盘。
     await setBotImDiscordChannelAccess(mia.connection.id, { channels: [] });
     expect(connectionStore.readBotImConnection(mia.connection.id)?.discordChannelAccess).toBeUndefined();
 
-    // 其它渠道的连接、不存在的连接都不能写 / 读。
     await expect(setBotImDiscordChannelAccess(telegram.connection.id, { channels: [{ guildId: guild, channelId: channel }] }))
       .rejects.toThrow(/NOT_FOUND/);
     expect(() => listBotImDiscordChannels(telegram.connection.id)).toThrow(/NOT_FOUND/);
     expect(connectionStore.readBotImConnection(telegram.connection.id)?.discordChannelAccess).toBeUndefined();
 
-    // 删除连接后白名单随记录一起消失。
     await setBotImDiscordChannelAccess(zed.connection.id, { channels: [{ guildId: guild, channelId: channel }] });
     await removeBotImConnection(zed.connection.id);
     expect(connectionStore.readBotImConnection(zed.connection.id)).toBeNull();
     expect(() => listBotImDiscordChannels(zed.connection.id)).toThrow(/NOT_FOUND/);
   });
 
-  // Runtime acceptance found both IPC and stored settings restricted to numeric Telegram IDs.
-  // Tier 1: real IPC + settings persistence must retain an actual BlueBubbles group identifier.
   it('persists an iMessage group mode through the settings IPC', async () => {
     const record = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'imessage' });
     registerBotImConnectionIpc();
@@ -622,8 +589,6 @@ describe('bot im connection runtime', () => {
     fs.rmSync(h.root, { recursive: true, force: true });
   });
 
-  // Tier 1, #9250/r4506188541: use the production add/rollback, transport and
-  // journal. Existing fake transports cannot expose a 202 during first connect.
   it.each(['input-failure', 'connect-failure', 'group-handoff'])('handles iMessage first-add %s without losing durable ingress', async scenario => {
     const chat = { guid: scenario === 'group-handoff' ? 'any;+;selected' : 'any;-;owner@example.test', displayName: 'Test group', participants: [{ address: 'owner@example.test', service: 'iMessage' }] };
     const other = { ...chat, guid: 'any;+;unchanged', displayName: 'Another group' };
@@ -677,7 +642,6 @@ describe('bot im connection runtime', () => {
           contextId: () => connectionStore.readBotImConnection(record.id)?.botContextId ?? null,
           receiver: () => new LocalWebhookReceiver('127.0.0.1', 0), resolvePeers: async () => ['127.0.0.1'], now: () => now });
         transport.onMessage(event => { deliveries.push(event.messageId); event.delivery!.awaitPersistence(); event.delivery!.accept(); });
-        // Lane ownership follows the group route, as the real iMessage adapter does.
         const adapter = { connectedChatForLane: (bot: string, routeKey: string) => routeKey === `lane:${chat.guid}`
           && (connectionStore.readBotImConnection(record.id)?.iMessageGroupRoutes?.[chat.guid]?.botId ?? record.botId) === bot
           ? chat.guid : undefined };
@@ -706,7 +670,6 @@ describe('bot im connection runtime', () => {
         expect(listBotImConnections()[0]?.id).toBe(result.connection.id);
         expect(listBotImConnections()[0]?.botContextId).toBe(`imessage-${result.connection.id}`);
         if (scenario === 'group-handoff') {
-          // Tier 1: the same live receiver must stay usable across callback rejection and a group-only handoff.
           const grant = vi.fn(async () => true);
           const apply = (bot: string, request: Parameters<typeof configureTeammateIMessageGroup>[1]) =>
             configureTeammateIMessageGroup(bot, request, () => {}, grant);
@@ -737,14 +700,10 @@ describe('bot im connection runtime', () => {
           await notify('after-switch');
           await notify('after-switch');
           await vi.waitFor(() => expect(deliveries.filter(id => id === 'after-switch')).toHaveLength(1));
-          // Review (#12143): the handed-over group stays on bot-mia's connection; bot-new's lane still
-          // resolves to it (for owner input in Cindy and scheduled runs), and bot-mia's no longer does.
           expect(getBotIMessageLaneTarget('bot-new', `lane:${chat.guid}`)?.chat).toBe(chat.guid);
           expect(getBotIMessageLaneTarget('bot-mia', `lane:${chat.guid}`)).toBeNull();
           return;
         }
-        // Tier 1, PR #10241/r4552139485: simulate a pre-edit legacy connection
-        // whose persisted identity is the hash of A; editing A -> B must retain it.
         const legacyContextId = createHash('sha256').update(origin).digest('hex').slice(0, 24);
         await connectionStore.updateBotImConnectionRecord(result.connection.id, { botContextId: legacyContextId });
         const config = getBotIMessageConfig(result.connection.id);
@@ -759,7 +718,6 @@ describe('bot im connection runtime', () => {
         expect(getBotIMessageConfig(result.connection.id).listenPort).toBe(18748);
         expect(h.archiveCalls).toEqual([]);
         expect(updated.connections[0]?.botContextId).toBe(legacyContextId);
-        // Re-adding A for another companion must not reuse the legacy lane prefix.
         const originalTransport = transport;
         const second = await addBotImConnection({ botId: 'bot-other', channel: 'imessage', ...config, password: 'test-only' });
         expect(second.connection.botContextId).toBe(`imessage-${second.connection.id}`);
@@ -768,7 +726,6 @@ describe('bot im connection runtime', () => {
         expect(h.archiveCalls).toEqual([{ routeKeyPrefix: companionConnectionRouteKeyPrefix('imessage', second.connection.botContextId!) }]);
         expect(connectionStore.readBotImConnection(result.connection.id)?.botContextId).toBe(legacyContextId);
         expect(originalTransport.getStatus().kind).toBe('connected');
-        // Reopen the retained connection from disk, preserving its existing identity.
         await stopBotImConnections();
         await startBotImConnections();
         expect(transport.botContextId).toBe(legacyContextId);
@@ -811,7 +768,6 @@ describe('bot im connection runtime', () => {
         { shouldProceed: () => false },
       ),
     ).rejects.toThrow(/CANCELLED/);
-    // 没有记录、没有实例、也没有把凭证交给传输层。
     expect(created).toHaveLength(0);
     expect(listBotImConnections()).toHaveLength(0);
     expect(__testing.instances.size).toBe(0);
@@ -829,9 +785,6 @@ describe('bot im connection runtime', () => {
     expect(__testing.instances.size).toBe(0);
   });
 
-  // Maintainer review on #11994: a timed-out handshake is reported with the stable `timeout`
-  // reason the add dialog keys on, leaves no record or key behind, and the very same input
-  // then connects without re-entering anything.
   it('reports a timed-out add as `timeout` and lets the identical input connect next time', async () => {
     const input = { botId: 'bot-mia', channel: 'telegram' as const, token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' };
     telegramSaveTimesOutOnce = true;
@@ -862,8 +815,6 @@ describe('bot im connection runtime', () => {
     expect(listBotImConnections()).toEqual([]);
   });
 
-  // 回归(PR #6289 review): 查重读的凭证要到 setConfig 才落盘, 两次并发添加(另一个窗口 / 并发导入)
-  // 之前都能通过查重, 给同一个 bot 建出两条连接。
   it('serializes concurrent adds of the same bot: the second one sees the first and is refused', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -879,7 +830,6 @@ describe('bot im connection runtime', () => {
     await expect(second).rejects.toThrow(/TOKEN_IN_USE/);
     expect(created).toHaveLength(1);
     expect(listBotImConnections()).toHaveLength(1);
-    // 失败不断链: 之后的添加照常排队执行。
     await expect(addBotImConnection({ ...input, token: '2:ABCDEFGHIJKLMNOPQRSTUVWXYZ' })).resolves.toBeTruthy();
   });
 
@@ -899,8 +849,6 @@ describe('bot im connection runtime', () => {
     expect(removed.connections).toEqual([]);
   });
 
-  // Tier 1, PR #10241/r4557400252: real edit/add entries and the import profile
-  // lock must make progress in lock -> queue order, without timer-based sleeps.
   it('does not hold the connection queue while waiting for an import profile lock', async () => {
     const record = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'imessage' });
     const config = { serverUrl: 'http://127.0.0.1:1234', ownerAddress: 'owner@example.test',
@@ -916,8 +864,6 @@ describe('bot im connection runtime', () => {
         token: '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
     });
     await locked;
-    // Invalid input is sufficient: validation must still run after the lock and
-    // queue, and the failed edit must not poison either one for later connections.
     const editing = expect(updateBotIMessageConfig(record.id, { ...config, listenPort: 1 })).rejects.toThrow('BLUEBUBBLES_INVALID_CONFIG');
     await new Promise<void>(resolve => setImmediate(resolve));
     release();
@@ -928,9 +874,6 @@ describe('bot im connection runtime', () => {
     expect(next.connection.botId).toBe('bot-other');
   });
 
-  // #6492 r4318509719, unit: existing cleanup tests miss an initially unbound
-  // teammate being deleted during transport drain. Use the real binding/store
-  // entry and the same profile lock as botLifecycleService, with controlled gates.
   it('does not resurrect a deleted teammate when its first WeChat binding is draining', async () => {
     let release!: () => void;
     let entered!: () => void;
@@ -947,7 +890,6 @@ describe('bot im connection runtime', () => {
       await removeBotImConnectionsForBot('bot-mia');
       h.botStatus = null;
     });
-    // Run until deletion either completes or waits on the binding's profile lock.
     await new Promise<void>((resolve) => setImmediate(resolve));
     release();
     await Promise.all([binding, deletion]);
@@ -955,14 +897,11 @@ describe('bot im connection runtime', () => {
     const apply = vi.fn(async (commit: () => void) => { commit(); });
     await expect(setWechatCompanionBinding('bot-mia', apply)).rejects.toThrow('BOT_INACTIVE');
     expect(apply).not.toHaveBeenCalled();
-    // A different active teammate can claim the shared connection afterwards.
     h.botStatus = 'active';
     await setWechatCompanionBinding('bot-other', apply);
     expect(readWechatChannelSettings().companionBotId).toBe('bot-other');
   });
 
-  // Regression #6492: a WeChat-only teammate has no connection-store records.
-  // unit tier: real deletion cleanup and settings store; keep shared auth and unrelated owners.
   it('clears only the deleted teammate’s WeChat assignment and broadcasts without removing authorization', async () => {
     writeWechatWorkingDir(h.root);
     writeWechatCompanionBinding('bot-mia');
@@ -985,8 +924,6 @@ describe('bot im connection runtime', () => {
     expect(h.sent).toEqual([{ channel: 'wechatBot:channel-settings-changed', payload: readWechatChannelSettings() }]);
   });
 
-  // Owner recall must discover only the selected teammate's persisted connections,
-  // including disconnected ones, without changing the settings page's all-bot view.
   it('projects only the requested teammate connections after transports stop', async () => {
     const a = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
     await addBotImConnection({ botId: 'bot-other', channel: 'telegram', token: '2:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
@@ -1026,12 +963,10 @@ describe('bot im connection runtime', () => {
     expect(wecomIm.setConfig).toHaveBeenCalledWith({ botId: 'wb-1', secret: 's3cret' });
     expect(dingIm.saveCredentials).toHaveBeenCalledWith({ appKey: 'ding-key', appSecret: 'ding-secret' });
     expect(discordIm.setConfig).toHaveBeenCalledWith({ token: 'MTAw.discord.token', ownerUserId: '123456789012345678' });
-    // 凭证只在各自前缀下, 设置页那份键名不受影响。
     expect(h.secrets.get(`${secretKeyPrefixFor(wecom.connection.id)}wecom-bot-id`)).toBe('wb-1');
     expect(h.secrets.has('wecom-bot-id')).toBe(false);
     expect(h.secrets.has('dingtalk-bot-app-key')).toBe(false);
     expect(h.secrets.has('discord-bot-token')).toBe(false);
-    // 异步建连的企业微信等到了终态再记身份; Discord 记应用 id 而不是展示用的 bot 标签。
     expect(wecom.connection).toMatchObject({ channel: 'wecom', botContextId: 'wb-1', status: { kind: 'connected' } });
     expect(dingtalk.connection).toMatchObject({ channel: 'dingtalk', botContextId: 'ding-key', status: { kind: 'connected' } });
     expect(discord.connection).toMatchObject({
@@ -1146,7 +1081,6 @@ describe('bot im connection runtime', () => {
       h.secrets.set('telegram-bot-token', '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ');
       h.secrets.set('telegram-owner-user-id', '42');
       const before = new Map(h.secrets);
-      // Whatever the stop did to the stored keys, a failed move puts them back as they were.
       personal.telegram.stop.mockImplementation(async () => {
         h.secrets.delete('telegram-owner-user-id');
       });
@@ -1157,8 +1091,6 @@ describe('bot im connection runtime', () => {
       expect(listBotImConnections()).toEqual([]);
     });
 
-    // 回归(PR #6289 review): 安全存储按当前数据所有者现取, 建连期间切了账号的话, 成功分支会删掉
-    // 新账号的个人 bot 凭证, 失败分支会把旧账号的快照写进新账号。
     it('leaves the personal bot alone when the account changes while the teammate connection is being added', async () => {
       for (const connect of [true, false]) {
         const personal = personalTransports();
@@ -1176,7 +1108,6 @@ describe('bot im connection runtime', () => {
         await expect(adoptPersonalBot({ botId: `bot-${String(connect)}`, channel: 'telegram' })).rejects.toThrow(
           connect ? /OWNER_SCOPE_CHANGED/ : /CONNECT_FAILED/,
         );
-        // 没删(成功分支)、也没把快照写回(失败分支): 存储保持 stop 之后的样子。
         expect(h.secrets.get('telegram-bot-token')).toBe('123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ');
         expect(h.secrets.has('telegram-owner-user-id')).toBe(false);
         expect(personal.telegram.clear).not.toHaveBeenCalled();
@@ -1234,7 +1165,6 @@ describe('bot im connection runtime', () => {
       expect(getBotFeishuTransport('bot-other')).toBeNull();
     });
 
-    // Reconnecting after a suspended stop must never write or restart against the next account.
     it('cancels a personal reply-target switch when the account changes during stop', async () => {
       const start = vi.fn(async () => undefined);
       configureBotImPersonalAdoption({
@@ -1277,13 +1207,11 @@ describe('bot im connection runtime', () => {
       expect(stop).not.toHaveBeenCalled();
       expect(apply).not.toHaveBeenCalled();
 
-      // Deletion cleanup can force-clear even while busy.
       await switchPersonalBotReplyTarget('feishu', apply, { allowWhileBusy: true });
       expect(stop).toHaveBeenCalledTimes(1);
       expect(apply).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledTimes(1);
 
-      // Idle channel switches normally.
       busy = false;
       await switchPersonalBotReplyTarget('feishu', apply);
       expect(stop).toHaveBeenCalledTimes(2);

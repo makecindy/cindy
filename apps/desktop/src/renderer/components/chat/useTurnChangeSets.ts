@@ -9,7 +9,6 @@ import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 const EMPTY: TurnChangeSetSummary[] = [];
 const MAX_CACHED_SESSIONS = 24;
 
-/** Rebuildable, owner-scoped summaries only; exact patches remain in Main. */
 interface Entry {
   summaries: TurnChangeSetSummary[];
   listeners: Set<() => void>;
@@ -23,8 +22,6 @@ const cache = new Map<string, Entry>();
 let cacheOwner = getDataOwnerGeneration();
 
 function entryFor(sessionId: string): Entry {
-  // Same-owner repairs advance generation without changing the storage
-  // namespace. Keep already rendered cards until the owner actually changes.
   if (!isDataOwnerIdCurrent(cacheOwner)) {
     for (const entry of cache.values()) entry.unsubscribe?.();
     cache.clear();
@@ -41,7 +38,6 @@ function entryFor(sessionId: string): Entry {
       unsubscribe: null,
     };
   }
-  // LRU eviction never disconnects a mounted view (split panes may share an entry).
   cache.delete(sessionId);
   cache.set(sessionId, entry);
   for (const [key, value] of cache) {
@@ -56,7 +52,6 @@ function publish(entry: Entry, summaries: TurnChangeSetSummary[]) {
   for (const listener of entry.listeners) listener();
 }
 
-/** Show cached cards on the first message paint, then refresh from authoritative data. */
 export function useTurnChangeSets(
   sessionId: string | undefined,
   remoteHostId: string | null | undefined,
@@ -89,8 +84,6 @@ export function useTurnChangeSets(
       getSnapshot: () => (current() ? entry.summaries : EMPTY),
       subscribe: (listener: () => void) => {
         entry.listeners.add(listener);
-        // Invalidate on disconnect even while another pane keeps this entry subscribed.
-        // A late pre-disconnect reply must neither publish nor clear the new request.
         if (!connected && entry.pending) {
           entry.generation += 1;
           entry.pending = null;
@@ -115,14 +108,11 @@ export function useTurnChangeSets(
             .listTurnChangeSets(sessionId)
             .then((summaries) => {
               if (!current() || generation !== entry.generation) return;
-              // Only pushes received during this request override the response. Old cached
-              // summaries must not resurrect deleted cards or an outdated undo/reapply state.
               const merged = new Map(summaries.map((item) => [item.id, item]));
               for (const [id, summary] of entry.updates) merged.set(id, summary);
               publish(entry, [...merged.values()]);
             })
             .catch(() => {
-              // A failed refresh keeps the last successful snapshot visible.
             })
             .finally(() => {
               if (generation !== entry.generation) return;
@@ -135,8 +125,6 @@ export function useTurnChangeSets(
           if (entry.listeners.size === 0) {
             entry.unsubscribe?.();
             entry.unsubscribe = null;
-            // Once push observation stops, an in-flight list is no longer a safe
-            // baseline for a later mount. Late replies must not overwrite it.
             entry.generation += 1;
             entry.pending = null;
             entry.updates.clear();

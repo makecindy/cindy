@@ -36,7 +36,6 @@ type TaskChoicePorts = Pick<SessionRuntimeSelectionPorts, 'reconcileBotModelRout
   onExplicitRouteSelected?: (sessionId: string) => void;
 };
 
-/** Once a task accepts a choice, retire automation settings that could restore its earlier route. */
 export function createKeepSessionTaskChoice({
   reconcileBotModelRoute, updateScheduledPreference, onExplicitRouteSelected,
 }: TaskChoicePorts) {
@@ -65,21 +64,13 @@ type RuntimeRoutePorts<Kind extends EngineKind> = Pick<SessionRuntimeSelectionPo
   'agentSwitchPending' | 'agentSwitchDeps' | 'assertModelRouteUsable' | 'getDesktopProviderService'> & {
   keepSessionTaskChoice: ReturnType<typeof createKeepSessionTaskChoice>;
   readSessionRuntimeProfiles: ReturnType<typeof createReadSessionRuntimeProfiles>;
-  /** Optional fallback profile reader for plugin-engine (acp) tasks switching off onto a built-in harness. */
   readAcpSessionRuntimeProfiles?: (sessionId: string) => Promise<{ effective: ToolRuntimeProfile<Kind> } | null>;
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
   applySessionRuntimeSelection: ApplySessionRuntimeSelection;
   runtimeSelectionRequiresModelWindowConfirmation: (result: Awaited<ReturnType<ApplySessionRuntimeSelection>>) => boolean;
-  /** True when an explicit provider device ID points to this task's own computer; normalized to null. */
   isSelfDeviceId?: (deviceId: string) => boolean;
-  /**
-   * Applies what is waiting for the turn boundary when the task is already idle. A change accepted
-   * as "after this turn" while its turn was ending arrives after the turn-end settlement has run.
-   * Called outside the task lock, so the settlement queues behind other work on the task.
-   */
   settlePendingRuntimeControlIfIdle?: (sessionId: string) => void;
-  /** Optional model-group resolver & binder for `set_session_runtime({ model_group })`. */
   applyModelGroup?: (params: {
     targetSessionId: string;
     modelGroup: string;
@@ -104,8 +95,6 @@ type RuntimeRoutePorts<Kind extends EngineKind> = Pick<SessionRuntimeSelectionPo
   }) => Promise<SessionRuntimeSetResult<AgentKind | Kind>>;
 };
 
-/** The runtime writer of the session control service. The selection function is bound lazily
- * because register.ts replaces its startup implementation after assembling this service. */
 export function createSessionControlRuntimeWriter<Kind extends EngineKind = AgentKind>(ports: RuntimeRoutePorts<Kind>): RuntimeWriter<Kind> {
   const { agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
     keepSessionTaskChoice, readSessionRuntimeProfiles, readAcpSessionRuntimeProfiles, readUsableAgentDeviceProviders,
@@ -125,7 +114,6 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       normalizedPatch.agentDeviceId !== undefined ||
       normalizedPatch.model !== undefined ||
       normalizedPatch.providerId !== undefined;
-    // 只调 effort / fast(不改路线)或由模型组选路发起时，保留模型组托管绑定，防止误脱管。
     const keepModelGroupBinding = !changesRoute || preserveModelGroupBinding === true;
     const keepAsTaskChoice = async <T extends { ok: boolean }>(result: T): Promise<T> => {
       if (result.ok) {
@@ -138,9 +126,6 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       }
       return result;
     };
-    // A selection staged for the next send (by the user's picker or a complete agent selection)
-    // owns the next route boundary; the turn-end override path would only be superseded by it.
-    // Revise that selection instead, as choosing again in the picker does.
     const revisesStagedSelection = normalizedPatch.harness === undefined && normalizedPatch.agentDeviceId === undefined &&
       stagedSelectionProfile(agentSwitchPending.get(targetSessionId)) !== null;
     if (normalizedPatch.harness !== undefined || normalizedPatch.agentDeviceId !== undefined || revisesStagedSelection) {
@@ -168,7 +153,6 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
           return { ...profile, providerId: providerId ?? null, effort: axes.effort, fastMode: axes.fastMode };
         },
         stage: async (id, profile, assertSelectionCurrent, beforeMutation, source) => {
-          // An axes-only revision of a picker choice keeps its original binding decision.
           const previous = !changesRoute ? agentSwitchPending.get(id) : undefined;
           const pickedKey = previous?.modelGroupPickedKey;
           const preserveBinding = Boolean(pickedKey) || (!changesRoute && source === 'user'
@@ -251,8 +235,6 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       throw error;
     }
     if (response.superseded) {
-      // Say which it was: a caller told "generation changed" re-reads, sees the same number and
-      // has nothing to act on.
       const generationChanged = expectedGeneration !== undefined &&
         getSessionRuntimeControlSnapshot(targetSessionId).generation !== expectedGeneration;
       return {

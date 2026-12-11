@@ -113,9 +113,6 @@ afterEach(() => {
   expect(state.appListeners.size).toBe(0);
 });
 
-// Unit regression: new-task routes must keep the existing sidebar usable. Older
-// coverage only visited [sessionId]; a wide /sessions/new was hidden with its
-// subscriptions paused. Exercise the real provider through creation and resize.
 it.each(['ios', 'android'])('keeps the sidebar active through new task → created task on %s', platform => {
   state.platform = platform;
   state.segments = ['sessions', 'new'];
@@ -142,9 +139,6 @@ it.each(['ios', 'android'])('keeps the sidebar active through new task → creat
   expect(select).toHaveBeenCalledOnce();
 });
 
-// Unit regression: a teammate's chat is a task route and kept the sidebar on
-// foldables, but its group chat (/companions/groups/[groupId]) hid it and went
-// full screen. Group chats share the teammate list, so they keep it too.
 it.each(['ios', 'android'])('keeps the sidebar beside a wide group chat and hides it when narrow on %s', platform => {
   state.platform = platform;
   state.segments = ['companions', 'groups', '[groupId]'];
@@ -162,8 +156,6 @@ it.each(['ios', 'android'])('keeps the sidebar beside a wide group chat and hide
   expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
 });
 
-// Unit: real divider handlers + provider layout. User's 2026-10-23 request adds
-// live bounded resizing; previous resident-list tests never drove a divider.
 it('drags both panes together, clamps the bounds and retains width through route and orientation changes', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
@@ -179,9 +171,6 @@ it('drags both panes together, clamps the bounds and retains width through route
   render('task-a');
   const list = host.querySelector('[data-select]');
   act(() => (host.querySelector('[data-scroll]') as HTMLButtonElement).click());
-  // User decision 2026-11-12: the edge has no visible grip and must not swallow
-  // taps on either pane (a back arrow ~20pt right of it, row trailing times).
-  // The drag lives on the root as a 48pt band and the a11y element ignores touches.
   const { handlers, config } = state.pan;
   const start = layout!.sidebarWidth;
   expect(config.enabled).toBe(true);
@@ -191,7 +180,6 @@ it('drags both panes together, clamps the bounds and retains width through route
   act(() => handlers.onUpdate({ translationX: 360 - start }));
   expect(layout!.sidebarWidth).toBe(360);
   expect(layout!.detail.x).toBe(360);
-  // The band stays where the drag began until it ends, then follows the edge.
   expect(state.pan.config.hitSlop.left).toBe(-(start - 24));
   act(() => handlers.onEnd({ translationX: 1000 }));
   act(() => handlers.onFinalize({}, true));
@@ -215,8 +203,6 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
 });
-// Unit: user request 2026-11-06 — the floating drawer (portrait) and the side
-// column (landscape) record one width. Dragging either moves the other.
 it('shares one task-list width between the side column and the floating drawer', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
@@ -235,7 +221,6 @@ it('shares one task-list width between the side column and the floating drawer',
   act(() => state.pan.handlers.onStart());
   act(() => state.pan.handlers.onEnd({ translationX: 380 - start }));
   expect(preference!.width).toBe(380);
-  // A pre-upgrade out-of-range preference is clamped identically on both sides.
   state.width = 744; render();
   act(() => preference!.setWidth(520));
   state.width = 1000; render();
@@ -293,12 +278,6 @@ it('hides the resident list and pauses row subscriptions on other routes without
   expect(state.mounts).toBe(1); expect(state.unmounts).toBe(0);
 });
 
-// Unit regression: the real resident host kept native spinner/ring loops alive
-// behind opacity:0 (Android idle trace: ~480 animation callbacks / 8 seconds).
-// Existing coverage checked subscriptions and identity, never native animation
-// lifetime. Minimal input: a running row, then navigate to a hidden route.
-// Observe native animation scheduling plus retained row/scroll state; also cover
-// foreground restoration and a visible wide sidebar (which must keep animating).
 it('pauses native loops while hidden or backgrounded and resumes the same retained rows', () => {
   state.reduceMotion = false;
   const host = document.createElement('div'), root = createRoot(host); roots.push(root);
@@ -314,7 +293,7 @@ it('pauses native loops while hidden or backgrounded and resumes the same retain
   state.segments = ['settings']; render();
   expect(state.loops.size).toBe(0);
   state.segments = ['sessions', '[sessionId]']; render();
-  expect(state.loops.size).toBe(2); // Wide, visible sidebar.
+  expect(state.loops.size).toBe(2);
   state.width = 430; render();
   expect(state.loops.size).toBe(0);
   state.segments = ['devices']; render();
@@ -328,9 +307,6 @@ it('pauses native loops while hidden or backgrounded and resumes the same retain
   expect(state.mounts).toBe(1); expect(state.unmounts).toBe(0);
 });
 
-// Same native animation boundary, for inline iOS home / nested surfaces rather
-// than the Android root host. Preserve reduced-motion fallback and remove a
-// finished ring even when its exit animation is paused offscreen. Unit tier.
 it('keeps nested hidden surfaces and reduced-motion states static without retaining a finished ring', () => {
   state.reduceMotion = false;
   const host = document.createElement('div'), root = createRoot(host); roots.push(root);
@@ -358,10 +334,6 @@ it('keeps nested hidden surfaces and reduced-motion states static without retain
   expect(state.loops.size).toBe(1);
 });
 
-// Regression: Duo portrait → landscape briefly removed the task list while its
-// new host waited for native measurements. Existing tests only switched routes
-// at a fixed wide size. Exercise the real provider/slot (unit tier), preserving
-// visible content and component state even while measurements are outstanding.
 it.each([669, 951])('keeps the home list mounted across rotation, starting at width %i', (width) => {
   const host = document.createElement('div'); const root = createRoot(host); roots.push(root);
   const render = () => act(() => root.render(<Scene detail={false} homeSelect={() => {}} />));
@@ -409,10 +381,6 @@ it('keeps iOS home inside its native route at every width, while only persistent
   expect(host.querySelector('[data-home]')?.getAttribute('data-home')).toBe('false');
 });
 
-// The previous rotation test only checked mount counts in the root host. UIKit
-// needs the covered HOME ROUTE to still contain its list before JS focus changes
-// during interactive back. This unit test covers ownership; device video covers
-// the native transition itself.
 it('keeps the scrolled iOS home list in the covered route through rotation and back', () => {
   state.platform = 'ios';
   function HomeRoute({ focused }: { focused: boolean }) {
@@ -454,9 +422,6 @@ it('does not draw the retained iOS sidebar over home during return', () => {
   expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
 });
 
-// Unit regression #6902: earlier return coverage kept the drawer owner mounted.
-// Real iOS back unmounts it; entering another task must not expose its old actions
-// while the next drawer waits for measurement, or resurrect it from a late one.
 it('revokes an unmounted iOS drawer while the next task waits for measurement', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   const host = document.createElement('div'), root = createRoot(host); roots.push(root);

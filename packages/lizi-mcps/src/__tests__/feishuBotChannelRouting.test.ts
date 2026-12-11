@@ -1,13 +1,3 @@
-/**
- * cindy_feishu_bot 渠道路由提示的回归测试。
- *
- * 背景(2026-07-16 实踩):hook 会话里模型把「把文件发给我」路由到了飞书通道
- * 并失败。修复方式是构建期按 sessionSource 给飞书侧全部工具描述追加路由提示
- * (规则 9:通道路由确定性用代码保证)。本测试锁两件事:
- *   1. Cindy hook source 时,每个工具描述 === 基线描述 + 对应固定提示
- *      后缀(锁"前缀确定、note 无易变内容");
- *   2. 非 hook 会话(缺省 / 'feishu')描述与基线字节级一致。
- */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -45,7 +35,6 @@ async function makeHarness(deps: FeishuBotMcpDeps) {
   };
 }
 
-/** 收集入口工具 + list_tools 返回的细粒度工具的全部描述,按名字索引。 */
 async function readAllDescriptions(client: Client): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const tool of (await client.listTools()).tools) {
@@ -101,7 +90,6 @@ describe('cindy_feishu_bot channel routing note', () => {
     ['telegram', TELEGRAM_HOOK_SESSION_CHANNEL_NOTE],
     ['wecom', WECOM_SESSION_CHANNEL_NOTE],
     ['x', X_HOOK_SESSION_CHANNEL_NOTE],
-    // 官方飞书 hook 会话: 不得像个人飞书会话那样不带提示(否则「发给我」会被路由到个人 bot)。
     ['feishu-hook', FEISHU_HOOK_SESSION_CHANNEL_NOTE],
   ] as const)(
     '%s description === base description + fixed note, for every tool',
@@ -165,7 +153,6 @@ describe('Feishu notification delivery result', () => {
   });
 });
 
-// Unit: the card tool used to hide the legacy numeric code and return no advice for missing CardKit scopes.
 it('returns the appropriate next step for failed card operations', async () => {
   const interactiveCard = vi.fn();
   const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
@@ -208,7 +195,6 @@ it('returns the appropriate next step for failed card operations', async () => {
       expect(result.isError).toBe(true);
       expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({ ok: false, errorCode, message });
     }
-    // Official ordinary requests preserve the public rejection code even for an uncertain result.
     interactiveCard.mockRejectedValueOnce(new Error('CARD_OPERATION_REJECTED', { cause: 'CARD_DELIVERY_UNKNOWN' }));
     const uncertain = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'operation' } });
     expect(JSON.parse((uncertain.content as { text: string }[])[0]!.text)).toEqual({

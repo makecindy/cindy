@@ -51,7 +51,6 @@ import {
 } from "@/theme";
 import { invokePlugin } from "./pluginClient";
 
-/** Native Host settings. Author content has no access to this invoke or stored configuration. */
 export function PluginTaskSettings({
   deviceId,
   pluginId,
@@ -60,7 +59,6 @@ export function PluginTaskSettings({
 }: {
   deviceId: string;
   pluginId: string;
-  /** Who a save holds the computer's slot for (shown if the page is mounted again while it is out). */
   holder: PluginSlotHolder;
   pushRefreshActive?: boolean;
 }) {
@@ -76,9 +74,6 @@ export function PluginTaskSettings({
     [busy, setBusy] = useState(false);
   const [capabilities, setCapabilities] =
     useState<MobileAgentCapabilities | null>(null);
-  // The computer's management slot (pluginManagementSlot.ts): a save takes it when pressed and releases it with its
-  // own token when the write settles, even if this form was closed or mounted again meanwhile; while anyone holds
-  // it (another save, an install, an update…), or this plugin has a pending check, the controls are unavailable.
   const { slot } = usePluginManagementSlot();
   const blocked = !slot.available(who);
   const alive = useRef(true),
@@ -164,7 +159,6 @@ export function PluginTaskSettings({
         setError(true);
         Alert.alert(t("plugins.actionFailed"));
       }
-      // Unknown receipt is read back only; configuration writes are never automatically replayed.
       return false;
     } finally {
       slot.release(token);
@@ -210,8 +204,6 @@ export function PluginTaskSettings({
     maker,
     picker || activeModelGroup !== null,
   );
-  // Same sources as an ordinary task on that computer. Older Hosts do not save a run
-  // location, so they keep listing only their own models.
   const remoteSupported = preferences?.remoteRoutes === true;
   const remoteCatalogs = useRemoteAgentCatalogs({
     enabled: remoteSupported && (picker || agentDeviceId !== null),
@@ -450,7 +442,6 @@ export function PluginTaskSettings({
                 agentKind: value.agent === "claude-code" ? "cc" : value.agent,
                 model: value.modelId,
                 providerId: value.providerId,
-                // Null explicitly selects the Host, including a same-named local model.
                 ...(remoteSupported ? { agentDeviceId: source?.deviceId ?? null } : {}),
                 ...(value.effort ? { effort: value.effort } : {}),
                 fastMode: value.fast,

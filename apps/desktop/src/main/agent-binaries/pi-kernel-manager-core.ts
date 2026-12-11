@@ -17,12 +17,6 @@ export interface PiKernelRelease extends PiKernelReleaseInfo {
   executable: string;
 }
 
-/**
- * A release prepared outside the install root's scan. `publish` runs `step` synchronously
- * (retrying the whole step only after a transient rename failure); `step` must call the
- * `publish` it receives to move the staged directory into place before saving the selection.
- * `discard` removes whatever was not published.
- */
 export interface PiKernelStagedInstall {
   binaryPath: string;
   version: string;
@@ -46,9 +40,7 @@ export interface PiKernelManagerDeps {
   writeSelection: (path: string, data: string) => void;
   lock: <T>(operation: () => Promise<T>) => Promise<T>;
   beforePublish?: () => void;
-  /** Optional legacy repair path used by the Desktop command which has no explicit version. */
   beforeInstall?: (request: PiKernelInstallRequest | { source: 'upstream'; force: boolean }, release: PiKernelRelease, signal: AbortSignal) => Promise<{ binaryPath: string; version: string } | null>;
-  /** Desktop can keep its existing no-restart activation behavior; Host defaults to restart-required. */
   restartRequired?: (currentBinary: string | undefined) => boolean;
 }
 
@@ -56,7 +48,6 @@ function project(release: PiKernelRelease): PiKernelReleaseInfo {
   return { version: release.version, size: release.size, publishedAt: release.publishedAt, releaseUrl: release.releaseUrl };
 }
 
-/** Electron-free Pi kernel manager shared by Desktop and Node Host. */
 export class PiKernelManagerCore {
   private operation: PiKernelState['operation'] = null;
   private completedInstalls = 0;
@@ -85,29 +76,22 @@ export class PiKernelManagerCore {
   }
 
   private async readState(): Promise<PiKernelState> {
-    // One probe per executable per read: the running kernel is usually the selected one.
     const probes = new Map<string, Promise<string | null>>();
     const probe = (binary: string, signal?: AbortSignal) => {
       let version = probes.get(binary);
       if (!version) probes.set(binary, version = this.deps.probe(binary, signal));
       return version;
     };
-    // A standalone Host CLI has no running Agent graph to provide `current`; the explicit
-    // selection then names the version, so `pi status` reports what the next Host process uses.
     const running = this.deps.current();
     let selected: string | null = null;
     let selection: Selection | null = null;
     let error: PiKernelState['error'];
     try {
-      // A read: a selection left only as `.bak` is read in memory, never renamed back here.
-      // The next selection write (atomicWriteFileSync) restores it under the install lock.
-      // Read once: the binary and the reported version come from the same selection.
       selection = readPiKernelSelection(this.deps.root, { repair: false });
       selected = await resolveSelectedPiBinary(this.deps.root, probe, undefined, { repair: false, selection });
     } catch (cause) {
       const invalid = cause instanceof PiKernelError && cause.reason === 'selection-invalid';
       if (!invalid && !running) throw cause;
-      // Reported while an older kernel keeps running too: the next start cannot use it.
       error = 'selection-invalid';
     }
     const selectedVersion = selection?.version;
@@ -125,14 +109,6 @@ export class PiKernelManagerCore {
     };
   }
 
-  /**
-   * What the next start runs: the selected executable's own version (a native in-place update
-   * counts), else the running kernel's; null when there is no kernel at all. Each executable is
-   * probed once and that answer is used throughout. An executable whose version cannot be read
-   * is `version-unknown`: an update is refused rather than judged without it. `admitted` runs
-   * first, so a call that was aborted or lost its admission (a hold, an account switch) while
-   * the probe ran answers with that refusal instead.
-   */
   private async nextVersion(signal: AbortSignal, admitted: () => void): Promise<string | null> {
     const unknown = (): never => {
       admitted();
@@ -149,9 +125,6 @@ export class PiKernelManagerCore {
       binary = await resolveSelectedPiBinary(this.deps.root, probe, signal, { repair: false });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      // A busy file or exhausted descriptor table can hide a still-valid selection. On Windows,
-      // sharing violations can also surface as EPERM/EACCES. Missing or malformed selections
-      // keep their existing fallback; only an explicit upstream update uses this check.
       if (code && (TRANSIENT_SELECTION_READ_CODES.has(code)
         || (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')))) unknown();
     }
@@ -180,11 +153,6 @@ export class PiKernelManagerCore {
     return task;
   }
 
-  /**
-   * `beforePublish` and `options.signal` are the caller's admission: both are checked in the same
-   * synchronous step that makes a staged release visible and selects it, so a refused or abandoned
-   * install never shows a selectable directory.
-   */
   async install(
     request: PiKernelInstallRequest | { source: 'upstream'; force: boolean },
     beforePublish?: () => void,
@@ -197,9 +165,6 @@ export class PiKernelManagerCore {
         const budget = AbortSignal.timeout(180_000);
         const signal = options?.signal ? AbortSignal.any([budget, options.signal]) : budget;
         signal.throwIfAborted();
-        // An upstream update never moves the next start back: after a native in-place update the
-        // saved selection names an older version than the executable runs. Restoring the official
-        // release is the explicit way back to a lower version.
         if ('version' in request && request.source === 'upstream') {
           const floor = await this.nextVersion(signal, () => {
             signal.throwIfAborted();
@@ -226,7 +191,6 @@ export class PiKernelManagerCore {
             signal.throwIfAborted();
             this.operation = { source: request.source, phase: 'activate' };
             await installed.publish(publish => {
-              // One synchronous step: final admission, moving the release and saving its selection.
               this.deps.beforePublish?.();
               beforePublish?.();
               signal.throwIfAborted();
@@ -248,9 +212,6 @@ export class PiKernelManagerCore {
           beforePublish?.();
           this.deps.writeSelection(this.selectionFile(), JSON.stringify(selectionFor(installed.binaryPath)));
           activated = true;
-          // A restart requirement is sticky for the lifetime of this manager. Desktop
-          // may activate a newly installed binary for future work, but the running
-          // Maker graph still uses the process-time registration until restart.
           this.restartRequired ||= this.deps.restartRequired?.(this.deps.current()) ?? true;
           this.deps.activate?.(installed.binaryPath);
           return installed.version;

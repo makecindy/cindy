@@ -113,7 +113,7 @@ describe('loadActiveBoundScheduleNames', () => {
       { sessionBindings: true },
     ]);
     expect(mocks.getSessionScheduleBindings).not.toHaveBeenCalled();
-    expect(mocks.ensure).not.toHaveBeenCalled(); // 远程任务不读本机同 ID
+    expect(mocks.ensure).not.toHaveBeenCalled();
     expect([...result]).toEqual([['a', ['Remote']]]);
   });
 
@@ -191,8 +191,6 @@ describe('loadActiveBoundScheduleNames', () => {
     }
   });
 
-  // Review of PR 9147: silent archive has no confirm dialog, so "could not read" must not look like "no bindings".
-  // Review of PR 9147: a failed refresh leaves the old cache in place with an error recorded.
   it('严格读取:上次刷新失败后留下的旧缓存不算读到', async () => {
     mocks.getSnapshot.mockReturnValue([{ id: 'a', name: 'Cached', status: 'active', targetSessionId: 'task' }]);
     mocks.getError.mockReturnValue('list failed');
@@ -274,8 +272,6 @@ describe('loadActiveBoundScheduleNames', () => {
     await expect(archiveScheduleWarningMany(t, [{ id: 't3' }])).resolves.toBe('');
   });
 
-  // 规则：task-inbox.md / archive-pauses-automations.md；此前只按 Lead 自身 targetSessionId 查绑定，
-  // 自动化挂在协同 Worker（同机或跨设备远端）上时，收件箱「完成」与归档确认都会漏判并直接归档 Lead。
   it('Orca Lead 汇总同机与跨设备活跃 Worker 绑定的自动化，忽略已释放或非 Lead 会话', async () => {
     setCurrentAuthDeviceId('laptop');
     mocks.getByFilter.mockReturnValue([
@@ -436,9 +432,6 @@ describe('loadActiveBoundSchedules and deleteBoundSchedules', () => {
     ]);
   });
 
-  // PR #13451 P1 regression: remote sessionBindings previously dropped `source`, causing
-  // `source !== 'project'` to mark remote project automations (and legacy hosts omitting source)
-  // as deletable. Covers both fresh remote invoke and mirrored fallback (unit tier).
   it('远程自动化保留 source 区分 user/project，且旧端未提供 source 时默认禁止删除', async () => {
     mocks.invoke.mockResolvedValueOnce([
       { id: 'ru', name: 'Remote PR', status: 'active', source: 'user', targetSessionId: 'r-task', cronExpr: '* * * * *' },
@@ -453,7 +446,6 @@ describe('loadActiveBoundSchedules and deleteBoundSchedules', () => {
       { id: 'rl', name: 'Legacy Remote', deviceId: 'mac-2', deletable: false },
     ]);
 
-    // Mirror fallback when live invoke fails must apply the same fail-closed rule.
     mocks.invoke.mockRejectedValueOnce(new Error('offline'));
     mocks.getSessionScheduleBindings.mockReturnValueOnce([
       { id: 'mu', name: 'Mirrored User', status: 'active', source: 'user', targetSessionId: 'r-task', cronExpr: '* * * * *', manual: false },

@@ -19,7 +19,6 @@ export function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
-/** Compare the entry to its opened object. A missing, linked or ambiguous inode cannot authorize a write. */
 export function installIdentity(file: string, directory: boolean): string | null {
   let entry: fs.BigIntStats;
   try { entry = fs.lstatSync(file, { bigint: true }); }
@@ -48,18 +47,18 @@ export function stageIo(check?: () => void) {
     mkdir(dir: string) {
       if (!check) return fs.promises.mkdir(dir, { recursive: true });
       check();
-      // The staging tree is transaction-owned. Reject a link inserted into it.
       for (let current = dir; ; current = path.dirname(current)) {
         if (installIdentity(current, true)) break;
       }
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     },
-    write(file: string, bytes: string | Uint8Array) {
+    write(file: string, bytes: string | Uint8Array, executable = false) {
       if (!check) return fs.promises.writeFile(file, bytes);
       check();
       if (!installIdentity(path.dirname(file), true)) throw new Error('Skill staging parent disappeared');
       const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
       try {
+        if (executable) fs.fchmodSync(fd, 0o700);
         fs.writeFileSync(fd, bytes);
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }

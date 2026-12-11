@@ -1,10 +1,3 @@
-/**
- * branchPick.test.ts — 分支区点选语义(纯函数)回归。
- *
- * 验证主目录可切时未勾 worktree 触发真实 checkout，主目录受阻且允许回退时
- * 点选其它分支直接转为 worktree 并写入源分支；已勾时只改变源分支。
- * 最小失败输入是主目录受阻时点选远程默认分支或当前分支。Tier: unit。
- */
 import { describe, expect, it } from 'vitest';
 
 import { getMainCheckoutBlock, resolveBranchPick } from '../components/new-chat/branchPick';

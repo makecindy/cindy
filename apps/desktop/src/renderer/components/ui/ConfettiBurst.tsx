@@ -1,13 +1,3 @@
-/**
- * Shared one-shot confetti engine for Desktop: GitHub Star burst and
- * small upward quota reveal.
- *
- * Renders on a tight bounded `<canvas>` transferred to an OffscreenCanvas Web
- * Worker so the entire flight runs off the renderer main thread at native
- * display refresh rate (60Hz / 120Hz / 144Hz) with color-batched drawing and
- * dirty-rect clearing. Automatically falls back to the same lightweight engine
- * on the main thread when Worker / OffscreenCanvas is unavailable.
- */
 import { useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { parseCssColor, toHex } from '../../../shared/theme-import/color';
@@ -41,7 +31,6 @@ function isReducedMotion(): boolean {
 }
 
 export interface ConfettiBurstProps {
-  /** Original activation position in viewport CSS pixels, not the current cursor. */
   origin: { x: number; y: number };
   onDone: () => void;
   zIndex?: number;
@@ -99,14 +88,11 @@ export function ConfettiBurst({
 
     const activePreset = presetRef.current;
     const colors = activePreset === 'quota' ? readQuotaColors() : undefined;
-    // Skip a malformed theme rather than introducing unrelated fallback colors.
     if (colors && colors.length !== QUOTA_COLOR_TOKENS.length) {
       finish();
       return;
     }
 
-    // Create a fresh canvas per effect mount so transferControlToOffscreen()
-    // never collides with React StrictMode's mount -> cleanup -> mount cycle.
     canvas = document.createElement('canvas');
     canvas.className = 'block h-full w-full';
     host.appendChild(canvas);
@@ -126,9 +112,6 @@ export function ConfettiBurst({
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
-    // Offload to a dedicated Worker + OffscreenCanvas whenever supported.
-    // Construct the Worker BEFORE transferring canvas control so a synchronous
-    // Worker construction error leaves the canvas intact for main-thread fallback.
     let startedInWorker = false;
     if (
       typeof Worker === 'function' &&
@@ -153,7 +136,6 @@ export function ConfettiBurst({
           try {
             activeWorker.postMessage({ type: 'stop' } satisfies ConfettiWorkerRequest);
           } catch {
-            // Worker may already be closing.
           }
           activeWorker.terminate();
         };
@@ -179,9 +161,6 @@ export function ConfettiBurst({
             finish();
           }
         };
-        // Warm the worker immediately, but wait one main-thread animation frame
-        // before starting its clock so the browser has committed the new
-        // <canvas> layer and heavy mount commits never swallow the launch half.
         if (typeof requestAnimationFrame === 'function') {
           startFrameId = requestAnimationFrame(launch);
         } else {
@@ -191,7 +170,6 @@ export function ConfettiBurst({
       } catch {
         worker?.terminate();
         if (transferred) {
-          // A transferred canvas cannot obtain a 2D context; replace it before fallback.
           canvas.remove();
           canvas = document.createElement('canvas');
           canvas.className = 'block h-full w-full';

@@ -70,8 +70,6 @@ describe('startOrcaTeamWithPermissionGate', () => {
     expect(startTeam).toHaveBeenCalledTimes(1);
   });
 
-  // 生产入口：startOrcaTeamWithPermissionGate；依据：完全访问 Lead 下开协同默认完全访问；
-  // 缺口：此前用例未传入 Lead 权限档；最小失败输入：全局 auto + 完全访问 Lead 显式传 bypassPermissions（unit）。
   it('admits a Full access Lead without confirmation while keeping global Auto preference intact', async () => {
     const requestFullAccessConfirmation = vi.fn();
     const startTeam = vi.fn().mockResolvedValue({ ok: true, teamId: 'team-1' });

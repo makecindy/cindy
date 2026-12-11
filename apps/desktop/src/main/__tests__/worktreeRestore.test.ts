@@ -1,7 +1,3 @@
-/**
- * restore.ts 回归(P1):worktree 回收后的状态查询与一键恢复。
- * 路径存在性走真实 fs(tmp 目录),git/db/store 全 mock。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import fsSync from 'node:fs';
@@ -10,6 +6,7 @@ import os from 'node:os';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock';
 import { recycleJournalRoot } from '../worktree/recycleJournal';
 import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index';
 
 const gitExecMock = vi.fn();
 const { MockGitExecError } = vi.hoisted(() => ({
@@ -29,6 +26,7 @@ const copyClaudeSiviDirsMock = vi.fn();
 let dbFailure = false;
 let dbWorktreePath: string | null = null;
 let dbWorkingDir: string | null = null;
+let dbWorktreeUsers: Array<{ id: string; workingDir: string | null }> = [];
 let dbBindingRows: Array<{
   workingDir: string | null;
   worktreePath: string | null;
@@ -51,6 +49,11 @@ vi.mock('../worktree/worktreeStore', () => ({
   getAll: (...args: unknown[]) => storeGetAllMock(...args),
 }));
 
+const refreshMergedTaskBranchMock = vi.fn();
+vi.mock('../worktree/mergedBranchRefresh', () => ({
+  refreshMergedTaskBranch: (...args: unknown[]) => refreshMergedTaskBranchMock(...args),
+}));
+
 vi.mock('../worktree/includePatternsEngine', () => ({
   applyWorktreeIncludeFile: (...args: unknown[]) => applyIncludeMock(...args),
 }));
@@ -66,6 +69,7 @@ vi.mock('../localDb/client/current', () => ({
         from: () => ({
           where: () => {
             if (dbFailure) throw new Error('database temporarily unavailable');
+            if ('id' in selection && 'workingDir' in selection) return dbWorktreeUsers;
             if ('id' in selection) return dbOwnerRows;
             if (dbBindingRows.length > 0) return [dbBindingRows.shift()!];
             return dbWorktreePath === undefined
@@ -91,6 +95,21 @@ function argsOf(call: unknown[]): string[] {
 }
 
 describe('worktree restore', () => {
+  it('stops a legacy restore when write admission changes during the journal lookup', async () => {
+    const { restoreWorktreeFromPlan } = await import('../worktree/restoreMutation');
+    const worktreePath = path.join(os.tmpdir(), '.cindy-worktrees', 'legacy');
+    let writable = true;
+    const lookup = async () => { writable = false; return null; };
+    await expect(restoreWorktreeFromPlan('s1', {
+      status: { state: 'restorable', worktreePath, hasSnapshot: true },
+      parsed: { baseRepo: os.tmpdir(), name: 'legacy' }, branch: 'cindy/legacy',
+    }, lookup, 'fixture-owner', () => {
+      if (!writable) throw new Error('Profile hold changed');
+    })).rejects.toThrow('Profile hold changed');
+    expect(gitExecMock).not.toHaveBeenCalled();
+    expect(storeSetMock).not.toHaveBeenCalled();
+  });
+
   let tmpRoot: string;
   let baseRepo: string;
   let wtPath: string;
@@ -106,6 +125,7 @@ describe('worktree restore', () => {
     dbBindingRows = [];
     dbFailure = false;
     dbOwnerRows = [];
+    dbWorktreeUsers = [{ id: 's1', workingDir: wtPath }];
     gitExecMock.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
     storeSetMock.mockReset().mockResolvedValue(undefined);
     storeGetMock.mockReset().mockReturnValue(null);
@@ -113,7 +133,9 @@ describe('worktree restore', () => {
     storeDelMock.mockReset();
     applyIncludeMock.mockReset().mockResolvedValue([]);
     copyClaudeSiviDirsMock.mockReset().mockResolvedValue(undefined);
+    refreshMergedTaskBranchMock.mockReset().mockResolvedValue({ refreshed: false, reason: 'not-merged' });
     mod = await import('../worktree/restore');
+    mod.setWorktreeFreshStartListener(null);
   });
 
   afterEach(() => {
@@ -182,6 +204,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ branch: 'cindy/wt1', sourceBranch: 'cindy/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -251,6 +274,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ branch: 'cindy/wt1', sourceBranch: 'cindy/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -292,6 +316,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ sessionId: 's1', path: wtPath, branch: 'xdt/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -352,6 +377,7 @@ describe('worktree restore', () => {
       state: 'restorable',
       worktreePath: wtPath,
       hasSnapshot: false,
+      autoRestoreFailed: false,
     });
   });
 
@@ -376,6 +402,7 @@ describe('worktree restore', () => {
       state: 'restorable',
       worktreePath: wtPath,
       hasSnapshot: false,
+      autoRestoreFailed: false,
     });
   });
 
@@ -417,6 +444,7 @@ describe('worktree restore', () => {
       state: 'restorable',
       worktreePath: wtPath,
       hasSnapshot: true,
+      autoRestoreFailed: false,
     });
   });
 
@@ -453,6 +481,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ name: 'scheduled-task', branch: 'xdt/scheduled-task' }),
+      expect.any(Function),
     );
   });
 
@@ -537,12 +566,10 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ sessionId: 's1', path: wtPath, branch: 'xdt/wt1' }),
+      expect.any(Function),
     );
   });
 
-  // PR #10836: Multibox automatically carries a local, nonignored config before stash
-  // apply. Native-only fixtures missed that collision with the stash's third parent.
-  // Real restore entry, minimum untracked config + pending stash; unit with external Git fake.
   it.each([false, true])('restores a legacy Multibox config snapshot, preserving a later edit=%s', async (edited) => {
     fsSync.writeFileSync(path.join(baseRepo, '.multibox.toml'), '[carry]\n');
     gitExecMock.mockImplementation(async (args: string[]) => {
@@ -578,9 +605,6 @@ describe('worktree restore', () => {
     }
   });
 
-  // Regression (#14454 review): when legacy snapshot apply fails after Multibox restore,
-  // retrying enters the existing-directory branch and previously dropped multibox/multiboxEnv.
-  // Real entry: restoreWorktreeForSession; unit tier with fake Git I/O.
   it('preserves multibox and multiboxEnv when retrying legacy restore after a failed snapshot apply', async () => {
     fsSync.writeFileSync(path.join(baseRepo, '.multibox.toml'), '[carry]\n');
     let snapshotFailOnce = true;
@@ -620,10 +644,9 @@ describe('worktree restore', () => {
       ok: true,
       snapshotApplied: false,
     });
-    expect(storeDelMock).toHaveBeenCalledWith('s1');
+    expect(storeDelMock).toHaveBeenCalledWith('s1', undefined, expect.any(Function));
     expect(storeSetMock).not.toHaveBeenCalled();
 
-    // Retry once user resolves the snapshot conflict: enters the present-directory branch.
     await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({
       ok: true,
       snapshotApplied: true,
@@ -637,6 +660,7 @@ describe('worktree restore', () => {
         multibox: true,
         multiboxEnv: { UNITY_PROJECT_PATH: '/wt/Client' },
       }),
+      expect.any(Function),
     );
   });
 
@@ -678,18 +702,12 @@ describe('worktree restore', () => {
     expect(gitExecMock).not.toHaveBeenCalled();
   });
 
-  // Regression: one unreadable recycle journal made restore-status and every send of the task
-  // throw `invalid worktree recycle record`, so the whole task stopped working.
-  // PR #14932 (unit): a corrupt pending record plus a legacy snapshot also must not
-  // report ready through the send preflight. The healthy-journal tests miss this fallback.
   it.each([
     { name: 'restored, registered, directory present', raw: { version: 1, phase: 'restored' }, status: 'present', readiness: 'ready' },
     { name: 'removing, registered, directory present', raw: { version: 1, phase: 'removing' }, status: 'gone', readiness: 'retry' },
     { name: 'truncated JSON, registered, directory present', raw: '{"version":1,"pha', status: 'gone', readiness: 'retry' },
     { name: 'pending with legacy snapshot ref', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref' },
     { name: 'pending with legacy auto-stash', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash' },
-    // A failed ref, stash or consumed-ref read is unknown. Once Git responds, the next
-    // preflight must still check for the snapshot rather than reuse a cached ready.
     { name: 'pending with snapshot ref probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref', failedProbe: 'ref' },
     { name: 'pending with auto-stash probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash', failedProbe: 'stash' },
     { name: 'pending with consumed ref probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref', failedProbe: 'consumed' },
@@ -809,6 +827,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       'owner',
       expect.objectContaining({ sessionId: 'owner', path: wtPath }),
+      expect.any(Function),
     );
   });
 
@@ -945,6 +964,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ sessionId: 's1', path: wtPath, branch: 'xdt/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -1102,6 +1122,7 @@ describe('worktree restore', () => {
       state: 'restorable',
       worktreePath: wtPath,
       hasSnapshot: true,
+      autoRestoreFailed: false,
     });
 
     const result = await mod.restoreWorktreeForSession('s1');
@@ -1113,6 +1134,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ sessionId: 's1', path: wtPath, branch: 'xdt/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -1172,7 +1194,7 @@ describe('worktree restore', () => {
 
     const result = await mod.restoreWorktreeForSession('s1');
     expect(result).toEqual({ ok: true, snapshotApplied: false });
-    expect(storeDelMock).toHaveBeenCalledWith('s1');
+    expect(storeDelMock).toHaveBeenCalledWith('s1', undefined, expect.any(Function));
     expect(storeSetMock).not.toHaveBeenCalled();
     expect(copyClaudeSiviDirsMock).not.toHaveBeenCalled();
     expect(applyIncludeMock).not.toHaveBeenCalled();
@@ -1233,5 +1255,329 @@ describe('worktree restore', () => {
     const result = await mod.restoreWorktreeForSession('s1');
 
     expect(result).toEqual({ ok: false, reason: 'no-worktree' });
+  });
+
+  describe('send-time fresh start and failure reporting', () => {
+    const freshResult = { refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) };
+
+    function rebuildable(options: { addFails?: () => boolean; afterAdd?: () => Promise<void> } = {}) {
+      let registered: { branch: string } | null = null;
+      storeSetMock.mockImplementation(async (_id: string, meta: { branch: string }) => { registered = meta; });
+      storeGetMock.mockImplementation((id: string) => (id === 's1' ? registered : null));
+      gitExecMock.mockImplementation(async (args: string[]) => {
+        if (args[0] === 'rev-parse' && args.includes('refs/heads/xdt/wt1')) return { stdout: 'deadbeef\n', stderr: '' };
+        if (args[0] === '-c' && args[2] === 'worktree' && args[3] === 'add') {
+          if (options.addFails?.()) throw new Error('branch checked out elsewhere');
+          fsSync.mkdirSync(wtPath, { recursive: true });
+          await options.afterAdd?.();
+        }
+        return { stdout: '', stderr: '' };
+      });
+    }
+
+    it('moves a merged branch to the latest base after a send-time rebuild and tells the next message once', async () => {
+      rebuildable();
+      refreshMergedTaskBranchMock.mockImplementation(async ({ readWorkingDirectories }) => {
+        expect(await readWorkingDirectories()).toEqual([wtPath]);
+        return freshResult;
+      });
+      const listener = vi.fn();
+      mod.setWorktreeFreshStartListener(listener);
+
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+
+      expect(refreshMergedTaskBranchMock).toHaveBeenCalledOnce();
+      expect(refreshMergedTaskBranchMock).toHaveBeenCalledWith({
+        baseRepo, worktreePath: wtPath, branch: 'xdt/wt1', readWorkingDirectories: expect.any(Function),
+        canMoveBranch: expect.any(Function),
+      });
+      expect(storeSetMock).toHaveBeenLastCalledWith(
+        's1',
+        expect.objectContaining({ branch: 'xdt/wt1', sourceBranch: 'refs/remotes/origin/main' }),
+        undefined,
+        { syncDb: false },
+      );
+      expect(listener).toHaveBeenCalledOnce();
+      expect(listener).toHaveBeenCalledWith('s1', wtPath, {
+        worktreePath: wtPath, branch: 'xdt/wt1', baseLabel: 'origin/main', head: freshResult.head, previousHead: freshResult.previousHead,
+      });
+    });
+
+    it.each([true, false])('guards a borrower joining an owner restore and sends notes only if the branch moved (base preserves cwd: %s)', async (preserved) => {
+      rebuildable();
+      const borrowerCwd = path.join(wtPath, 'packages', 'app');
+      dbOwnerRows = [{ id: 's1', worktreePath: wtPath, status: 'active' }];
+      const refreshStarted = Promise.withResolvers<void>();
+      const continueRefresh = Promise.withResolvers<void>();
+      const ownerLookup = Promise.withResolvers<void>();
+      storeGetAllMock.mockImplementation(() => {
+        ownerLookup.resolve();
+        return [];
+      });
+      refreshMergedTaskBranchMock.mockImplementation(async ({ readWorkingDirectories }) => {
+        fsSync.mkdirSync(borrowerCwd, { recursive: true });
+        refreshStarted.resolve();
+        await continueRefresh.promise;
+        expect(await readWorkingDirectories()).toEqual([wtPath, borrowerCwd]);
+        return preserved ? freshResult : { refreshed: false, reason: 'working-directory-not-in-base' };
+      });
+      const listener = vi.fn();
+      mod.setWorktreeFreshStartListener(listener);
+
+      const owner = mod.getManagedWorktreeReadinessForSession('s1', wtPath);
+      await refreshStarted.promise;
+      dbWorktreeUsers.push({ id: 'borrower', workingDir: borrowerCwd });
+      dbBindingRows = [{ workingDir: borrowerCwd, worktreePath: null }];
+      const borrower = mod.getManagedWorktreeReadinessForSession('borrower', borrowerCwd);
+      await ownerLookup.promise;
+      continueRefresh.resolve();
+      await expect(Promise.all([owner, borrower])).resolves.toEqual(['ready', 'ready']);
+
+      expect(refreshMergedTaskBranchMock).toHaveBeenCalledOnce();
+      expect(listener.mock.calls.map(([sessionId, workingDir]) => [sessionId, workingDir])).toEqual(preserved ? [
+        ['s1', wtPath], ['borrower', borrowerCwd],
+      ] : []);
+    });
+
+    it('never moves the branch for an explicit restore or an existing directory', async () => {
+      rebuildable();
+      refreshMergedTaskBranchMock.mockResolvedValue({ refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) });
+
+      await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({ ok: true, snapshotApplied: true });
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+
+      expect(refreshMergedTaskBranchMock).not.toHaveBeenCalled();
+    });
+
+    it('lets a manual restore veto a send-time refresh after its checks have started', async () => {
+      rebuildable();
+      const checksStarted = Promise.withResolvers<void>();
+      const finishChecks = Promise.withResolvers<void>();
+      const moveBranch = vi.fn(() => freshResult);
+      refreshMergedTaskBranchMock.mockImplementation(async ({ readWorkingDirectories, canMoveBranch }) => {
+        await readWorkingDirectories();
+        checksStarted.resolve();
+        await finishChecks.promise;
+        return canMoveBranch?.() === false ? { refreshed: false, reason: 'manual-restore' } : moveBranch();
+      });
+      const listener = vi.fn();
+      mod.setWorktreeFreshStartListener(listener);
+
+      const sending = mod.getManagedWorktreeReadinessForSession('s1', wtPath);
+      await checksStarted.promise;
+      const manual = mod.restoreWorktreeForSession('s1');
+      finishChecks.resolve();
+
+      await expect(Promise.all([sending, manual])).resolves.toEqual(['ready', { ok: true, snapshotApplied: true }]);
+      expect(moveBranch).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+      expect(storeSetMock).toHaveBeenCalledOnce();
+    });
+
+    it('does not upgrade a manual restore when a send joins before the rebuild finishes', async () => {
+      const added = Promise.withResolvers<void>();
+      const finishAdd = Promise.withResolvers<void>();
+      rebuildable({ afterAdd: async () => { added.resolve(); await finishAdd.promise; } });
+      refreshMergedTaskBranchMock.mockResolvedValue(freshResult);
+
+      const manual = mod.restoreWorktreeForSession('s1');
+      await added.promise;
+      const automatic = mod.restoreWorktreeForSession('s1', { startFreshWhenMerged: true });
+      finishAdd.resolve();
+
+      expect(automatic).toBe(manual);
+      await expect(manual).resolves.toEqual({ ok: true, snapshotApplied: true });
+      expect(refreshMergedTaskBranchMock).not.toHaveBeenCalled();
+    });
+
+    it('reports a failed send-time rebuild in the status until a restore succeeds', async () => {
+      let failAdd = true;
+      rebuildable({ addFails: () => failAdd });
+      await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: false });
+
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+      await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: true });
+
+      failAdd = false;
+      await expect(mod.restoreWorktreeForSession('s1')).resolves.toMatchObject({ ok: true });
+      fsSync.rmSync(wtPath, { recursive: true, force: true });
+      await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: false });
+    });
+
+    it('bounds attached-worktree journal lookup on a stalled mount and reuses the probe key across retries', async () => {
+      dbWorkingDir = baseRepo;
+      dbWorktreePath = wtPath;
+      const stalled = Promise.withResolvers<string>();
+      const fsPromises = await import('node:fs/promises');
+      let realpathCalls = 0;
+      const realpathSpy = vi.spyOn(fsPromises.default, 'realpath').mockImplementation((() => {
+        realpathCalls += 1;
+        return stalled.promise;
+      }) as never);
+      vi.useFakeTimers();
+      try {
+        const first = mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(first).resolves.toEqual({ status: 'retry', worktreePath: path.resolve(wtPath) });
+        expect(realpathCalls).toBe(1);
+
+        await expect(mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo)).resolves.toEqual({
+          status: 'retry',
+          worktreePath: path.resolve(wtPath),
+        });
+        expect(realpathCalls).toBe(1);
+
+        await expect(
+          runBoundedWorkdirOperation(baseRepo, 'healthy-desktop-probe-after-retry', 5_000, async () => 'ok'),
+        ).resolves.toBe('ok');
+      } finally {
+        stalled.resolve(path.resolve(wtPath));
+        await Promise.resolve();
+        vi.useRealTimers();
+        realpathSpy.mockRestore();
+      }
+    });
+
+    it('bounds delegated send-ready stat probe with stable keys on a stalled mount', async () => {
+      rebuildable();
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+
+      const resourceId = worktreeResourceId(await physicalWorktreeKey(wtPath));
+      const journal = path.join(recycleJournalRoot(), `${resourceId}.json`);
+      fsSync.mkdirSync(path.dirname(journal), { recursive: true });
+      fsSync.writeFileSync(
+        journal,
+        JSON.stringify({
+          version: 1,
+          id: resourceId,
+          generation: 'gen-1',
+          requestedAt: '2026-12-10T00:00:00.000Z',
+          phase: 'removed',
+          attempts: 1,
+          nextAttemptAt: 0,
+          losslessVerify: { preserveBranch: true },
+          snapshot: {
+            head: SHA,
+            headRef: 'refs/heads/xdt/wt1',
+            tree: SHA,
+            indexTree: SHA,
+            commit: SHA,
+            ref: 'refs/cindy-snapshots/s1',
+            indexHash: SHA,
+            untracked: true,
+          },
+          meta: {
+            sessionId: 's1',
+            name: 'wt1',
+            path: wtPath,
+            branch: 'xdt/wt1',
+            baseRepo,
+            createdAt: '2026-12-10T00:00:00.000Z',
+          },
+        }),
+      );
+
+      dbWorkingDir = baseRepo;
+      dbWorktreePath = wtPath;
+      const fsPromises = await import('node:fs/promises');
+      const realStat = fsPromises.default.stat.bind(fsPromises.default);
+      const resolvedWt = path.resolve(wtPath);
+      const stalledReadyStat = Promise.withResolvers<never>();
+      const readyStatStarted = Promise.withResolvers<void>();
+      let readyStatCalls = 0;
+      const readyStatSpy = vi.spyOn(fsPromises.default, 'stat').mockImplementation(((target: fsSync.PathLike) => {
+        if (path.resolve(String(target)) === resolvedWt) {
+          readyStatCalls += 1;
+          readyStatStarted.resolve();
+          return stalledReadyStat.promise;
+        }
+        return realStat(target);
+      }) as never);
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const first = mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo);
+        await readyStatStarted.promise;
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(first).resolves.toEqual({ status: 'retry', worktreePath: resolvedWt });
+        expect(readyStatCalls).toBe(1);
+
+        await expect(mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo)).resolves.toEqual({
+          status: 'retry',
+          worktreePath: resolvedWt,
+        });
+        expect(readyStatCalls).toBe(1);
+
+        await expect(
+          runBoundedWorkdirOperation(baseRepo, 'healthy-desktop-probe-after-ready-stat', 5_000, async () => 'ok'),
+        ).resolves.toBe('ok');
+      } finally {
+        stalledReadyStat.reject(Object.assign(new Error('stalled ready stat cleanup'), { code: 'ENOENT' }));
+        await stalledReadyStat.promise.catch(() => {});
+        await Promise.resolve();
+        vi.useRealTimers();
+        readyStatSpy.mockRestore();
+        fsSync.rmSync(journal, { force: true });
+      }
+    });
+
+    it('bounds delegated post-restore stat probe with stable keys on a stalled mount', async () => {
+      dbWorkingDir = baseRepo;
+      dbWorktreePath = wtPath;
+      const added = Promise.withResolvers<void>();
+      const finishAdd = Promise.withResolvers<void>();
+      rebuildable({
+        afterAdd: async () => {
+          added.resolve();
+          await finishAdd.promise;
+        },
+      });
+      const inFlight = mod.restoreWorktreeForSession('s1');
+      await added.promise;
+
+      const fsPromises = await import('node:fs/promises');
+      const realStat = fsPromises.default.stat.bind(fsPromises.default);
+      const resolvedWt = path.resolve(wtPath);
+      const stalledPostRestoreStat = Promise.withResolvers<never>();
+      const postRestoreStatStarted = Promise.withResolvers<void>();
+      let stallPostRestoreStat = false;
+      let postRestoreStatCalls = 0;
+      const postRestoreStatSpy = vi.spyOn(fsPromises.default, 'stat').mockImplementation(((target: fsSync.PathLike) => {
+        if (stallPostRestoreStat && path.resolve(String(target)) === resolvedWt) {
+          postRestoreStatCalls += 1;
+          postRestoreStatStarted.resolve();
+          return stalledPostRestoreStat.promise;
+        }
+        return realStat(target);
+      }) as never);
+
+      try {
+        const armStall = inFlight.then((result) => {
+          expect(result).toEqual({ ok: true, snapshotApplied: true });
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+          stallPostRestoreStat = true;
+        });
+        const pendingAttach = mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo);
+        await Promise.resolve();
+        await Promise.resolve();
+        finishAdd.resolve();
+        await armStall;
+        await postRestoreStatStarted.promise;
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(pendingAttach).resolves.toEqual({ status: 'retry', worktreePath: resolvedWt });
+        expect(postRestoreStatCalls).toBe(1);
+
+        await expect(
+          runBoundedWorkdirOperation(baseRepo, 'healthy-desktop-probe-after-post-restore-stat', 5_000, async () => 'ok'),
+        ).resolves.toBe('ok');
+      } finally {
+        stalledPostRestoreStat.reject(Object.assign(new Error('stalled post-restore stat cleanup'), { code: 'ENOENT' }));
+        await stalledPostRestoreStat.promise.catch(() => {});
+        await Promise.resolve();
+        vi.useRealTimers();
+        postRestoreStatSpy.mockRestore();
+      }
+    });
   });
 });

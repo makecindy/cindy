@@ -31,10 +31,8 @@ worktree 可以同时跑),取回的对象留在本地对象库,由 git gc 回收
 「共享追加点」——那是所有人都改同一行或都往同一处插入,见
 docs/dev-rules/engineering-conventions.md 的「不制造共享追加点」。`;
 
-/** 每次运行一个独有前缀:并行运行互不覆盖,结束时也只清理自己的引用。 */
 const REF_PREFIX = `refs/conflict-hotspots/${process.pid}-${randomBytes(4).toString('hex')}/`;
 const FETCH_BATCH = 40;
-/** 一个位置被该文件至少这么多个冲突 PR 命中,且占比过半,才标成共享追加点。 */
 const SHARED_SPOT_MIN_PRS = 4;
 
 export function parseArgs(argv) {
@@ -63,10 +61,6 @@ export function parseArgs(argv) {
   return options;
 }
 
-/**
- * 把远端地址(https、ssh://、scp 式 git@host:owner/repo)转成 `gh --repo` 接受的写法:
- * github.com 为 OWNER/REPO,其它主机为 HOST/OWNER/REPO;认不出来返回 null。
- */
 export function repoFromRemoteUrl(url) {
   const trimmed = String(url).trim();
   const parsed =
@@ -78,7 +72,6 @@ export function repoFromRemoteUrl(url) {
   return host.toLowerCase() === 'github.com' ? path : `${host}/${path}`;
 }
 
-/** 12 个语言的同名文案文件是同一处改动的 12 份副本,合并成一行统计。 */
 export function displayPath(file) {
   return file.replace(/\/locales\/[^/]+\//, '/locales/*/');
 }
@@ -94,10 +87,6 @@ function landmarkOf(line, file) {
   return CODE_LANDMARK.test(line) ? line.trim() : null;
 }
 
-/**
- * 读带冲突标记的合并结果,把每处冲突归到它前面最近的「路标」:import 区、顶层或大函数内的
- * 声明、Markdown 标题、JSON 顶层键。返回每处冲突所属的路标(同一路标可出现多次)。
- */
 export function conflictSpots(mergedText, file) {
   const spots = [];
   const clip = (text) => (text.length > 96 ? `${text.slice(0, 95)}…` : text);
@@ -112,7 +101,6 @@ export function conflictSpots(mergedText, file) {
     } else if (line.startsWith('>>>>>>> ')) {
       inConflict = false;
     } else if (inConflict) {
-      // 冲突的第一行本身就是路标(例如被两边同时改写的常量声明)时,以它为准。
       const own = atConflictStart ? landmarkOf(line, file) : null;
       if (own) spots[spots.length - 1] = clip(own);
       atConflictStart = false;
@@ -124,7 +112,6 @@ export function conflictSpots(mergedText, file) {
   return spots;
 }
 
-/** conflicts: Map<pr, string[] files>;spotsByFile: Map<file, Map<spot, Set<pr>>> */
 export function summarize(conflicts, spotsByFile, { top, spots }) {
   const prsByFile = new Map();
   for (const [pr, files] of conflicts) {
@@ -162,7 +149,7 @@ function run(command, args, options = {}) {
 function mergeTree(base, ref) {
   try {
     run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', base, ref]);
-    return null; // 干净合并
+    return null;
   } catch (error) {
     if (error.status !== 1 || typeof error.stdout !== 'string') throw error;
     const [tree, ...files] = error.stdout.split('\n').filter(Boolean);
@@ -201,7 +188,6 @@ function main() {
     return;
   }
   const baseSha = run('git', ['rev-parse', '--verify', `${options.base}^{commit}`]).trim();
-  // 列 PR 与取 head 必须针对同一个仓库:从所选远端推出仓库,显式交给 gh,不依赖 gh 的默认仓库。
   const remoteUrl = run('git', ['remote', 'get-url', options.remote]).trim();
   const repo = repoFromRemoteUrl(remoteUrl);
   if (!repo) throw new Error(`认不出远端 ${options.remote} 对应的 GitHub 仓库(${remoteUrl});请用 --remote 指向 GitHub 上的远端`);
@@ -214,14 +200,13 @@ function main() {
   const conflicts = new Map();
   const spotsByFile = new Map();
   const failed = [];
-  const merged = new Map(); // pr -> { tree, files }
+  const merged = new Map();
   try {
     for (let i = 0; i < selected.length; i += FETCH_BATCH) {
       const batch = selected.slice(i, i + FETCH_BATCH);
       try {
         run('git', ['fetch', '--quiet', '--no-tags', options.remote, ...batch.map((n) => `+refs/pull/${n}/head:${REF_PREFIX}${n}`)]);
       } catch {
-        // 批量失败(例如其中一个 head 已被删除)时逐个取,取不到的记入 failed。
         for (const n of batch) {
           try {
             run('git', ['fetch', '--quiet', '--no-tags', options.remote, `+refs/pull/${n}/head:${REF_PREFIX}${n}`]);
@@ -255,7 +240,7 @@ function main() {
         try {
           text = run('git', ['show', `${tree}:${file}`]);
         } catch {
-          continue; // 删除/改名类冲突没有带标记的合并结果
+          continue;
         }
         if (!spotsByFile.has(shown)) spotsByFile.set(shown, new Map());
         const bySpot = spotsByFile.get(shown);

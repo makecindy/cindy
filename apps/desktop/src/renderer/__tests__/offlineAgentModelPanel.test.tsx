@@ -292,8 +292,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect((await screen.findByRole('status')).textContent).toContain(expectedText);
   });
 
-  // Regression for PR #14296: the offline cases don't cover a reachable legacy host.
-  // Unit: exercise the actual picker when only provider:list is unsupported and capabilities succeed.
   it('旧被控端只提供能力目录时仍可选用远程模型', async () => {
     fixtures.cloudOnline = true;
     const invoke = fixtures.invoke.getMockImplementation()!;
@@ -322,16 +320,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect(onModelChange).toHaveBeenCalledExactlyOnceWith('cloud-model');
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：真实 ModelSelector + useDeviceProviders + useAgentCapabilities + refreshRemoteCatalogSnapshot；
-   *   远程电脑瞬时断链或后台重新同步期间，面板和药丸保留上次读到的模型列表且保持可点选，重连后再静默换入新模型；
-   *   明确撤权 / 硬驱逐仍立即清空。
-   * - Bug／规则依据：2026-12-01 远程任务模型突然全部消失回归；docs/dev-rules/remote-and-mobile-adaptation.md。
-   * - 现有覆盖缺口：既有测试只覆盖冷启动离线（无缓存）与刷新超时单测，未覆盖「已有缓存 → 断链/刷新 → 面板重开仍可读可点」。
-   * - 最小失败输入：在线加载后触发 keepIdle 断链标旧或挂起 refreshRemoteCatalogSnapshot，再重开选择器。
-   * - tier：unit（jsdom，真实组件与缓存链路，仅 deviceLink IPC 受控）。
-   */
   it('远程电脑短暂断链或后台重同步时保留已缓存模型并保持可选，重连后静默更新', async () => {
     fixtures.cloudOnline = true;
     const onModelChange = vi.fn();
@@ -350,7 +338,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     await openPicker();
     expect(await within(screen.getByRole('listbox')).findByText('Cloud model')).toBeTruthy();
 
-    // 1. 瞬时断链（keepIdle 标旧）且对端暂时不可达、收藏同步报不可达：模型仍留在列表且可点选，不退回空白加载态。
     fixtures.cloudOnline = false;
     fixtures.favoritesErrorCode = 'DEVICE_LINK_TIMEOUT';
     remoteProjectsStore.setDeviceSessions('cloud-device', 'Cloud computer', []);
@@ -364,7 +351,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect(screen.queryByText('正在读取远程设备上的模型…')).toBeNull();
     first.unmount();
 
-    // 重新挂载 / 重开选择器（离线状态下）仍立刻用有界展示快照渲染且允许点击，不白屏也不锁死。
     const reopened = render(
       <ModelSelector purpose="chat" remoteAgent={undefined}
         modelId="cloud-model"
@@ -387,7 +373,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
       channel === 'maker:provider:list' || channel === 'maker:get-capabilities',
     )).toEqual([]);
 
-    // 2. 对端恢复并推送目录变化，在刷新挂起期间旧模型依然保留；刷新落定后静默换入新模型。
     fixtures.cloudOnline = true;
     fixtures.favoritesErrorCode = null;
     remoteProjectsStore.setDeviceSessions('cloud-device', 'Cloud computer', []);
@@ -423,7 +408,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     await act(async () => { await refreshDone; });
     expect(await within(screen.getByRole('listbox')).findByText('Cloud model v2')).toBeTruthy();
 
-    // 3. 明确硬驱逐（撤权 / 关闭被控 / 切号）仍立刻清空展示快照。
     fixtures.invoke.mockImplementation(prevImpl);
     act(() => {
       evictDeviceCapabilities('cloud-device');
@@ -433,16 +417,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     reopened.unmount();
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：真实 ModelSelector + useDeviceProviders + useAgentCapabilities + modelDisplayNameCache；
-   *   远程目录还没返回的首帧 trigger 直接显示上次目录查到的可读名，不闪「正在读取」或原始模型 ID；
-   *   目录读取失败时仍显示失败态（不被缓存名掩盖），显式换来源、换账号都不借用旧名字。
-   * - Bug／规则依据：对标 xdanger/cindy#141 首帧露 slug；ModelSelector 失败态不可被名称回退掩盖（Codex review #9369）。
-   * - 现有覆盖缺口：既有用例只覆盖进程内快照（retainDisplaySnapshot），没有跨重启（快照已清空）的首帧展示名。
-   * - 最小失败输入：在线读到 Cloud model 后清空进程内目录，再在目录挂起 / 失败 / 换供应商 / 换账号时重新挂载。
-   * - tier：unit（jsdom，真实组件与缓存链路，仅 deviceLink IPC 受控）。
-   */
   it('冷启动时远程目录未返回先显示缓存的可读名；读取失败、换来源、换账号不借用', async () => {
     setModelDisplayNameCacheOwner('owner-1');
     fixtures.cloudOnline = true;
@@ -452,7 +426,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     await flushModelDisplayNameCache();
     expect(window.localStorage.getItem(MODEL_DISPLAY_NAME_STORAGE_PREFIX + 'owner-1')).toContain('Cloud model');
 
-    // 模拟重启：进程内目录快照全部清空，远程目录迟迟不返回。
     evictDeviceCapabilities('cloud-device');
     evictDeviceProviders('cloud-device');
     const prevImpl = fixtures.invoke.getMockImplementation()!;
@@ -467,7 +440,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect(screen.queryByText('正在读取远程设备上的模型…')).toBeNull();
     pending.unmount();
 
-    // 显式换了来源 / 换了电脑：同一模型 ID 不借别的供应商或别的电脑的名字。
     const otherSource = render(
       <ModelSelector purpose="chat" remoteAgent={undefined}
         modelId="cloud-model"
@@ -486,7 +458,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect(screen.getByRole('button').textContent).not.toContain('Cloud model');
     otherDevice.unmount();
 
-    // 读取失败：显示失败态与重试，而不是缓存名。
     evictDeviceCapabilities('cloud-device');
     evictDeviceProviders('cloud-device');
     fixtures.cloudOnline = false;
@@ -497,7 +468,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect(screen.getByRole('button').textContent).not.toContain('Cloud model');
     failed.unmount();
 
-    // 换账号：上一账号的名字清掉，新账号首帧不借用。
     evictDeviceCapabilities('cloud-device');
     evictDeviceProviders('cloud-device');
     fixtures.invoke.mockImplementation(async (deviceId: string, channel: string) => {
@@ -513,7 +483,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect(screen.getByRole('button').textContent).toContain('正在读取远程设备上的模型…');
     switched.unmount();
 
-    // 仍挂着的选择器在换账号后重渲染:旧账号目录读到的名字不能写进新账号。
     evictDeviceCapabilities('cloud-device');
     evictDeviceProviders('cloud-device');
     fixtures.cloudOnline = true;
@@ -538,14 +507,6 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect(window.localStorage.getItem(MODEL_DISPLAY_NAME_STORAGE_PREFIX + 'owner-3')).toBeNull();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 <ModelSelector> 按钮；已建任务受合并供应商路由（isSourceRoute=true）
-  //   自动换源托管时，即使当前落点电脑离线、远程目录读取失败，按钮仍保留模型名称而非「模型读取失败」；
-  //   关闭自动换源（autoSwitch=false）时则继续如实展示「模型读取失败」。
-  // - Bug／规则依据：2026-12-06 合并供应商路由不走 shownModelGroupRow，落点离线直接退回 remoteLoadFailedShort。
-  // - 现有覆盖缺口：既有离线按钮用例未传入 modelGroups.managedMeta（isSourceRoute + autoSwitch）。
-  // - 最小失败输入：actualRoute=true、deviceId='cloud-device' 离线、managedMeta={isSourceRoute:true, autoSwitch:true|false}。
-  // - tier：unit。
   it('suppresses remoteLoadFailedShort on auto-switch merged supplier routes while keeping it when autoSwitch is off', async () => {
     evictDeviceCapabilities('cloud-device');
     evictDeviceProviders('cloud-device');

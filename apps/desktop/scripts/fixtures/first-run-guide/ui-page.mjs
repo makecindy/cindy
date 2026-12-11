@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Fixture data only: tool counts, agent and computer names are generic examples.
 const tasks = [
   { source: 'claude', count: 42, mb: 380 },
   { source: 'codex', count: 17, mb: 96 },
@@ -108,7 +107,6 @@ export default {
       return;
     }
     if (ui.case === 'models-paid') {
-      // Opened by hand: intro, then migration, then the model step.
       await next(page, ui, 'firstRunGuide.intro.start');
       await next(page, ui, 'firstRunGuide.skip');
       await page.getByText(await ui.t('billing.balance.title'), { exact: false }).first().waitFor();
@@ -140,14 +138,12 @@ export default {
       await start();
       await modelsTitle.waitFor();
       await ui.capture('2-models');
-      // Choosing a way to connect leads to its own page; the guide steps aside and leaves a way back.
       await page.getByText('OpenAI', { exact: true }).click();
       await page.getByRole('button', { name: await ui.t('firstRunGuide.resume.back'), exact: true }).waitFor();
       assert.equal(await page.getByRole('dialog').count(), 0);
       await ui.capture('3-models-parked');
       await page.getByRole('button', { name: await ui.t('firstRunGuide.resume.back'), exact: true }).click();
       await next(page, ui, 'firstRunGuide.skip');
-      // Default tab is scrollable "Recent active", default unchecked; switch to "By tool" to batch-pick Claude Code.
       await page.getByRole('tab', { name: await ui.t('firstRunGuide.import.recentTab', { count: 50 }) }).waitFor();
       await ui.capture('4-import-recent');
       await page.getByRole('tab', { name: await ui.t('firstRunGuide.import.byToolTab', { count: 65 }) }).click();
@@ -163,7 +159,6 @@ export default {
     await start();
     await modelsTitle.waitFor();
     if (ui.case === 'finish') {
-      // The official service comes with the account, so the step is already settled.
       await page.getByText(await ui.t('firstRunGuide.models.cindy.freeBalance'), { exact: true }).waitFor();
       await ui.capture('models-ready');
       await next(page, ui);

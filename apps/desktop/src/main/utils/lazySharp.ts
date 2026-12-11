@@ -12,10 +12,6 @@ function requireSharp(): SharpModule {
   return req('sharp') as SharpModule;
 }
 
-/**
- * Lazy loader for `sharp` so Electron main does not load `libvips-cpp` (~17.7 MB)
- * during cold startup before any image operation runs.
- */
 export function getSharp(): SharpModule {
   if (testSharpOverride) return testSharpOverride;
   if (!cachedSharp) {
@@ -24,7 +20,6 @@ export function getSharp(): SharpModule {
   return cachedSharp;
 }
 
-/** Test-only hook to replace or clear the lazy sharp loader. */
 export function setSharpForTest(loader: SharpModule | null): void {
   testSharpOverride = loader;
 }

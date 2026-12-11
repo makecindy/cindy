@@ -251,7 +251,6 @@ describe('OrcaWorkerPanel settings navigation wiring', () => {
     expect(mocks.createProps.projectSelectionEnabled).toBe(false);
   });
 
-  // 远控 Lead 追加 Worker 开放插件引擎；归属未解析、SSH 与共享任务访客保持关闭。
   it.each([
     ['local', { deviceId: null, sshRemote: false }, true],
     ['remote device-link', { deviceId: 'dev-1', sshRemote: false }, true],
@@ -325,17 +324,6 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     expect(origins.map.has('proxy-1')).toBe(false);
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：真实 OrcaWorkerPanel；远程 Lead 的同机 worker 在任务视图挂载时
-   *   已登记到 Lead 的设备，列表里其它同机 worker 也已登记（工具栏的项目行不再走本机 IPC）。
-   * - Bug 依据：2026-11-17 唤醒后 Mac Studio 的分片尚未刷新，worker 不在镜像里，协同面板走本机
-   *   local-db:sessions:get → 「找不到这条任务」，并报 maker:worker:project-label「Local project required」。
-   * - 规则：remote-and-mobile-adaptation「Orca 远程 worker」—— 数据库读取失败不得回退到本机。
-   * - 现有覆盖缺口：只覆盖了单独运行设备的 worker（RemoteWorkerSessionPane 自行登记）与本机 Lead。
-   * - 最小失败输入：deviceId='studio'，选中 worker 无 executionDevice，归属表为空。
-   * - tier：unit（jsdom）。
-   */
   it('routes a remote Lead\'s same-device workers to that device before the task view mounts', () => {
     origins.map.clear();
     const localWorker: Record<string, unknown> = { ...remoteWorker };
@@ -354,15 +342,11 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="studio" viewVisible />);
     expect(mocks.sessionViewProps).toMatchObject({ sessionIdProp: 'proxy-1', originAtMount: 'studio' });
     expect(origins.map.get('proxy-2')).toBe('studio');
-    // A worker on its own execution device keeps that device's pane; no lead-device pin.
     expect(origins.map.has('proxy-3')).toBe(false);
-    // An origin already known for another device is never overwritten.
     expect(origins.map.get('proxy-known')).toBe('mac-mini');
     origins.map.clear();
   });
 
-  // PR #6787: the work computer no longer depends on the Lead's Agent location.
-  // Exercise the real panel's dialog contract, retaining SSH/shared/unresolved limits.
   it('offers execution devices for a confirmed local or controlled Lead independently of its Agent location', () => {
     const { rerender } = render(
       <OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId={null} viewVisible />,
@@ -394,7 +378,6 @@ describe('OrcaWorkerPanel worker on another computer', () => {
       actualLeadAgentDeviceId: 'agent-pc',
       remoteAgentDevices: [{ deviceId: 'agent-pc', name: 'Agent PC' }],
     });
-    // 目录降级时（如旧宿主 Lead 在控制端本机），leadAgentDeviceId 退回 null，actualLeadAgentDeviceId 保持真实位置。
     const previousDevices = mocks.workerAgentDevices;
     mocks.workerAgentDevices = { leadAgentDeviceId: null, devices: undefined };
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId="self-pc" viewVisible />);
@@ -404,7 +387,6 @@ describe('OrcaWorkerPanel worker on another computer', () => {
       remoteAgentDevices: undefined,
     });
     mocks.workerAgentDevices = previousDevices;
-    // Lead 的 Agent 位置还没解析时不按任何一台读候选，也不得假定等同宿主。
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" viewVisible />);
     expect(mocks.workerAgentInput).toMatchObject({ controlledDeviceId: undefined });
     expect(mocks.createProps.actualLeadAgentDeviceId).toBe('unknown');
@@ -466,7 +448,6 @@ describe('OrcaWorkerPanel in the separate sidebar window', () => {
     expect(view.getByText('orca.split.workerHiddenInSeparateWindow')).toBeTruthy();
     fireEvent.click(view.getByRole('button', { name: 'orca.split.viewWorkerInMainWindow' }));
     expect(onViewWorkerInMainWindow).toHaveBeenCalledWith('worker-s1');
-    // 对话没显示出来，不能当作用户在看：不自动确认「已完成」，也不清提醒。
     expect(mocks.selectionInput).toMatchObject({ viewVisible: false });
     expect(mocks.toolbarProps.clearAttentionWhenVisible).toBe(false);
   });
@@ -544,11 +525,6 @@ describe('OrcaWorkersTabBody Lead Agent context', () => {
     mocks.sidebarWindow = false;
   });
 
-  // Detached tabs own their watcher even while hidden. Only an actually
-  // visible collaboration view may refresh its projection. The detached window
-  // shows a placeholder instead of the Worker conversation, so even a visible
-  // detached tab must not clear attention.
-  // Hook tests alone cannot catch dropping these caller-side lifecycle inputs.
   it('keeps detached attention watching while hidden and refreshes only on visibility', () => {
     mocks.sidebarWindow = true;
     mocks.sessions = [{ id: 'lead-1', orcaRole: 'lead' }];

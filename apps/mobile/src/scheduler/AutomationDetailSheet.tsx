@@ -236,13 +236,6 @@ type DetailScrollContainerProps = Pick<
   'style' | 'contentContainerStyle' | 'keyboardShouldPersistTaps' | 'testID'
 >;
 
-/**
- * Virtualized detail list shared by Android/non-iOS bottom-sheet modal and wide-screen side pane,
- * aligned with iOS section architecture:
- * Hero summary -> Prominent Run Now CTA -> Grouped Pause/Edit rows -> Linked task ->
- * Configuration -> Virtualized Recent Runs (swipe-to-delete + pull-up pagination) ->
- * Separate bottom Delete danger section.
- */
 function AutomationDetailList({
   item,
   detailLoading = false,
@@ -277,7 +270,6 @@ function AutomationDetailList({
 
   const { schedule, deviceName, online } = item;
 
-  // Collapse prompt again whenever switching to a different automation.
   useEffect(() => {
     setPromptExpanded(false);
     openRunSwipeRef.current?.close();
@@ -746,7 +738,6 @@ export function AutomationDetailBody(props: AutomationDetailProps) {
   return <AutomationDetailList {...props} />;
 }
 
-/** Non-iOS SheetModal does not require deferring follow-up modal presentation to native onDismiss. */
 export const defersFollowupModalUntilDetailClosed = false;
 
 export function AutomationDetailModal({

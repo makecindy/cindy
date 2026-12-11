@@ -1,6 +1,3 @@
-/** Unit: an old resumable task without task:<id> must not masquerade as a new
- * allocation. Runtime tests cover recorded bindings; these exercise the owner
- * command's legacy metadata lookup, native fallback and owner-switch fence. */
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -61,8 +58,6 @@ it('keeps an old resumable task unknown until its original account is known', as
   h.binding.mockReturnValue({ accountId: 'original' });
   expect((await read()).boundAccountId).toBe('original');
   expect(h.binding).toHaveBeenLastCalledWith('native:native-a', 'anthropic');
-  // Unit regression: after duplicate homes are folded, the native-only fallback must return
-  // the original row as well as its ID; existing tests only asserted boundAccountId.
   expect((await read()).accounts).toEqual([{ id: 'original' }]);
   expect(h.readPool).toHaveBeenLastCalledWith('anthropic', false, 'task-a', 'native-a');
 });
@@ -91,8 +86,6 @@ it('rejects an owner switch during the metadata lookup', async () => {
   expect(h.binding).not.toHaveBeenCalled();
 });
 
-// PR #10405, unit: registration awaited migration before changing account placement without
-// rechecking the signed-in owner; previous tests covered only the read-only metadata lookup.
 it('stops legacy placement after the owner changes during registration', async () => {
   h.migrate.mockImplementation(async () => { h.owner = 'owner-b'; });
   await expect(executeSubscriptionAccountCommand({ action: 'merge', providerId: 'openai-old', target: 'openai' }))

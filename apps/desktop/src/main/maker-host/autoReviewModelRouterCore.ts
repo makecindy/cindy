@@ -1,8 +1,3 @@
-/**
- * The Auto-review model router, shared by Desktop and the Node Host. Moved verbatim from
- * auto-review-model-router.ts, which now binds the Desktop defaults. The candidate table and
- * the per-candidate request are required here; each launcher passes its own.
- */
 import type { AutoReviewDecision } from '@cindy/maker-core';
 
 import type { UtilityTextAttempt, UtilityTextResult } from '../../shared/utilityTextResult.js';
@@ -15,11 +10,6 @@ import { requestUtilityTextWithinTimeout } from '../utility-model/utilityTextTim
 import { parseAutoPermissionReviewDecision, type AutoReviewTextFailure } from './auto-permission-reviewer.js';
 
 export const AUTO_REVIEW_CANDIDATE_TIMEOUT_MS = 12_000;
-/**
- * 内置链的预算 = 每个候选一次完整超时 + 4s 余量。按候选数推导:一个候选整段超时后先让给
- * 下一个,而不是在原位重试吃掉后续候选的时间;兜底候选本机不可用(立即 no_candidate)时,
- * 省下的预算留给超时候选在所有兜底之后再试一次。
- */
 export const AUTO_REVIEW_CHAIN_TIMEOUT_MS =
   DEDICATED_AUTO_REVIEW_CANDIDATES.length * AUTO_REVIEW_CANDIDATE_TIMEOUT_MS + 4_000;
 export const AUTO_REVIEW_AUXILIARY_TIMEOUT_MS = 40_000;
@@ -122,8 +112,6 @@ function reviewFailure(result: UtilityTextResult): AutoReviewTextFailure['failur
   if (failed?.reason === 'timeout' || result.reason === 'timeout') return 'timeout';
   if (failed?.reason === 'empty_response' || result.reason === 'empty_response') return 'empty_response';
   if (failed || result.attempts.some((attempt) => attempt.reason === 'auth_probe_failed')) return 'request_failed';
-  // An empty attempt list can also mean a captured account/configuration changed.
-  // Only positive local availability evidence can claim that there is no model.
   return result.reason === 'no_candidate' && result.attempts.length > 0
     ? 'no_available_model' : 'configuration_unavailable';
 }
@@ -133,19 +121,6 @@ interface PendingCandidateAttempt {
   attempt: number;
 }
 
-/**
- * Runs the dedicated Auto-review chain, then an explicitly customized auxiliary chain.
- *
- * Each candidate owns its HTTP timeout and receives the chain AbortSignal, and gets at most
- * AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS attempts. A transient failure is retried in place only
- * when the budget still covers one full timeout per pending attempt (untried candidates and
- * earlier deferred retries); otherwise the retry joins the end of the queue. A full timeout
- * therefore cannot starve fallback or an earlier, higher-priority retry, and fallbacks that
- * are unavailable locally (`no_candidate` returns immediately) do not waste the budget
- * reserved for them.
- * The auxiliary phase has its own bounded budget, shares parent cancellation, and
- * cannot replace any valid dedicated decision (including block and ask).
- */
 export function createAutoReviewModelRouter(
   deps: AutoReviewModelRouterDeps,
 ): (prompt: string, signal?: AbortSignal, sessionId?: string) => Promise<string | AutoReviewTextFailure | null> {
@@ -166,7 +141,6 @@ export function createAutoReviewModelRouter(
         quotaExhausted ||= result.attempts.some((attempt) => attempt.reason === 'http_error' && attempt.quotaExhausted === true);
       }
       const next = reviewFailure(result);
-      // Later skipped candidates must not erase an actual request/output failure.
       if (next !== 'no_available_model' || failure === 'no_available_model') failure = next;
     };
     let auxiliaryState = 'not_configured';
@@ -194,8 +168,6 @@ export function createAutoReviewModelRouter(
         const { candidate, attempt } = queue.shift()!;
         const remainingMs = deadlineAt - now();
         if (remainingMs <= 0) { failure = 'timeout'; break; }
-        // A retry always gets a full candidate timeout; a truncated one mostly just delays
-        // the confirmation card.
         if (attempt > 1 && remainingMs < AUTO_REVIEW_CANDIDATE_TIMEOUT_MS) {
           deps.logger.warn('auto-review model candidate retry skipped', {
             candidateId: candidate.id,
@@ -218,8 +190,6 @@ export function createAutoReviewModelRouter(
             () => candidateTimeoutFailure(candidate),
           );
         } catch {
-          // Credential refresh and catalog probes are runtime boundaries too. A thrown
-          // candidate must not skip the remaining controlled providers or leak details.
           result = candidateRequestFailure(candidate);
         }
         const durationMs = now() - attemptStartedAt;
@@ -250,8 +220,6 @@ export function createAutoReviewModelRouter(
         }
         recordFailure(result);
 
-        // Queued work keeps its order: a retry may only jump ahead when the budget still covers
-        // one full timeout for every pending attempt, including earlier deferred retries.
         const pendingAttempts = queue.length;
         const retriable = attempt < AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS
           && transientCandidateFailure(result)

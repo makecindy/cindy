@@ -2,14 +2,7 @@ import { z } from 'zod';
 import { settingsEditableValueSchema } from './settingsEditableCatalog.js';
 import { SETTINGS_WEB_MAX_CHOICES, settingsWebReadResultSchema } from './settingsWeb.js';
 
-/** Native cloud settings reuse the local menu and presentation components.
- * Project only domains with compatible remote state and native controllers;
- * never fill remote fields from this computer's settings or provider catalog.
- * Authorization and lifecycle operations use their existing dedicated commands. */
-// UI projection only. Remote commands use settingsWeb/settingsManagement.
 export const CLOUD_SETTINGS_GROUPS = {
-  // Settings that only change the instance's own window (notifications, the send shortcut,
-  // appearance, link opening, prompt suggestions, the message rail) are left to its remote desktop.
   general: [
     'desktopGeneral',
     'collaboration',
@@ -36,14 +29,11 @@ export const CLOUD_SETTINGS_GROUPS = {
     'imWecom',
     'telegramBehavior',
     'telegramGroups',
-    // Notification sections inside the WeCom and Feishu cards.
     'wecomNotifications',
     'desktopNotifications',
   ],
   ghosts: [],
   'builtin-tools': ['builtinTools', 'browserTools'],
-  // Android (ADB) automation is not offered: a cloud instance cannot reach the
-  // user's USB or local-network Android devices.
   'computer-use': ['browserTools', 'browserBackend', 'computerTools'],
   storage: ['databaseWarning'],
   about: ['privacy', 'desktopNotifications', 'diagnostics'],
@@ -54,7 +44,6 @@ export type CloudSettingsDomain = (typeof CLOUD_SETTINGS_DOMAINS)[number];
 export const cloudSettingsDomainSchema = z.enum(
   CLOUD_SETTINGS_DOMAINS as [CloudSettingsDomain, ...CloudSettingsDomain[]],
 );
-/** Local presentation flags, projected from existing capabilities; never a Host protocol. */
 export interface CloudSettingsCapabilities {
   version: 1;
   deviceId: string;
@@ -68,7 +57,6 @@ export interface CloudSettingsCapabilities {
   domains: CloudSettingsDomain[];
 }
 const values = z.record(z.string(), settingsEditableValueSchema);
-// Presentation-only diagnostic: never forwarded as a Host setting or credential.
 export const cloudSettingsReadErrorCodeSchema = z.enum([
   'SETTINGS_REQUEST_FAILED',
   'SETTINGS_RESPONSE_TOO_LARGE',
@@ -109,8 +97,6 @@ export const cloudSettingsStateSchema = z
   .superRefine(({ readErrorCode, ...state }, ctx) => {
     if (readErrorCode && state.status !== 'unreadable')
       ctx.addIssue({ code: 'custom', message: 'read error requires unreadable state' });
-    // Reuse the existing business validator for every real cloud state. Only the
-    // in-memory preview has a prompt body; it is never accepted by Main.
     if (state.domain !== 'personalization') {
       if (!settingsWebReadResultSchema.safeParse({ ok: true, settings: state }).success)
         ctx.addIssue({ code: 'custom', message: 'invalid cloud settings state' });

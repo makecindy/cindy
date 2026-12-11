@@ -1,5 +1,6 @@
 import type { DeviceView } from '@cindy/device-link';
 import { getSecureItem, setSecureItem } from '@/auth/secureStorage';
+import { normalizeDeviceDisplayName } from './deviceName';
 
 const DEVICE_IDENTITY_STORAGE_KEY = 'device-link.device-identity.v1';
 
@@ -105,12 +106,6 @@ export function reconcileDeviceIdentities(
   };
 }
 
-export function normalizeDeviceDisplayName(name: string): string | null {
-  const trimmed = name.trim();
-  if (!trimmed || isPlaceholderDeviceName(trimmed)) return null;
-  return trimmed;
-}
-
 function sortDevicesByIdentity(devices: readonly DeviceView[], cache: DeviceIdentityCache): DeviceView[] {
   return [...devices].sort((a, b) => {
     const onlineDiff = Number(b.online) - Number(a.online);
@@ -153,9 +148,4 @@ function normalizeOrderMap(raw: unknown): Record<string, number> {
     out[deviceId] = Math.max(0, Math.floor(value));
   }
   return out;
-}
-
-function isPlaceholderDeviceName(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return normalized === 'unknown' || normalized === 'no';
 }

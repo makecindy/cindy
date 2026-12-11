@@ -29,11 +29,6 @@ function useLiveOriginTitle(sessionId: string | undefined, remote: boolean): str
   return remote ? remoteTitle : localTitle;
 }
 
-/**
- * 由其他任务经 `send_to_session`（create 模式）打开的普通任务，在任务头部展示安静的来源标记，
- * 点击可跳转回来源任务。仅当 `BotTaskOwnerChip` 已直达同一个本机伙伴主对话时隐去，避免重复；
- * 伙伴从具体话题、定时任务、跨机任务或其他任务派活时保留直达来源任务的入口。
- */
 export function SessionOriginChip({ session }: { session: Session }) {
   const { t } = useTranslation();
   const navigate = useNavigate();

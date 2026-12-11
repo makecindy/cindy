@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
-import { PROVIDER_MODEL_CATALOG, buildUserProvider } from '@cindy/model-providers';
+import { PROVIDER_MODEL_CATALOG, buildUserProvider, providerModelRecord } from '@cindy/model-providers';
 import { invocationModelRecord, NATIVE_BRIDGE_SESSION_HEADER } from '../pi-provider-transport.js';
 import { claudeProviderReasoningNamespace, createClaudeProviderBridge } from '../claude-provider-bridge.js';
 
@@ -57,7 +57,68 @@ const chatStream = [
 ].map(frame => `data: ${JSON.stringify(frame)}\r\n\r\n`).join('') + 'data: [DONE]\r\n\r\n';
 
 describe('Claude Code custom provider translation', () => {
-  // #14156: the same Messages request must stop on local rejection but allow SDK retries on transport failure.
+  it.each([
+    ['aliyun-bailian-token-plan-cn', 'low'],
+    ['aliyun-bailian-token-plan-cn', 'high'],
+    ['aliyun-bailian-token-plan-cn', 'max'],
+    ['aliyun-bailian-token-plan-team-cn', 'low'],
+    ['aliyun-bailian-token-plan-team-cn', 'high'],
+    ['aliyun-bailian-token-plan-team-cn', 'max'],
+  ] as const)('preserves %s DeepSeek reasoning and tools at %s through the native Chat bridge', async (providerId, effort) => {
+    const base = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
+    const model = providerModelRecord('deepseek-v4.1-flash', base, 'openai-chat')!;
+    expect(model.execution.pi.compat).toMatchObject({ thinkingFormat: 'qwen', supportsReasoningEffort: true });
+    const extras = {
+      url: base + '/chat/completions', model, providerId, nativeUpstream: base,
+      efforts: model.efforts!, capabilities: { reasoningField: 'enable_thinking' as const },
+    };
+    const frames = (deltas: unknown[], stop: string) => [...deltas.map(delta => ({
+      id: 'bailian-fixture', model: model.id, choices: [{ index: 0, delta }],
+    })), { id: 'bailian-fixture', choices: [{ index: 0, delta: {}, finish_reason: stop }],
+      usage: { prompt_tokens: 12, completion_tokens: 8 } },
+    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n';
+    const sent: Record<string, unknown>[] = [];
+    const capture = (url: string, init?: RequestInit) => {
+      expect(url).toBe(base + '/chat/completions');
+      sent.push(JSON.parse(String(init?.body)));
+    };
+    const user = { role: 'user', content: 'Look up fixture' };
+    const body = {
+      model: model.id, messages: [user], thinking: { type: 'adaptive', display: 'summarized' },
+      tools: [{ name: 'lookup', input_schema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] } }],
+    };
+    const first = await runBridge('openai-chat', false, frames([
+      { role: 'assistant', reasoning_content: 'fixture thought' },
+      { tool_calls: [{ index: 0, id: 'call_fixture', type: 'function', function: { name: 'lookup', arguments: '{"key":"demo"}' } }] },
+    ], 'tool_calls'), capture, extras, effort, false, {}, body);
+    expect(first.status).toBe(200);
+    const result = JSON.parse(first.body);
+    expect(result).toMatchObject({ stop_reason: 'tool_use', content: expect.arrayContaining([
+      expect.objectContaining({ type: 'thinking', thinking: 'fixture thought' }),
+      expect.objectContaining({ type: 'tool_use', name: 'lookup', input: { key: 'demo' } }),
+      expect.objectContaining({ type: 'redacted_thinking', data: expect.any(String) }),
+    ]) });
+    const tool = result.content.find((block: { type: string }) => block.type === 'tool_use');
+    const second = await runBridge('openai-chat', true, frames([
+      { role: 'assistant', reasoning_content: 'second thought' }, { content: 'done' },
+    ], 'stop'), capture, extras, effort, false, {}, {
+      ...body, messages: [user, { role: 'assistant', content: result.content },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool.id, content: 'fixture result' }] }],
+    });
+    expect(second.status).toBe(200);
+    expect(second.body).toContain('second thought');
+    expect(second.body).toContain('done');
+    expect(second.body).toContain('message_stop');
+    expect(sent).toHaveLength(2);
+    for (const request of sent) expect(request).toMatchObject({ model: model.id, stream: true, reasoning_effort: effort, enable_thinking: true });
+    expect(sent[1].messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'assistant', reasoning_content: 'fixture thought', tool_calls: [
+        expect.objectContaining({ id: tool.id, function: { name: 'lookup', arguments: '{"key":"demo"}' } }),
+      ] }),
+      expect.objectContaining({ role: 'tool', tool_call_id: tool.id, content: 'fixture result' }),
+    ]));
+  });
+
   it('distinguishes local image rejection from a failed gateway connection', async () => {
     let requests = 0;
     const disconnected = () => { requests++; throw new TypeError('fetch failed'); };
@@ -75,15 +136,12 @@ describe('Claude Code custom provider translation', () => {
     expect(requests).toBe(1);
   });
 
-  // #10269, unit: exercise the real Messages bridge and installed Chat adapter;
-  // protocol projection alone did not detect the rejected claude-code identity.
   it('round-trips Carbon tools through the Claude Messages bridge with Copilot IDE identity', async () => {
     const upstream = 'https://api.business.githubcopilot.com';
     const provider = buildUserProvider({ id: 'copilot-carbon', name: 'Copilot', runtimes: { 'claude-code': {
       baseUrl: 'https://api.individual.githubcopilot.com', wireProtocol: 'anthropic-messages', catalogPresetId: 'github-copilot',
       models: [{ id: 'gemini-4-carbon', name: 'Carbon' }],
     } } });
-    // OAuth selects the account host after resolving the stored preset route.
     const model = invocationModelRecord(provider.models['claude-code']![0], 'https://api.individual.githubcopilot.com')!;
     const frames = [
       { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'carbon-call',
@@ -166,8 +224,6 @@ describe('Claude Code custom provider translation', () => {
   });
 
   it('retries once with the mid-conversation system hoisted when the upstream rejects it', async () => {
-    // Claude Code 的 mid-conversation-system 把 system 投到 user 轮次之后;Google 的
-    // OpenAI 兼容层是会话级限制,不合并就整轮 400 且下一轮复现。
     const sent: unknown[][] = [];
     const googleOrderError = JSON.stringify({
       error: {
@@ -218,13 +274,11 @@ describe('Claude Code custom provider translation', () => {
       expect(await response.text()).toContain('message_stop');
     } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
     expect(sent).toHaveLength(2);
-    // 中段 system 与顶层 system 合成唯一首条 system,user 相对顺序保持。
     expect(sent[1]).toEqual([
       { role: 'system', content: 'You are an interactive agent.\n\nAvailable agent types for the Agent tool' },
       { role: 'user', content: 'system-reminder: context' },
       { role: 'user', content: '继续' },
     ]);
-    // 首包确实带着中段 system —— 复现的是真实链路,不是被提前改写过。
     expect(sent[0]).toContainEqual({ role: 'system', content: 'Available agent types for the Agent tool' });
   });
 
@@ -255,7 +309,6 @@ describe('OpenCode Go session identity through the native Claude bridge (#5325)'
     } });
     return invocationModelRecord(provider.models['claude-code']![0], upstream, 'openai-completions')!;
   }
-  /** The SDK's final HTTP request is what the upstream validates, not the handler arguments. */
   function goUpstream(seen: Headers[]) {
     return async (_url: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers as HeadersInit);

@@ -41,7 +41,6 @@ interface PathState {
 }
 
 const VERIFIED_RULES_CACHE_MAX = 8;
-/** Bounded stat-validated fast path: skips re-reading/parsing AGENTS.md when unchanged. */
 const verifiedRulesStamps = new Map<string, string>();
 
 function rememberVerifiedRulesStamp(cacheKey: string, stamp: string): void {
@@ -61,10 +60,8 @@ export function codexGlobalRulesPaths(codexHome: string, homeDir = os.homedir())
   };
 }
 
-/** Keep document references anchored to the source without copying its directory. */
 function managedRulesContent(source: Buffer, sourceRulesFile: string): Buffer {
   const original = source.toString('utf8');
-  // remark removes a leading BOM before assigning offsets; keep it outside edits.
   const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
   const text = original.slice(bom.length);
   const base = pathToFileURL(sourceRulesFile);
@@ -77,9 +74,6 @@ function managedRulesContent(source: Buffer, sourceRulesFile: string): Buffer {
     const url = node.url;
     if (!url || /^(?:[a-z][a-z0-9+.-]*:|[/\\#?]|~(?:[/\\]|$))/i.test(url)) return;
 
-    // Markdown destinations use URL semantics: preserve existing escapes and
-    // suffixes; encode literal percent signs and parentheses for bare links.
-    // Escape ampersands for Markdown without changing URL query separators.
     const value = new URL(url.replace(/%(?![\da-f]{2})/gi, '%25'), base).href
       .replace(/&/g, '&amp;').replace(/\(/g, '%28').replace(/\)/g, '%29');
     const enclosed = text[token.start.offset] === '<';
@@ -90,8 +84,6 @@ function managedRulesContent(source: Buffer, sourceRulesFile: string): Buffer {
     });
   };
 
-  // Destination tokens retain exact source offsets. Hook their enclosing exit
-  // after remark has decoded the URL, leaving labels, titles and examples intact.
   unified().use(remarkParse).data('fromMarkdownExtensions', [{
     exit: {
       resourceDestination(token) { capture(this.stack.at(-1), token); },
@@ -111,7 +103,6 @@ async function writeManagedRules(
   paths: ReturnType<typeof codexGlobalRulesPaths>,
   content: Buffer,
 ): Promise<void> {
-  // copyFile used to preserve source permissions, including on existing copies.
   const mode = (await fsp.stat(paths.sourceRulesFile)).mode & 0o777;
   const file = await fsp.open(paths.managedRulesFile, 'w', mode);
   try {
@@ -304,7 +295,6 @@ async function prepareCodexGlobalRulesCopyInner(
         statFile(paths.markerFile, false),
         statFile(paths.managedRulesFile, false),
       ]);
-      // Only cache when source did not change between pre-read stat and post-write stat.
       if (
         source.stamp
         && postSource.stamp === source.stamp

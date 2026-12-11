@@ -1,12 +1,3 @@
-/**
- * projectsSidebarSection — 主列表段头控件不变量。
- *
- * 2026-08-13 用户定稿:段头标题即机器范围下拉(MachineSwitcherMenu,「全部任务」
- * 与设备下拉合并),段级收起取消;右侧保留折叠按钮(单层 = 收起所有分组 ↔ 展开;
- * 设备+项目双层 = 循环 收项目层 → 收设备层 → 全部展开,foldState 状态机)与
- * 侧边栏显示设置入口。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -19,19 +10,16 @@ const projectsSectionSource = readFileSync(
 
 describe('Projects sidebar section', () => {
   it('keeps the group fold state machine (section collapse itself is gone)', () => {
-    // 设备段头仍用单箭头折叠;右侧折叠按钮走三态状态机。
     expect(projectsSectionSource).toContain('ChevronDown');
     expect(projectsSectionSource).toContain('ChevronRight');
     expect(projectsSectionSource).toContain('ChevronsDownUp');
     expect(projectsSectionSource).toContain('ChevronsUpDown');
-    // E 期折叠状态机:三态循环 + 图标随「下一步动作」切换。
     expect(projectsSectionSource).toContain(
       "'collapse-groups' | 'collapse-devices' | 'expand-all'",
     );
     expect(projectsSectionSource).toContain(
       "const FoldIcon = foldState === 'expand-all' ? ChevronsUpDown : ChevronsDownUp",
     );
-    // 段级收起已随「标题 = 范围下拉」取消(2026-08-13 用户定稿)。
     expect(projectsSectionSource).not.toContain('isSectionCollapsed');
     expect(projectsSectionSource).not.toContain('SectionToggleIcon');
   });
@@ -42,7 +30,6 @@ describe('Projects sidebar section', () => {
     expect(titleIndex).toBeGreaterThanOrEqual(0);
     expect(foldIndex).toBeGreaterThan(titleIndex);
     expect(projectsSectionSource).toContain('hasMainListContent && foldState !== null');
-    // 只有对话组、没有项目时折叠按钮仍可用;零项目不能把 isAllCollapsed 当成组层已收齐。
     expect(projectsSectionSource).toContain(
       'disabled: projectNodesToggleDisabled && !hasDeviceLayer && !hasGroupLayer',
     );
@@ -53,8 +40,6 @@ describe('Projects sidebar section', () => {
       "entry.kind !== 'project' || collapsed.has(entry.project.projectKey)",
     );
     expect(projectsSectionSource).toContain('allSessionGroupsCollapsed');
-    // task-inbox.md：收件箱候选现在也在普通列表中保持订阅，不能抢占普通列表的来源标签。
-    // 保留已有 guard 接线契约：普通列表覆盖项目、对话和未分类；只有收件箱模式用 inboxSessions。
     expect(projectsSectionSource).toContain('flattenedSessionsForSourceLabels');
     expect(projectsSectionSource).toContain(
       "if (taskListMode === 'inbox' && inboxSessions) return inboxSessions",
@@ -91,35 +76,25 @@ describe('Projects sidebar section', () => {
     expect(headerSource).not.toContain(
       'group-focus-within/sidebar-header:pointer-events-auto',
     );
-    // 各按钮在 hover/归档下的显隐由 MainListScopeHeader.test.tsx 通过组件渲染验证。
   });
 
   it('the project tree renders unconditionally (section collapse removed)', () => {
-    // 树不再包 SectionCollapse(设备段 / 对话组内部的仍在);项目行折叠照旧受控。
     expect(projectsSectionSource).not.toMatch(/<SectionCollapse collapsed=\{isSectionCollapsed\}>/);
     expect(projectsSectionSource).toContain('isCollapsed={collapsed.has(project.projectKey)}');
   });
 
-  // 2026-08-13 review P1:优先级排序的三个集合必须并入 device-link 远程活动镜像
-  // ——远程行自己的状态点亮着,排序却把它当 idle。
   it('priority context merges remote activity (running / waiting / unread)', () => {
-    // 远程镜像经整表版本号订阅 + 逐 id 读(聚合组件先例)。
     expect(projectsSectionSource).toContain(
       'const remoteActivityRevision = useRemoteSessionActivityRevision()',
     );
     expect(projectsSectionSource).toContain(
       'getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase',
     );
-    // 档位映射由 sidebarPriorityContext 行为测试覆盖;排序和点击共用该入口。
     expect(projectsSectionSource).toContain('sidebarPriorityContext(');
-    // 三个集合作为一个整体喂给混排模型。
     expect(projectsSectionSource).toContain('priorityContext,');
     expect(projectsSectionSource).toContain('useViewedPriorityHold(');
     expect(projectsSectionSource).toContain('holdViewedPriorityRank(');
     expect(projectsSectionSource).toContain('viewedSessionId ?? activeSessionId');
-    // 折叠豁免与排序、聚合灯同一口径(含远程):attention ∪ running
-    // (Greptile P1:running-only 会话不能被折进「显示全部」,否则上层
-    // 呼吸灯指向不可见条目),不再用只有本地的 notifications。
     expect(projectsSectionSource).toContain(
       'const next = new Set(priorityContext.attentionSessionIds)',
     );
@@ -131,8 +106,6 @@ describe('Projects sidebar section', () => {
     );
   });
 
-  // 2026-08-13 review P1:设备是最外层层级,折叠只能发生在段内——先全局折叠再
-  // 切段会把前 N 名之外的设备连段头一起藏掉。
   it('device grouping splits the full list first, then collapses per section', () => {
     expect(projectsSectionSource).toContain(
       'return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {',
@@ -149,8 +122,6 @@ describe('Projects sidebar section', () => {
     );
     expect(input).toContain('[unclassified, unclassifiedHidden, deviceGroupingActive]');
     expect(projectsSectionSource).toContain('unclassified: mixedUnclassified,');
-    // 每段独立折叠视图 + 段内作用域的「显示全部」(复核 P2:共用一个标志会让
-    // 点任一段全段展开)。
     expect(projectsSectionSource).toMatch(
       /const sectionView = collapseEntries\(\s*section\.entries,\s*expandedDeviceSections\.has\(key\),\s*\)/,
     );

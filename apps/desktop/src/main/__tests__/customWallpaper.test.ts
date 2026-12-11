@@ -85,8 +85,6 @@ async function selectImage(color = 'blue') {
 const parent = {} as never;
 
 describe('client-owned custom wallpaper lifecycle', () => {
-  // #15794: exercise the native picker, durable profile files and the real recycler.
-  // A mixed batch, a later image and a built-in must survive cycling and restarting. Tier: unit.
   it('keeps mixed batches across disk reads and removes only the last reference', async () => {
     await selectImage('blue');
     const movie = path.join(h.dir, 'night.mp4');
@@ -129,8 +127,6 @@ describe('client-owned custom wallpaper lifecycle', () => {
     await expect(changeWallpaperPlaylist({ type: 'import' }, parent)).rejects.toThrow();
     expect((await changeWallpaperPlaylist({ type: 'get' })).entries).toEqual([{ key: 'dune-dawn', name: '' }]);
   });
-  // PR #9496: media publication preceded the appearance CAS. Use real stores,
-  // media and recycler; failed commits must retain the original reference/bytes. tier: unit.
   it.each([false, true])('retains the old wallpaper when the combined appearance commit fails (published=%s)', async published => {
     await selectImage('blue'); await importCustomWallpaper(parent);
     const oldUrl = readCustomWallpaperUrl();
@@ -222,9 +218,6 @@ describe('client-owned custom wallpaper lifecycle', () => {
     await removeCustomWallpaper();
     expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(0);
   });
-  // User request 2026-10-17: static CDN entries have no video hash. Exercise
-  // custom import/removal with one such cached image to prevent data loss;
-  // previous fixtures only covered two-kind scenes. Unit tier.
   it.each([
     ['video/mp4', 'abc'],
     ['image/webp', 'abc'],
@@ -259,7 +252,6 @@ describe('client-owned custom wallpaper lifecycle', () => {
     await selectImage();
     await importCustomWallpaper(parent);
     const previousImage = readCustomWallpaperUrl();
-    // A small ISO BMFF container fixture, independent of the selected filename.
     const video = Buffer.from('000000186674797069736f6d0000000069736f6d6d703432', 'hex');
     const file = path.join(h.dir, 'wallpaper.bin');
     fs.writeFileSync(file, video);
@@ -318,12 +310,12 @@ describe('client-owned custom wallpaper lifecycle', () => {
     const second = readCustomWallpaperUrl();
     expect(second).not.toBe(first);
     expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(1);
-    h.account = ''; // Signed out: removing the client preference still works.
+    h.account = '';
     await removeCustomWallpaper();
     expect(readCustomWallpaperUrl()).toBe('');
     expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(0);
     expect((await readFile(chat.url)).buffer).toEqual(await prepareWallpaperImage(original));
-    await removeCustomWallpaper(); // Idempotent, with no owner reference to release.
+    await removeCustomWallpaper();
   });
 
   it('allows remove while a picker is open and publishes the later choice even after switching accounts', async () => {
@@ -411,9 +403,6 @@ describe('client-owned custom wallpaper lifecycle', () => {
     await expect(prepareWallpaperImage(Buffer.alloc(0))).rejects.toThrow('INVALID_PARAMS');
   });
 
-  // Per-buddy custom wallpapers share client-wallpaper blob storage with the global
-  // wallpaper. Replacing/removing/deleting one must never recycle another's blob,
-  // and a corrupt companion-wallpapers.json must fail closed before recycling.
   it('isolates global and per-buddy custom wallpaper lifecycles and recycles only unreferenced blobs', async () => {
     await selectImage('blue');
     await importCustomWallpaper(parent);
@@ -432,7 +421,6 @@ describe('client-owned custom wallpaper lifecycle', () => {
     expect(urlB).not.toBe(globalUrl);
     expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(3);
 
-    // Removing global custom wallpaper must keep both buddies' blobs intact.
     await removeCustomWallpaper();
     expect(readCustomWallpaperUrl()).toBe('');
     await expect(readClientWallpaperFile(globalUrl)).rejects.toThrow();
@@ -440,8 +428,6 @@ describe('client-owned custom wallpaper lifecycle', () => {
     await expect(readClientWallpaperFile(urlB)).resolves.toBeDefined();
     expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(2);
 
-    // Removing bot-a's custom wallpaper while wallpaperId === 'custom' reverts bot-a
-    // to follow-app (entry deleted) and recycles bot-a's blob while keeping bot-b's.
     const afterRemoveA = await removeCompanionCustomWallpaper('bot-a');
     expect(afterRemoveA['bot-a']).toBeUndefined();
     expect(readCompanionWallpapers()['bot-a']).toBeUndefined();
@@ -449,7 +435,6 @@ describe('client-owned custom wallpaper lifecycle', () => {
     await expect(readClientWallpaperFile(urlB)).resolves.toBeDefined();
     expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(1);
 
-    // Deleting bot-b permanently cleans its entry and recycles its custom blob.
     const afterDeleteB = await deleteCompanionWallpaper('bot-b');
     expect(afterDeleteB?.['bot-b']).toBeUndefined();
     await expect(readClientWallpaperFile(urlB)).rejects.toThrow();

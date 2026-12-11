@@ -1,6 +1,58 @@
-import { matchPath } from 'react-router-dom';
+import { useCallback, useContext } from 'react';
+import {
+  matchPath, UNSAFE_DataRouterContext, UNSAFE_LocationContext, useLocation, useNavigate,
+} from 'react-router-dom';
+import { sessionBrowseHistory } from '../sessionBrowseHistory';
 
-/** Read HashRouter's current URL at navigation time, even if the initiating view unmounted. */
+export function useSessionRemovalOriginKey(): string | undefined {
+  const visit = useContext(UNSAFE_LocationContext);
+  const key = visit?.navigationType === 'REPLACE' ? visit.location.state?.sessionRemovalOriginKey : undefined;
+  return typeof key === 'string' ? key : undefined;
+}
+
+export function useClearSessionRouteIntent() {
+  const router = useContext(UNSAFE_DataRouterContext)?.router;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const origin = useSessionRemovalOriginKey() ?? location.key;
+  return useCallback((search: string, consumed: Record<string, undefined>) => {
+    if (router && (router.state.location.key !== location.key || router.state.navigation.state !== 'idle')) return;
+    navigate({ pathname: location.pathname, search, hash: location.hash }, {
+      replace: true,
+      state: { ...location.state, ...consumed, sessionRemovalOriginKey: origin },
+    });
+  }, [router, location, navigate, origin]);
+}
+
+export function useDeletedSessionExit() {
+  const navigate = useNavigate();
+  const { key } = useLocation();
+  const origin = useSessionRemovalOriginKey() ?? key;
+  const canRedirect = useCanRedirectAfterDelete();
+  return useCallback((view?: { sessionId: string; ownsWindowRoute: boolean }) => {
+    if (view) sessionBrowseHistory.forget(view.sessionId);
+    if (view?.ownsWindowRoute !== false && canRedirect()) {
+      navigate('/cc-agent', { replace: true, state: { sessionRemovalOriginKey: origin } });
+    }
+  }, [canRedirect, origin, navigate]);
+}
+
+export function useCanRedirectAfterDelete() {
+  const router = useContext(UNSAFE_DataRouterContext)?.router;
+  const originKey = useContext(UNSAFE_LocationContext)?.location.key;
+  const origin = router ? originKey : window.location.hash;
+  const removalOrigin = useSessionRemovalOriginKey() ?? origin;
+  return useCallback(() => {
+    if (!router) return window.location.hash === origin;
+    const { location, navigation, historyAction } = router.state;
+    const atOrigin = location.key === origin ||
+      (historyAction === 'REPLACE' && location.state?.sessionRemovalOriginKey === removalOrigin);
+    return atOrigin && (
+      navigation.state === 'idle' || navigation.location?.state?.sessionRemovalOriginKey === removalOrigin
+    );
+  }, [router, origin, removalOrigin]);
+}
+
 export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
   const pathname = window.location.hash.slice(1).split(/[?#]/, 1)[0];
   return [
@@ -15,7 +67,6 @@ export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
 const SESSION_ROW = '[data-sidebar-session-row="true"][data-session-id]';
 
 function visibleSidebarRows(root: Document | Element, selector: string): HTMLElement[] {
-  // Shared ancestors are checked once per scan. Visibility can change between scans.
   const styleVisibility = new Map<HTMLElement, boolean>();
   const coveringAncestors = findSearchOverlayCoveringAncestors(root);
   return Array.from(root.querySelectorAll<HTMLElement>(selector))
@@ -33,7 +84,6 @@ export function getVisibleSidebarSessionIds(root?: Document | Element | null): s
 
 type InboxTarget = { sessionId: string };
 
-/** Collect pending task rows in display order, including during a hover freeze. */
 export function getVisibleInboxTargets(section: Element): Map<string, InboxTarget> {
   const targets = new Map<string, InboxTarget>();
   for (const row of visibleSidebarRows(section, SESSION_ROW)) {
@@ -107,7 +157,6 @@ function hasVisibleStyleChain(node: HTMLElement, cache: Map<HTMLElement, boolean
   return visible;
 }
 
-/** Sidebar search sits on top of the real list without hiding it. */
 function isCoveredBySearchOverlay(
   node: HTMLElement,
   coveringAncestors: readonly Element[],

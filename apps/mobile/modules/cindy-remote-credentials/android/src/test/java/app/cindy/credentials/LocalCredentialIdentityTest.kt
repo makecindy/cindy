@@ -8,12 +8,6 @@ import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
-/**
- * Trust boundary of Android automatic unlock (docs/remote-desktop-credentials.md, "Automatic
- * first setup and trust"): a host descriptor is accepted only for the expected device,
- * account and region, and a saved pin never accepts a replacement key. Unit tier (JVM).
- * Byte compatibility with Swift is covered by the opt-in `AndroidInteropTests`.
- */
 class LocalCredentialIdentityTest {
   private fun key(): JSONObject = KeyPairGenerator.getInstance("EC").run {
     initialize(ECGenParameterSpec("secp256r1")); publicJwk(generateKeyPair().public as ECPublicKey)

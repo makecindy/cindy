@@ -1,14 +1,3 @@
-/**
- * cross-agent-convert / IPC
- *
- * Channels:
- *   maker:cross-agent:detect(workingDir, agentKind) → DetectResult
- *   maker:cross-agent:convert(items)               → ConvertSummary（同时 push 进度事件）
- *   maker:cross-agent:step (push)                  → MigrationStepEvent
- *
- * 不再保留 dismiss/cooldown channel —— "同 session+wd 一次性"由 renderer 自管。
- */
-
 import { ipcMain, BrowserWindow } from 'electron';
 
 import { createLogger } from '../logger.js';
@@ -53,7 +42,6 @@ export function registerCrossAgentConvertIpc(): void {
       if (!Array.isArray(items)) {
         throw new Error('[INVALID_ITEMS]');
       }
-      // 信任 renderer 传回来的 items（结构由 detector 产出）。converter 内部仍做安全二次校验。
       return convertAll(items as MigrationItem[], broadcastStep);
     },
   );

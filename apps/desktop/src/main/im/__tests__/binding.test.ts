@@ -285,8 +285,6 @@ describe('SqliteBindingStore single-owner reverse index', () => {
     expect(store.findByTarget('desktop-session')).toEqual(discordIdentity);
   });
 
-  // Unit: the runtime snapshot entry used before opening IM ingress. Two rows
-  // with one target and equal timestamps exercise the identity tie-break.
   it.each([false, true])('selects the same tie winner without writing a supplied snapshot (reverse=%s)', async reverse => {
     const base = { targetSessionId: 'desktop-session', attachedAt: 100 };
     const first = { ...discordIdentity, ...base, scopeKey: '10', attachedViaCardMessageId: 'first-card' };

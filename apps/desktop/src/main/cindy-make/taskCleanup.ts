@@ -29,7 +29,6 @@ async function exists(target: string): Promise<boolean> {
   }
 }
 
-/** Only operates on a registered managed worktree or its verified deletion residue. */
 export async function manageCindyMakeWorkspace(
   userData: string,
   runId: string,
@@ -40,16 +39,12 @@ export async function manageCindyMakeWorkspace(
     git?: typeof runSourceGit;
     baseCommit?: string;
     checkCurrent?: () => void;
-    /** Main's persisted preparation result, never supplied by the renderer. */
     preparedWorkspace?: { path: string; branch: string };
   } = {},
 ): Promise<boolean> {
   if (!CINDY_MAKE_RUN_ID_PATTERN.test(runId)) throw taskError('unavailable');
-  // Archiving alone never authorizes deleting a working directory.
   if (action === 'archive') return false;
   const discard = action === 'delete' || action === 'end';
-  // Managed paths are compared with `realpath`, so they come from the resolved profile:
-  // the profile can sit under a symlinked parent (macOS temp dirs, linked homes).
   const canonicalProfile = await realpath(userData);
   const source = makeSourceCheckoutPath(canonicalProfile);
   const target = makeTaskWorktreePath(canonicalProfile, runId);
@@ -69,8 +64,6 @@ export async function manageCindyMakeWorkspace(
     process.platform === 'win32'
       ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
       : path.resolve(left) === path.resolve(right);
-  // Reject substituted roots as well as a symlink at the leaf. Never follow a
-  // junction out of this profile, including when a previous cleanup was partial.
   const assertManagedPaths = async () => {
     check();
     for (const directory of [
@@ -106,8 +99,6 @@ export async function manageCindyMakeWorkspace(
       };
     });
   const gitMarker = path.join(target, '.git');
-  // Persisted preparation paths can retain the profile's symlinked spelling.
-  // Compare directory identity after validating the managed roots above.
   const preparedPath = options.preparedWorkspace?.branch === branch
     ? await realpath(options.preparedWorkspace.path).catch(() => undefined)
     : undefined;
@@ -146,7 +137,6 @@ export async function manageCindyMakeWorkspace(
     if (!integrated || (await snapshotContent(git, target)) !== integrated) return false;
     const index = (await git(['write-tree'], target)).trim();
     const headTree = (await git(['rev-parse', 'HEAD^{tree}'], target)).trim();
-    // Preserve staged-only edits that are absent from the integrated file tree.
     return index === headTree || index === integrated;
   };
   if (!discard) {
@@ -170,7 +160,6 @@ export async function manageCindyMakeWorkspace(
       }
     }
     if (action === 'inspect') return true;
-    // Closing a task never integrates files or creates commits. Only reclaim proven content.
     if (
       targetExists &&
       (integrated
@@ -185,11 +174,8 @@ export async function manageCindyMakeWorkspace(
     await git(['update-ref', 'refs/cindy-make/tasks/' + runId + '/history', branch]);
   if (targetExists && registered) {
     try {
-      // pnpm paths routinely exceed Win32's legacy MAX_PATH.
       await git(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', target]);
     } catch (error) {
-      // Git can erase the registration and .git file even when removing files
-      // fails. Keep the branch until the leftover directory is gone.
       if (!(await canRemoveResidue())) throw error;
     }
   }
@@ -199,8 +185,6 @@ export async function manageCindyMakeWorkspace(
     check();
     signal.throwIfAborted();
     try {
-      // Electron's patched fs opens nested ASARs (including default_app.asar),
-      // locking the files it is trying to remove on Windows. Delete physical files.
       await originalFs.promises.rm(target, {
         recursive: true,
         force: true,

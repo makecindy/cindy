@@ -1,5 +1,3 @@
-// Unit: verify Android native background-work registration, bounded lease lifecycle,
-// iOS safety-margin preservation, and graceful fallback on old builds without the module.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { beginOutboxBackgroundSend, endOutboxBackgroundSend } from '@/session/outboxBackgroundSend';

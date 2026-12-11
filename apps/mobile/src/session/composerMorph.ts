@@ -29,8 +29,6 @@ export function useComposerDock() {
   const window = useWindowDimensions();
   const safe = useSafeAreaInsets();
   return {
-    // iOS composer dock: new task, existing task and partner chat share the
-    // new-task button's resting line, pill height and keyboard gap.
     enabled: Platform.OS === 'ios',
     restingBottom: composerRestingBottom(origin, window.width, window.height, safe.bottom),
     keyboardGap: composerGeometry.keyboardGap,

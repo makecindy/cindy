@@ -2,8 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Run the actual Host source with a private Desktop dependency tree. Other
-// workspace packages stay at their usual versions; no installed files change.
 export function createSourceElectronTree(root) {
   const repo = fileURLToPath(new URL('../../../../', import.meta.url));
   const host = path.join(root, 'apps', 'host');
@@ -30,8 +28,6 @@ export function createSourceElectronTree(root) {
     }
   }
   fs.writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', main: 'index.cjs' }));
-  // Stand in for the npm entry's synchronous installer without using a network
-  // or installation program, even if a regression reaches it.
   fs.writeFileSync(path.join(electron, 'index.cjs'), `
     require('node:fs').writeFileSync(require('node:path').join(__dirname, 'entry-ran'), '');
     require('node:child_process').spawnSync(process.execPath, ['-e', '']);

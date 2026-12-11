@@ -12,16 +12,6 @@ type TabEntry = {
   url?: string;
 };
 
-/**
- * Targets that never raise a window: extension background workers and the
- * browser's own surfaces.
- *
- * The managed browser starts with `--no-startup-window`, and the tab list is
- * whatever CDP reports in target order — for a fresh profile that is an
- * extension's service worker. Focusing such a target succeeds but shows
- * nothing, so the login button looked dead while the browser was in fact
- * running fine.
- */
 const NON_PAGE_URL_PREFIXES = [
   'chrome-extension://',
   'chrome://',
@@ -33,7 +23,6 @@ const NON_PAGE_URL_PREFIXES = [
   'opera://',
 ];
 
-/** Whether this target is a real page, i.e. one that can own a visible window. */
 function isPageTarget(tab: TabEntry): boolean {
   const type = tab.type?.trim().toLowerCase();
   if (type && type !== 'page') return false;
@@ -41,13 +30,6 @@ function isPageTarget(tab: TabEntry): boolean {
   return !NON_PAGE_URL_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
-/**
- * Bring the headed automation Chrome to the front after `start`.
- *
- * Normal automation starts headed Chrome without a startup window so agent-only
- * reads cannot steal focus. This user-initiated path waits for CDP readiness,
- * creates one foreground tab when needed, and then focuses it.
- */
 export async function raiseAgentBrowserWindow(
   runtime: RuntimeCall,
   options?: { sleep?: (ms: number) => Promise<void> },
@@ -81,12 +63,6 @@ export async function raiseAgentBrowserWindow(
   }
 }
 
-/**
- * Raise the window and report a failed focus instead of swallowing it.
- *
- * A silent focus failure is indistinguishable from "the button did nothing",
- * which is how a broken login entry point stays unreported for days.
- */
 async function focusTarget(runtime: RuntimeCall, targetId: string): Promise<void> {
   const focused = await runtime.call({ action: 'focus', targetId });
   if (!focused.ok) {

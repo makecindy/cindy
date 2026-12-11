@@ -58,7 +58,6 @@ import {
 import type { Logger } from '../logger.js';
 import type { VoiceCallSender, VoiceConversationService } from './service.js';
 
-/** Coalesce downlink 24 kHz mono PCM16 into ~100ms frames (4,800 bytes = 2,400 samples). */
 const DOWNLINK_PCM_COALESCE_BYTES = 4_800;
 const DOWNLINK_SAMPLE_RATE = 24_000;
 
@@ -71,7 +70,7 @@ export type RemoteVoiceCallPushSender = (
   payload: RemoteVoiceCallPushPayload,
 ) => void;
 
-type ActivePump = { cancelled: boolean };
+type ActivePump = { cancelled: boolean; responseSequence?: number };
 
 type SpeechQueueItem = {
   requestId: string;
@@ -126,24 +125,18 @@ export type RemoteVoiceCallBridgeDeps = {
   service: VoiceConversationService;
   supportsReplyPlayback?: boolean;
   assertCompanion(botId: string, sessionId: string): Promise<void>;
-  /** Validates an active local ordinary task session when `botId` is omitted. */
   assertSession?(sessionId: string): Promise<void>;
-  /** Validates a non-hidden companion botId without requiring sessionId (for settings reads/writes). */
   assertCompanionBot?(botId: string): Promise<void>;
   isChangingAccount(): boolean;
   readPreference(botId: string): VoiceConversationPreference;
-  /** Authoritative full settings snapshot (enables global voice config, speech mode, and companion overrides). */
   readSettings?(): VoiceInputSettings;
-  /** Validates connection eligibility and persists the companion's legacy realtime voice selection. */
   writeRealtimePreference?(
     botId: string,
     selection: RealtimeVoiceSelection | null,
   ): Promise<VoiceConversationPreference>;
-  /** Persists app-wide global voice conversation settings. */
   writeGlobalSettings?(
     patch: RemoteVoiceCallGlobalSettingsPatch,
   ): Promise<GlobalVoiceConversationPreference>;
-  /** Persists lightweight per-companion voice override (mode + voice). */
   writeCompanionOverride?(
     botId: string,
     override: CompanionVoiceOverride | null,
@@ -299,15 +292,6 @@ export function resolveRemoteRealtimeSelection(
   };
 }
 
-/**
- * Bridges a single same-account remote controller (Mobile over Device-Link) onto
- * Desktop Main's `VoiceConversationService` in both Realtime and Speech (TTS) modes,
- * for both Companions and ordinary local tasks.
- *
- * All model credentials, companion/task context, handoff queueing, and
- * `VoiceCallRecord` persistence remain on Desktop Main; only 16 kHz uplink PCM,
- * 24 kHz downlink PCM chunks, and structured call events cross Device-Link.
- */
 export class RemoteVoiceCallBridge {
   private active: ActiveRemoteCall | null = null;
   private readonly idleTimeoutMs: number;
@@ -320,9 +304,13 @@ export class RemoteVoiceCallBridge {
     return `remote:${deviceId}`;
   }
 
-  private cancelPumps(call: ActiveRemoteCall): void {
-    for (const pump of call.pumps) pump.cancelled = true;
-    call.pumps.clear();
+  private cancelPumps(call: ActiveRemoteCall, throughResponse?: number): void {
+    for (const pump of call.pumps) {
+      if (throughResponse !== undefined &&
+        (pump.responseSequence === undefined || pump.responseSequence > throughResponse)) continue;
+      pump.cancelled = true;
+      call.pumps.delete(pump);
+    }
   }
 
   private armWatchdog(call: ActiveRemoteCall): void {
@@ -361,8 +349,6 @@ export class RemoteVoiceCallBridge {
     speech.deferredTurns.clear();
     speech.queuedTextByTurnId.clear();
     speech.activeInputId = null;
-    // Results can arrive independently of the current input. Suppress those
-    // already streaming, while allowing future results to be announced.
     for (const turn of speech.latestRecord?.turns ?? []) {
       if (turn.role === 'assistant' && turn.id.endsWith(':result') && turn.complete === false) {
         speech.completedTurns.add(turn.id);
@@ -376,7 +362,6 @@ export class RemoteVoiceCallBridge {
     try {
       this.deps.service.interrupt(call.sender, call.callId);
     } catch {
-      /* Call may already be tearing down. */
     }
     if (notify === 'always' || (notify === 'if-playing' && shouldNotifyMobile)) {
       this.notifySpeechInterrupted(call, speech);
@@ -398,8 +383,6 @@ export class RemoteVoiceCallBridge {
       return;
     }
     speech.activeInputId = null;
-    // An audio frame already clears the mobile thinking indicator. Otherwise
-    // release it now, leaving a background result's synthesis and queue intact.
     if (!speech.hasDispatchedAudio) this.notifySpeechInterrupted(call, speech);
   }
 
@@ -415,7 +398,6 @@ export class RemoteVoiceCallBridge {
         event: wireEvent,
       });
     } catch {
-      /* Link may be closing; watchdog or controllerGone handles cleanup. */
     }
   }
 
@@ -439,7 +421,6 @@ export class RemoteVoiceCallBridge {
         speechModels: spModels,
       });
     }
-    // Legacy test-harness fallback when readSettings is not wired.
     const pref = botId
       ? this.deps.readPreference(botId)
       : { selection: null, customized: false, sentencePlayback: true };
@@ -550,13 +531,19 @@ export class RemoteVoiceCallBridge {
     };
   }
 
-  /** Called by `VoiceConversationService` emit sink for string (remote) senders. */
   handleServiceEvent(sender: VoiceCallSender, event: VoiceConversationEvent): void {
     if (typeof sender !== 'string') return;
     const call = this.active;
     if (!call || call.sender !== sender || call.callId !== event.callId) return;
     const inner = event.event;
-    if (inner.type === 'dictation-suspended') return;
+    if (
+      inner.type === 'dictation-suspended' ||
+      inner.type === 'realtime-request-rejected' ||
+      inner.type === 'realtime-idle-ended' ||
+      inner.type === 'realtime-reconnect-audio-lost'
+    ) {
+      return;
+    }
 
     if (call.mode === 'speech') {
       this.handleSpeechServiceEvent(call, event);
@@ -564,14 +551,13 @@ export class RemoteVoiceCallBridge {
     }
 
     if (inner.type === 'realtime-audio') {
-      void this.pumpAudioStream(call, event.callId, inner.itemId, DOWNLINK_SAMPLE_RATE);
+      const sequence = this.deps.service.realtimeOutputSequence(call.sender, event.callId, inner.itemId);
+      void this.pumpAudioStream(call, event.callId, inner.itemId, DOWNLINK_SAMPLE_RATE, sequence);
       return;
     }
-    if (
-      inner.type === 'realtime-interrupt' ||
-      inner.type === 'realtime-reconnecting' ||
-      inner.type === 'ended'
-    ) {
+    if (inner.type === 'realtime-interrupt') {
+      this.cancelPumps(call, inner.throughResponse);
+    } else if (inner.type === 'realtime-reconnecting' || inner.type === 'ended') {
       this.cancelPumps(call);
     }
     const wireEvent = inner as RemoteVoiceCallWireEvent;
@@ -601,8 +587,6 @@ export class RemoteVoiceCallBridge {
       this.pushWireEvent(call, inner, event.inputGeneration);
       const text = inner.text.trim();
       if (!text || speech.questionPending) return;
-      // An acoustic onset can be noise. Keep the reply and its buffered audio
-      // until ASR confirms an utterance that can replace it.
       this.interruptSpeech(call, 'if-playing');
       if (remoteVoiceExitIntent(text)) return;
       speech.activeInputId = inner.id;
@@ -672,8 +656,6 @@ export class RemoteVoiceCallBridge {
         speech.completedTurns.add(turn.id);
         speech.deferredTurns.delete(turn.id);
       }
-      // A rewrite no longer has a meaningful incremental suffix. Leave audio
-      // already dispatched alone and discard unsent chunks of that reply.
       if (!prose.startsWith(queued)) {
         if (turn.complete) speech.queue = speech.queue.filter((item) => item.turnId !== turn.id);
         continue;
@@ -731,7 +713,6 @@ export class RemoteVoiceCallBridge {
             speech.deferredTurns.add(item.turnId);
             speech.completedTurns.delete(item.turnId);
             speech.queue = speech.queue.filter((queued) => queued.turnId !== item.turnId);
-            // The final snapshot can arrive while speak() is still resolving.
             if (speech.latestRecord) this.scheduleSpeechFromRecord(call, speech.latestRecord);
             continue;
           }
@@ -777,8 +758,9 @@ export class RemoteVoiceCallBridge {
     callId: string,
     itemId: string,
     sampleRate: number,
+    responseSequence?: number,
   ): Promise<void> {
-    const pump: ActivePump = { cancelled: false };
+    const pump: ActivePump = { cancelled: false, responseSequence };
     call.pumps.add(pump);
     let seq = 0;
     const pending: Buffer[] = [];
@@ -1048,7 +1030,6 @@ export class RemoteVoiceCallBridge {
         if (this.active && this.active.controllerDeviceId === controllerDeviceId) {
           await this.endActive(this.active);
         }
-        // A remote call owns the slot even before its guide is ready and the service starts.
         if (this.active || this.deps.service.isBusy()) throw new Error('busy');
         let resolved = this.resolveCallConfig(req.botId);
         const target = resolved.selection;
@@ -1087,8 +1068,6 @@ export class RemoteVoiceCallBridge {
         this.armWatchdog(call);
         try {
           if (target.mode === 'realtime' && target.providerId === 'xd' && this.deps.prepareRealtimeGuide) {
-            // The first pass identifies the authorized route only. Recover the
-            // saved voice and speed after the guide is available.
             await this.deps.prepareRealtimeGuide(target.modelId);
             if (this.deps.isChangingAccount()) throw new Error('changing_account');
             if (this.active !== call) throw new Error('call_ended');
@@ -1133,6 +1112,7 @@ export class RemoteVoiceCallBridge {
             voice: selection.voice,
             playInteractionSound,
             openingGreeting: resolved.openingGreeting,
+            submitRetainedText: true,
           } satisfies RemoteVoiceCallStartResult;
         } catch (error) {
           this.clearActive(call);
@@ -1154,6 +1134,27 @@ export class RemoteVoiceCallBridge {
         const pcm = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
         this.deps.service.audio(sender, req.callId, pcm, undefined, req.inputGeneration);
         return { ok: true };
+      }
+
+      case 'submit-turn': {
+        const call = this.requireActive(controllerDeviceId, req.callId);
+        if (this.deps.isChangingAccount() || call.reply || call.speech?.questionPending) return false;
+        this.armWatchdog(call);
+        if (call.mode === 'realtime') {
+          this.cancelPumps(call);
+          return this.deps.service.submitRealtimeText(sender, req.callId, req.text);
+        }
+        this.interruptSpeech(call, 'if-playing');
+        call.speech!.activeInputId = req.inputId;
+        this.pushWireEvent(call, { type: 'realtime-thinking' });
+        try {
+          const accepted = await this.deps.service.submitTurn(sender, req.callId, req.inputId, req.text, false);
+          if (!accepted) this.settleSpeechInput(call, req.inputId);
+          return accepted;
+        } catch (error) {
+          this.settleSpeechInput(call, req.inputId, true);
+          throw error;
+        }
       }
 
       case 'finish-utterance': {
@@ -1200,11 +1201,9 @@ export class RemoteVoiceCallBridge {
         const call = this.requireActive(controllerDeviceId, req.callId);
         this.armWatchdog(call);
         if (call.mode === 'speech') {
-          // Older mobile clients echo our stop event with its response boundary.
-          // That playback receipt cannot stop a newer reply.
           if (req.throughResponse === undefined) this.interruptSpeech(call, 'never');
         } else {
-          this.cancelPumps(call);
+          this.cancelPumps(call, req.throughResponse);
           this.deps.service.interrupt(sender, req.callId, req.position, req.throughResponse);
         }
         return { ok: true };
@@ -1247,7 +1246,6 @@ export class RemoteVoiceCallBridge {
     return call;
   }
 
-  /** Clean up any active remote call owned by a disconnected/revoked controller. */
   controllerGone(controllerDeviceId: string): void {
     const call = this.active;
     if (!call || call.controllerDeviceId !== controllerDeviceId) return;
@@ -1257,7 +1255,6 @@ export class RemoteVoiceCallBridge {
     void this.endActive(call);
   }
 
-  /** Clean up any active remote call (e.g. host shutdown or device-link stop). */
   endAll(): void {
     const call = this.active;
     if (!call) return;

@@ -29,7 +29,6 @@ export function isSharedHomeSession(session: SharedSessionIdentity, owned?: Read
   return isSharedTaskPeer(session.deviceLinkDeviceId) || isOwnedSharedHomeSession(session, owned);
 }
 
-/** Group presentation only: routing IDs, store contents and grants stay untouched. */
 export function splitSharedHomeGroup(home: MobileHomePresentation, owned: readonly (SharedTaskListItem & { source?: string | null })[], options: {
   sessions: readonly MobileHomeSessionLike[];
   searchQuery: string;
@@ -47,8 +46,6 @@ export function splitSharedHomeGroup(home: MobileHomePresentation, owned: readon
       const role: SharedHomeRole = isOwnedSharedHomeSession(session, ownedKeys) ? 'owned' : 'joined';
       return { key: `shared:${session.deviceLinkDeviceId}:${session.id}`, item, role };
     });
-  // Discovery is account-level even before same-account remote control is allowed.
-  // Don't recreate a row that the active search/status filter intentionally hid.
   for (const task of owned) {
     if (!CINDY_MAKE_ENABLED && (task.source === undefined || isCindyMakeSource(task.source))) continue;
     if (options.sessions.some(session => owns(session, task))) continue;

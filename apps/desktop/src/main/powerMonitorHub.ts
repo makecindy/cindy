@@ -1,20 +1,3 @@
-/**
- * Main-process shared event hub for Electron's global singleton `powerMonitor`.
- *
- * Electron's `powerMonitor` is a single process-wide Node `EventEmitter` with a
- * default `MaxListeners` ceiling of 10. Letting each feature module attach its
- * own native listener directly to `powerMonitor` causes routine startup + lazy
- * feature initialization (e.g. fullscreen recovery, remote desktop, computer use)
- * to exceed 10 listeners and trigger `MaxListenersExceededWarning`, while
- * raising `setMaxListeners()` would mask genuine per-window/per-session leaks.
- *
- * This hub keeps at most ONE native listener per `(source, event)` pair:
- * - attaches lazily when the first subscriber enters,
- * - detaches automatically when the last subscriber disposes,
- * - isolates synchronous subscriber exceptions so one failing callback never
- *   blocks subsequent subscribers, and
- * - keys state by emitter instance via `WeakMap` so test doubles remain isolated.
- */
 import { powerMonitor } from 'electron';
 
 import { createLogger } from './logger.js';
@@ -129,7 +112,6 @@ function reportSubscriberError(
             logError,
           );
         } catch {
-          // Last-resort stdio failure must not abort remaining powerMonitor subscribers.
         }
         return;
       }
@@ -145,15 +127,10 @@ function reportSubscriberError(
         logError,
       );
     } catch {
-      // Last-resort stdio failure must not abort remaining powerMonitor subscribers.
     }
   }
 }
 
-/**
- * Subscribe to a `powerMonitor` event through the shared per-source hub.
- * Returns an idempotent `dispose()` callback.
- */
 export function onPowerMonitorEvent<E extends PowerMonitorEventName>(
   event: E,
   listener: () => void,
@@ -172,9 +149,6 @@ export function onPowerMonitorEvent<E extends PowerMonitorEventName>(
   let events = channelsBySource.get(target);
   let entry = events?.get(event);
 
-  // If the underlying emitter was externally reset (e.g. `removeAllListeners()`
-  // in a test teardown), discard the orphaned entry so stale subscribers do not
-  // fire and the hub cleanly re-attaches a single native listener.
   if (entry && !isDispatchAttached(target, event, entry.dispatch)) {
     events!.delete(event);
     entry = undefined;
@@ -192,8 +166,6 @@ export function onPowerMonitorEvent<E extends PowerMonitorEventName>(
         }
       }
     };
-    // Attach before committing state so a throwing `source.on()` (e.g. before
-    // app ready) never leaves a zombie entry cached for future subscribers.
     target.on(event, dispatch);
     if (!events) {
       events = new Map();
@@ -228,10 +200,6 @@ export function onPowerMonitorEvent<E extends PowerMonitorEventName>(
   };
 }
 
-/**
- * EventEmitter-compatible `on` / `removeListener` / `off` adapter backed by
- * `onPowerMonitorEvent`, for modules that consume a `powerMonitor` port object.
- */
 export function createSharedPowerMonitorAdapter<
   E extends PowerMonitorEventName = PowerMonitorEventName,
 >(options?: PowerMonitorSubscribeOptions<E>): SharedPowerMonitorAdapter<E> {

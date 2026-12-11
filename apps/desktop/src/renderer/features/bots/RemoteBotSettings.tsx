@@ -54,7 +54,6 @@ interface Props {
   onDeleted(): void;
   wallpaperEntry?: ReactNode;
 }
-/** Same drawer and controls as local settings, with every read/write bound to the selected host. */
 export function RemoteBotSettings(props: Props) {
   const owner = getDataOwnerGeneration();
   return (
@@ -66,7 +65,6 @@ export function RemoteBotSettings(props: Props) {
 }
 function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage = 'home', wallpaperEntry }: Props) {
   const { t, i18n } = useTranslation();
-  // The main computer can be changed from here too (it is asked to hand the companion over).
   const homeActor = cloudCompanionAt(useCompanionCloud(), bot.deviceId, bot.id);
   const { confirm } = useConfirmDialog();
   const [data, setData] = useState<RemoteBotSettingsData | null>(null);
@@ -179,8 +177,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const queue = () => {
       if (disposed || !pending || reading || timer !== undefined || document.hidden) return;
-      // Fixed window: sustained changes still update the open drawer. An in-flight
-      // read collects at most one follow-up, scheduled after that read settles.
       timer = setTimeout(() => {
         timer = undefined;
         if (document.hidden) return;
@@ -265,7 +261,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
       )
         return false;
       if (!current() || !online.current) return false;
-      // Renew expiring opaque actions only against the draft's unchanged revision.
       const fresh = await read(resourceId);
       if (!current() || !online.current) return false;
       if (fresh.resource.revision !== data.resource.revision) {
@@ -298,7 +293,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
       )) as RemoteActionInvokeResponse;
       if (cleanWallpaper) await cleanWallpaper();
       if (!current()) return false;
-      // A successful receipt remains success if the subsequent refresh fails.
       setError(null);
       setDraft({ ...target.values, ...values });
       const updated = {
@@ -326,8 +320,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
         setResourceId(resourceId.slice(0, resourceId.lastIndexOf('/')));
         return true;
       }
-      // The receipt acknowledges the draft, but does not provide its new revision.
-      // Keep edits locked until a successful read establishes that save baseline.
       setRevisionPending(true);
       try {
         const next = await read(resourceId);
@@ -354,14 +346,11 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     }
   };
   const save = () => {
-    // The ref closes the gap before React renders the conversion's busy state.
     if (portraitPending.current || portraitPreparing.current) return Promise.resolve(false);
     return panel?.action && dirty
       ? submit(panel, changes, false)
       : Promise.resolve(!inFlight.current);
   };
-  // Only Save applies a draft. Leaving with unsaved edits asks first instead of
-  // submitting them behind the user's back.
   const leave = async () => {
     if (inFlight.current || portraitPending.current || portraitPreparing.current) return false;
     if (!latest.current.dirty) return true;
@@ -396,7 +385,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
       setDraft({});
     } else setDraft(data?.panels.find((item) => item.id === id)?.values ?? {});
     setPage(id);
-    // This panel may have changed while another settings editor was open.
     if (id === 'project-automations' && resource === resourceId) void load(true);
   };
   const reload = async () => {
@@ -426,7 +414,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
     error === 'conflict' ||
     !!panel?.action?.disabled;
   const disabled = unavailable || convertingPortrait || preparingPortrait;
-  // Irreversible actions (delete, remove) take the danger treatment (DESIGN.md §4 destructive actions).
   const row = (id: string, title: string, action: () => void, danger = false) => (
     <button
       key={id}
@@ -447,7 +434,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
   const fields = (item: SettingsPanel) =>
     item.action?.fields?.map((field) => {
       const id = `remote-bot-${field.id}`;
-      // An older host still lists the retired task model fields; they are not shown and go back unchanged.
       if (['modelChain', 'taskModel', 'taskFollowsPrimary', 'confirmName'].includes(field.id)) return null;
       const change = (value: string | boolean) => {
         if (!disabled && !revisionPendingRef.current)
@@ -459,7 +445,6 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
           htmlFor={id}
           className={cn(
             'flex gap-2 text-13 text-[var(--text-secondary)]',
-            // A Save-gated option is a Checkbox, its label to the right (DESIGN.md §4 Switch or Checkbox).
             field.kind === 'toggle' ? 'flex-row-reverse items-center justify-end' : 'flex-col',
           )}
         >

@@ -12,14 +12,9 @@ const SELECT = `SELECT id, sdk_session_id AS sdkSessionId, remote_host_id AS rem
   FROM sessions WHERE agent_kind = 'codex' AND sdk_session_id IS NOT NULL
   AND status IN ('active', 'archived')`;
 
-// Native CLI actions can change storage without updating Cindy. Every group is
-// re-verified in one batched pass at this interval; each pass spawns a native
-// control process, so it stays far apart from the 60s tick.
 const NATIVE_RECHECK_MS = 60 * 60_000;
 const TICK_MS = 60_000;
 
-/** Keep idle active handles available to their native writer; only archived
- * handles need closing before the native archive operation. Called under route locks. */
 export async function prepareArchiveSessions(
   rows: ArchiveSessionRow[],
   getSession: (id: string) => {
@@ -34,9 +29,6 @@ export async function prepareArchiveSessions(
   return true;
 }
 
-/** Reconcile native storage without changing Cindy metadata or interrupting live work.
- * The database is the durable retry source; no second status store or schema is needed.
- */
 export function createSessionArchiveSync(deps: {
   capture(): { client: Pick<DbClient, 'query'>; assertCurrent(): void };
   prepare(rows: ArchiveSessionRow[]): Promise<boolean>;
@@ -46,8 +38,6 @@ export function createSessionArchiveSync(deps: {
   warn(failures: number): void;
 }) {
   const applied = new Map<string, string>();
-  // Busy or failed groups back off per signature. A Cindy status write changes
-  // the signature, so it is synced on the request that follows it.
   const deferred = new Map<string, { signature: string; attempts: number; retryAt: number }>();
   let nativeCheckedAt = Number.NEGATIVE_INFINITY;
   let stopped = false;
@@ -92,7 +82,6 @@ export function createSessionArchiveSync(deps: {
       }
       const first = group[0]!;
       if (first.remoteHostId && !deps.canUseRemote(first.remoteHostId)) {
-        // 这一轮没能核验: 不让整点复核的标记掩盖它, 远端恢复后下一次 tick 就补做。
         applied.delete(key);
         continue;
       }
@@ -103,8 +92,6 @@ export function createSessionArchiveSync(deps: {
             [first.sdkSessionId, first.remoteHostId],
           );
           assertCurrent();
-          // A copied task can share a native ID. Active references win; a changed
-          // group is retried under its complete set of locks on the next pass.
           const currentSignature = JSON.stringify(current.map(row => [row.id, row.status]).sort());
           if (currentSignature !== signature) return;
           if (!await deps.prepare(current)) { defer(key, signature); return; }
@@ -143,10 +130,6 @@ export function createSessionArchiveSync(deps: {
     })().finally(() => {
       running = undefined;
       if (!stopped) {
-        // Also covers internal lifecycle writers and retries after a busy task,
-        // offline SSH target, unavailable credentials or an interrupted backfill.
-        // The tick itself only reads the database; native work happens only for
-        // changed, backed-off-and-due, or hourly re-verified groups.
         timer = setTimeout(() => { void request(); }, pending ? 0 : TICK_MS);
         timer.unref?.();
       }

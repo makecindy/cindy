@@ -1,9 +1,13 @@
+import { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { mountPage, subscription } from '../../ui-page/harness';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
 import { TaskMoveBanner } from '../../../src/renderer/features/cc-agent/TaskMoveBanner';
 import { TaskMoveDialog } from '../../../src/renderer/features/cc-agent/sidebar/TaskMoveDialog';
 import { TaskMoveSubmenu } from '../../../src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu';
+import { askRunningTaskMove } from '../../../src/renderer/features/cc-agent/sidebar/runningTaskMove';
+import { ConfirmDialogProvider, useConfirmDialog } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -37,6 +41,18 @@ const statuses: Record<string, Record<string, unknown>> = {
   failed: { ...base, stage: 'cancelled', error: 'MIGRATION_NO_SPACE', errorSize: { needed: 3_200_000_000, limit: 2_000_000_000 } },
 };
 
+function RunningHereQuestion() {
+  const { t } = useTranslation();
+  const { confirmThree } = useConfirmDialog();
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current) return;
+    asked.current = true;
+    void askRunningTaskMove(confirmThree, t, 'website');
+  }, [confirmThree, t]);
+  return <span hidden data-fixture-view="running-here" />;
+}
+
 const session = (id: string) =>
   ({ id, title: 'Refactor sidebar', status: 'active', agentKind: 'cc', workspaceKind: 'project' }) as Session;
 
@@ -62,7 +78,6 @@ mountPage({
         command: { action: string; sessionId?: string; changesOnly?: boolean },
       ) => {
         const id = deviceId ?? 'laptop';
-        // A Git project whose commits Studio can rebuild from the repository.
         const gitMove = ctx.data.changesOnly === true;
         if (command.action === 'caps')
           return { supported: true, deviceId: id, ...caps[id], ...(gitMove && id === 'studio' ? { gitMove: true } : {}) };
@@ -90,8 +105,11 @@ mountPage({
     },
   }),
   render: ctx =>
-    ctx.data.view === 'menu' ? (
-      // The task menu's Move submenu, opened: projects here, then the other computers.
+    ctx.data.view === 'running-here' ? (
+      <ConfirmDialogProvider>
+        <RunningHereQuestion />
+      </ConfirmDialogProvider>
+    ) : ctx.data.view === 'menu' ? (
       <main className="p-4" data-fixture-view="menu">
         <DropdownMenu defaultOpen modal={false}>
           <DropdownMenuTrigger>More</DropdownMenuTrigger>

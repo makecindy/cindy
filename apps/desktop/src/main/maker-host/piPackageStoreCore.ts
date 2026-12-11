@@ -1,12 +1,3 @@
-/**
- * Cindy-owned Pi package store.
- *
- * Pi's own package CLI owns source parsing, downloads, dependency installation,
- * updates, and removal. Cindy gives it an isolated PI_CODING_AGENT_DIR under
- * userData. Normal local runtimes receive installed roots as native Pi package
- * settings; Cindy inspection supplies advisory UI metadata, never an allowlist.
- */
-
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from 'node:fs';
@@ -68,7 +59,6 @@ export interface PiManagedPackageResources {
   extensions: string[];
   skills: PiManagedPackageSkill[];
   promptTemplates: string[];
-  /** Canonical package roots used to authenticate get_commands provenance. */
   packageRoots: string[];
 }
 export interface PiPackageSnapshotLimits {
@@ -78,34 +68,20 @@ export interface PiPackageSnapshotLimits {
 }
 export type PiPackageRuntimeInvalidationPhase = 'commit' | 'post-build';
 export interface PiPackageMutationHooks {
-  /** Host callers may retire local runtimes immediately after each package-byte edge. */
   onRuntimeInvalidationPublished?: (
     phase?: PiPackageRuntimeInvalidationPhase,
   ) => void | Promise<void>;
 }
 
-/** What the Pi package store reads from its host (desktop: pi-package-store.ts binds Electron and agent-binaries). */
 export interface PiPackageStorePorts {
-  /** The profile directory holding pi-package-home and its mutation lock. */
   getUserDataDir(): string;
-  /** The ready Pi binary of this process (desktop: agent-binaries getReadyBinaryPath). */
   getReadyBinaryPath(kind: 'pi'): string | undefined;
-  /** Install a new Pi binary into its own directory and publish it (desktop: agent-binaries). */
   updateReadyPiBinary(force: boolean): Promise<string>;
-  /** Which stage of that update failed, for the failure record (desktop: pi-self-update.ts). */
   piBinaryUpdateFailureStage(error: unknown): PiManagedCommandFailure['hostStage'];
-  /** Optional write guard (e.g. Node Host profileHold) re-checked before and inside the mutation lock. */
   assertWritable?: () => void;
-  /** Optional read-only hold probe (e.g. Node Host profileHold): forbids mkdir/spawn during reads. */
   isProfileHeld?: () => boolean;
 }
 
-/**
- * The Pi package store without Electron, moved verbatim from pi-package-store.ts. All its state
- * (change listeners and the change-token watcher, the mutation queue, inspection caches, the version
- * probe) lives in one instance; the desktop builds exactly one at load, and the change-token watcher
- * starts only when the first listener subscribes, not when the instance is built.
- */
 export function createPiPackageStore(ports: PiPackageStorePorts) {
 const { getUserDataDir, getReadyBinaryPath, updateReadyPiBinary, piBinaryUpdateFailureStage, assertWritable, isProfileHeld } = ports;
 
@@ -134,52 +110,22 @@ const MAX_INSPECTION_MS = 2_000;
 const MAX_INSPECTED_PACKAGES = 128;
 const MAX_ALL_INSPECTION_MS = 10_000;
 const MAX_EXTENSION_FILES = 128;
-// A fresh inspection walks the whole managed package tree (~8s on a real
-// store), so consecutive startups need to reuse it. The cache identity below
-// binds every mutation edge to the value; a changed token or explicit
-// invalidation wins over this TTL.
 const INSPECTION_CACHE_MS = 30_000;
 const SNAPSHOT_UNAVAILABLE_RETRY_MS = 6 * 60 * 60 * 1_000;
 const SNAPSHOT_COPY_CHUNK_BYTES = 256 * 1024;
-// Measured on the real managed store (10,918 files / 79 MiB, median of 3):
-// tree walk serial 2773ms / 4-way 1491ms / 8-way 1240ms / 16-way 1025ms;
-// full read + SHA-256 serial 2457ms / 4-way 1007ms / 8-way 732ms / 16-way 554ms.
-// Past 8 the extra gain is marginal, so fingerprint I/O is bounded at 8.
 const PI_PACKAGE_FINGERPRINT_CONCURRENCY = 8;
-// Reads are also bounded by buffered bytes: a wave of 8 small files still
-// overlaps, but a directory of large files cannot buffer more than this at
-// once. Bytes are reserved against the package budget before reading.
 const PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES = 8 * 1024 * 1024;
-// A managed npm store keeps every Pi package in one hoisted resolver tree, and
-// `snapshotRootForInstalledPackage` hands that whole tree to inspection, the
-// approval fingerprint and the launch copy. The ceilings therefore cover a
-// realistic multi-package closure rather than one package: three ordinary
-// packages (context-mode + pi-web-access + @ff-labs/pi-fff) already weigh ~12k
-// entries / 75 MiB, and the old 10k-entry ceiling made every inspection and
-// snapshot of the store fail with `inspection-limit`, hiding those packages'
-// commands and dropping their launch resources. The byte and duration ceilings
-// keep the copy bounded for larger stores.
 const DEFAULT_SNAPSHOT_LIMITS: PiPackageSnapshotLimits = {
   maxEntries: 50_000,
   maxBytes: 256 * 1024 * 1024,
   maxDurationMs: 30_000,
 };
-/**
- * Identity of the budgets above. A persisted snapshot failure only describes the
- * budget that produced it: after an upgrade changes these limits the failure is
- * retried instead of hiding the package until its six-hour retry window ends.
- */
 const SNAPSHOT_BUDGET_IDENTITY = [
   DEFAULT_SNAPSHOT_LIMITS.maxEntries,
   DEFAULT_SNAPSHOT_LIMITS.maxBytes,
   DEFAULT_SNAPSHOT_LIMITS.maxDurationMs,
 ].join(':');
-// Analysis metadata is additive: older Cindy instances must still read user preferences.
 const STATE_VERSION = 3;
-// Token edges come from other Cindy Main processes sharing this userData. The
-// directory watcher delivers them promptly; the stat poll only backs up events a
-// watcher cannot deliver (package home not created yet, watcher error), so it
-// does not need to wake an otherwise idle Main several times per second.
 const CHANGE_TOKEN_POLL_MS = 2_000;
 const CHANGE_TOKEN_FILE_NAMES = [
   'cindy-package-runtime-change-token',
@@ -201,16 +147,12 @@ let lastExternallyNotifiedRuntimeChangeToken: string | null | undefined;
 let changeTokenReadInFlight: Promise<void> | undefined;
 let changeTokenReadQueued = false;
 let changeTokenDirectoryWatcher: FSWatcher | undefined;
-// Identity of the directory the watcher was attached to (dev:ino).
 let changeTokenDirectoryIdentity: string | undefined;
 const changeTokenWatchListener = () => {
-  // A token that just appeared means the package home now exists.
   detachReplacedChangeTokenDirectoryWatcher();
   watchPiPackageChangeTokenDirectory();
   void observePiPackageChangeToken();
 };
-// Remove userinfo before token projection. The authority match is deliberately
-// quote-tolerant because apostrophes and JSON quotes can occur around valid URLs.
 const PACKAGE_URL_USERINFO_PATTERN = /((?:git:)?[a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi;
 const PACKAGE_URL_PATTERN = /(?:git:)?[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 
@@ -284,8 +226,6 @@ function observePiPackageChangeToken(): Promise<void> {
     readPiPackageChangeToken(changeTokenPath()),
     readPiPackageChangeToken(viewChangeTokenPath()),
   ]).then(([runtimeResult, legacyResult, viewResult]) => {
-    // A local publication may rebase observations while async reads are open.
-    // Ignore that stale batch per token and immediately read the published edge.
     const runtimeObservationCurrent = lastObservedRuntimeChangeToken === runtimeBaselineAtReadStart;
     const legacyObservationCurrent = lastObservedLegacyChangeToken === legacyBaselineAtReadStart;
     const viewObservationCurrent = lastObservedViewChangeToken === viewBaselineAtReadStart;
@@ -319,10 +259,6 @@ function observePiPackageChangeToken(): Promise<void> {
     if (runtimeResult.status === 'fulfilled' && runtimeObservationCurrent) {
       runtimeToken = runtimeResult.value;
       if (lastObservedRuntimeChangeToken === undefined) {
-        // A first successful read is a cold-start baseline only when runtime
-        // observation has never failed. After a failed read, an initialized
-        // legacy baseline lets us distinguish a peer runtime edge from the
-        // token that this Main had already observed.
         runtimeChanged = runtimeTokenWasPublishedAfterWatcherStarted(runtimeToken)
           || (runtimeChangeTokenReadFailedBeforeBaseline
             && runtimeRecoveryLegacyBaselineInitialized
@@ -361,10 +297,6 @@ function observePiPackageChangeToken(): Promise<void> {
       && (lastObservedLegacyChangeToken === null
         || (!lastObservedLegacyChangeToken.startsWith('view:')
           && lastObservedLegacyChangeToken !== lastExternallyNotifiedRuntimeChangeToken))) {
-      // Freeze the first trustworthy runtime-style legacy observation available
-      // during the outage. A missing legacy token is a valid null baseline, not
-      // an uninitialized one. Later legacy edges converge independently and must
-      // not move this recovery comparison point.
       runtimeRecoveryLegacyBaseline = lastObservedLegacyChangeToken;
       runtimeRecoveryLegacyBaselineInitialized = true;
     }
@@ -397,11 +329,6 @@ function observePiPackageChangeToken(): Promise<void> {
     });
   }).finally(() => {
     if (changeTokenReadInFlight === pending) changeTokenReadInFlight = undefined;
-    // A replaced package home can be recreated after its watcher already
-    // failed to reattach, or while the watcher is still bound to the old
-    // directory, and this read may have seen the new one. Reattach now instead
-    // of waiting for the poll, then read once more for an edge that landed
-    // between this read and the attach.
     detachReplacedChangeTokenDirectoryWatcher();
     if (!changeTokenDirectoryWatcher) {
       watchPiPackageChangeTokenDirectory();
@@ -452,11 +379,6 @@ function watchPiPackageChangeTokenDirectory(): void {
     watcher = watch(packageHome(), { persistent: false }, (_event, fileName) => {
       const name = fileName ? String(fileName) : null;
       if (name === directoryName) {
-        // The watched directory itself was removed or moved. Linux reports this
-        // as a rename of the directory and never raises `error`, and the handle
-        // stays bound to the old directory. Drop it and watch a recreated
-        // directory right away; if none exists yet, the next token read or
-        // the poll reattaches later.
         if (changeTokenDirectoryWatcher === watcher) {
           closePiPackageChangeTokenDirectoryWatcher();
           watchPiPackageChangeTokenDirectory();
@@ -466,23 +388,15 @@ function watchPiPackageChangeTokenDirectory(): void {
         void observePiPackageChangeToken();
         return;
       }
-      // Atomic writes rename `<token>.<uuid>.tmp` into place; some platforms
-      // report only one side of the rename, so match the token prefix.
       if (name && !CHANGE_TOKEN_FILE_NAMES.some((token) => name.startsWith(token))) return;
-      // A queued token event can belong to the replaced directory. Rebind
-      // before observing its successor's token, not only on a directory-name
-      // event or the fallback poll, so the following peer edge is watched too.
       detachReplacedChangeTokenDirectoryWatcher();
       watchPiPackageChangeTokenDirectory();
       void observePiPackageChangeToken();
     });
   } catch {
-    // The package home does not exist until the first Pi package operation.
-    // The stat poll keeps observing and attaches this watcher once a token appears.
     return;
   }
   watcher.on('error', () => {
-    // E.g. the directory was removed. Fall back to the stat poll until a token reappears.
     if (changeTokenDirectoryWatcher === watcher) {
       changeTokenDirectoryWatcher = undefined;
       changeTokenDirectoryIdentity = undefined;
@@ -496,20 +410,12 @@ function watchPiPackageChangeTokenDirectory(): void {
 function readChangeTokenDirectoryIdentity(): string | undefined {
   try {
     const stats = statSync(packageHome());
-    // A recreated directory can reuse the old inode number (seen on Linux), so
-    // the birth time is part of the identity where the filesystem reports it.
     return `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
   } catch {
     return undefined;
   }
 }
 
-/**
- * Fallback for platforms that report a replaced package home neither as `error`
- * nor as a rename of the directory itself: the stat poll and each finished
- * token read run this before reattaching, so a handle bound to the old
- * directory is replaced instead of blocking reattachment.
- */
 function detachReplacedChangeTokenDirectoryWatcher(): void {
   if (!changeTokenDirectoryWatcher) return;
   if (readChangeTokenDirectoryIdentity() === changeTokenDirectoryIdentity) return;
@@ -538,11 +444,9 @@ interface SnapshotUnavailablePackageProjection extends SnapshotUnavailablePackag
   retryAfterEpochMs?: number;
 }
 
-/** Durable deterministic failure bound to one exact package installation. */
 interface PersistedSnapshotUnavailablePackage extends SnapshotUnavailablePackageIdentity {
   warning: 'inspection-limit';
   retryAfterEpochMs: number;
-  /** Limits that produced this failure; a changed budget retries it once. */
   snapshotBudget?: string;
 }
 
@@ -662,22 +566,15 @@ function emitPiPackageStartupTiming(timing: PiPackageStartupTiming | undefined):
 }
 
 interface InspectedPackage {
-  /** Original Pi-owned identifier. Never expose this field across IPC. */
   rawSource: string;
   view: PiPackageView;
   launch: PiManagedPackageResources;
   promptCommands: Array<{ name: string; description: string }>;
-  /** Manifest explicitly declares Extension entries, but none exist after dependency install. */
   missingDeclaredExtensions?: boolean;
-  /** User-authorized package build script available to repair missing generated entries. */
   buildScript?: string;
-  /** Canonical installed path, retained even while the package is disabled. */
   installedRoot?: string;
-  /** Complete content identity of the exact root that a session would copy. */
   contentFingerprint?: string;
-  /** Persisted approval exists but no longer matches the current package tree. */
   staleApproval?: boolean;
-  /** Deterministic snapshot failure reused without walking the package tree. */
   snapshotUnavailable?: PersistedSnapshotUnavailablePackage;
   installationIdentity?: string;
   snapshotRoot?: string;
@@ -742,7 +639,6 @@ async function close(): Promise<void> {
 }
 let inspectionPromise: Promise<InspectedPackage[]> | undefined;
 interface InspectionCacheEntry {
-  /** Identity of the package/approval state the value was computed against. */
   readonly identity: string;
   readonly expiresAt: number;
   readonly value: InspectedPackage[];
@@ -764,10 +660,6 @@ async function snapshotRootForInstalledPackage(
   try {
     const npmRoot = await fs.realpath(path.join(packageHome(), 'npm'));
     const nodeModulesRoot = await fs.realpath(path.join(npmRoot, 'node_modules'));
-    // Pi installs registry packages below one shared npm/node_modules tree.
-    // Snapshot that resolver root so hoisted siblings remain reachable from
-    // the copied extension. A forged/out-of-store list entry falls back to
-    // its own package root instead of widening the copy boundary.
     return installedRoot !== nodeModulesRoot
       && isWithinConfinement(nodeModulesRoot, installedRoot)
       ? npmRoot
@@ -867,10 +759,6 @@ async function persistPiPackageChangeToken(runtimeInvalidation: boolean): Promis
   if (isProfileHeld?.() === true) return;
   const scope = runtimeInvalidation ? 'runtime' : 'view';
   const token = `${scope}:${Date.now()}-${process.pid}-${randomUUID()}`;
-  // Set each local baseline before its synchronous atomic publication so this
-  // Main never re-observes its own edge. Restore the old baseline when a write
-  // fails; local convergence still proceeds, while a later real edge remains
-  // observable.
   if (runtimeInvalidation) {
     const previousRuntime = lastObservedRuntimeChangeToken;
     lastObservedRuntimeChangeToken = token;
@@ -974,7 +862,6 @@ function parseSnapshotUnavailablePackages(
   ) return undefined;
   return sortSnapshotUnavailablePackages(entries.map((entry) => ({
     ...entry,
-    // v4 states written before this additive field retry once after upgrade.
     retryAfterEpochMs: entry.retryAfterEpochMs ?? 0,
   })) as PersistedSnapshotUnavailablePackage[]);
 }
@@ -1032,11 +919,6 @@ async function readState(): Promise<PiPackageStateReadResult> {
     const fingerprints = parseApprovedExtensionFingerprints(
       parsed.approvedExtensionFingerprints,
     );
-    // A damaged advisory cache must not make the disable ledger unreadable.
-    // Failures produced under another inspection budget are advisory only: the
-    // limits changed, so the package deserves a fresh attempt instead of staying
-    // hidden for the rest of its retry window. States written before budgets were
-    // recorded carry no marker and retry once after the upgrade.
     const unavailablePackages = (parseSnapshotUnavailablePackages(
       parsed.snapshotUnavailablePackages,
     ) ?? []).filter((entry) => entry.snapshotBudget === SNAPSHOT_BUDGET_IDENTITY);
@@ -1068,7 +950,6 @@ async function readState(): Promise<PiPackageStateReadResult> {
       && Array.isArray(parsed.disabledSources)
       && parsed.disabledSources.every((source) => typeof source === 'string')
     ) {
-      // Pre-v3 approvals lacked byte identity; preserve explicit disable preferences.
       return {
         ok: true,
         state: { ...emptyState(), disabledSources: [...new Set(parsed.disabledSources)] },
@@ -1076,9 +957,6 @@ async function readState(): Promise<PiPackageStateReadResult> {
     }
     throw new Error('Pi extension state has an invalid structure');
   } catch (error) {
-    // A missing file is the expected initial state before Cindy has persisted
-    // any package preference. Every other read/parse failure is distinct: an
-    // empty fallback there could silently re-enable a package the user disabled.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { ok: true, state: emptyState() };
     }
@@ -1122,10 +1000,6 @@ async function readStateWithoutBlockingPi(): Promise<PiPackageState> {
       ),
     };
   }
-  // An unavailable disable ledger cannot be projected as an empty ledger: that
-  // would silently restore capabilities the user explicitly revoked. Native
-  // mutations remain successful, but local startup/list projection must wait
-  // until Cindy can determine the effective package state.
   throw new PiPackageStateUnavailableError();
 }
 
@@ -1157,8 +1031,6 @@ async function readPendingEnabledSources(): Promise<Set<string>> {
     for (const source of parsed) pending.add(source);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return pending;
-    // A partial read cannot safely feed any read-modify-write caller: replacing
-    // the journal would lose unseen sibling reconciliations after a restart.
     log.warn('Pi pending enable reconciliation unavailable', {
       failureCategory: 'state-unavailable',
     });
@@ -1207,8 +1079,6 @@ async function persistPendingEnabledSources(sources: Iterable<string>): Promise<
   try {
     if (!await writePendingEnabledSources(pending)) throw new PiPackageStateUnavailableError();
   } catch (error) {
-    // A non-durable attempt must not become an enable override visible only to
-    // this Main. Preserve any overlay that predated this mutation.
     replacePendingEnabledSourcesInMemory(previousMemory);
     throw error;
   }
@@ -1237,10 +1107,8 @@ function boundedAppend(current: string, chunk: Buffer): string {
 }
 
 interface RunPiPackageCommandOptions {
-  /** Incremental native projection; returned diagnostic stdout remains bounded. */
   onStdoutChunk?: (chunk: Buffer) => void;
   command?: PiPackageCommandDiagnostic['command'];
-  /** Mutating commands enforce assertWritable immediately before mkdir and process spawn. */
   requireWritable?: boolean;
 }
 
@@ -1281,10 +1149,6 @@ async function runPackageProcess(
         NO_COLOR: '1',
         GIT_TERMINAL_PROMPT: '0',
         npm_config_yes: 'true',
-        // This process exists only after the user explicitly requested the
-        // exact package mutation. Do not inherit a parent-level scripts ban:
-        // Git packages may need lifecycle hooks to install native dependencies
-        // before their declared Extension entry can be built.
         npm_config_ignore_scripts: 'false',
         NPM_CONFIG_IGNORE_SCRIPTS: 'false',
       },
@@ -1317,26 +1181,16 @@ async function runPackageProcess(
     const timer = setTimeout(() => {
       if (settled) return;
       timedOut = true;
-      // `close` follows inherited stdio release, so the mutation lock remains
-      // held until Pi and npm/git descendants have stopped touching the store.
       killProcessTree(child.pid, child, () => {
         treeTerminationSettled = true;
         settleTimedOutCommand();
         if (settled || childClosedAfterTimeout) return;
-        // A platform tree-termination routine that can prove descendants are
-        // gone may still leave inherited stdio open. Give it one final grace
-        // window, then reject so the cross-process mutation lock is released.
         forceSettleTimer = setTimeout(() => {
           childClosedAfterTimeout = true;
           settleTimedOutCommand();
         }, COMMAND_FORCE_SETTLE_MS);
         forceSettleTimer.unref?.();
       }, {
-        // A timed-out package manager may outlive the direct Pi child while
-        // retaining inherited stdio and write access to the shared store.
-        // Windows strict mode never sends taskkill to a reusable PID; without
-        // a launch-time Job Object it withholds onSettled so this mutation lock
-        // remains fail closed until restart rather than risking another process.
         requireWindowsIdentityBoundTermination: true,
       });
     }, timeoutMs);
@@ -1423,8 +1277,6 @@ async function getCurrentPiVersion(force = false): Promise<string | undefined> {
   if (!binary) return undefined;
   const stat = await fs.stat(binary).catch(() => undefined);
   const identity = stat ? [binary, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':') : undefined;
-  // Share inspection probes only while the executable identity is unchanged.
-  // Explicit core-update verification always executes --version again.
   if (!force && identity && currentPiVersionProbe?.identity === identity) return currentPiVersionProbe.promise;
   const promise = runPiPackageCommand(['--version'], 10_000)
     .then(({ stdout }) => parsePiVersionOutput(stdout), () => undefined);
@@ -1449,13 +1301,10 @@ function piNativeManagementFailure(error: unknown): PiManagedCommandFailure | un
   return error !== null && typeof error === 'object' ? commandFailures.get(error) : undefined;
 }
 
-/** Same process/lock as package mutations; core updates never retire live callers. */
 async function executePiNativeManagementCommand(
   command: PiNativeManagementCommand,
 ): Promise<Record<string, unknown>> {
   if (command.kind === 'models') {
-    // The managed package home intentionally contains no session provider credentials.
-    // Refreshing it would falsely claim that Cindy's host-owned model catalog changed.
     throw new Error('Pi model catalogs are owned by Cindy providers; this command is not supported in the package home.');
   }
   return enqueueMutation(async () => {
@@ -1470,7 +1319,6 @@ async function executePiNativeManagementCommand(
     let output = { stdout: '', stderr: '' };
     let listedPackages: ListedPackage[] = [];
     try {
-      // Pi --all updates packages first; a package failure never starts a core install.
       if (command.kind === 'all') {
         assertMutationAdmitted();
         await runPiPackageCommand(['update', '--extensions', '--no-approve'], COMMAND_TIMEOUT_MS, { requireWritable: true });
@@ -1478,7 +1326,6 @@ async function executePiNativeManagementCommand(
         progress.phase = 'native-core';
       }
       if (core) {
-        // Never run an in-place native self-update against a directory used by live tasks.
         assertMutationAdmitted();
         progress.phase = 'host-binary-update';
         await updateReadyPiBinary(command.force);
@@ -1507,8 +1354,6 @@ async function executePiNativeManagementCommand(
       throw failure;
     } finally {
       if (core || packages) {
-        // --all can update packages before core fails. Drop stale advisory
-        // caches on both outcomes, without changing enablement or closing tasks.
         invalidateInspectionCache();
         try { await publishPiPackagesChanged({ invalidateCache: true }); }
         catch { log.warn('Pi command settled; package projection unavailable'); }
@@ -1693,8 +1538,6 @@ function normalizeManifestEntries(value: unknown, fallback: string[]): string[] 
 
 function globMatcher(pattern: string): (value: string) => boolean {
   const normalized = pattern.replaceAll('\\', '/').replace(/^\.\//, '');
-  // Pi package manifests use standard glob semantics, including globstar
-  // matching zero directory levels, braces, and character classes.
   return picomatch(normalized, { dot: false });
 }
 
@@ -1760,7 +1603,6 @@ async function confinedExistingPaths(root: string, candidates: string[]): Promis
       const canonical = await fs.realpath(candidate);
       if (canonical === canonicalRoot || canonical.startsWith(prefix)) accepted.push(canonical);
     } catch {
-      // Missing and broken-link resources are not projected.
     }
   }
   return [...new Set(accepted)];
@@ -1792,7 +1634,6 @@ async function expandManifestEntries(
         selected.add(candidate);
       }
     } catch {
-      // Missing and broken-link entries are ignored by Pi's loader as well.
     }
   };
   const removeEntry = (entry: string): void => {
@@ -1822,12 +1663,6 @@ async function expandManifestEntries(
   return confinedExistingPaths(root, [...selected]);
 }
 
-/**
- * Pi skills have one extra convention that differs from other resources:
- * nested directories contribute SKILL.md, while only Markdown files directly
- * under the selected skills directory are standalone skills. Keep that
- * distinction while still applying the manifest's exclusion filters.
- */
 async function expandSkillManifestEntries(
   root: string,
   entries: string[],
@@ -1854,7 +1689,6 @@ async function expandSkillManifestEntries(
       }
     } catch (error) {
       if (error instanceof PiPackageInspectionLimitError) throw error;
-      // Missing directories are ignored by Pi's loader.
     }
   };
   const allFiles = entries.some(hasGlob) ? await walkFiles(root, budget) : [];
@@ -1879,7 +1713,6 @@ async function expandSkillManifestEntries(
       if (stat.isDirectory()) await addDirectory(candidate);
       else if (stat.isFile() && path.extname(candidate).toLowerCase() === '.md') selected.add(candidate);
     } catch {
-      // Missing and broken-link entries are ignored by Pi's loader.
     }
   }
   for (const rawEntry of entries) {
@@ -1932,8 +1765,6 @@ async function collectSkills(
     if (stat.isDirectory()) {
       const files = await walkFiles(candidate, budget);
       skillFiles.push(...files.filter((file) => path.basename(file).toLowerCase() === 'skill.md'));
-      // Pi's package convention also treats Markdown files directly under
-      // skills/ as individual skills; nested arbitrary Markdown is not a skill.
       try {
         const directEntries = await fs.readdir(candidate, { withFileTypes: true });
         assertInspectionBudget(budget, 0, directEntries.length);
@@ -1942,7 +1773,6 @@ async function collectSkills(
           .map((entry) => path.join(candidate, entry.name)));
       } catch (error) {
         if (error instanceof PiPackageInspectionLimitError) throw error;
-        // Missing directories are ignored by Pi's loader.
       }
     }
   }
@@ -1958,7 +1788,6 @@ async function collectSkills(
       }
     } catch (error) {
       if (error instanceof PiPackageInspectionLimitError) throw error;
-      // Filename fallback remains usable.
     }
     skills.push({
       path: file,
@@ -2271,10 +2100,6 @@ async function inspectPackage(
     if (extensions.length > MAX_EXTENSION_FILES) {
       throw new PiPackageInspectionLimitError('entries');
     }
-    // Compatibility parsing is advisory and must never decide whether code is
-    // installable. Keep it sequential and bounded; once its package-wide time
-    // allowance is spent, project remaining entries as unknown rather than
-    // failing inspection or withholding launch resources.
     const extensionResources: PiPackageResourceView[] = [];
     const compatibilityDeadline = Date.now() + MAX_INSPECTION_MS;
     for (const file of extensions) {
@@ -2292,10 +2117,6 @@ async function inspectPackage(
       ...themes.map((file) => resourceView('theme', file)),
     ];
     const hasLaunchResources = extensions.length > 0 || skills.length > 0 || prompts.length > 0;
-    // Every enabled directory package is copied as one launch root, including
-    // Skills/Prompts-only packages. Apply the exact snapshot tree limits here
-    // so one oversized package is quarantined during inspection instead of
-    // aborting the combined task snapshot and hiding otherwise valid packages.
     const contentFingerprint = hasLaunchResources
       ? await fingerprintPackageTreeCached(
           snapshotRoot,
@@ -2442,8 +2263,6 @@ async function persistedSnapshotLimitProjection(
       snapshotUnavailable: persisted,
     };
   } catch {
-    // Path identity could not be proven cheaply. Fall through to the regular
-    // fail-closed inspection so transient filesystem failures remain retryable.
     return undefined;
   }
 }
@@ -2540,8 +2359,6 @@ async function inspectAllPackagesUncached(
           : {}),
       });
     }
-    // Package inspection includes synchronous parser work in Electron's main
-    // process. Yield between packages so a long roster cannot monopolize it.
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   recordPiPackageStartupDuration(options.startupTiming, 'package-inspection', inspectionStartedAt);
@@ -2555,11 +2372,6 @@ function invalidateInspectionCache(): void {
   inFlightPackageList = undefined;
 }
 
-/**
- * Token files are tiny and local. Reading their bytes in addition to the stat
- * signature closes the same-millisecond same-size rewrite gap; an unreadable
- * token must never look like an unchanged generation.
- */
 async function inspectionTokenIdentity(tokenPath: string): Promise<string> {
   try {
     const stats = await fs.stat(tokenPath);
@@ -2596,8 +2408,6 @@ async function inspectAllPackages(
   startupTiming?: PiPackageStartupTiming,
   options: { bypassListCoalesce?: boolean } = {},
 ): Promise<InspectedPackage[]> {
-  // Keep the handoff to in-flight work synchronous: a startup joining it must
-  // account for the whole wait, not only for the time after token I/O resolves.
   if (inspectionPromise) {
     const pending = inspectionPromise;
     return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
@@ -2616,8 +2426,6 @@ async function inspectAllPackages(
     identityAtStart,
     bypassListCoalesce: options.bypassListCoalesce,
   }).then(async (value) => {
-    // A mutation or token edge during the walk must not let the stale result
-    // become cacheable under the identity it started with.
     if (await inspectionIdentity() === identityAtStart) {
       inspectionCache = {
         identity: identityAtStart,
@@ -2638,10 +2446,6 @@ async function inspectAllPackagesFreshUnderMutationLock(
     startupTiming?: PiPackageStartupTiming;
   } = {},
 ): Promise<InspectedPackage[]> {
-  // A local inspection that began before another process changed the shared
-  // package store must finish before its generation is retired. Starting the
-  // replacement under the cross-process mutation lock then re-reads both the
-  // package tree and Cindy's approval state as one fresh projection.
   const staleInspection = inspectionPromise;
   if (staleInspection) await staleInspection.catch(() => undefined);
   invalidateInspectionCache();
@@ -2663,8 +2467,6 @@ async function projectNativePackageViews(
       canToggle,
       ...view
     } = pkg.view;
-    // Pi's list output is the install truth. Cindy inspection, compatibility,
-    // fingerprint, or snapshot failures stay advisory and cannot disable it.
     const installed = Boolean(pkg.installedRoot);
     return {
       ...view,
@@ -2725,9 +2527,6 @@ async function persistSnapshotUnavailableProjection(
   for (const pkg of inspected) {
     const retained = pkg.snapshotUnavailable;
     if (retained) {
-      // A package-level inspection failure is already bound to its exact
-      // installation. Do not lower it to the shared npm resolver root, which
-      // would quarantine healthy sibling packages that happen to copy together.
       const key = snapshotUnavailablePackageKey(retained);
       projectionByIdentity.set(key, retained);
       durableByIdentity.set(key, { ...retained, snapshotBudget: SNAPSHOT_BUDGET_IDENTITY });
@@ -2762,7 +2561,6 @@ async function persistSnapshotUnavailableProjection(
           });
         }
       } catch {
-        // Identity cannot be proven, so the failure remains retryable.
       }
     }
   }
@@ -2793,9 +2591,6 @@ function snapshotUnavailableWarningForPackage(
 
 async function readNativePackageSettingsText(home: string): Promise<string> {
   const settingsPath = path.join(home, 'settings.json');
-  // This is Pi's native launch configuration, not advisory package metadata.
-  // Follow the same user-managed symlink Pi follows instead of applying Cindy's
-  // package confinement or inspection byte budget to this projection.
   const handle = await fs.open(settingsPath, 'r');
   try {
     const stat = await handle.stat();
@@ -2852,15 +2647,10 @@ async function resolveManagedPiNativePackagePaths(): Promise<PiNativePackageEntr
       failureCategory: 'state-unavailable',
     });
   }
-  // Feed Pi installed roots while preserving any native object-form filters.
-  // Pi then owns resource discovery without reinstalling the package.
   const entries = listed.flatMap((pkg): PiNativePackageEntry[] => {
     if (!pkg.installedPath || isPackageSourceDisabled(disabled, pkg.source)) return [];
     const spec = objectSpecs?.get(pkg.source);
     if (spec) return [{ ...spec, source: pkg.installedPath }];
-    // Never silently drop or widen a natively filtered package. If its exact
-    // filter cannot be recovered, fail startup with the existing actionable
-    // package-state error instead of pretending the installed package vanished.
     if (pkg.filtered) throw new PiPackageStateUnavailableError();
     return [pkg.installedPath];
   });
@@ -2917,13 +2707,8 @@ async function resolveManagedPiPackageResources(
         }
       }
       if (!snapshotRoot) {
-        // Native Pi owns loading. Cache only advisory inspection limits here;
-        // startup timing must not reintroduce per-session package copies.
         if (startupTiming && (snapshotUnavailablePackages.size > 0
           || inspected.some((pkg) => pkg.snapshotUnavailable))) {
-          // Persist advisory cache data off the startup path. Keep the existing
-          // state-write boundary, but skip this optional write when another
-          // instance owns it instead of waiting for an install/update to finish.
           void enqueueMutation(async () => {
             if (await persistSnapshotUnavailableProjection([], inspected)) {
               await publishPiPackagesChanged({ invalidateCache: false });
@@ -2962,9 +2747,6 @@ async function resolveManagedPiPackageResources(
         const failedVerificationIndexes = new Set<number>();
         let aggregateVerificationLimitReached = false;
         let aggregateVerificationLimitReason: PiPackageSnapshotLimitReason | undefined;
-        // Fingerprint verification has the same partial-success contract as
-        // staging: a budget breach quarantines only the unverified roots, so
-        // already copied and authenticated resources remain usable.
         for (const [index, sourceRoot] of copiedSourceRoots.entries()) {
           const approvals = approvalsByRoot.get(sourceRoot);
           if (!approvals?.length) continue;
@@ -3125,8 +2907,6 @@ async function resolveManagedPiPackageResources(
     if (snapshotRoot) {
       return await enqueueMutation(() => resolveResources(true));
     }
-    // Native startup diagnostics are read-only and must not queue behind package
-    // mutations. Concurrent readers share the existing in-flight/short cache.
     if (!startupTiming) await mutationTail;
     return await resolveResources();
   } catch (error) {
@@ -3158,16 +2938,10 @@ function requireSource(value: unknown): string {
   if (!source || source.startsWith('-') || source.length > MAX_SOURCE_LENGTH || /[\r\n\0]/.test(source)) {
     throw new Error('Invalid Pi package source');
   }
-  // Preserve explicit source syntax exactly as Pi accepts it. Cindy may redact
-  // credentials or query data in UI/log projections, but must not reject a
-  // source that the native `pi install` command can consume.
   return normalizeRequestedPackageSource(source);
 }
 
 function normalizeRequestedPackageSource(source: string): string {
-  // Pi requires the npm: prefix and otherwise interprets a bare package name
-  // as a path relative to PI_CODING_AGENT_DIR. Accept the common package-page
-  // shorthand while preserving every explicit URL, git source, and local path.
   const unscoped = /^[a-z0-9][a-z0-9._-]*(?:@[^/@\s]+)?$/i;
   const scoped = /^@[^/@\s]+\/[a-z0-9][a-z0-9._-]*(?:@[^/@\s]+)?$/i;
   return unscoped.test(source) || scoped.test(source) ? `npm:${source}` : source;
@@ -3196,8 +2970,6 @@ async function resolvePackageMutationTarget(
     } catch (error) {
       if (isIpcError(error)) throw error;
       if (error instanceof PiPackageProfileHeldError) assertMutationAdmitted();
-      // A toggle cannot safely create state for a target whose native roster is
-      // unavailable. Keep the public failure stable and free of source details.
     }
     throw new PiPackageStateUnavailableError();
   }
@@ -3206,8 +2978,6 @@ async function resolvePackageMutationTarget(
     || !/^[a-f0-9]{64}$/.test(digest)) {
     throw new Error('Invalid Pi package mutation target');
   }
-  // An opaque disable is a durable deny keyed by the Main-minted identity. It
-  // neither needs the secret-bearing source nor grants authority to enable it.
   if (!requireInstalled) return mutationTarget;
   let listed: ListedPackage[];
   try {
@@ -3224,12 +2994,10 @@ async function resolvePackageMutationTarget(
   return match.source;
 }
 
-/** Model-visible list output must not expose local package locations. */
 function projectPiListSource(source: string): string {
   let localPath = source;
   if (/^file:/i.test(source)) {
     try {
-      // Decode before taking the basename: encoded separators are paths too.
       localPath = decodeURIComponent(new URL(source).pathname);
     } catch {
       return '[local-package]';
@@ -3237,7 +3005,6 @@ function projectPiListSource(source: string): string {
   } else if (!isLocalPackageSource(source) && !path.win32.isAbsolute(source)) {
     return projectPackageSource(source).displaySource;
   }
-  // win32.basename recognizes both separators, independently of the Host OS.
   return truncateDisplayField(path.win32.basename(localPath) || '[local-package]', MAX_SOURCE_LENGTH);
 }
 
@@ -3340,12 +3107,7 @@ function enqueueMutation<T>(
   onErrorUnderLock?: (error: unknown) => Promise<void>,
   waitMs = PACKAGE_MUTATION_LOCK_WAIT_MS,
 ): Promise<T> {
-  // Reject new mutations synchronously once the store closes or profileHold is active.
   assertMutationAdmitted();
-  // mutationTail prevents overlapping work inside one Main process. The
-  // strict file lock extends the same critical section across packaged, dev,
-  // and --passive instances sharing userData. It also recovers abandoned locks
-  // after an owner exits and releases normally when an operation times out.
   const guardedOperation = async (): Promise<T> => {
     try {
       return await operation();
@@ -3382,7 +3144,6 @@ function isDurableInspectionFailure(error: unknown): boolean {
       : false;
 }
 
-/** Narrow seam for the inspection-limit persistence decision table. */
 const __testing = {
   isDurableSnapshotLimit(
     scope: 'package' | 'aggregate',
@@ -3390,7 +3151,6 @@ const __testing = {
   ): boolean {
     return isDurableInspectionFailure(new PiPackageSnapshotLimitError(scope, reason));
   },
-  /** Narrow seam for the fingerprint budget and ordering contract. */
   fingerprintPiPackageTree(
     root: string,
     limits: PiPackageSnapshotLimits = DEFAULT_SNAPSHOT_LIMITS,
@@ -3409,7 +3169,6 @@ interface SnapshotBudgetCounters {
 interface SnapshotCopyBudget extends SnapshotBudgetCounters {
   activeDirectories: Set<string>;
   aggregate?: SnapshotBudgetCounters;
-  /** Lazily allocated scratch buffer reused across sequential file copies. */
   copyScratch?: Buffer;
 }
 
@@ -3489,16 +3248,6 @@ interface FingerprintFileContribution {
   readonly chunks: Buffer[];
 }
 
-/**
- * Hashes the complete tree that Cindy would materialize for a Pi session.
- * Relative names, file modes, and bytes are included in a stable order so an
- * added/removed/replaced module (including an npm-hoisted sibling) changes the
- * approval identity even when the extension entrypoint itself is untouched.
- *
- * Path proofs, opens and reads run in bounded waves of
- * PI_PACKAGE_FINGERPRINT_CONCURRENCY; hash updates and budget accounting stay
- * in sorted DFS order, so completion order can never change the digest.
- */
 interface StableTreeParent {
   path: string;
   stat: Stats;
@@ -3523,10 +3272,6 @@ async function fingerprintPiPackageTree(
     if (parent) await assertStableTreeParent(root, parent.path, parent.stat, changedMessage);
   };
 
-  // Only I/O is parallel; each read allocates only the exact bytes needed for
-  // this chunk (using Node's slab pool for small files <= 4 KiB and avoiding a
-  // redundant 256 KiB unpooled scratch allocation + copy per file). At most one
-  // byte-bounded batch of files is ever buffered before committing to the hash.
   const readFileContribution = async (
     canonical: string,
     relativePath: string,
@@ -3546,16 +3291,11 @@ async function fingerprintPiPackageTree(
       const chunks: Buffer[] = [];
       let position = 0;
       while (position < before.size) {
-        // Bytes were reserved for `before.size`; never read past it. A writer
-        // appending to the file mid-read must not inflate the buffered chunks
-        // beyond the reserved byte budget.
         const remaining = before.size - position;
         const chunkSize = Math.min(SNAPSHOT_COPY_CHUNK_BYTES, remaining);
         const chunk = Buffer.allocUnsafe(chunkSize);
         const { bytesRead } = await handle.read(chunk, 0, chunkSize, position);
         if (bytesRead === 0) break;
-        // The byte budget is already reserved; only the duration and entry
-        // budgets still need a check while streaming this file.
         assertSnapshotBudget(budget);
         chunks.push(bytesRead === chunkSize ? chunk : Buffer.from(chunk.subarray(0, bytesRead)));
         position += bytesRead;
@@ -3571,9 +3311,6 @@ async function fingerprintPiPackageTree(
     }
   };
 
-  // Every entry, including an ordinary file, is counted and budget-checked
-  // exactly once here. File bytes are reserved before the read so concurrent
-  // waves cannot exceed maxBytes while their buffers are still in memory.
   const accountEntry = (canonical: string, stat: Stats): void => {
     if (!isWithinConfinement(root, canonical)) throw new Error(escapedMessage);
     assertSnapshotBudget(budget);
@@ -3726,8 +3463,6 @@ async function copySnapshotEntryBounded(
     const directory = await fs.opendir(canonicalSource);
     const copiedEntries: string[] = [];
     try {
-      // Keep the in-progress directory host-writable even when the source is
-      // read-only; restore the source mode only after all children are copied.
       await fs.mkdir(targetPath, { mode: 0o700 });
       for await (const entry of directory) {
         copiedEntries.push(entry.name);
@@ -3751,9 +3486,6 @@ async function copySnapshotEntryBounded(
       ) {
         throw new Error('Pi extension package changed while copying snapshot');
       }
-      // mkdir applies the process umask. Restore the source mode only after
-      // children are materialized so a read-only source directory cannot make
-      // its in-progress snapshot unwritable.
       await fs.chmod(targetPath, sourceMode);
     } finally {
       await directory.close().catch(() => undefined);
@@ -3793,8 +3525,6 @@ async function copySnapshotEntryBounded(
     if (!sameStableStat(opened, after) || position !== after.size) {
       throw new Error('Pi extension package changed while copying snapshot');
     }
-    // open(mode) is also masked by umask; the already-open handle can restore
-    // the exact approved mode without a path replacement race.
     await targetHandle.chmod(sourceMode);
   } finally {
     await sourceHandle.close().catch(() => undefined);
@@ -3853,13 +3583,10 @@ function mapSnapshotPathOrSkip(
     : owner.target;
 }
 
-/** Provenance needed to map staged and skipped roots back to package state. */
 interface SnapshotStageMetadata {
   sourcePackageRoots: string[];
   skippedPackageRoots: string[];
-  /** Load-dependent duration failures that must remain retryable. */
   transientSkippedPackageRoots: string[];
-  /** Package-scoped deterministic limits that may be cached across sessions. */
   durableSkippedPackageRoots: string[];
 }
 
@@ -3924,19 +3651,12 @@ async function stageManagedPackageSnapshot(
           recursive: true,
           force: true,
         }).catch(() => undefined);
-        // A package-scoped failure quarantines only this root. Existing
-        // mappings remain valid; only the shared aggregate limit stops later
-        // packages from being attempted.
         if (error.scope === 'aggregate') {
           aggregateLimitReached = true;
           aggregateLimitReason = error.reason;
         }
       }
     }
-    // Windows temp paths can use an 8.3/user-profile spelling while realpath
-    // returns the canonical long form. Compare resources and roots in the same
-    // canonical namespace so the most-specific approved root remains stable on
-    // every platform (and symlinked resources cannot inherit an ancestor root).
     const mappedExtensions = await Promise.all(resources.extensions.map(async (entry) =>
       mapSnapshotPathOrSkip(await fs.realpath(entry), mappings, skippedPackageRoots)));
     const mappedSkills = await Promise.all(resources.skills.map(async (skill) => {
@@ -4037,11 +3757,6 @@ async function revokeExtensionApproval(sources: Iterable<string>): Promise<void>
   });
 }
 
-/**
- * Preserve optional snapshot metadata when Cindy can compute it. This helper
- * never decides native package enablement and never scans sibling dependency
- * closures before allowing a Pi command to run.
- */
 async function persistEnabledExtensionApprovals(options: {
   enable?: InspectedPackage;
 }): Promise<void> {
@@ -4107,9 +3822,6 @@ async function buildMissingDeclaredPiExtensions(pkg: InspectedPackage): Promise<
   const npmPrefix = process.platform === 'win32'
     ? ['/d', '/s', '/c', 'npm']
     : [];
-  // Git sources commonly omit generated build output. This is optional
-  // convenience under the user's explicit install authorization; failure is
-  // advisory because Pi's own successful install remains the result truth.
   assertMutationAdmitted();
   await runPackageProcess(
     npmExecutable,
@@ -4137,8 +3849,6 @@ async function mutatePiPackage(
   hooks?: PiPackageMutationHooks,
 ): Promise<PiPackageMutationResult> {
   if (piPackageMutationNeedsGrant(request)) {
-    // The one-shot grant binds the exact user/tool action to this mutation. It
-    // is not a second package-compatibility or content-approval gate.
     consumePiPackageMutationGrant(request, grant);
   }
   const requestedSource = requireSource(request.source);
@@ -4155,19 +3865,13 @@ async function mutatePiPackage(
     if (runtimeInvalidationPublished && phase === 'commit') return;
     runtimeInvalidationPublished = true;
     try {
-      // Fence startup and bind runtimes before token I/O yields. A post-build
-      // edge advances the fence again for runtimes admitted during assistance.
       await hooks?.onRuntimeInvalidationPublished?.(phase);
     } catch {
-      // Convergence is best-effort after the durable package mutation edge;
-      // never rewrite native success because a local runtime did not close.
       log.warn('Pi package runtime convergence callback failed', {
         failureCategory: 'runtime-invalidation-failed',
       });
     }
     await publishPiPackagesChanged({ invalidateCache, runtimeInvalidation: true });
-    // Reset advisory limits only after the runtime fence is published: cache
-    // I/O must not postpone retirement of runtimes that still use old bytes.
     try {
       await persistSnapshotUnavailableProjection([]);
     } catch {
@@ -4178,14 +3882,9 @@ async function mutatePiPackage(
   };
   try {
     return await enqueueMutation(async () => {
-    // Renderer rows with credential/query/fragment-bearing sources carry only a
-    // one-way opaque target. Resolve it from Pi's current native list inside the
-    // mutation lock so the secret source never crosses into Renderer state.
     const source = await resolvePackageMutationTarget(
       requestedSource,
       request.mutationTarget,
-      // Enabling and native commands must resolve an opaque row against Pi's
-      // current roster. Disabling can durably deny the Main-minted opaque target.
       request.action === 'set-enabled'
         ? request.enabled === true
         : Boolean(request.mutationTarget),
@@ -4196,14 +3895,9 @@ async function mutatePiPackage(
       await reconcilePendingEnabledSources();
     } catch (error) {
       if (isIpcError(error)) throw error;
-      // The active journal remains the effective enable source until a later
-      // mutation can fold it into the durable disable ledger.
       log.warn('Pi pending enable reconciliation deferred');
     }
     assertMutationAdmitted();
-    // Cindy projection state is optional metadata. Native Pi package commands
-    // run before any Cindy inspection; an analyzer timeout or unknown future
-    // package shape therefore cannot delay or veto the upstream command.
     const inspectedBeforeMutation: InspectedPackage[] = [];
     let affectedSource: string | undefined;
     let installEnableProjectionUnavailable = false;
@@ -4223,9 +3917,6 @@ async function mutatePiPackage(
     };
     if (request.action === 'install') {
       const previous = await findAffectedInspectedPackage(inspectedBeforeMutation, source);
-      // The package command may run dependency and build scripts. Keep the old
-      // optional snapshot identity until that command succeeds. Native Pi
-      // enablement never depends on this Cindy metadata.
       await runNativeMutationCommand(['install', source, '--no-approve']);
       const installAliases = [...new Set((await Promise.all([
         sourceAliasesWithCanonical(requestedSource),
@@ -4233,10 +3924,6 @@ async function mutatePiPackage(
       ])).flat())];
       let effectiveInstallAliases = installAliases;
       let installEnableStateCommitted = false;
-      // Explicit reinstall means enabled only after its precise aliases leave
-      // the durable disable ledger. Reconcile that effective state before the
-      // runtime fence so a startup admitted by the new generation cannot read
-      // the old disable projection and survive without the reinstalled package.
       try {
         effectiveInstallAliases = await expandAliasesWithDisabledSources(installAliases);
         await clearDisabledPackageSources(effectiveInstallAliases);
@@ -4245,16 +3932,10 @@ async function mutatePiPackage(
         for (const alias of effectiveInstallAliases) pending.delete(alias);
         await writePendingEnabledSources(pending);
       } catch (error) {
-        // Only a failed authoritative state commit needs the existing pending
-        // journal fallback. Once the disable ledger is clear, journal cleanup
-        // is auxiliary and cannot turn the committed enable into a false
-        // projection-unavailable result.
         if (!installEnableStateCommitted) {
           try {
             await persistPendingEnabledSources(effectiveInstallAliases);
           } catch {
-            // Native install remains committed, but a process-local override
-            // cannot prove enabled state to another Main or after restart.
             installEnableProjectionUnavailable = true;
           }
         }
@@ -4277,9 +3958,6 @@ async function mutatePiPackage(
       let affected = await findAffectedInspectedPackage(inspectedAfterInstall, source);
       if (affected?.missingDeclaredExtensions) {
         const buildTarget = affected;
-        // Best-effort convenience for Git packages that omit generated output.
-        // Pi already accepted the install, so a Cindy-added build attempt may
-        // improve it but can never reverse that native success.
         let built = false;
         try {
           built = await buildMissingDeclaredPiExtensions(buildTarget);
@@ -4360,9 +4038,6 @@ async function mutatePiPackage(
             item,
           ))
         : null;
-      // Keep the last optional snapshot identity until Pi's update command
-      // succeeds. Cindy may retire a stale snapshot after byte changes, but
-      // must not reinterpret that as disabling the native Pi package.
       await runNativeMutationCommand([
         'update',
         mutationCommandSource(source, previous),
@@ -4412,8 +4087,6 @@ async function mutatePiPackage(
         }
       }
       affectedSource = affected?.rawSource ?? previous?.rawSource ?? source;
-      // A confirmed update is enough to keep running the new bytes, unless the
-      // user had already turned this package off.
       try {
         await persistEnabledExtensionApprovals({
           ...(wasExplicitlyDisabled === false && affected ? { enable: affected } : {}),
@@ -4428,9 +4101,6 @@ async function mutatePiPackage(
       if (typeof request.enabled !== 'boolean') throw new Error('enabled must be a boolean');
       const target = await findAffectedInspectedPackage(inspectedBeforeMutation, source);
       affectedSource = target?.rawSource ?? source;
-      // A toggle is Cindy-owned state, unlike Pi's native install/update/remove.
-      // Never replace a corrupt or temporarily unreadable disable ledger from an
-      // empty fallback, which could silently re-enable sibling packages.
       const state = await requireState();
       const disabled = new Set(state.disabledSources);
       const approved = new Set(state.approvedExtensionSources);
@@ -4441,10 +4111,6 @@ async function mutatePiPackage(
         sourceAliasesWithCanonical(affectedSource),
       ])).flat())];
       if (request.enabled) {
-        // The precise Settings click is authorization. Pi, not Cindy's
-        // inspector or fingerprint format, decides whether the package loads.
-        // Preserve a fingerprint when available only for Cindy's optional
-        // snapshot metadata; absence or mismatch is never an enable blocker.
         for (const alias of toggleAliases) disabled.delete(alias);
         if (request.mutationTarget) disabled.delete(request.mutationTarget);
         disabled.delete(packageMutationTarget(affectedSource));
@@ -4454,10 +4120,6 @@ async function mutatePiPackage(
           approvedFingerprints[affectedSource] = target.contentFingerprint;
         }
       } else {
-        // Removing an effective pending-enable overlay is its own durable edge:
-        // even if the following state write fails, an existing disable becomes
-        // active and callers must converge runtimes. A no-op journal write is
-        // not an enablement change.
         const pending = await readPendingEnabledSources();
         let pendingChanged = false;
         for (const alias of toggleAliases) {
@@ -4493,7 +4155,6 @@ async function mutatePiPackage(
         ),
         snapshotUnavailablePackages: [],
       });
-      // Only a completed atomic replacement is a durable state enablement edge.
       mutationMayHaveChangedState = true;
       await publishRuntimeInvalidation();
     }
@@ -4511,8 +4172,6 @@ async function mutatePiPackage(
       projectionUnavailable = true;
     }
     if (installEnableProjectionUnavailable) {
-      // Do not publish the stale disable ledger or a process-local override as
-      // an authoritative enabled result when neither existing store converged.
       result = { available: false, packages: [] };
       projectionUnavailable = true;
     }
@@ -4525,8 +4184,6 @@ async function mutatePiPackage(
     if (request.action === 'install'
       && !installEnableProjectionUnavailable
       && affectedPackage?.enabled !== true) {
-      // Native Pi already accepted the package. Keep a useful receipt even if
-      // Cindy could not project its new/unknown manifest shape.
       const fallbackProjection = projectPackageSource(source);
       const fallbackSource = fallbackProjection.displaySource;
       const fallback: PiPackageView = {
@@ -4550,9 +4207,6 @@ async function mutatePiPackage(
       return mutationResult;
     }
     if (request.action === 'set-enabled' && request.enabled === true) {
-      // Persist optional snapshot metadata only after the user-visible enable
-      // result is already determined from Pi's installed package state. Any
-      // inspection/fingerprint failure is swallowed and cannot veto enablement.
       try {
         const inspected = await inspectAllPackages();
         const target = await findAffectedInspectedPackage(inspected, affectedSource ?? source);
@@ -4575,10 +4229,6 @@ async function mutatePiPackage(
     await publishRuntimeInvalidation();
     return mutationResult;
   }, async () => {
-    // Any action may already have changed Pi's package tree or Cindy's state
-    // before a later CLI/inspection step reports failure. Persist the shared
-    // change token before releasing the cross-process lock, then refresh every
-    // open Settings view and command palette.
       if (mutationMayHaveChangedState && !runtimeInvalidationPublished) {
         await publishRuntimeInvalidation(true);
       }

@@ -1,5 +1,3 @@
-/** Unit: restart diagnosis must not prompt on expected exits, disclose marker paths,
- * collect before consent, or lose the exit summary when logs are unavailable. */
 import { describe, expect, it, vi } from 'vitest';
 import type { PreviousRunReport } from '../startup-diagnostics';
 const mocks = vi.hoisted(() => ({ handle: vi.fn(), trust: vi.fn(), getPath: vi.fn(() => '/tmp/cindy-test-user-data') }));

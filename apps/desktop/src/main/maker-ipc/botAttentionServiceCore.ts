@@ -10,10 +10,6 @@ export interface BotAttentionWriteResult {
   changed: boolean;
 }
 
-/**
- * Persist only Hermes-style failures that need durable user action. Transient
- * transport/provider errors remain in their native diagnostics and retries.
- */
 export async function noteBotAttention(input: {
   botId: string;
   failure: unknown;
@@ -30,7 +26,6 @@ export async function noteBotAttention(input: {
   return { reason, changed: result.changed };
 }
 
-/** A successful, newer Bot-owned operation clears an older durable failure. */
 export async function clearBotAttention(input: {
   botId: string;
   successfulAt?: number;

@@ -1,17 +1,3 @@
-/**
- * 个人 IM 机器人「群聊」总表在本机的存储（项目、模型、权限、群成员也能提问）。
- *
- * 位置：`owners/<账号>/<渠道>-chat-settings.json`；飞书沿用原来的 `feishu-group-settings.json`
- * （同一形状，升级不搬文件）。按机器人 → 群 ID 分组，只记用户单独改过的项与群名（便于机器人不在群里
- * 时仍能认出是哪个群），以及群成员提问是否因连续提问暂停；不含消息、凭证或成员身份。
- * 原子替换写入，权限 0600。读不出（损坏）时按「没有按群设置」处理、保留原文件并拒绝覆写：
- * 群任务回到渠道设置，群成员按平台默认（飞书 / Discord / 企业微信不回答），不会因此放宽。
- *
- * `seeded`：钉钉升级前就会回答群成员。第一次整理时把机器人已经用过的群记为「群成员也能提问」并登记这个
- * 机器人；登记之前钉钉的群默认照旧回答，登记之后新群默认不勾。Telegram 的这一项就是传输层的群准入，不存在这里。
- * 旧版本读到只有 `members` 的条目会当作没有设置（群成员不回答），只会更严。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -37,18 +23,14 @@ const log = createLogger('im/chat-settings');
 const VERSION = 1;
 const BOT_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MAX_NAME_LENGTH = 200;
-/** 每个机器人最多保存的群数；超出时拒绝新群，已有的照常可改。 */
 export const MAX_IM_CHAT_SETTINGS = 500;
 
 export interface StoredImChatSettings {
   name: string | null;
-  /** 侧栏项目的目录（存储用归一形态）；null = 跟随机器人自己的「项目」。 */
   projectDir: string | null;
   route: ImChatRoute | null;
   permissionMode: ImDefaultPermissionMode | null;
-  /** 群成员也能提问；null = 平台默认。 */
   members: boolean | null;
-  /** 群成员连续问满上限、用户还没在群里说话：先不回答他们。 */
   membersPaused: boolean;
 }
 
@@ -96,7 +78,6 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
     members: typeof r.members === 'boolean' ? r.members : null,
-    // 只在群成员能提问时才有暂停可言。
     membersPaused: r.membersPaused === true && r.members !== false,
   };
   return hasContent(entry) ? entry : null;
@@ -126,17 +107,12 @@ function normalizeDocument(channel: ImChatSettingsChannel, raw: unknown): Stored
   return doc;
 }
 
-/** 读文件；缺失 = 空文档，读不出抛错（调用方决定按空处理还是拒绝写入）。 */
 function readDocumentStrict(channel: ImChatSettingsChannel, rootPath?: string): StoredDocument {
   const text = readAtomicFileSync(filePath(channel, rootPath));
   if (text === null) return emptyDocument();
   return normalizeDocument(channel, JSON.parse(text));
 }
 
-/**
- * 群里每条消息都会问一次（项目、权限、群成员），所以按文件身份缓存解析结果：路径（随账号变化）与
- * dev/ino/大小/修改时间都没变就复用，写入后立即失效。文件不存在时不缓存，每次照常走一遍原子读取。
- */
 const cache = new Map<ImChatSettingsChannel, { file: string; identity: string; doc: StoredDocument }>();
 
 function fileIdentity(file: string): string | null {
@@ -165,7 +141,6 @@ function readDocument(channel: ImChatSettingsChannel, rootPath?: string): Stored
     else cache.delete(channel);
     return doc;
   } catch (err) {
-    // 账号存储还没就绪（登录前）：没有按群设置。
     log.warn(`${channel} chat settings unavailable: ${err instanceof Error ? err.message : String(err)}`);
     return emptyDocument();
   }
@@ -175,7 +150,6 @@ function copyEntry(entry: StoredImChatSettings): StoredImChatSettings {
   return { ...entry, route: entry.route ? { ...entry.route } : null };
 }
 
-/** 某个群的设置；没有单独设置过返回 null。 */
 export function readImChatSettings(
   channel: ImChatSettingsChannel,
   botId: string,
@@ -187,7 +161,6 @@ export function readImChatSettings(
   return entry ? copyEntry(entry) : null;
 }
 
-/** 这个机器人所有单独设置过的群。 */
 export function listImChatSettings(
   channel: ImChatSettingsChannel,
   botId: string,
@@ -198,16 +171,11 @@ export function listImChatSettings(
   return Object.entries(groups).map(([chatId, settings]) => ({ chatId, settings: copyEntry(settings) }));
 }
 
-/** Telegram / 钉钉：这个机器人升级前用过的群是否已登记（登记前新群照旧回答群成员）。 */
 export function isImChatMembersSeeded(channel: ImChatSettingsChannel, botId: string, rootPath?: string): boolean {
   if (!BOT_ID_RE.test(botId)) return false;
   return readDocument(channel, rootPath).bots[botId]?.seeded === true;
 }
 
-/**
- * 群成员能不能提问：单独设置过的照设置；没设置过的按平台默认——Telegram 交给传输层的群准入（批准了的群
- * 成员才进得来），钉钉在登记前照旧回答，其他平台与登记后的新群不回答。
- */
 export function imChatMembersAllowed(
   channel: ImChatSettingsChannel,
   botId: string,
@@ -225,10 +193,6 @@ function writeDocument(channel: ImChatSettingsChannel, doc: StoredDocument, root
   atomicWriteFileSync(filePath(channel, rootPath), `${JSON.stringify(doc, null, 2)}\n`);
 }
 
-/**
- * 改一个群的设置：省略的字段不改，null 改回跟随；全部跟随时删除该群的记录。
- * 文件损坏时抛错，不覆盖原文件。
- */
 export function writeImChatSettings(
   channel: ImChatSettingsChannel,
   botId: string,
@@ -252,7 +216,6 @@ export function writeImChatSettings(
     route: update.route === undefined ? previous?.route ?? null : update.route,
     permissionMode: update.permissionMode === undefined ? previous?.permissionMode ?? null : update.permissionMode,
     members,
-    // 关掉「群成员也能提问」或重新勾选都清零暂停（同微信插件）。
     membersPaused: update.members !== undefined
       ? false
       : members === false ? false : update.membersPaused ?? previous?.membersPaused ?? false,
@@ -269,10 +232,6 @@ export function writeImChatSettings(
   return keep ? next : null;
 }
 
-/**
- * Telegram / 钉钉第一次整理：把这些群记为「群成员也能提问」（已有单独设置的不动）并登记机器人。
- * 已登记过就什么都不做。文件损坏时抛错，不覆盖原文件。
- */
 export function seedImChatMembers(
   channel: ImChatSettingsChannel,
   botId: string,

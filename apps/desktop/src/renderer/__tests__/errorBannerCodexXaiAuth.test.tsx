@@ -23,7 +23,6 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     i18n: { exists: () => true },
-    // 插值参数拼进返回值，让进度类文案能断言实际传入的 attempt/maxAttempts。
     t: (key: string, options?: { attempt?: number; maxAttempts?: number }) =>
       key === 'ipcError.PRECONDITION_FAILED' ? applicationI18n.t(key) : options?.attempt && options.maxAttempts
         ? `${key}:${options.attempt}/${options.maxAttempts}`
@@ -97,15 +96,12 @@ describe('ErrorBanner Codex xAI auth classification', () => {
 
     expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
     expect(screen.getByText('chat.errorBanner.codexAuthMissingLocal')).toBeTruthy();
-    // SplitGroup uses this contract to prevent its focus navigation racing settings.
     expect(screen.getByRole('button', { name: 'logic.confirm.goToSettings' })
       .getAttribute('data-split-pane-route-action')).toBe('');
     fireEvent.click(screen.getByRole('button', { name: 'logic.confirm.goToSettings' }));
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=providers&connect=openai');
   });
 
-  // Unit: generic authentication failures previously had no actionable recovery,
-  // and a changed model selection could send the user to the wrong account.
   it.each([
     ['401 Unauthorized', 'openai'],
     ['Missing bearer token', 'openai'],
@@ -116,8 +112,6 @@ describe('ErrorBanner Codex xAI auth classification', () => {
       const onRetry = vi.fn();
       render(<ErrorBanner error={error} agentKind="codex" providerId="xai"
         errorSourceProviderId={failedProvider} onRetry={onRetry} retryText="original" />);
-      // An independent account's cached connected flag is not recovery evidence.
-      // Keep settings available and allow a manual retry without claiming recovery.
       expect(screen.queryByText('chatgptAuthRecovery.recovered')).toBeNull();
       if (failedProvider === 'work-openai') {
         fireEvent.click(screen.getByTitle('chat.errorBanner.retryTitle'));
@@ -143,8 +137,6 @@ describe('ErrorBanner Codex xAI auth classification', () => {
 });
 
 describe('ErrorBanner context-overflow retry', () => {
-  // #7951: current translators retain concrete overflow details. The legacy
-  // no-details fallback must not replace that evidence with ciphertext advice.
   it.each(['live', 'history'])('preserves a remote compact overflow in the %s view', (view) => {
     const message = 'Error running remote compact task: maximum context length exceeded';
     render(view === 'live'
@@ -164,7 +156,6 @@ describe('ErrorBanner context-overflow retry', () => {
     expect(screen.getByText('chat.errorBanner.remoteCompactEncryptedContent')).toBeTruthy();
     expect(screen.queryByText('chat.errorBanner.contextOverflow')).toBeNull();
   });
-  // The same compact failure used to show either oversized-input or switch-provider advice.
   it.each([
     ['context-overflow', false, 'Error running remote compact task: invalid_encrypted_content'],
     ['remote-compact-encrypted-content', true, 'Error running remote compact task: invalid_encrypted_content'],
@@ -240,8 +231,6 @@ describe('ErrorBanner network retry guidance', () => {
 describe('ErrorBanner overload guidance', () => {
   const CAPACITY = 'Selected model is at capacity. Please try a different model.';
 
-  // Regression: a settled scheduler run drops its queue recovery to unblock the
-  // next fire. Manual continuation must still work without replaying that run.
   it('continues a failed scheduled turn when the original retry target is gone', async () => {
     const onRetry = vi.fn();
     const onContinueAfterError = vi.fn(async () => {});
@@ -286,12 +275,9 @@ describe('ErrorBanner overload guidance', () => {
     }));
 
     expect(screen.getByText('chat.errorBanner.overloadRetrying:2/4')).toBeTruthy();
-    // 仍在自动重试 → 不该同时催用户点重试。
     expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
   });
 
-  // Unit: Codex can report willRetry without an attempt counter. Only the live
-  // ErrorBanner should announce a retry, even if the final error retains an old counter.
   it('announces an unnumbered capacity retry and hands the terminal failure back to the user', () => {
     const { rerender } = renderView(<MemoryRouter>
       <ErrorBanner error={CAPACITY} isRecoverable onRetry={vi.fn()} />
@@ -306,8 +292,6 @@ describe('ErrorBanner overload guidance', () => {
   });
 
   it('switches to switch-model guidance for a terminal capacity error', () => {
-    // 文案刻意不声称"重试多次": 终态也可能来自"本 turn 已有产出所以不重投"或
-    // 接管条件不满足, 那时一次自动重试都没发生(review #844 codex P1)。
     render(createElement(ErrorBanner, {
       error: CAPACITY,
       retryText: 'retry-token',
@@ -319,7 +303,6 @@ describe('ErrorBanner overload guidance', () => {
   });
 
   it('drops the retry prompt when no safe retry target exists', () => {
-    // scheduler / goal 发起的 turn 没有安全的 recovery target。
     render(createElement(ErrorBanner, {
       error: CAPACITY,
       onRetry: vi.fn(),
@@ -330,7 +313,6 @@ describe('ErrorBanner overload guidance', () => {
   });
 
   it('does not fall back to the network copy for a capacity error', () => {
-    // 把容量问题说成"网络异常"会让用户白折腾自己的网络。
     render(createElement(ErrorBanner, {
       error: CAPACITY,
       onRetry: vi.fn(),
@@ -394,8 +376,6 @@ describe('ErrorBanner terminal rate-limit retry guidance', () => {
   });
 });
 
-// Integration: Electron rejects invoke with a wrapped string. The visible banner
-// must retain the safe Host guidance after the real send failure reaches the store.
 it.each([
   ['恢复', '当前状态下无法执行此操作，请稍后重试。'],
   ['占用', 'HOST_PROFILE_IN_USE_BY_DESKTOP: occupied'],

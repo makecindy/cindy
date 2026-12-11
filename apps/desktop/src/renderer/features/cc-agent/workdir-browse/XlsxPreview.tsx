@@ -1,14 +1,3 @@
-/**
- * XlsxPreview — read-only `.xlsx` preview inside FileBodyView / FileLightbox.
- *
- * Delegates parsing to main process (`readSpreadsheetPreview` IPC) where ZIP-bomb
- * checks and `exceljs` execute inside a resource-bounded worker thread. Caches
- * already-loaded sheets per `(absPath, size, mtimeMs)` so switching back and forth
- * between worksheets is instant. Falls back to `UnrenderablePlaceholder` if the
- * file is corrupt, encrypted, or exceeds safety limits so the user always retains
- * system-open access.
- */
-
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -26,7 +15,6 @@ const MAX_CACHED_SHEETS = 4;
 
 export interface XlsxPreviewProps {
   workdir: string;
-  /** workdir-relative POSIX path */
   relPath: string;
   size: number;
   mtimeMs: number;
@@ -63,7 +51,6 @@ export function XlsxPreview({
   const readingRef = useRef(false);
   const pendingReadRef = useRef<(() => Promise<void>) | null>(null);
 
-  // A preview owns at most one in-flight read and one replaceable selection.
   const drainReads = useCallback(async () => {
     if (readingRef.current) return;
     readingRef.current = true;
@@ -88,7 +75,6 @@ export function XlsxPreview({
       }
       sheetCacheRef.current.selectedSheet = sheetIndex;
 
-      // Cached selections also supersede any worksheet request still in flight.
       const reqId = ++requestIdRef.current;
       pendingReadRef.current = null;
       const cached = sheetCacheRef.current.sheets.get(sheetIndex);
@@ -137,8 +123,6 @@ export function XlsxPreview({
     [absPath, drainReads, fileKey, relPath, visible],
   );
 
-  // Invalidate at the visibility commit, before an in-flight promise can
-  // settle and dispatch the pending read for a now-hidden tab.
   useLayoutEffect(() => {
     if (!visible) return;
     const sameFile = sheetCacheRef.current.key === fileKey;

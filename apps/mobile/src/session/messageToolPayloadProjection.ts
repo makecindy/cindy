@@ -15,9 +15,6 @@ export const MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES = 32 * 1024;
 
 const TOOL_SUMMARY_MAX_CHARS = 480;
 
-// Normalization can revisit the same immutable rows during pagination and refreshes.
-// Remember only that a settled row was evaluated; WeakSet neither retains the row nor
-// keeps any payload bytes alive.
 const evaluatedSettledToolInputs = new WeakSet<RemoteMessage>();
 
 export interface MobileToolInputProjection {
@@ -39,11 +36,6 @@ export type MobileToolInputAroundLoader = (
   options: { radius: 0 },
 ) => Promise<readonly RemoteMessage[]>;
 
-/**
- * Release only large, persisted tool inputs after their exact result has arrived.
- * Tool results are already bounded by the remote transport, while structural tools
- * need their original input to build Agent, plan, Todo, Orca, and diff render models.
- */
 export function projectLargeSettledToolInputs(
   messages: readonly RemoteMessage[],
 ): RemoteMessage[] {
@@ -105,7 +97,6 @@ export function projectLargeSettledToolInputs(
   });
 }
 
-/** Build the one expanded detail directly from a radius-0 authoritative read. */
 export function buildMobileToolInputDetail(
   messages: readonly RemoteMessage[],
   ref: MobileToolInputProjection,
@@ -157,7 +148,6 @@ interface JsonByteBudget {
   remaining: number;
 }
 
-/** Count decoded JSON until 32 KiB is crossed, without building its full string. */
 function toolInputExceedsProjectionThreshold(input: unknown): boolean {
   const budget: JsonByteBudget = {
     ancestors: new Set(),
@@ -168,7 +158,6 @@ function toolInputExceedsProjectionThreshold(input: unknown): boolean {
     : measureJsonValue(budget, input) === true;
 }
 
-/** `true` means over budget; `null` means this is not a decoded JSON value. */
 function measureJsonValue(budget: JsonByteBudget, value: unknown): boolean | null {
   if (value === null) return consumeAscii(budget, 4);
   if (typeof value === 'string') return consumeUtf8(budget, value, true);

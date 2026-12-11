@@ -54,11 +54,6 @@ function readOwnerMarker(markerPath: string): OwnerMarkerRead {
   }
 }
 
-/**
- * Atomically binds the pre-account Renderer preference key to the stable local/cloud owner active
- * during this upgrade. The marker is model-visibility-specific: older general migrations may have
- * been claimed by a historical account and therefore cannot establish who owns this localStorage.
- */
 export function claimLegacyModelVisibilityOwner(): ModelVisibilityLegacyOwnerClaim {
   const stamp = getActiveDataOwnerPushStamp();
   const session = getActiveAppSession();
@@ -103,7 +98,6 @@ export function claimLegacyModelVisibilityOwner(): ModelVisibilityLegacyOwnerCla
       try {
         fs.unlinkSync(temporaryPath);
       } catch {
-        // The temporary marker is never authoritative until its hard link exists.
       }
     }
     state = readOwnerMarker(markerPath);
@@ -121,7 +115,6 @@ export function claimLegacyModelVisibilityOwner(): ModelVisibilityLegacyOwnerCla
   };
 }
 
-/** Register before the first BrowserWindow: preload uses a synchronous claim read during auth boot. */
 export function registerModelVisibilityOwnerClaimIpc(): void {
   ipcMain.on(MAKER_INVOKE.MODEL_VISIBILITY_LEGACY_OWNER_CLAIM_SYNC, (event) => {
     if (
@@ -130,7 +123,6 @@ export function registerModelVisibilityOwnerClaimIpc(): void {
         MAKER_INVOKE.MODEL_VISIBILITY_LEGACY_OWNER_CLAIM_SYNC,
       )
     ) {
-      // sendSync 必须回值，否则渲染进程永久阻塞；preload 对 null 回落为未认领安全默认值。
       event.returnValue = null;
       return;
     }

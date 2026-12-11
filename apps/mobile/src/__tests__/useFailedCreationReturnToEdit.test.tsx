@@ -95,8 +95,17 @@ it('starts recovery only when the failed task is focused', async () => {
   expect(state.recover).toHaveBeenCalledTimes(1);
 });
 
-// A failure can arrive while the second send is retaining bytes. Navigation
-// must wait for that send's durable handoff, not strand it under the old task.
+it('opens the editor when an outbox retry discovers a deleted task', async () => {
+  props.task = null;
+  await render();
+  expect(state.recover).not.toHaveBeenCalled();
+  props.task = { ...failedTask(), readyForEdit: 'durable' };
+  await render();
+  const params = { deviceId: 'device', deviceName: 'PC', recoverySessionId: 'task' };
+  await act(async () => { await pending.onReady(params); finish(); });
+  expect(props.onReady).toHaveBeenCalledExactlyOnceWith(params);
+});
+
 it('waits for an in-progress send before recovering the failed creation', async () => {
   props.sending = true;
   await render();
@@ -138,7 +147,6 @@ it('reports cleanup failure without a retry loop and resumes after reconnect', a
   expect(state.recover).toHaveBeenCalledTimes(2);
 });
 
-// Replaces the former Alert-action lifecycle cases: recovery now starts automatically.
 it.each(['current', 'leave', 'blur', 'account', 'task'] as const)('reports a delayed recovery error only on its current page: %s', async change => {
   let reject!: (error: Error) => void;
   state.recover.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
@@ -156,7 +164,7 @@ it('does not lose an in-flight recovery result when the connection changes', asy
   let reject!: (error: Error) => void;
   state.recover.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
   await render();
-  state.recover.mockResolvedValue(undefined); // the shared helper holds the existing recovery
+  state.recover.mockResolvedValue(undefined);
   props.connectionEpoch += 1;
   await render();
   const error = new Error('disk full');
@@ -193,7 +201,6 @@ it.each(['save-fails', 'leaves'])('does not navigate after composer handoff %s',
   expect(props.onError).toHaveBeenCalledTimes(outcome === 'save-fails' ? 1 : 0);
 });
 
-// P1-3: a failed upload stays visible after reconnect; only the edit tap hands back the draft.
 it('keeps an attachment failure in the conversation until the user edits', async () => {
   props.task = { ...failedTask(), enteredWithAttachments: true };
   await render();

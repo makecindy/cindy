@@ -17,11 +17,6 @@ private data class ManifestBackupConfig(
   val dataExtractionResId: Int = 0,
 )
 
-/**
- * Verifies at runtime against the compiled `AndroidManifest.xml` that the active Android Auto
- * Backup and device-transfer rules exclude `files/history-views-v1` (e.g. `expo-secure-store`'s
- * include-only `sharedpref` rules which omit `domain="file"` and `domain="root"`).
- */
 class CindyHistoryStorageModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("CindyHistoryStorage")
@@ -52,9 +47,6 @@ class CindyHistoryStorageModule : Module() {
   }
 
   private fun readManifestBackupConfig(context: Context): ManifestBackupConfig? {
-    // Enumerate asset cookies starting at 1 and pick the base APK manifest matching our
-    // packageName with no `split` attribute; the cookie-less overload can hit a split APK
-    // (AAB config split) or WebView APK manifest that lacks our <application> backup attributes.
     val expectedPackage = context.packageName
     for (cookie in 1..64) {
       val parser = try {
@@ -87,7 +79,6 @@ class CindyHistoryStorageModule : Module() {
           event = parser.next()
         }
       } catch (_: Throwable) {
-        // Ignore malformed/unrelated APK cookies and continue scanning.
       } finally {
         parser.close()
       }

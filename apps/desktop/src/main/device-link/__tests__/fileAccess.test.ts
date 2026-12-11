@@ -21,10 +21,6 @@ beforeEach(() => {
   peer.mockResolvedValue(null);
 });
 describe('desktop shared file access', () => {
-  // #8332, unit: exercise readRemoteDeviceFile with the workdir export fallback
-  // supplied by file previews. Existing guest coverage only reads three inline
-  // bytes; 65,537 bytes previously entered the forbidden same-account export.
-  // Standalone file: 2.34s Vitest / 3.87s command wall time on Windows.
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },
@@ -301,8 +297,6 @@ describe('desktop shared file access', () => {
   });
 });
 
-// Unit: protocol requests independently call fileAccess for each seek. Previously
-// each call transferred the first MiB again. Metadata must still be revalidated.
 it('reuses a versioned playback reader for seeks but replaces changed or revoked sources', async () => {
   invalidateFilePeerScopes();
   let version = 'a'.repeat(64);
@@ -317,7 +311,7 @@ it('reuses a versioned playback reader for seeks but replaces changed or revoked
     expect('kind' in first && first.kind).toBe('peer-stream');
     const second = await open();
     expect(second).toBe(first);
-    expect(invoke).toHaveBeenCalledTimes(2); // freshness/auth metadata remains checked
+    expect(invoke).toHaveBeenCalledTimes(2);
     expect(rangePeer).toHaveBeenCalledTimes(1);
     if (!('serve' in second)) throw new Error('expected peer stream');
     const response = await second.serve('bytes=-9');
@@ -335,8 +329,6 @@ it('reuses a versioned playback reader for seeks but replaces changed or revoked
   } finally { read.mockRestore(); invalidateFilePeerScopes(); }
 });
 
-// Unit: a cached reader used to survive a failed later range and permanently
-// bypass the still-working OSS fallback. Exercise reopen via the production entry.
 it('reprobes and falls back after a cached playback range fails', async () => {
   invalidateFilePeerScopes();
   const metadata = { ossKey: '', size: 2 * 1024 * 1024, mimeType: 'video/mp4', version: 'c'.repeat(64), transferRequired: true };
@@ -353,7 +345,7 @@ it('reprobes and falls back after a cached playback range fails', async () => {
     await expect(response.arrayBuffer()).rejects.toThrow('FILE_PEER_UNAVAILABLE');
     expect(first.isAvailable()).toBe(false);
     expect(await open()).toEqual(uploaded);
-    expect(rangePeer).toHaveBeenCalledTimes(3); // probe, failed range, reopen probe
+    expect(rangePeer).toHaveBeenCalledTimes(3);
     expect(invoke.mock.calls.filter(([, , [request]]) => !request.prepareOnly)).toHaveLength(1);
   } finally { read.mockRestore(); invalidateFilePeerScopes(); }
 });

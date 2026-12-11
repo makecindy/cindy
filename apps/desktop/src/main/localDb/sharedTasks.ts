@@ -5,8 +5,6 @@ import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL, PREPARE_SHARED_TASKS_FOR_SESSION_SQ
 let closureMarker = 0;
 
 function nextClosureMarker(): number {
-  // Keep markers distinct even when several terminal transitions happen in
-  // the same millisecond. The marker only identifies rows from one prepare.
   const now = Date.now() * 1000;
   closureMarker = Math.max(closureMarker + 1, now);
   return closureMarker;
@@ -18,7 +16,6 @@ export interface PreparedSharedTaskClosure {
   rowIds: number[];
 }
 
-/** Persist the local-close fence before a session enters a terminal state. */
 export async function prepareSharedTasksForSession(
   db: Pick<DbClient, 'exec' | 'query'>,
   sessionId: string,
@@ -32,7 +29,6 @@ export async function prepareSharedTasksForSession(
   return { sessionId, marker, rowIds: rows.map((row) => row.id) };
 }
 
-/** Remove only a prepare whose terminal session write did not commit. */
 export async function rollbackPreparedSharedTasks(
   db: Pick<DbClient, 'exec'>,
   prepared: PreparedSharedTaskClosure,
@@ -45,7 +41,6 @@ export async function rollbackPreparedSharedTasks(
   );
 }
 
-/** Make a previously prepared closure durable after the terminal status commit. */
 export async function finalizePreparedSharedTasks(
   db: Pick<DbClient, 'exec'>,
   prepared: PreparedSharedTaskClosure,
@@ -58,7 +53,6 @@ export async function finalizePreparedSharedTasks(
   );
 }
 
-/** Does not require a live Host; the captured profile DB owns these closures. */
 export async function closeSharedTasksInJournalForSession(db: Pick<DbClient, 'exec' | 'query'>, sessionId: string): Promise<string[]> {
   await db.exec(CLOSE_SHARED_TASKS_FOR_SESSION_SQL, [Date.now(), sessionId]);
   const rows = await db.query<{ shared_task_id: string }>(
@@ -73,13 +67,10 @@ export interface SharedTaskJournalEntry {
   snapshot: SharedTaskSnapshot | null;
 }
 
-/** Bound to one profile's DbClient; never resolves a different account after an await. */
 export function createSharedTaskJournal(db: Pick<DbClient, 'exec' | 'query'>, now: () => number = Date.now) {
   return {
     async recordAuthority(value: SharedTaskSnapshot): Promise<boolean> {
       const snapshot = parseSharedTaskSnapshot(value);
-      // A single atomic statement records both the recovery snapshot and its
-      // membership audit entry. A terminal record permanently fences late replies.
       const result = await db.exec(`
         INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, snapshot, recorded_at)
         SELECT ?, ?, ?, 'authority', ?, ?, ?
@@ -93,8 +84,6 @@ export function createSharedTaskJournal(db: Pick<DbClient, 'exec' | 'query'>, no
       return result.changes > 0;
     },
     async close(identity: SharedTaskIdentity): Promise<void> {
-      // Revision zero is reserved for a local closure, not a server revision.
-      // Never manufacture a higher authority revision from the local clock.
       const checked = parseSharedTaskSnapshot({ ...identity, revision: 1, status: 'closed', guests: [] });
       await db.exec(`
         INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, snapshot, recorded_at)

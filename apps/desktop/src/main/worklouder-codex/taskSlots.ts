@@ -30,14 +30,12 @@ export interface WorkLouderCodexTaskCatalog {
   options: WorkLouderCodexTaskOption[];
 }
 
-/** Keeps database recency order unchanged and caps the keyboard projection at the board size. */
 export function selectWorkLouderCodexRecentTaskSlots(
   rows: readonly WorkLouderCodexTaskSlotRow[],
 ): string[] {
   return rows.slice(0, KEYBOARD_TASK_SLOT_LIMIT).map((row) => row.id);
 }
 
-/** Reads the active task catalog used by recent, pinned, priority, and custom modes. */
 export async function listWorkLouderCodexTaskCatalog(
   db: DbClient['drizzle'] = getDbClient().drizzle,
 ): Promise<WorkLouderCodexTaskCatalog> {
@@ -68,7 +66,6 @@ export async function listWorkLouderCodexTaskCatalog(
   );
 }
 
-/** One task as the keyboard needs to see it, already in display order. */
 export interface WorkLouderCodexTaskCatalogInput {
   id: string;
   title: string | null;
@@ -78,21 +75,12 @@ export interface WorkLouderCodexTaskCatalogInput {
   catalogEligible?: boolean;
 }
 
-/**
- * Shape an ordered task list into the catalog the keyboard projects from.
- *
- * Split out from the database query because the rows can also come from the
- * renderer: tasks on a linked machine live only in its store, so reading the
- * local table alone leaves the agent keys empty on a machine that is driving
- * someone else's sessions.
- */
 export function buildWorkLouderCodexTaskCatalog(
   rows: readonly WorkLouderCodexTaskCatalogInput[],
   options: { publishedVisibleOrder?: boolean } = {},
 ): WorkLouderCodexTaskCatalog {
   const publishedRows: WorkLouderCodexTaskCatalogRow[] = rows.slice(0, TASK_OPTION_LIMIT).map((row) => ({
     id: row.id,
-    // An untitled task still gets a key; the UI supplies its own placeholder.
     title: row.title,
     pinned: row.pinnedAt !== null,
     pinnedAt: row.pinnedAt,
@@ -103,9 +91,6 @@ export function buildWorkLouderCodexTaskCatalog(
   const visibleOrder = rows
     .filter((row) => row.sidebarOrder !== undefined)
     .toSorted((left, right) => (left.sidebarOrder ?? 0) - (right.sidebarOrder ?? 0));
-  // Local database rows have no sidebarOrder. A renderer publication does:
-  // even an empty visible list must stay empty, otherwise a machine filter
-  // or sidebar search would light keys for tasks the user cannot see.
   const publishedVisibleRows = visibleOrder.flatMap((item) => {
     const row = byPublishedId.get(item.id);
     return row ? [row] : [];
@@ -123,7 +108,6 @@ export function buildWorkLouderCodexTaskCatalog(
   };
 }
 
-/** Backward-compatible recent-slot reader used by older controller tests. */
 export async function listWorkLouderCodexTaskSlots(
   db: DbClient['drizzle'] = getDbClient().drizzle,
 ): Promise<string[]> {

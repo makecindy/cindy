@@ -66,9 +66,6 @@ afterEach(async () => {
 afterAll(() => nodeFs.rmSync(lockRoot, { recursive: true, force: true }));
 
 describe('shared Skill projection mutations', () => {
-  // Unit regression for PR #14842: incomplete projection could be cached while
-  // the directory fingerprint stayed stable. Earlier tests released the lease
-  // and called the projector directly, bypassing its preparation cache.
   it.each(['held', 'unavailable-directory', 'source-read'] as const)('retries preparation after %s recovers', async (blocked) => {
     const root = await makeTmpDir();
     const paths = sharedGlobalSkillsPaths(root);
@@ -80,8 +77,6 @@ describe('shared Skill projection mutations', () => {
       fingerprint({ homeDir: root, isCrossAgentSyncEnabled: () => true }));
     vi.spyOn(globalSkills, 'prepareSharedGlobalSkillLinks').mockImplementation(opts =>
       project({ ...opts, homeDir: root, isCrossAgentSyncEnabled: () => true }));
-    // Only owner plumbing and unrelated built-in publication are fixture ports;
-    // directory discovery, per-Skill leases, projection and cache are production.
     vi.spyOn(projectionBoundary, 'withSharedGlobalSkillProjectionMutation').mockImplementation((_owner, run) => run());
     vi.spyOn(projectionBoundary, 'assertGhostSkillProjectionBoundaryStableForOwner').mockImplementation(() => {});
     vi.spyOn(builtInSkills, 'prepareBuiltInSkills').mockResolvedValue({
@@ -207,7 +202,6 @@ describe('shared Skill projection mutations', () => {
     const root = await makeTmpDir();
     const name = randomUUID();
     const paths = sharedGlobalSkillsPaths(root);
-    // 本地已有 ~/.claude：Claude 投影门打开（#9282），本用例只考察租约。
     await fs.mkdir(path.join(root, '.claude'), { recursive: true });
     const source = await writeSkill(paths.sharedSkillsDir, name);
     const project = async () => scope === 'global'
@@ -222,7 +216,7 @@ describe('shared Skill projection mutations', () => {
     const owner = (await acquireSharedSkillMutationLease([name], token))!;
     try {
       owner.complete(token);
-      expect((await project()).changed).toBe(false); // An independent window still cannot write.
+      expect((await project()).changed).toBe(false);
       expect((await owner.run(project)).changed).toBe(true);
       expect(await sameRealPath(source, path.join(paths.claudeSkillsDir, name))).toBe(true);
     } finally { await owner(); }
@@ -234,7 +228,6 @@ describe('shared Skill projection mutations', () => {
     const name = randomUUID();
     const alias = randomUUID();
     const source = await writeSkill(path.join(root, 'external'), name);
-    // 打开 Claude 投影门，否则整个链接循环被 #9282 跳过，租约断言变成空跑。
     await fs.mkdir(path.join(root, '.claude'), { recursive: true });
     await fs.mkdir(paths.sharedSkillsDir, { recursive: true });
     await fs.symlink(source, path.join(paths.sharedSkillsDir, alias), process.platform === 'win32' ? 'junction' : 'dir');
@@ -244,7 +237,6 @@ describe('shared Skill projection mutations', () => {
       expect(result.changed).toBe(false);
       await expect(fs.lstat(path.join(paths.claudeSkillsDir, alias))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await lease(); }
-    // 租约释放后，按物理 basename 的锁不再挡投影。
     const after = await prepareSharedGlobalSkillLinks({ homeDir: root, isCrossAgentSyncEnabled: () => false });
     expect(after.changed).toBe(true);
     expect(await sameRealPath(path.join(paths.claudeSkillsDir, alias), source)).toBe(true);
@@ -467,9 +459,7 @@ describe('prepareSharedGlobalSkillLinks', () => {
     expect(result.warnings).toEqual([
       'cross-agent global skill sync is disabled; set crossAgentSyncEnabled to opt in',
     ]);
-    // Stable opt-out state: callers cache past it instead of retrying every launch.
     expect(result.persistentWarnings).toEqual(result.warnings);
-    // 未 opt-in 时，不把 Claude 的用户技能拉进 ~/.agents/skills。
     await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'claude-only'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
@@ -483,14 +473,12 @@ describe('prepareSharedGlobalSkillLinks', () => {
 
     const result = await prepareSharedGlobalSkillLinks({ homeDir });
 
-    // 未 opt-in 且本地从未有 ~/.claude：不建目录、不建链接（存量也绝不删）。
     expect(result.changed).toBe(false);
     expect(result.actions).toEqual([]);
     expect(nodeFs.existsSync(path.join(homeDir, '.claude'))).toBe(false);
     await expect(fs.lstat(path.join(paths.claudeSkillsDir, 'shared-only'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
-    // 纯对账无其它 Agent 用户技能可同步时，不打扰。
     expect(result.warnings).toEqual([]);
   });
 
@@ -701,7 +689,6 @@ describe('prepareSharedGlobalSkillLinks', () => {
     const result = await prepareSharedGlobalSkillLinks({ homeDir, isCrossAgentSyncEnabled: () => true });
 
     expect(result.warnings.some((warning) => warning.includes('duplicate'))).toBe(true);
-    // A user-owned path we never overwrite is persistent, not a retryable failure.
     expect(result.persistentWarnings).toEqual(result.warnings);
     expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'duplicate'), sharedSkill)).toBe(true);
     expect(await sameRealPath(path.join(paths.claudeSkillsDir, 'duplicate'), claudeSkill)).toBe(true);
@@ -725,8 +712,6 @@ describe('prepareSharedGlobalSkillLinks', () => {
     expect(await sameRealPath(claudeLink, sharedSkill)).toBe(false);
   });
 
-  // Cache-key contract for the 30s completion cache in auth-adapters: without it a cached
-  // run would hide a crossAgentSyncEnabled toggle or a newly added global skill.
   it('changes the preparation fingerprint on a sync toggle or a root listing change only', async () => {
     const root = await makeTmpDir();
     const homeDir = path.join(root, 'home');
@@ -763,9 +748,6 @@ describe('prepareSharedGlobalSkillLinks', () => {
 });
 
 describe('prepareSharedProjectSkillLinks', () => {
-  // Production projection, unit tier: repeated startup must preserve user content,
-  // avoid mutation leases for stable conflicts/links, and discover removal immediately.
-  // Existing tests only covered one preparation, missing repeated warnings/lock I/O.
   it.each(['directory', 'junction'] as const)('reports a %s conflict once without retrying mutations, then projects after removal', async (kind) => {
     const workingDir = await makeTmpDir();
     const paths = sharedProjectSkillsPaths(workingDir);
@@ -956,10 +938,6 @@ describe('prepareSharedProjectSkillLinks', () => {
     expect(await fs.readlink(userLink)).toBe(externalTarget);
   });
 
-  // Unit regression (maker:list-agent-skills project-links perf): warm repeated project
-  // reads must reuse the fingerprint-verified completion without re-resolving every skill
-  // entry, while immediately invalidating on added skills, SKILL.md appearing in an
-  // existing subdirectory, or deleted skills.
   it('reuses unchanged project link fingerprints and invalidates immediately on skill add/edit-dir/delete', async () => {
     const workingDir = await makeTmpDir();
     const paths = sharedProjectSkillsPaths(workingDir);
@@ -971,11 +949,9 @@ describe('prepareSharedProjectSkillLinks', () => {
     expect(first.changed).toBe(true);
     expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'alpha'), path.join(paths.claudeSkillsDir, 'alpha'))).toBe(true);
 
-    // Settled read populates the fingerprint cache; mutating runs never cache.
     const settled = await prepareSharedProjectSkillLinks({ workingDir });
     expect(settled.changed).toBe(false);
 
-    // Warm repeat: unchanged fingerprint avoids per-skill realpath resolution.
     const realpathSpy = vi.spyOn(fs, 'realpath');
     try {
       const warm = await prepareSharedProjectSkillLinks({ workingDir });
@@ -985,20 +961,16 @@ describe('prepareSharedProjectSkillLinks', () => {
       realpathSpy.mockRestore();
     }
 
-    // 1) Adding a brand new skill invalidates immediately.
     await writeSkill(paths.claudeSkillsDir, 'beta');
     const afterAdd = await prepareSharedProjectSkillLinks({ workingDir });
     expect(afterAdd.changed).toBe(true);
     expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'beta'), path.join(paths.claudeSkillsDir, 'beta'))).toBe(true);
 
-    // 2) Creating SKILL.md inside a previously empty watched subdir invalidates immediately.
     await fs.writeFile(path.join(pendingDir, 'SKILL.md'), '---\nname: pending-skill\n---\nbody\n', 'utf8');
     const afterPending = await prepareSharedProjectSkillLinks({ workingDir });
     expect(afterPending.changed).toBe(true);
     expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'pending-skill'), pendingDir)).toBe(true);
 
-    // 3) Deleting a skill while a mutation lease is held must not cache the skipped cleanup;
-    //    once the lease is released, the next call immediately removes the broken link.
     await fs.rm(path.join(paths.claudeSkillsDir, 'beta'), { recursive: true, force: true });
     const lease = (await acquireSharedSkillMutationLease(['beta']))!;
     try {
@@ -1013,21 +985,15 @@ describe('prepareSharedProjectSkillLinks', () => {
     await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'beta'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  // Unit regression (PR #14866 review): creating SKILL.md inside an already-existing empty
-  // nested candidate directory (`<root>/<namespace>/<demo>/`) only bumps `<demo>`'s mtime,
-  // not `<namespace>` or `<root>`. The project cache must watch nested candidate subdirs so
-  // the new skill is projected on the very next call.
   it('invalidates cached project links when SKILL.md is created inside an existing nested candidate dir', async () => {
     const workingDir = await makeTmpDir();
     const paths = sharedProjectSkillsPaths(workingDir);
     const nestedDemoDir = path.join(paths.claudeSkillsDir, 'team', 'demo');
     await fs.mkdir(nestedDemoDir, { recursive: true });
 
-    // Populate cache while `.claude/skills/team/demo/` exists without SKILL.md.
     const settled = await prepareSharedProjectSkillLinks({ workingDir });
     expect(settled.changed).toBe(false);
 
-    // Confirm cache is warm before creating SKILL.md.
     const warmSpy = vi.spyOn(fs, 'realpath');
     try {
       const warm = await prepareSharedProjectSkillLinks({ workingDir });
@@ -1037,16 +1003,12 @@ describe('prepareSharedProjectSkillLinks', () => {
       warmSpy.mockRestore();
     }
 
-    // Add SKILL.md inside the pre-existing nested candidate dir; next call must project `.agents/skills/demo`.
     await fs.writeFile(path.join(nestedDemoDir, 'SKILL.md'), '---\nname: demo\n---\nbody\n', 'utf8');
     const afterNestedSkill = await prepareSharedProjectSkillLinks({ workingDir });
     expect(afterNestedSkill.changed).toBe(true);
     expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'demo'), nestedDemoDir)).toBe(true);
   });
 
-  // Unit regression (PR #14866 review): a transient namespace readdir failure during project
-  // scanning must not be cached as an empty/clean result; once the failure clears, the next
-  // call must immediately discover and project the missed skill without waiting for TTL expiry.
   it('does not cache project link scans when a namespace readdir fails transiently', async () => {
     const workingDir = await makeTmpDir();
     const paths = sharedProjectSkillsPaths(workingDir);
@@ -1076,15 +1038,11 @@ describe('prepareSharedProjectSkillLinks', () => {
       readdirSpy.mockRestore();
     }
 
-    // Root fingerprint did not change, yet the next call must rescan and project the skill.
     const recoveredRun = await prepareSharedProjectSkillLinks({ workingDir });
     expect(recoveredRun.changed).toBe(true);
     expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'recovered'), nestedSkillDir)).toBe(true);
   });
 
-  // Unit regression (PR #14866 review, engineering-conventions §3.4): 64-bit file inodes
-  // above Number.MAX_SAFE_INTEGER must stay exact via `{ bigint: true }` so replacing a
-  // source directory with an adjacent 64-bit inode is still detected before linking.
   it('preserves 64-bit bigint inode precision when verifying source identity before linking', async () => {
     const workingDir = await makeTmpDir();
     const paths = sharedProjectSkillsPaths(workingDir);
@@ -1092,8 +1050,8 @@ describe('prepareSharedProjectSkillLinks', () => {
 
     const origStat = fs.stat.bind(fs);
     const origStatSync = nodeFs.statSync.bind(nodeFs);
-    const bigInoBefore = 9007199254740992n; // 2^53 (Number.MAX_SAFE_INTEGER + 1)
-    const bigInoAfter = 9007199254740993n;  // collapses to same Number as bigInoBefore
+    const bigInoBefore = 9007199254740992n;
+    const bigInoAfter = 9007199254740993n;
 
     const statSpy = vi.spyOn(fs, 'stat').mockImplementation((async (
       target: Parameters<typeof fs.stat>[0],
@@ -1147,11 +1105,6 @@ describe('prepareSharedProjectSkillLinks', () => {
     }
   });
 
-  // Unit regression (PR #14866 review, MagicLizi P1): warming the 60s global completion
-  // cache must still immediately project nested Skills added inside an already-existing
-  // global namespace (`~/.claude/skills/team/new/SKILL.md`) or inside an already-existing
-  // empty nested candidate dir (`~/.claude/skills/team/empty-demo/SKILL.md`), so Pi's
-  // `scanPiCustomizations` discovers them immediately without waiting for TTL expiry.
   it('invalidates the global preparation cache and surfaces nested Skills under an existing namespace to Pi immediately', async () => {
     const homeDir = await makeTmpDir();
     const paths = sharedGlobalSkillsPaths(homeDir);
@@ -1183,7 +1136,6 @@ describe('prepareSharedProjectSkillLinks', () => {
         appDataDir: () => lockRoot,
       });
 
-      // Warm global completion cache.
       await preparation.ensureSharedGlobalSkills();
       const callsAfterWarm = projectSpy.mock.calls.length;
       await preparation.ensureSharedGlobalSkills();
@@ -1192,14 +1144,11 @@ describe('prepareSharedProjectSkillLinks', () => {
       const initialPi = await scanPiCustomizations({ workingDirs: [] }, { includeFiles: false });
       expect(initialPi.items.map((item) => item.name)).toContain('initial');
 
-      // 1) Add `team/new/SKILL.md` under existing `~/.claude/skills/team/` (root mtime unchanged).
       await writeSkill(namespaceDir, 'new');
       await preparation.ensureSharedGlobalSkills();
       const afterNewPi = await scanPiCustomizations({ workingDirs: [] }, { includeFiles: false });
       expect(afterNewPi.items.map((item) => item.name)).toContain('new');
 
-      // 2) Add `SKILL.md` inside pre-existing empty `~/.claude/skills/team/empty-demo/`
-      //    (neither root nor `team/` mtime changes).
       await fs.writeFile(path.join(emptyNestedDir, 'SKILL.md'), '---\nname: empty-demo\n---\nbody\n', 'utf8');
       await preparation.ensureSharedGlobalSkills();
       const afterEmptyDirPi = await scanPiCustomizations({ workingDirs: [] }, { includeFiles: false });
@@ -1234,8 +1183,6 @@ describe('projectWorkingDirFromSkillPath', () => {
 });
 
 describe('createProjectSkillLinksPrepHandoff', () => {
-  // Startup perf regression: hands off a prepared-scan skip token once per (agentKind, workingDir)
-  // while isolating distinct agents/directories and removing only a cancelled token. Unit tier.
   it('hands off and cancels prepared-scan tokens per (agentKind, workingDir)', () => {
     const handoff = createProjectSkillLinksPrepHandoff();
     const projectDir = path.resolve(path.sep, 'projects', 'demo');
@@ -1243,30 +1190,21 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     const abortedToken = handoff.offerPreparedScan('codex', projectDir);
     const liveToken = handoff.offerPreparedScan('codex', projectDir);
 
-    // Different agent or different directory must not consume Codex's token.
     expect(handoff.consumePreparedScan('claude-code', projectDir)).toBe(false);
     expect(handoff.consumePreparedScan('codex', path.resolve(path.sep, 'projects', 'other'))).toBe(false);
 
     handoff.cancelPreparedScan(abortedToken);
-    // Repeated cancel is a no-op.
     handoff.cancelPreparedScan(abortedToken);
 
     expect(handoff.consumePreparedScan('codex', path.join(projectDir, '.'))).toBe(true);
-    // Cancelling an already consumed token is a no-op and queue is now empty.
     handoff.cancelPreparedScan(liveToken);
     expect(handoff.consumePreparedScan('codex', projectDir)).toBe(false);
   });
 
-  // PR #15457 Greptile P1: when startup A creates project skill links (changed=true) and
-  // concurrent startup B on the same workingDir enters onBeforeStart first (changed=false),
-  // both startups must share and await the in-flight Codex forceReload before proceeding,
-  // and neither may skip ahead while reload is pending or after another link change arrives.
-  // Unit tier (in-memory Promise gates, no I/O or timers).
   it('shares an in-flight Codex reload across concurrent same-workingDir startups and retries after failure or re-dirty', async () => {
     const handoff = createProjectSkillLinksPrepHandoff();
     const projectDir = path.resolve(path.sep, 'projects', 'demo');
 
-    // Startup A observes changed=true; startup B observes changed=false and enters onBeforeStart first.
     handoff.markCodexReloadNeeded(projectDir);
     let releaseReload1!: () => void;
     const reload1Gate = new Promise<void>((resolve) => { releaseReload1 = resolve; });
@@ -1282,7 +1220,6 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     expect(bFinished).toBe(false);
     expect(aFinished).toBe(false);
 
-    // Another link mutation arrives while reload #1 is in flight -> triggers a second reload before returning.
     let releaseReload2!: () => void;
     const reload2Gate = new Promise<void>((resolve) => { releaseReload2 = resolve; });
     reload.mockImplementationOnce(async () => { await reload2Gate; });
@@ -1299,11 +1236,9 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     expect(bFinished).toBe(true);
     expect(aFinished).toBe(true);
 
-    // Clean state: subsequent call is a no-op.
     await handoff.ensureCodexSkillsReloaded(projectDir, reload);
     expect(reload).toHaveBeenCalledTimes(2);
 
-    // Failed reload keeps the workingDir dirty so the next startup retries.
     handoff.markCodexReloadNeeded(projectDir);
     const flakyReload = vi.fn()
       .mockRejectedValueOnce(new Error('transient skills/list failure'))
@@ -1315,10 +1250,6 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     expect(flakyReload).toHaveBeenCalledTimes(2);
   });
 
-  // PR #15457 Codex P2 (1): Bot hydration's forceReload=true must satisfy the onBeforeStart
-  // barrier (and share its in-flight wait with concurrent startups) without issuing a second
-  // skills/list(forceReload: true), while still retrying on failure or concurrent re-dirty.
-  // Unit tier (in-memory Promise gates).
   it('acknowledges a Bot hydration forceReload without duplicating it in onBeforeStart', async () => {
     const handoff = createProjectSkillLinksPrepHandoff();
     const projectDir = path.resolve(path.sep, 'projects', 'bot-demo');
@@ -1333,11 +1264,9 @@ describe('createProjectSkillLinksPrepHandoff', () => {
       return ['skill-a'];
     });
 
-    // A second Bot needs its own catalog but can read the cache after the first scan.
     const secondFetch = vi.fn(async (_force: boolean) => ['skill-a']);
     const secondBot = handoff.trackCodexSkillsReload(projectDir, secondFetch);
 
-    // A concurrent Codex startup entering onBeforeStart shares the in-flight hydration reload.
     const onBeforeStartReload = vi.fn(async () => undefined);
     let siblingFinished = false;
     const siblingBarrier = handoff.ensureCodexSkillsReloaded(projectDir, onBeforeStartReload)
@@ -1355,11 +1284,9 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     expect(siblingFinished).toBe(true);
     expect(handoff.needsCodexReload(projectDir)).toBe(false);
 
-    // Subsequent onBeforeStart for the same startup skips duplicate forceReload.
     await handoff.ensureCodexSkillsReloaded(projectDir, onBeforeStartReload);
     expect(onBeforeStartReload).not.toHaveBeenCalled();
 
-    // A failed hydration reload leaves the directory dirty and does not leak unhandledRejection.
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
     process.on('unhandledRejection', onUnhandled);
@@ -1380,8 +1307,6 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     }
   });
 
-  // PR #15457 Codex P2 (2): dirty reload markers from non-Codex projects must be bounded
-  // with LRU eviction while never evicting an entry with an in-flight reload. Unit tier.
   it('bounds retained Codex reload entries while preserving in-flight reloads', async () => {
     const handoff = createProjectSkillLinksPrepHandoff({ maxTrackedReloadDirs: 2 });
     const dirA = path.resolve(path.sep, 'projects', 'dir-a');
@@ -1391,7 +1316,6 @@ describe('createProjectSkillLinksPrepHandoff', () => {
 
     handoff.markCodexReloadNeeded(dirA);
     handoff.markCodexReloadNeeded(dirB);
-    // Refresh dirA recency so dirB becomes the oldest idle entry.
     handoff.markCodexReloadNeeded(dirA);
     handoff.markCodexReloadNeeded(dirC);
 
@@ -1399,7 +1323,6 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     expect(handoff.needsCodexReload(dirA)).toBe(true);
     expect(handoff.needsCodexReload(dirC)).toBe(true);
 
-    // Start an in-flight reload on the oldest entry (dirA); adding dirD must evict idle dirC instead.
     let releaseReload!: () => void;
     const reloadGate = new Promise<void>((resolve) => { releaseReload = resolve; });
     const inFlight = handoff.ensureCodexSkillsReloaded(dirA, async () => { await reloadGate; });
@@ -1418,13 +1341,6 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  // PR #15457 Codex P2 (sibling-refresh-completes-before-listSkills):
-  // - Production entry: createProjectSkillLinksPrepHandoff().trackCodexSkillsReload + ensureCodexSkillsReloaded.
-  // - Existing gap: prior test only joined an in-flight reload, not a sibling refresh that already
-  //   completed and pruned the dirty state before Bot hydration called trackCodexSkillsReload.
-  // - Minimal failing input: markCodexReloadNeeded(dir) -> sibling completes ensureCodexSkillsReloaded
-  //   -> Bot calls trackCodexSkillsReload(dir, fetchSkills) (previously passed forceReload=true).
-  // - Tier: unit (in-memory Promise gates, no I/O or timers).
   it('reuses a sibling-completed Codex refresh with forceReload=false and forces again only on newer link changes', async () => {
     const handoff = createProjectSkillLinksPrepHandoff();
     const projectDir = path.resolve(path.sep, 'projects', 'sibling-fresh');
@@ -1435,13 +1351,10 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     expect(siblingReload).toHaveBeenCalledTimes(1);
     expect(handoff.needsCodexReload(projectDir)).toBe(false);
 
-    // Bot hydration reaches listSkills after sibling already refreshed: must read cache (forceReload=false).
     const botFetch = vi.fn(async (force: boolean) => (force ? ['reloaded'] : ['cached']));
     await expect(handoff.trackCodexSkillsReload(projectDir, botFetch)).resolves.toEqual(['cached']);
     expect(botFetch.mock.calls).toEqual([[false]]);
 
-    // Post-eviction path: sibling refresh records dir in knownFresh so Bot still reuses it,
-    // while a subsequent markCodexReloadNeeded forces a fresh reload.
     const bounded = createProjectSkillLinksPrepHandoff({ maxTrackedReloadDirs: 1 });
     const dirA = path.resolve(path.sep, 'projects', 'evict-a');
     const dirB = path.resolve(path.sep, 'projects', 'evict-b');
@@ -1458,8 +1371,6 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     await expect(bounded.trackCodexSkillsReload(dirB, postEvictFetch)).resolves.toEqual(['reloaded']);
     expect(postEvictFetch.mock.calls).toEqual([[false], [true]]);
 
-    // When two Bots await an in-flight reload and a newer link mutation arrives before it finishes,
-    // only one waking Bot runs forceReload=true and the second joins it then reads forceReload=false.
     handoff.markCodexReloadNeeded(projectDir);
     let releaseFirst!: () => void;
     const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });

@@ -1,13 +1,3 @@
-/** 测试价值
- * - 生产入口与可观察结果：readUsageDeviceRows / decodeUsageDeviceRowsResponse / createUsageTaskDeltaCache
- *   与 createPeerUsageSync；跨设备同步用量行与任务元数据时保持结果一致，增量同步只传变更/删除的任务元数据。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/usage-history-cross-device-merge.md；
- *   2026-11-24 线上回归中每 60 秒增量同步重传全部历史任务元数据（272 KB gzip），堵死慢网回程 44.7 秒。
- * - 现有覆盖缺口：原测试只覆盖每次全量返回 tasks，未覆盖 tasksBase/tasksDelta 增量合并、混合版本回退与跨账号缓存隔离。
- * - 最小失败输入：200 条历史任务仅 1 条更新、1 条删除时二次增量同步，以及不同账号复用同一 tasksBase 令牌。
- * - tier：unit（内存依赖与真实 gzip 编解码，无磁盘/网络 I/O）。
- * - 实测耗时：0.97s（pnpm --dir apps/desktop exec vitest run src/main/usage/__tests__/peerUsageSync.test.ts）
- */
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../logger', () => ({
@@ -323,7 +313,6 @@ describe('usage device rows wire format', () => {
       ],
       tasks: [task('renamed', 'Old'), task('deleted', 'Gone')],
     };
-    // 两个任务在增量区间内都没有新用量;被控端返回的是全部任务的当前元数据。
     const merged = mergeIncrementalRows(cached, '2026-09-25', {
       ...rowsFor(['2026-09-25']),
       tasks: [task('renamed', 'New')],
@@ -412,7 +401,6 @@ describe('createPeerUsageSync', () => {
     const sync = createPeerUsageSync(h.deps);
 
     await sync.sync();
-    // 旧正式版 / 版本未知:连都不连(建链就会让对方显示受控);只尝试更新的版本。
     expect(invoke.mock.calls.map((call) => call[0])).toEqual(['candidate']);
     expect((await sync.snapshot()).devices.map((d) => [d.deviceId, d.status])).toEqual([
       ['self', 'ok'],
@@ -422,7 +410,6 @@ describe('createPeerUsageSync', () => {
       ['candidate', 'unsupported'],
     ]);
 
-    // 同一版本不再重试;对方更新后再试一次。
     h.advance(61_000);
     await sync.sync();
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -499,7 +486,6 @@ describe('createPeerUsageSync', () => {
     });
     expect(snapshot.peerRows.has('laptop')).toBe(true);
 
-    // 新进程从磁盘缓存恢复, 目录读到之前照常参与合并。
     const restored = createPeerUsageSync({
       ...h.deps,
       listDevices: async () => Promise.reject(new Error('offline')),
@@ -541,7 +527,6 @@ describe('createPeerUsageSync', () => {
       syncedAt: 1_000_000,
     });
     expect(snapshot.peerRows.has('laptop')).toBe(true);
-    // 用量行没变:聚合版本不动,读取失败的状态作为展示元数据在读取时附上。
     expect(sync.version()).toBe(before);
   });
 
@@ -648,7 +633,6 @@ describe('createPeerUsageSync', () => {
       readCache: (id) => (id === 'user-a' ? cacheGate : Promise.resolve(null)),
     });
     const pending = sync.snapshot();
-    // 读缓存期间切换账号,且在缓存返回前没有其它调用触发 reset。
     h.setUser('user-b');
     releaseCache(oldCache);
     const snapshot = await pending;
@@ -728,7 +712,6 @@ describe('incremental task metadata delta sync', () => {
     const initialSize = wireSizes[0];
     expect((await sync.snapshot()).peerRows.get('studio')?.tasks).toHaveLength(200);
 
-    // Next 60s tick: 1 active task updated, 1 old task deleted, 1 new task added; 198 historical tasks unchanged.
     liveTasks = [
       { ...historicalTasks[0], title: 'Renamed active task', contextTokens: 95_000 },
       ...historicalTasks.slice(2),
@@ -764,14 +747,12 @@ describe('incremental task metadata delta sync', () => {
     expect(merged.sessionRows.find((r) => r.sessionId === 'task-199')?.tokens).toBe(1_199);
     expect(merged.tasks.find((t) => t.sessionId === 'task-new')?.title).toBe('Fresh task');
 
-    // Old controller omitting tasksBase still receives full tasks without tasksDelta.
     const legacyDecoded = await decodeUsageDeviceRowsResponse(await readFromHost({ sinceDay: '2026-11-23' }));
     expect(legacyDecoded).toMatchObject({ kind: 'rows' });
     if (legacyDecoded?.kind !== 'rows') throw new Error('expected rows');
     expect(legacyDecoded.tasksDelta).toBeUndefined();
     expect(legacyDecoded.rows.tasks).toHaveLength(200);
 
-    // Cross-account scope boundary: another account presenting user-a's tasksBase never hits user-a's snapshot.
     const userAToken = (seenRequests[1] as { tasksBase: string }).tasksBase;
     hostScope = 'user-b';
     liveTasks = [historicalTasks[5]];
@@ -782,18 +763,15 @@ describe('incremental task metadata delta sync', () => {
     expect(crossAccountDecoded.tasksDelta).toBeUndefined();
     expect(crossAccountDecoded.rows.tasks.map((t) => t.sessionId)).toEqual(['task-5']);
 
-    // Rotating owner generations evict old scope snapshots completely once maxSnapshots is exceeded.
     const boundedCache = createUsageTaskDeltaCache(3);
     const scopeTokens: string[] = [];
     for (let gen = 0; gen < 5; gen += 1) {
       const encoded = boundedCache.encode(`user-a#gen-${gen}`, null, [historicalTasks[gen]]);
       scopeTokens.push(encoded.tasksToken);
     }
-    // Generation 0 and 1 were evicted completely (neither entries nor any secondary per-scope map retains them).
     const evictedGen0 = boundedCache.encode('user-a#gen-0', scopeTokens[0], [historicalTasks[0]]);
     expect(evictedGen0.tasksDelta).toBeUndefined();
     expect(evictedGen0.tasksToken).not.toBe(scopeTokens[0]);
-    // Recent generation still in the bounded window reuses its token and returns an empty delta when unchanged.
     const retainedGen4 = boundedCache.encode('user-a#gen-4', scopeTokens[4], [historicalTasks[4]]);
     expect(retainedGen4.tasksToken).toBe(scopeTokens[4]);
     expect(retainedGen4.tasks).toEqual([]);

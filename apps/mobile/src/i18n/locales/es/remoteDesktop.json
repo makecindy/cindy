@@ -85,6 +85,7 @@
   "connecting": "Conectando…",
   "reconnecting": "Reconectando…",
   "connectionTimeout": "Se agotó el tiempo de conexión. Verifica tu red y que la computadora esté en línea, y luego vuelve a conectarte.",
+  "lockScreenServiceRequired": "La computadora con Windows está bloqueada y «Control de pantalla de bloqueo» no está activo (debe volver a autorizarse después de actualizar o reiniciar Cindy). Desbloquea primero la computadora, vuelve a autorizar «Control de pantalla de bloqueo» en Cindy en «Configuración → Conexión remota → Escritorio remoto» y reconéctate.",
   "screenNotRunning": "El dispositivo está apagado. Inícialo en la computadora y vuelve a conectarte.",
   "liveScreenTitle": "Pantalla del dispositivo",
   "liveScreenConnecting": "Conectando con la pantalla del dispositivo…",

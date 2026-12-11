@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MarkdownRenderer } from '../../../src/renderer/components/chat/MarkdownRenderer';
 import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
@@ -8,8 +8,29 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '../../../src/renderer/cindy-
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
 import { UI_MOCK_BIDI_TASK, UI_MOCK_BIDI_TEXT, UI_MOCK_BIDI_MARKDOWN } from '../../../../../packages/maker-shared/src/uiMockBidi';
+import { copyChatSelection } from '../../../src/renderer/components/chat/chatSelectionClipboard';
+import { getDraft, subscribeDraftContent } from '../../../src/renderer/lib/composerDraftStore';
+import { composerDocumentToPlainText } from '../../../src/renderer/lib/composerListDocument';
 
-// Teammate reports reach the card as Markdown, like assistant output.
+const subscribeNumberedDraft = (listener: () => void) => subscribeDraftContent('fixture-bidi', listener);
+const getNumberedDraftText = () => composerDocumentToPlainText(getDraft('fixture-bidi')?.text);
+
+function NumberedPaste({ source }: { source: string }) {
+  const [sent, setSent] = useState('');
+  const draft = useSyncExternalStore(subscribeNumberedDraft, getNumberedDraftText);
+  const attachmentState = useAttachments('fixture-bidi');
+  return <main className="p-4 space-y-4" data-ui-page-subject>
+    <section onCopy={copyChatSelection}><UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      content={source} workingDir="" /></section>
+    <ChatInput sessionId="fixture-bidi" initialWorkingDir="" runtimeAgentKind="codex" vendorKey="codex"
+      attachmentState={attachmentState} hideRuntimeControls showFolderPicker={false}
+      initialModel="fixture-chat" initialProviderId="openai" disableAutofocus
+      onSend={async text => { setSent(text); return true; }} />
+    <output hidden data-testid="draft">{draft}</output>
+    <output hidden data-testid="sent">{sent}</output>
+  </main>;
+}
+
 const ORCA_MARKDOWN = [
   '## 汇报',
   '',
@@ -77,18 +98,7 @@ function HookContextFixture() {
 }
 
 function LongInlineCodeFixture() {
-  // #11312: a single unbroken inline-code token (long path / long identifier)
-  // must wrap inside the bubble instead of widening the bubble past its
-  // max width. Mirrors the issue screenshot, where one long `*.tsx` name pushed
-  // the whole paragraph outside the bubble edge.
   const longToken = 'src/renderer/features/workflow/components/JudgeAttributeFieldWithVeryLongName.tsx';
-  // #11631: ten independent inline-code fragments in one message. The report
-  // is about a *run* of fragments, not one long token, so the run has to be
-  // laid out too. Two shapes:
-  //  - every name fits on one line, the run breaks between fragments;
-  //  - one name is longer than a narrow message column, so the run can only
-  //    break *inside* a fragment — the shape the report shows, where the cut
-  //    landed in the middle of an identifier.
   const serviceNames = [
     'order-sync',
     'inventory-ledger',
@@ -112,11 +122,6 @@ function LongInlineCodeFixture() {
     `这一段里有一个名字比消息列还长：${[...serviceNames.slice(0, 5), longServiceName].map((name) => `\`${name}\``).join('、')}。`,
   ].join('\n');
   return <main className="p-4" data-ui-page-subject>
-    {/* #11631 review: render through the real AssistantMessage, which defaults
-        allowPrivilegedLinks=true — plain inline code then goes through
-        InlineCodeWithTarget, the branch assistant replies actually use. Calling
-        MarkdownRenderer with allowPrivilegedLinks={false} exercised the other
-        <code> branch, so the real one could lose the wrap class unnoticed. */}
     <section data-testid="long-inline"><AssistantMessage
       pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
       content={content} workingDir="" currentSessionId="fixture-bidi"
@@ -144,7 +149,8 @@ void mountPage({
     deviceLink: { onRemotePush: subscription('remote-push') },
     ghosts: { listSync: () => ({ ghosts: [] }) },
   },
-  render: (ctx) => ctx.case === 'context' ? <HookContextFixture /> : ctx.case === 'orca' ? <OrcaMessagesFixture />
+  render: (ctx) => ctx.case === 'numbered-paste' ? <NumberedPaste source={String(ctx.data.source)} />
+    : ctx.case === 'context' ? <HookContextFixture /> : ctx.case === 'orca' ? <OrcaMessagesFixture />
     : ctx.case === 'sources' ? <SourceMessagesFixture />
     : ctx.case === 'long-inline-code' ? <LongInlineCodeFixture /> : <Fixture composerOnly={ctx.case === 'lists'} />,
 });

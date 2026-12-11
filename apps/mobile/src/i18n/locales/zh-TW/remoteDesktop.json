@@ -85,6 +85,7 @@
   "connecting": "連線中…",
   "reconnecting": "正在重新連線…",
   "connectionTimeout": "連線逾時。請檢查網路及電腦是否在線，然後重新連線。",
+  "lockScreenServiceRequired": "目標 Windows 電腦目前已鎖定，且「鎖定畫面控制」未開啟（Cindy 更新或重新啟動後需重新授權）。請先在本機解鎖，並在 Cindy「設定 → 遠端連線 → 遠端桌面 → 鎖定畫面控制」中重新授權後再重新連線。",
   "screenNotRunning": "裝置已關閉。請在電腦上啟動它，然後重新連線。",
   "liveScreenTitle": "裝置畫面",
   "liveScreenConnecting": "正在連線至裝置畫面…",

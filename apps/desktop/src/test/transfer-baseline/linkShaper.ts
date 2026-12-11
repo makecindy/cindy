@@ -1,16 +1,3 @@
-/**
- * Deterministic WebSocket link shaper for the transfer baseline.
- *
- * Wraps a controller WebSocket *after* `WireMeter.tap(ws, 'controller')` so:
- *  - `WireMeter` observes every raw wire frame (including dropped inbound segments and
- *    subsequent real `DeviceLinkClient` retransmissions);
- *  - `LinkShaper` paces outbound sends and inbound deliveries through independent FIFO
- *    directional pipes modeled by `NetworkProfile` (propagation delay + deterministic
- *    jitter + bottleneck bandwidth serialization);
- *  - Wall-clock delays are compressed by `timeScale` (`0 < timeScale <= 1`) so loopback
- *    benchmarks finish in seconds. `simulatedDurationMs` projects the scheduled wall span
- *    back to 1×, including real gaps before frames are queued but not trailing idle.
- */
 import type WebSocket from 'ws';
 import { byteLength, parseTransportPayload, type Envelope } from '@cindy/device-link';
 import { createRandom } from './fixture';
@@ -28,9 +15,7 @@ export interface StageNetworkSummary {
   rttMs: number;
   bandwidthBytesPerSec: number | null;
   timeScale: number;
-  /** Wall-clock time from stage start to the last scheduled frame delivery (ms). */
   wallDurationMs: number;
-  /** Stage span to the last scheduled frame, projected by 1/timeScale; not a network-only latency. */
   simulatedDurationMs: number;
   shapedFrames: ShaperDirectionCounts;
   shapedBytes: ShaperDirectionCounts;
@@ -50,13 +35,6 @@ export interface DropRuleContext {
 
 export type ShaperDropRule = (context: DropRuleContext) => boolean;
 
-/**
- * Drop the first reliable `invoke-result` data segment matching `matchIndex` (1-based)
- * exactly once per `streamId:seq:segmentIndex`. Because the frame is dropped after
- * `WireMeter` observes it and before `DeviceLinkClient` receives it, the host's real
- * reliable transport retransmits it and `WireMeter` attributes `retransmitFrames` to the
- * actual channel.
- */
 export function createDropOnceReliableResultRule(targetMatchIndices: readonly number[] = [1]): ShaperDropRule {
   const targets = new Set(targetMatchIndices);
   const droppedKeys = new Set<string>();
@@ -97,11 +75,8 @@ interface StageAccumulator {
 type MessageListener = (data: WebSocket.RawData, isBinary: boolean) => void;
 
 export interface LinkShaperOptions {
-  /** Override wall-clock compression factor in `(0, 1]`. Defaults to `profile.defaultTimeScale`. */
   timeScale?: number;
-  /** Deterministic PRNG seed for per-frame jitter. */
   seed?: number;
-  /** Monotonic millisecond clock (defaults to `Date.now` so `vi.useFakeTimers()` controls it cleanly). */
   now?: () => number;
 }
 
@@ -184,17 +159,10 @@ export class LinkShaper {
     this.dropRule = rule;
   }
 
-  /** Number of frames currently delayed in the shaper pipes. */
   pendingCount(): number {
     return this.timers.size;
   }
 
-  /**
-   * Reliable-transport retry interval for shaped benchmark runs. Keeps a 400 ms floor
-   * because `DeviceLinkClient`'s delayed-ACK window (200 ms) and delivery estimator
-   * run on real wall-clock timers; shrinking below that triggers artificial head-of-line
-   * bufferbloat spirals under compressed timeScale while dropped frames still retry promptly.
-   */
   scaledRetryIntervalMs(): number {
     return Math.max(400, Math.round(this.profile.transportRetryIntervalMs * this.timeScale));
   }
@@ -211,14 +179,10 @@ export class LinkShaper {
         }
       }
     } catch {
-      // Unparsed text frames are never dropped by reliable rules.
     }
     return { direction, stage: this.current.stage, frameIndex, wireBytes, text, envelope, reliableKey };
   }
 
-  /**
-   * Schedule a frame on the link timeline anchored to the frame's real arrival time.
-   */
   private scheduleFrame(direction: Direction, text: string, masked: boolean): {
     delayWallMs: number;
     deliverSimMs: number;
@@ -266,12 +230,6 @@ export class LinkShaper {
     return { delayWallMs, deliverSimMs, deliverWallMs, wireBytes, dropped: false };
   }
 
-  /**
-   * Wrap a controller WebSocket *after* `WireMeter.tap(ws, 'controller')`.
-   * Outbound frames are delayed before calling the metered `ws.send`; inbound frames
-   * hit `WireMeter`'s `'message'` listener immediately on raw arrival, and are then
-   * paced (or dropped once) before reaching `DeviceLinkClient`'s `'message'` listeners.
-   */
   wrap(ws: WebSocket): WebSocket {
     const isUnshaped = this.profile.rttMs === 0
       && this.profile.oneWayDelayMs === 0
@@ -289,8 +247,6 @@ export class LinkShaper {
         pipe.inFlightBytes = Math.max(0, pipe.inFlightBytes - meta.wireBytes);
       }
       socketTimers.clear();
-      // Reset virtual/wall pipe cursors if nothing remains queued so a reconnected
-      // socket does not inherit stale queue horizons from frames dropped with the dead link.
       if (this.timers.size === 0) {
         const wallNow = this.now();
         const simNow = this.simNow(wallNow);
@@ -325,7 +281,6 @@ export class LinkShaper {
       this.timers.add(timer);
     };
 
-    // Outbound: intercept `ws.send` (downstream of DeviceLinkClient, upstream of WireMeter.send).
     const rawSend = ws.send.bind(ws) as (data: unknown, ...rest: unknown[]) => void;
     (ws as unknown as { send: (...args: unknown[]) => void }).send = (data: unknown, ...rest: unknown[]) => {
       if (socketClosed || this.closed) return;
@@ -347,8 +302,6 @@ export class LinkShaper {
       scheduleDelivery('controller_to_host', scheduled.wireBytes, scheduled.delayWallMs, sendIfOpen);
     };
 
-    // Inbound: attach one raw `'message'` listener right after WireMeter's listener,
-    // and route all subsequent `'message'` registrations (DeviceLinkClient) through it.
     const downstreamListeners: Array<{ fn: MessageListener; once: boolean }> = [];
     const rawOn = ws.on.bind(ws);
     const rawAddListener = ws.addListener.bind(ws);
@@ -411,7 +364,6 @@ export class LinkShaper {
       return event === 'message' ? ws : rawRemoveAllListeners(event);
     };
 
-    // Ensure terminate() immediately drops queued frames too.
     if (typeof ws.terminate === 'function') {
       const rawTerminate = ws.terminate.bind(ws);
       ws.terminate = () => {

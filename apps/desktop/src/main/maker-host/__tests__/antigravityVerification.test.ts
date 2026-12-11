@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recoverGoogleAccount, type VerificationUi } from '../antigravityVerification.js';
 
-// Tier 1: the November 27 access gate looked like a completed reply. Exercise the production
-// recovery loop with synthetic provider responses; no identity or browser profile is required.
 const landing = 'https://accounts.google.com/v3/signin/continue?plt=synthetic&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini';
 const required = (url = landing) => ({ status: 'required', url });
 function fixture() {
@@ -51,8 +49,6 @@ describe('Antigravity account verification', () => {
     expect(await done).toBe('cancelled');
     expect(f.verified).not.toHaveBeenCalled();
   });
-  // Google can send an empty authuser instead of a browser account index. Both must reach
-  // the verification card unchanged, without treating the link itself as proof of verification.
   it.each(['', '0', '123'])('opens the card for a landing link with authuser=%s', async index => {
     vi.useFakeTimers();
     const f = fixture();

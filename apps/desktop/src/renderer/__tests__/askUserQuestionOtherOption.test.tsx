@@ -43,12 +43,8 @@ describe('AskUserQuestionPrompt model-authored "Other" options', () => {
       ],
     });
 
-    // The model-authored entry and the host's own entry mean the same thing,
-    // so the option disappears and the host row is the single way to type.
     expect(view.queryByText('其他（回复说明）')).toBeNull();
     expect(view.getAllByText('Type something else…')).toHaveLength(1);
-    // The escape entry must stay outside the scroll region: a long option list
-    // previously pushed it below the fold, so the card showed no input at all.
     const scrollRegion = view.getByTestId('interaction-prompt-scroll-region');
     expect(within(scrollRegion).queryByText('Type something else…')).toBeNull();
 
@@ -107,7 +103,6 @@ describe('AskUserQuestionPrompt model-authored "Other" options', () => {
     expect(view.queryByText('Other (please specify)')).toBeNull();
     expect(view.getAllByText('Type something else…')).toHaveLength(1);
 
-    // The freed number key still opens the host entry.
     fireEvent.keyDown(window, { key: '2' });
     expect(onAnswer).not.toHaveBeenCalled();
     expect(view.getByPlaceholderText('Type your answer…')).not.toBeNull();
@@ -124,7 +119,6 @@ describe('AskUserQuestionPrompt model-authored "Other" options', () => {
       ],
     });
 
-    // Nothing is left to choose: the replaced entries collapse into the input.
     expect(view.queryByText('其他（回复说明）')).toBeNull();
     expect(view.queryByText('Other (please specify)')).toBeNull();
     expect(view.queryByText('Type something else…')).toBeNull();
@@ -155,7 +149,6 @@ describe('AskUserQuestionPrompt model-authored "Other" options', () => {
       ],
     });
 
-    // 实质选项（哪怕提到「回复说明」）保持可选；只有「其他」入口被替换。
     expect(view.getByText('sensor_height 要改（回复说明数值）')).not.toBeNull();
     expect(view.queryByText('其他（回复说明）')).toBeNull();
     expect(view.getAllByText('Type something else…')).toHaveLength(1);
@@ -179,7 +172,6 @@ describe('AskUserQuestionPrompt model-authored "Other" options', () => {
     fireEvent.change(input, { target: { value: 'Approach C' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
-    // 多选题必须继续使用 JSON 数组编码，否则返回编辑时恢复逻辑解析不到答案。
     expect(onAnswer).toHaveBeenCalledWith('req-only-others-multi', {
       'Which approaches?': JSON.stringify(['Approach C']),
     });
@@ -229,8 +221,6 @@ describe('AskUserQuestionPrompt model-authored "Other" options', () => {
   });
 });
 
-// PR #9271 review: server enums are exact values; required/length errors must
-// retain the multi-field draft rather than resolve the request as cancellation.
 it('keeps MCP form drafts on validation errors and returns the literal Other enum', async () => {
   vi.useFakeTimers();
   try {

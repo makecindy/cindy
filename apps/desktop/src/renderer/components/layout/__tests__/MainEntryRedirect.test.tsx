@@ -7,6 +7,12 @@ import { createMemoryRouter, Outlet, RouterProvider, useLocation } from 'react-r
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
 import { readMainEntryRoute, rememberMainEntry } from '@/lib/mainEntryPreference';
+import {
+  beginPendingCreatedTaskWorkspace,
+  endPendingCreatedTaskWorkspace,
+  rememberCreatedTaskWorkspace,
+  resetPendingCreatedTaskWorkspacesForTests,
+} from '@/state/lastCreatedTaskWorkspace';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import en from '@/i18n/locales/en/common.json';
 import { MainEntryRedirect, useRememberMainEntry } from '../MainEntryRedirect';
@@ -22,12 +28,11 @@ function Layout() {
   useRememberMainEntry();
   const { navigateToView } = useActiveMainView();
   const location = useLocation();
-  return <><button onClick={() => navigateToView('bots')}>Partners</button><button onClick={() => navigateToView('cc-agent')}>Tasks</button><output data-testid="route">{location.pathname}{location.search}</output><Outlet /></>;
+  return <><button onClick={() => navigateToView('bots')}>Partners</button><button onClick={() => navigateToView('cc-agent')}>Tasks</button><output data-testid="route">{location.pathname}{location.search}</output><output data-testid="route-state">{JSON.stringify(location.state ?? null)}</output><Outlet /></>;
 }
 function launch(path = '/') {
   const router = createMemoryRouter([{ element: <Layout />, children: [
     { path: '/', element: <MainEntryRedirect /> },
-    // Stand-in for BotsHomeView: /bots resolves the last-viewed teammate (else Cindy).
     { path: '/bots', children: [{ index: true, element: <div data-testid="teammate-entry" /> }] },
     { path: '*', element: <div /> },
   ] }], { initialEntries: [path] });
@@ -37,17 +42,16 @@ function launch(path = '/') {
   const view = render(tree());
   return { router, rerender: () => view.rerender(tree()) };
 }
-// React Router's Node-native Request requires a matching native AbortSignal.
 const NativeAbortController = transferableAbortController().constructor;
 beforeEach(() => {
   vi.stubGlobal('AbortController', NativeAbortController);
-  localStorage.clear(); auth.dataOwnerId = 'account-a';
+  localStorage.clear();
+  resetPendingCreatedTaskWorkspacesForTests();
+  auth.dataOwnerId = 'account-a';
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); resetPendingCreatedTaskWorkspacesForTests(); vi.unstubAllGlobals(); });
 
 describe('main entry startup', () => {
-  // Unit regression: Settings exits via `/`. Existing area-switch tests bypass
-  // that redirect, losing the remote partner when there are no local profiles.
   it.each([
     '/bots/remote/other-computer/partner',
     '/cc-agent/task-a?message=one',
@@ -135,5 +139,40 @@ describe('main entry startup', () => {
     expect(readMainEntryRoute('account-a')).toBe('/cc-agent/new');
     expect(() => rememberMainEntry('account-a', '/bots')).not.toThrow();
     get.mockRestore();
+  });
+
+  it('passes restoreLastCreatedWorkspace on cold start when a persisted or pending created workspace exists', () => {
+    launch();
+    expect(JSON.parse(screen.getByTestId('route-state').textContent || 'null')).toEqual({
+      workspacePrompt: 'generic',
+    });
+    cleanup();
+
+    rememberCreatedTaskWorkspace('account-a', {
+      deviceId: 'studio-mac',
+      deviceName: 'Studio Mac',
+      remoteHostId: null,
+      workingDir: '/remote/repo',
+    });
+    launch();
+    expect(JSON.parse(screen.getByTestId('route-state').textContent || 'null')).toEqual({
+      workspacePrompt: 'generic',
+      restoreLastCreatedWorkspace: true,
+    });
+    cleanup();
+
+    localStorage.clear();
+    const pending = beginPendingCreatedTaskWorkspace('account-a', {
+      deviceId: null,
+      deviceName: null,
+      remoteHostId: null,
+      workingDir: '/local/inflight-repo',
+    });
+    launch();
+    expect(JSON.parse(screen.getByTestId('route-state').textContent || 'null')).toEqual({
+      workspacePrompt: 'generic',
+      restoreLastCreatedWorkspace: true,
+    });
+    endPendingCreatedTaskWorkspace(pending);
   });
 });

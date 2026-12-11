@@ -98,9 +98,6 @@ describe('home device sync scope', () => {
   });
 });
 
-// PR #10685, unit: production list-read composition must keep old active tasks
-// when 200 newer archived tasks fill the all-status ceiling. Existing scope/limiter
-// tests never exercised result membership. No network, store or timers are used.
 describe('home session list allowance', () => {
   const old = { id: 'old-active', updatedAt: '2026-01-01T00:00:00Z' };
   const history = Array.from({ length: 200 }, (_, i) => ({ id: `archive-${i}`, updatedAt: '2026-11-18T00:00:00Z' }));
@@ -132,8 +129,6 @@ describe('home session list allowance', () => {
   });
 });
 
-// Unit regression: continuous sessions:patched / usage pushes during hydration previously
-// triggered immediate 0ms infinite needsRerun loops. Verify backoff, cap, reset, and cancel.
 describe('home hydrate mutation rerun tracker', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -153,7 +148,6 @@ describe('home hydrate mutation rerun tracker', () => {
       expect(run).toHaveBeenCalledTimes(i + 1);
     }
 
-    // Exceeding the budget stops scheduling instead of spinning forever.
     expect(tracker.scheduleMutationRerun('mac', run)).toBe(false);
     vi.runAllTimers();
     expect(run).toHaveBeenCalledTimes(HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS.length);
@@ -174,7 +168,6 @@ describe('home hydrate mutation rerun tracker', () => {
     expect(run).toHaveBeenCalledTimes(1);
     tracker.onSettled('mac');
 
-    // Back to full 2-attempt budget after clean settle.
     expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
     vi.advanceTimersByTime(100);
     expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);

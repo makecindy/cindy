@@ -27,7 +27,6 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { chatServer: api } } });
 });
 afterEach(async () => {
-  // Dismiss via the same user action as production, including queued invitations.
   cleanup();
   await act(async () => { mount(); });
   while (screen.queryByRole('dialog')) fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
@@ -130,7 +129,6 @@ it('discards an old account preview while preserving its target through account 
   await act(async () => finish({ ok: true, groupId: 'old-room', name: 'Private old result', inviterName: 'Old', joined: false }));
   expect(screen.queryByText('Private old result')).toBeNull();
   expect(screen.queryByRole('button', { name: k('accept') })).toBeNull();
-  // The new account previews the same target afresh.
   expect(api.previewInvite).toHaveBeenCalledTimes(2);
   expect(api.previewInvite).toHaveBeenLastCalledWith({ link });
   expect(api.acceptInvite).not.toHaveBeenCalled();

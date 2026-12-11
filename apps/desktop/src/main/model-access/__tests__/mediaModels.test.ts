@@ -98,9 +98,6 @@ describe('listAvailableMediaModels', () => {
     isCatalogMediaModelVisibleMock.mockReset().mockReturnValue(true);
   });
 
-  // #10147, standard: earlier cases only shared IDs across providers. Exercise
-  // the production listing -> plugin projection with both media kinds enabled,
-  // including Gateway merging and the account-free early return.
   it.each([false, true])('keeps same-ID image/video through listing and plugin selection (skipGateway=%s)', async skipGateway => {
     const image = { id: 'shared', name: 'Image', providerId: 'relay', mode: 'image_generation',
       guideDriven: true, sourceAgent: 'pi', sourceAgents: ['pi'],
@@ -115,14 +112,10 @@ describe('listAvailableMediaModels', () => {
     expect(available.filter(model => model.providerId === 'relay')).toMatchObject([image, video]);
     const executable = await listExecutableMediaModels([], { skipGateway });
     expect(executable.models).toMatchObject([image, video]);
-    // The plugin also adds its local video projection. It must not remove the
-    // video because an image won a provider/id-only deduplication first.
     expect(selectExecutableCoreMediaModels([...executable.models, video], 'video')).toMatchObject([video]);
     expect(selectExecutableCoreMediaModels(executable.models, 'image')).toMatchObject([image]);
   });
 
-  // Unit: declarations remain discoverable without eager Guide lookup or a
-  // Cindy AI account. The actual prepare resolves a Guide for the selected route.
   it('lists custom declarations and exact source choices without reading Guides', async () => {
     listProviderMediaModelsMock.mockReturnValue([{ id: 'unknown', name: 'Private', providerId: 'relay', mode: 'image_generation',
       guideDriven: true, sourceAgents: ['codex', 'pi'], modalities: { input: ['text'], output: ['image'] } }]);
@@ -131,8 +124,6 @@ describe('listAvailableMediaModels', () => {
     expect(serverApiFetchMock).not.toHaveBeenCalled();
   });
 
-  // Unit contract: listAvailableMediaModels preserves the parsed summary and provider discount.
-  // Existing fixtures had no pricing; minimal regression is a Gateway image with one summary.output quote.
   it('preserves the optional summary through media parsing and provider projection', async () => {
     const displayPricing = { items: [{ label: 'Output', price: 0.3, unit: 'image', quantity: 1 }],
       summary: { input: [{ price: 0.02, unit: 'image', quantity: 1, component: 'image' }], output: [{ price: 0.3, unit: 'image', quantity: 1, component: 'image' }] } };
@@ -457,8 +448,6 @@ describe('listAvailableMediaModels', () => {
     await expect(
       listExecutableMediaModels(['image.generate'], { forceRefresh: true }),
     ).resolves.toMatchObject({ models: [{ id: modelId }] });
-    // Settings explicitly requests disabled entries so their controls can remain
-    // available; the ordinary media picker still excludes this provider.
     readModelDisableOverridesMock.mockReturnValue({ disabledProviders: { xd: true } });
     await expect(listExecutableMediaModels(['image.generate'], { includeDisabled: true }))
       .resolves.toMatchObject({ models: [{ id: modelId }] });

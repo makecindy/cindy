@@ -87,7 +87,6 @@ describe('planMobileImageUploadPreprocess', () => {
       compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
     });
 
-    // 窄长截图(720×12000,短边低于 800 且总像素未超限):PNG 原样直传,大体积 JPEG 只重编码不缩尺寸
     expect(planMobileImageUploadPreprocess({
       mimeType: 'image/png', size: BIG, width: 720, height: 12000,
     })).toBeNull();
@@ -111,7 +110,6 @@ describe('planMobileImageUploadPreprocess', () => {
   });
 
   it('webp 与 png 同待遇:只在超尺寸时缩边并输出 png,绝不进 JPEG 分支拍平透明', () => {
-    // 大体积但不超尺寸:不重编码(JPEG 会把透明 webp 的 alpha 拍平成黑/白底)。
     expect(planMobileImageUploadPreprocess({
       mimeType: 'image/webp', size: BIG, width: 2000, height: 1500,
     })).toBeNull();

@@ -8,16 +8,12 @@ import { isAppThemeMode, type AppThemeMode } from './resolved-app-theme.js';
 
 const log = desktopMakerLogger.child('window-theme-mode-store');
 
-// Renderer localStorage remains the source of truth. This small main-side snapshot exists only so
-// Windows can choose the matching Acrylic backing before the first BrowserWindow is created.
-
 export interface WindowThemeSnapshot {
   mode: AppThemeMode;
   resolvedIsDark?: boolean;
   systemIsDark?: boolean;
   familyId?: string;
   systemModeFollowsSystem?: boolean;
-  /** Windows & macOS: the main window last needed `transparent: true` (clear/custom desktop blur). */
   needsTransparentWindow?: boolean;
 }
 
@@ -156,17 +152,12 @@ export function writeWindowThemeSnapshot(
       systemModeFollowsSystem,
     });
   } catch (error) {
-    // Theme rendering must remain available even if the best-effort restart mirror cannot persist.
     log.warn('window theme mode write failed', {
       error: error instanceof Error ? error.message : String(error),
     });
   }
 }
 
-/**
- * Electron fixes `transparent` when a window is created (Windows DWM & macOS AppKit), so remember
- * whether the main window needed it; the next launch then creates the matching kind of window.
- */
 export function writeWindowTransparencyHint(needsTransparentWindow: boolean): void {
   try {
     if ((store.read().needsTransparentWindow ?? false) === needsTransparentWindow) return;

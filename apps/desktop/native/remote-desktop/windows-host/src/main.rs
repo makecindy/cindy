@@ -12,10 +12,6 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use win::*;
 
-/// The service name used before the executable moved into a protected
-/// directory: a hash of this bundled helper's own path. Removal still looks
-/// for it, so a machine that enabled the feature under an older build is not
-/// left with a stale registration no one deletes.
 fn legacy_service_name_for(path: &Path) -> Result<String> {
     let path = path.canonicalize()?.to_string_lossy().to_lowercase();
     Ok(format!("CindyRemoteDesktop-{:x}", Sha256::digest(path.as_bytes()))[..35].to_string())
@@ -25,11 +21,6 @@ fn legacy_service_name() -> Result<String> {
     legacy_service_name_for(&std::env::current_exe()?)
 }
 
-/// Stops both the current installation service and the pre-staging service
-/// name. The latter used a hash of the bundled helper path, so an upgrade
-/// running from the protected bootstrap must derive it from the source path
-/// rather than from the bootstrap's own location. Windows rejects a second
-/// service with the same display name even when its service name differs.
 fn uninstall_before_install(installation: &Installation, bundled: &Path) -> Staged<()> {
     service::uninstall(&installation.service())?;
     if let Ok(legacy) = legacy_service_name_for(bundled) {
@@ -40,7 +31,6 @@ fn uninstall_before_install(installation: &Installation, bundled: &Path) -> Stag
     Ok(())
 }
 
-/// This executable's own installation, for the modes that run from inside one.
 fn bundled() -> Staged<Installation> {
     bundled_from(&std::env::current_exe().stage(Step::ProtectedOpen)?)
 }
@@ -73,8 +63,6 @@ fn run() -> Staged<()> {
             } else {
                 bundled()?
             };
-            // Stop first: setup also runs for an upgrade, and the staged files
-            // cannot be replaced while the service it starts still holds them.
             let bundled = std::env::current_exe().stage(Step::ProtectedOpen)?;
             uninstall_before_install(&installation, &bundled)?;
             service::install(&installation)?;
@@ -101,9 +89,6 @@ fn run() -> Staged<()> {
             } else {
                 bundled_from(&source)?
             };
-            // This process is the protected bootstrap. Stop the old service
-            // before replacing its host and input binaries, then stage bytes
-            // read from the user installation as data.
             uninstall_before_install(&installation, &source)?;
             staging::stage_from_verified(
                 &installation,
@@ -175,8 +160,6 @@ fn run() -> Staged<()> {
                     "ready".to_string()
                 }
                 Ok(_) => "missing".to_string(),
-                // Setup cannot run at all on this machine. Name the step, so
-                // the settings page does not have to guess behind a bare word.
                 Err(failure) => format!("installRequired {}", failure.detail()),
             };
             println!("{status}");
@@ -187,8 +170,6 @@ fn run() -> Staged<()> {
 }
 fn main() {
     if let Err(failure) = run() {
-        // One line for the Desktop log, and an exit code the unelevated parent
-        // can decode when this process is the hidden elevated child.
         println!("{}", failure.line());
         std::process::exit(failure.exit_code() as i32);
     }

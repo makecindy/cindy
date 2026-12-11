@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import * as Linking from "expo-linking";
 import { useTranslation } from "react-i18next";
 import { taskSnoozeUntil } from "@cindy/maker-shared/live-task-priority";
@@ -38,7 +38,6 @@ import {
   type ActivityRecoveryState,
 } from "./agentActivityPush";
 
-/** Local mirroring remains the fallback for old services, self-hosted relays, and active Home filters. */
 export function AgentActivityBridge() {
   const {
     initialized,
@@ -58,9 +57,8 @@ export function AgentActivityBridge() {
     presenceVersion,
   } = link;
   const { t } = useTranslation();
+  const isAndroid = Platform.OS === "android";
   const accountId = user?.id;
-  // Settings > Notifications can turn the task activity off on this phone. Until the
-  // saved choice is read nothing starts, so an opt-out never flashes back on launch.
   const liveActivity = useLiveActivityPreference();
   const liveActivityReady = liveActivity.ready;
   const liveActivityOff = liveActivityReady && !liveActivity.enabled;
@@ -112,15 +110,12 @@ export function AgentActivityBridge() {
         },
         () => {
           if (cancelled || seq !== requestSeq) return;
-          // A storage failure is not a filter reset. Keep the confirmed scope,
-          // or stay unhydrated for this account until a read succeeds.
           retryOnActive = true;
         },
       );
     };
     load();
     const unsubscribe = subscribeHomeViewPreferences(preferenceOwner, (preferences) => {
-      // A confirmed save is newer than any startup read still in flight.
       requestSeq++;
       apply(preferences);
     });
@@ -194,21 +189,29 @@ export function AgentActivityBridge() {
   } | null>(null);
   const registrationKey = `${scope}:${accountGeneration}`;
   const recovery = useMemo<ActivityRecoveryState>(() => ({}), [registrationKey]);
-  // A reconnect rebuilds the syncer; it must inherit a confirmed server takeover.
   const registeredRef = useRef(registered);
   registeredRef.current = registered;
   useEffect(() => {
     if (!native || !initialized) return;
     if (native.configureAccount) {
-      void native
-        .configureAccount(isAuthenticated ? (scope ?? null) : null)
-        .catch(() => {});
+      const nextScope = isAuthenticated ? (scope ?? null) : null;
+      const call = isAndroid
+        ? native.configureAccount(
+            nextScope,
+            isAuthenticated ? (accountId ?? null) : null,
+            t("settings.notifications.liveUpdates"),
+          )
+        : native.configureAccount(nextScope);
+      void call.catch(() => {});
       return;
     }
-    // End any previous account's activity before accepting this account's list.
     native.setState(null);
     return () => native?.setState(null);
-  }, [initialized, isAuthenticated, accountId, accountGeneration, scope]);
+  }, [initialized, isAuthenticated, accountId, accountGeneration, scope, isAndroid, t]);
+  useEffect(() => {
+    if (!native?.setPreferenceEnabled || !liveActivityReady) return;
+    void native.setPreferenceEnabled(!liveActivityOff).catch(() => {});
+  }, [liveActivityReady, liveActivityOff]);
   useEffect(() => {
     if (!native || liveActivityReady) return;
     const listener = AppState.addEventListener("change", (state) => {
@@ -217,7 +220,6 @@ export function AgentActivityBridge() {
     return () => listener.remove();
   }, [liveActivityReady]);
   useEffect(() => {
-    // Also ends an activity the service started before it saw the opt-out.
     if (!native || !initialized || !liveActivityOff) return;
     native.setState(null);
     const listener = AppState.addEventListener("change", (state) => {
@@ -235,7 +237,6 @@ export function AgentActivityBridge() {
       !liveActivityReady
     )
       return;
-    // Turned off: pausing sends one DELETE so the service stops starting or updating it.
     const paused = filtersActive || liveActivityOff;
     const sync = startActivityPushSync({
       recovery,
@@ -265,7 +266,31 @@ export function AgentActivityBridge() {
     const listener = AppState.addEventListener("change", (state) => {
       if (state === "active") sync.sync(true);
     });
+    let disposed = false;
+    const cleanups: Array<() => void> = [];
+    if (isAndroid) {
+      void Promise.all([
+        import("@/notifications/androidPushAvailability"),
+        import("@/notifications/chatBackground"),
+        import("@/notifications/pushNotifications"),
+        import("@/notifications/nativeNotifications"),
+      ]).then(([availability, chatBg, pushNotif, nativeNotif]) => {
+        if (disposed) return;
+        cleanups.push(availability.subscribeAndroidPushAvailability(() => { void sync.sync(); }));
+        cleanups.push(chatBg.subscribeChatBackground(() => { void sync.sync(); }));
+        cleanups.push(pushNotif.subscribePushPreferences(() => { void sync.sync(); }));
+        let lastToken: unknown;
+        const tokenSub = nativeNotif.default.addPushTokenListener((deviceToken) => {
+          if (deviceToken.data === lastToken) return;
+          lastToken = deviceToken.data;
+          void sync.sync();
+        });
+        cleanups.push(() => tokenSub.remove());
+      }).catch(() => {});
+    }
     return () => {
+      disposed = true;
+      for (const cleanup of cleanups) cleanup();
       listener.remove();
       sync.dispose();
     };
@@ -314,6 +339,8 @@ export function AgentActivityBridge() {
         },
         staleDetail: t("devices.liveActivity.waitingForUpdate"),
         url: (deviceId, sessionId) => Linking.createURL(`/sessions/${encodeURIComponent(sessionId)}`, { queryParams: { deviceId } }),
+        rootUrl: Linking.createURL("/"),
+        ongoingOnly: isAndroid,
         write: (state, observedAt) => write(scope, state ? JSON.stringify(state) : null, observedAt),
       });
     };
@@ -366,9 +393,6 @@ export function AgentActivityBridge() {
       }, Math.min(2_147_483_647, Math.max(50, earliest - nowMs + 50)));
     };
     const controller = createAgentActivitySync((lastSent) => {
-      // DeviceLinkProvider clears this store and its subscription ACKs on account
-      // changes. Desktop rows carry userId: '' because their database is scoped
-      // to the account already; that compatibility field is not an owner ID.
       const { status, getConnectionState, getPresenceAvailability, getSubscriptionIdentity } = linkRef.current;
       const {
         filterScope: currentScope, filterScopeKey: scopeKey, filtersActive: narrowed,
@@ -392,7 +416,6 @@ export function AgentActivityBridge() {
             ]) !== null),
       );
       const onlineRows = new Set(online);
-      // Connection state limits fresh question signals, not Home's Lead/Worker ownership.
       const { pendingCounts, visibleWorkers, workerTargets } = projectOrcaQuestionRows(
         sessions,
         remoteSessionStore,
@@ -421,6 +444,7 @@ export function AgentActivityBridge() {
         {
           ...filterInputs,
           scope: currentScope,
+          ongoingOnly: isAndroid,
           isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
           pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
           visibleWorkerIds: visibleWorkers,
@@ -428,14 +452,10 @@ export function AgentActivityBridge() {
           inboxCompletePreviewIds: remoteSessionStore.getInboxCompletePreviewIds(),
         },
       );
-      // Only an online projection can confirm the displayed title and counts
-      // for a scope. Cached rows can keep that content stale, never republish it
-      // or prove that it belongs to a newly selected scope.
       if (projected) {
         const { row, state } = projected;
         return {
           json: JSON.stringify({ accountId: scope, state }),
-          // Keep the displayed Lead's identity, even when a tap opens its Worker.
           identity: {
             scopeKey,
             row: { id: row.id, deviceLinkDeviceId: row.deviceLinkDeviceId },
@@ -450,9 +470,6 @@ export function AgentActivityBridge() {
           lastLiveInScope?.row.id === session.id &&
           lastLiveInScope.row.deviceLinkDeviceId === session.deviceLinkDeviceId;
         const readCachedVisibleWorkers = () => {
-          // Older hosts supply a question only in live state, which is cleared
-          // at disconnect. Reuse the last displayed question only to check its
-          // visibility below. A known resolved question or cached lead still wins.
           const rows = lastLiveInScope?.workerQuestion
             ? sessions.map((session) =>
                 !onlineRows.has(session) && session.orcaRole === "worker" &&
@@ -465,11 +482,16 @@ export function AgentActivityBridge() {
           return projectOrcaQuestionRows(rows, remoteSessionStore).visibleWorkers;
         };
         let cachedVisibleWorkers: ReadonlySet<string> | undefined;
-        const matchesScope = createMobileLiveActivityScopeMatcher(currentScope, filterInputs);
+        const matchesScope = createMobileLiveActivityScopeMatcher(currentScope, {
+          ...filterInputs,
+          readActivity: (session) =>
+            remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId),
+          pendingInteractionCount: (session) =>
+            remoteSessionStore.getPendingInteractions(session.id, session.deviceLinkDeviceId).length,
+        });
         if (sessions.some((session) => {
           if (onlineRows.has(session) || (narrowed && !isLastLiveRow(session))) return false;
           if (session.orcaRole === "worker") {
-            // Cached signals can only retain content, never publish or renew it.
             cachedVisibleWorkers ??= readCachedVisibleWorkers();
           }
           return matchesScope(session, cachedVisibleWorkers);
@@ -528,7 +550,6 @@ export function AgentActivityBridge() {
   useEffect(() => refreshLocal.current(), [
     status, getConnectionState, getPresenceAvailability, getSubscriptionIdentity, presenceVersion,
   ]);
-  // Roster metadata and labels refresh the projection without changing saved scope identity.
   useEffect(() => refreshLocal.current(true), [
     filterScope, projectAliases, cloudTeammateIds, cindyTeammateIds, t,
   ]);

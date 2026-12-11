@@ -53,7 +53,6 @@ export function projectUsage(
   };
 }
 
-/** Single main-process writer. A rename commits the aggregate and its outbox together. */
 export class CompanyTokenQueue {
   constructor(private readonly file: string) {}
 
@@ -91,7 +90,6 @@ export class CompanyTokenQueue {
   add(policy: CompanyPolicy, rows: readonly DailyTokens[]) {
     if (!rows.length) return;
     const data = this.read(policy);
-    // UTC day has fixed width. Only index open rows; a pending batch is immutable.
     const byBucket = new Map(data.rows.map(row => [row.day + row.model, row]));
     for (const row of rows) {
       const key = row.day + row.model;

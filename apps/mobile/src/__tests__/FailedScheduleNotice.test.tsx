@@ -67,7 +67,6 @@ it('can close for the current view even if preference storage fails', async () =
   expect(host.textContent).toBe('');
 });
 
-// Existing dismissal coverage did not exercise execution details or diagnosis.
 it('discloses the recorded error and keeps it out of dismissal preferences', async () => {
   const onDiagnose = vi.fn();
   await act(async () => root.render(<FailedScheduleNotice source="owner/device/task"

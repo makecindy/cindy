@@ -1,10 +1,3 @@
-/**
- * Neutral browser-control runtime contract used by Cindy hosts.
- *
- * The concrete runtime can be backed by an upstream-synced implementation. This
- * file is the stable boundary consumed by MCP wrappers and desktop host code.
- */
-
 export type BrowserControlAction =
   | 'recipeCommand'
   | 'doctor'
@@ -24,9 +17,6 @@ export type BrowserControlAction =
   | 'upload'
   | 'dialog'
   | 'act'
-  // Network inspection: read captured XHR/fetch metadata + response bodies
-  // (vendored runtime buffers these per-page). Often a page's data is a JSON
-  // API — reading it is far cheaper/steadier than scraping rendered DOM.
   | 'requests'
   | 'responseBody';
 
@@ -51,10 +41,6 @@ export type BrowserSnapshotMode = 'efficient';
 export type BrowserSnapshotRefs = 'role' | 'aria';
 export type BrowserImageType = 'png' | 'jpeg';
 
-/**
- * Backend-neutral element lookup. A query may combine multiple semantic
- * fields; every populated field must match the same element.
- */
 export interface BrowserElementQuery {
   css?: string;
   role?: string;
@@ -95,24 +81,19 @@ export interface BrowserActRequest {
   textGone?: string;
   timeoutMs?: number;
   fn?: string;
-  /** Host-built structured read. Runtimes without this optimization use fn. */
   domRead?: import('./dom-read.js').BrowserDomRead;
 }
 
 export interface BrowserControlRequest {
   action: BrowserControlAction;
-  /** Host-internal transport for bundled adapters; never exposed as an MCP action. */
   recipeCommand?: { method: string; sessionId?: string; params?: Record<string, unknown> };
-  /** Per-start proxy URL. Credentials are accepted only in-memory by the host. */
   proxyServer?: string;
-  /** Public DNS patterns allowed for page navigation while proxyServer is active. */
   proxyAllowedHostnames?: string[];
   target?: BrowserControlTarget;
   node?: string;
   profile?: string;
   targetUrl?: string;
   url?: string;
-  /** Host-only override for user-initiated pages. Agent opens default to background. */
   background?: boolean;
   targetId?: string;
   label?: string;
@@ -140,9 +121,7 @@ export interface BrowserControlRequest {
   dialogId?: string;
   accept?: boolean;
   promptText?: string;
-  /** `requests`: substring filter over captured request URLs. */
   filter?: string;
-  /** `requests`: clear the captured buffer after reading. */
   clear?: boolean;
   request?: BrowserActRequest;
 }
@@ -162,13 +141,7 @@ export type BrowserControlErrorCode =
   | 'BROWSER_RUNTIME_INVALID_REQUEST'
   | 'BROWSER_RUNTIME_ACTION_FAILED';
 
-/** Per-call host options; never part of the public MCP request. */
 export interface BrowserControlCallOptions {
-  /**
-   * Host write/owner guard re-checked across the launch boundary: after
-   * queueing/probing awaits and immediately before irreversible profile
-   * writes or each new managed-browser process start.
-   */
   assertBeforeStart?: () => void;
 }
 

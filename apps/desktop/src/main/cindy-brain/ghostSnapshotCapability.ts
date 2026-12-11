@@ -24,12 +24,10 @@ export interface GhostSnapshotProcess {
 let createWorker: ((parentDir: string) => GhostSnapshotProcess) | undefined;
 const guardedWriters = new Set<() => Promise<void>>();
 
-/** A dispatched worker owns its filesystem operations until its process closes. */
 export async function stopGuardedGhostSnapshotWrites(): Promise<void> {
   await Promise.all([...guardedWriters].map(stop => stop()));
 }
 
-/** The shell supplies only a process transport; the shared worker enforces identity and receipts. */
 export function configureGhostSnapshotProcess(factory: (parentDir: string) => GhostSnapshotProcess): void {
   createWorker = factory;
 }

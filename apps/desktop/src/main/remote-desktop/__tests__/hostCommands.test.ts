@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { parseDesktopIceReply } from '@cindy/device-link';
 const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
 function between(source: string, start: string, end: string) {
-  // Git may check out this TypeScript source with CRLF on Windows.
   source = source.replace(/\r\n/g, '\n');
   const from = source.indexOf(start),
     to = source.indexOf(end, from);

@@ -4,7 +4,6 @@ import { isUnreadFailedScheduleRun, isUnreadScheduleRun } from './runUnread';
 import { compareFailedScheduleRuns } from './failedScheduleDismissal';
 import { activeScheduleFailures, readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 
-/** Local and remote snapshots have the same unread projection. */
 export function projectScheduleSidebarIndex(
   runs: readonly ScheduleSidebarIndexRun[],
 ): Map<string, AutomationScheduleSessionInfo> {
@@ -16,8 +15,6 @@ export function projectScheduleSidebarIndex(
     const existing = next.get(run.sessionId);
     const unreadRunIds = existing?.unreadRunIds ? [...existing.unreadRunIds] : [];
     const unreadFailedRunIds = existing?.unreadFailedRunIds ? [...existing.unreadFailedRunIds] : [];
-    // Match the in-task warning: recovered failures stay in history, but must
-    // not keep a red dot (or become a false completion dot after recovery).
     const isUnreadFailure = activeFailures.has(run.runId) && isUnreadFailedScheduleRun(run);
     const isRunUnread = isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure);
     if (isRunUnread) unreadRunIds.push(run.runId);

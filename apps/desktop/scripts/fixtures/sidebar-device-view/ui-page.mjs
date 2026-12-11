@@ -19,14 +19,13 @@ const lamps = {
   studio: { running: false, dotTone: 'done' },
 };
 
-/** Main task list header: one list by default, device labels after switching the view. */
 export default {
   name: 'sidebar-device-view',
   entry: './fixture.tsx',
   viewport: { width: 760, height: 420 },
-  real: 'MainListScopeHeader, DeviceViewToggle, DeviceChipStrip, MachineSwitcherMenu, deviceViewPrefs, SegmentedControl, shared dropdown menu, themes and translations',
+  real: 'MainListScopeHeader, DeviceChipStrip, MachineSwitcherMenu, deviceViewPrefs, shared dropdown menu, themes and translations',
   notCovered:
-    'Device discovery, the per-device lamp sources and the task rows below the header; the selection and stored view are in-memory stand-ins, and the display-settings popover is left out.',
+    'Device discovery, the per-device lamp sources and the task rows below the header; the selection and stored view are in-memory stand-ins. The device-bar choice lives in the display-settings popover, which is left out here (covered by unit tests).',
   stubs: {
     'src/renderer/contexts/AuthContext': {
       partial: 'export const useAuth = () => ({ dataOwnerId: "fixture" });',
@@ -40,7 +39,6 @@ export default {
     'src/renderer/features/device-link/remoteProjectsStore': {
       partial: `export const getSessionDeviceId = () => ${data}.taskDevice;`,
     },
-    // Selection lives in memory so a label click repaints like the real store.
     'src/renderer/features/device-link/useMachineSwitcher': {
       partial: `import { useSyncExternalStore as __sync } from 'react';
 const __subs = new Set(); let __selection;
@@ -71,7 +69,7 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
   cases: {
     default: {
       about:
-        'Several devices: the list keeps its header and gains the view switch; switching shows device labels',
+        'Several devices with the device bar hidden: the header stays as it was and shows no labels',
       data: { devices: three, lamps, taskDevice: 'studio' },
     },
     devices: {
@@ -105,7 +103,7 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
       },
     },
     single: {
-      about: 'Only this computer: no switch and no labels, even with the device view stored',
+      about: 'Only this computer: no labels, even with the device bar stored as shown',
       data: { devices: [], lamps: {}, stored: { 'sidebar.deviceView.v1': 'devices' } },
     },
   },
@@ -113,9 +111,6 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
     await page.getByTestId('device-view-header').waitFor();
   },
   async check(page, ui) {
-    const viewSwitch = page.getByRole('radiogroup', {
-      name: await ui.t('ccAgent.sidebar.deviceView.label'),
-    });
     const labels = page.getByRole('group', {
       name: await ui.t('ccAgent.sidebar.deviceView.devices'),
     });
@@ -129,29 +124,8 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
       );
     };
 
-    if (ui.case === 'single') {
-      assert.equal(await viewSwitch.count(), 0, 'no view switch with only this computer');
-      assert.equal(await labels.count(), 0, 'no device labels with only this computer');
-      return;
-    }
-    await inside(viewSwitch, 'view switch');
-
-    if (ui.case === 'default') {
-      assert.equal(await labels.count(), 0, 'one list by default');
-      await viewSwitch
-        .getByRole('radio', { name: await ui.t('ccAgent.sidebar.deviceView.devices') })
-        .click();
-      await labels.waitFor();
-      // The open task lives on Mac Studio, so the device view lands there.
-      assert.equal(
-        await labels.getByRole('button', { name: 'Mac Studio' }).getAttribute('aria-pressed'),
-        'true',
-      );
-      await ui.capture('after-switch');
-      await viewSwitch
-        .getByRole('radio', { name: await ui.t('ccAgent.sidebar.deviceView.list') })
-        .click();
-      await labels.waitFor({ state: 'detached' });
+    if (ui.case === 'single' || ui.case === 'default') {
+      assert.equal(await labels.count(), 0, 'no device labels while the device bar is hidden or unavailable');
       return;
     }
 
@@ -176,7 +150,6 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
       return;
     }
 
-    // many: local + first two devices stay, the selected overflow device takes the last slot.
     assert.deepEqual(await labels.getByRole('button').allTextContents(), [
       local,
       'MacBook Pro',

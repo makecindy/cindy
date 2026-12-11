@@ -103,7 +103,6 @@ describe('schedule model', () => {
   });
 
   it('labels a Pi automation as Pi (not silently mis-shown as Claude)', () => {
-    // 桌面创建的 agentKind:'pi' 任务在手机上必须正确标识为 Pi,而不是回落到 Claude。
     expect(summarizeSchedule(schedule({ agentKind: 'pi' }), [], NOW).detail)
       .toBe('cron 0 9 * * * · 新任务 · Pi · xdt-maker');
   });
@@ -167,7 +166,6 @@ describe('schedule model', () => {
     const runs = [
       run({ id: 'running', status: 'running', readAt: undefined }),
       run({ id: 'failed', status: 'failed', errorMsg: 'boom', readAt: undefined }),
-      // 这条已读成功发生在失败之前，不构成恢复。
       run({ id: 'read', status: 'success', firedAt: NOW - 120_000, readAt: NOW }),
     ];
 

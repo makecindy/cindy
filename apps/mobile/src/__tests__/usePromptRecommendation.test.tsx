@@ -16,7 +16,6 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   removeItem: vi.fn(async (key: string) => { storage.delete(key); }),
 } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-// Exercise the real settings and prediction hooks with DOM adapters for native rows.
 vi.mock('@/session/SettingsGroupRows', () => ({
   SettingsGroup: ({ children, messages }: any) => createElement('section', null, children,
     messages?.filter(Boolean).map((message: any) => createElement('p', { key: message.text }, message.text))),
@@ -59,11 +58,6 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 
-// Regression: mobile had no persistent opt-out. Existing prediction tests cover
-// task lifecycle only. These unit cases use the actual settings/store/hook to
-// verify no requests or visible suggestions after opt-out, including cold reads
-// and late responses, plus persistence/reset and write errors (in-memory storage).
-// Standalone run: 42 cases, 2.13s wall-clock on the development machine.
 it('preserves the original enabled default, remembers opt-out, and resets back to enabled', async () => {
   showSettings = true;
   await render(); await advance();
@@ -105,8 +99,6 @@ it('does not request anything before a slow saved opt-out is read', async () => 
   expect(value.prompt).toBeNull();
 });
 
-// Review regression: loading is not opt-out. A completed live turn must still
-// generate once when a delayed read confirms the default or explicit opt-in.
 it.each([null, 'true'])('preserves a live completion while preference loading resolves to %s', async (raw) => {
   let resolve!: (raw: string | null) => void;
   vi.mocked(AsyncStorage.getItem).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
@@ -121,8 +113,6 @@ it.each([null, 'true'])('preserves a live completion while preference loading re
   expect(value.prompt).toBe('Suggested next step');
 });
 
-// Review regression: failed removal must leave a usable reset action, so users
-// can persist the default without toggling to an unwanted value first.
 it('keeps reset available after removal fails and lets the user retry', async () => {
   storage.set(preferenceTesting.storageKey, 'false');
   showSettings = true;
@@ -499,8 +489,6 @@ it('defers an occupied completion until the draft is cleared', async () => {
   await render({ running: false, revision: 20 }); await advance();
   expect(request).not.toHaveBeenCalled();
   await act(async () => composerSource.setDocument(textComposerDocument('')));
-  // Draft occupancy is published on the next frame; let React commit it before
-  // advancing the prediction's own debounce timer.
   await act(async () => vi.advanceTimersToNextFrame());
   await advance();
   expect(request).toHaveBeenCalledTimes(1);
@@ -573,7 +561,7 @@ it('retains the same recommendation through typing, clearing and attachment chan
   const composerSource = createComposerDraftSource(textComposerDocument(''));
   await render({ composerSource }); await advance();
   await act(async () => composerSource.setDocument(textComposerDocument('My draft')));
-  expect(value.prompt).toBe('Suggested next step'); // Presentation owns temporary hiding.
+  expect(value.prompt).toBe('Suggested next step');
   await render({ hasAttachments: true });
   expect(value.prompt).toBeNull();
   await render({ hasAttachments: false });

@@ -9,21 +9,16 @@ function readSource(relativePath: string): string {
 describe('new task remote Agent wiring', () => {
   it('lists remote and shared providers and creates the task with the Agent there', () => {
     const source = readSource('app/sessions/new.tsx');
-    // 被控电脑支持远程 Agent 时,模型列表接上其他电脑与分享的供应商;被控电脑支持给 Worker 选 Agent
-    // 位置时协同草稿与之不互斥,旧被控电脑仍互斥。
     expect(source).toContain('const { catalogs: remoteAgentCatalogs, settled: remoteAgentCatalogsSettled } = useRemoteAgentCatalogsWithStatus({');
     expect(source).toContain('...(remoteAgentSupported && (!collabDraft || workerAgentLocationSupported)');
     expect(source).toContain('catalogs: remoteAgentCatalogs,\n                selectedDeviceId: remoteAgentPick?.deviceId ?? null,');
-    // 供应商组:组里其他电脑收进组那一项(按被控电脑的目录比)。
     expect(source).toContain('hostDeviceId: selectedDeviceId,');
     expect(source).toContain('&& (remoteAgentPick === null || workerAgentLocationSupported);');
     expect(source).toContain('&& capabilities?.supportsOrcaWorkerAgentDevice === true;');
-    // 选中远程行单独记;选本机行清掉。
     const select = source.slice(source.indexOf('const selectUnifiedModel = useCallback'), source.indexOf('const selectFlatModel'));
     expect(select).toContain('const remoteDeviceId = source?.deviceId ?? null;');
     expect(select).toContain('setRemoteAgentChoice({');
     expect(select).toContain('setRemoteAgentChoice(null);');
-    // 普通创建与目标模式都把远程选择落进草稿,且不按被控电脑的目录 / 登录拦。
     expect(source.split('applyRemoteAgentPick(draft, remoteAgentPick)')).toHaveLength(3);
     const remoteSourceGuard = 'const runGuard = () => (effectiveDraft.agentDeviceId || effectiveDraft.pluginEngine';
     expect(source).toContain(remoteSourceGuard + ' || resolveModelRoute) ? Promise.resolve({');
@@ -31,16 +26,11 @@ describe('new task remote Agent wiring', () => {
     expect(source).toContain('confirmUnauthenticated: routedDraft.agentDeviceId || routedDraft.pluginEngine');
     expect(source).toContain('confirmUnauthenticated: effectiveDraft.agentDeviceId');
     expect(source).toContain("agentAuthVerdict === 'unauthenticated' || remoteAgentPick");
-    // 恢复的远程位置与插件引擎拆分行为由 newSessionDraftRecovery.test.ts 直接调用生产
-    // restoreNewSessionDraft 覆盖；这里保留页面接入，防止恢复时漏掉被控电脑身份或插件引擎状态。
     expect(source).toMatch(/restoreNewSessionDraft\(\s*\{\s*setRemoteAgentChoice,\s*setPluginEngineChoice,/);
   });
 });
 
 describe('session Agent switch UI wiring', () => {
-  // L342 protocol/ordering guard. Dropping a screen call site's protection
-  // lets an older host patch replace a newer in-flight pick. The real frame
-  // and pending-write behavior are covered in historyViewProvider.test.tsx.
   it('protects both model pickers until their optimistic settings writes settle', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
     const routeControls = source.slice(source.indexOf('const runControlAction = useCallback'),
@@ -59,19 +49,27 @@ describe('session Agent switch UI wiring', () => {
 
   it('locks guest model controls while preserving message and stop controls', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
-    const modelAccess = source.slice(source.indexOf('const canConfigureSessionModel'), source.indexOf('// 共享模型自造'));
+    const modelAccessStart = source.indexOf('const canConfigureSessionModel');
+    const modelAccessEnd = source.indexOf('const composerDisabledReasonKey = composerDisabledReasonI18nKey(', modelAccessStart);
+    expect(modelAccessStart).toBeGreaterThan(-1);
+    expect(modelAccessEnd).toBeGreaterThan(modelAccessStart);
+    const modelAccess = source.slice(modelAccessStart, modelAccessEnd);
     expect(modelAccess).toContain('canUseRemoteSessionControls');
     expect(modelAccess).toContain('!isSharedTaskPeer(deviceId)');
     expect(source).toContain('disabled={controlBusy || !canConfigureSessionModel}');
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
     expect(source).toContain('if (!canConfigureSessionModel) setModelSheetOpen(false);');
     for (const [start, end] of [
-      ['const setComposerModel', '// 选行 = 原子切'],
+      ['const setComposerModel', 'const selectComposerModelRow = useCallback((row: ProviderModelRow) => {'],
       ['const changeComposerSelectedEffort', 'const changeComposerSelectedFastMode'],
       ['const changeComposerSelectedFastMode', 'const toggleComposerModelPicker'],
-      ['const toggleComposerModelPicker', '// 账号限额按需拉取'],
+      ['const toggleComposerModelPicker', 'const refreshAccountUsage = useCallback(async () => {'],
     ]) {
-      const handler = source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+      const startIdx = source.indexOf(start);
+      const endIdx = source.indexOf(end, startIdx);
+      expect(startIdx).toBeGreaterThan(-1);
+      expect(endIdx).toBeGreaterThan(startIdx);
+      const handler = source.slice(startIdx, endIdx);
       expect(handler).toContain('if (!canConfigureSessionModel)');
     }
     const writer = source.slice(source.indexOf('const writeSessionAgentSwitchIntent'), source.indexOf('const setComposerModel'));
@@ -84,7 +82,6 @@ describe('session Agent switch UI wiring', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
     expect(source).toContain('maker.getSessionAgentSwitchIntent(sessionId)');
     expect(source).toContain('maker.switchSessionAgent(');
-    // 回读的权威意图拆成内置 / 插件引擎两个字段(sessionAgentSwitchIntentPatch)。
     expect(source).toContain('remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionAgentSwitchIntentPatch(result))');
     expect(source).toContain('agentSwitch={sessionAgentSwitchSupported ? {');
     expect(source).toContain('targetAgentKind: modelSheetAgentKind');
@@ -94,15 +91,21 @@ describe('session Agent switch UI wiring', () => {
   it('lists other computers in the model sheet and stages explicit moves while keeping the host capability gates', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
     const writerStart = source.indexOf('const writeSessionAgentSwitchIntent = useCallback');
-    const writer = source.slice(writerStart, source.indexOf('// Context 面板', writerStart));
-    // 唯一写出口把 intent 的位置作为第 7 参转给被控端;没有位置时不发(旧 6 参 wire)。
+    const writerEnd = source.indexOf('const prePlanPermissionModeRef = useRef<string | null>(null);', writerStart);
+    expect(writerStart).toBeGreaterThan(-1);
+    expect(writerEnd).toBeGreaterThan(writerStart);
+    const writer = source.slice(writerStart, writerEnd);
     expect(writer).toContain('nextIntent.agentDeviceId !== undefined');
     expect(writer).toContain('? { agentDeviceId: nextIntent.agentDeviceId }');
-    // Orca 可以切 Agent；Lead / 本机 Worker 要被控电脑声明 supportsOrcaAgentRelocation 才能挪运行位置，
-    // 运行设备 Worker 要声明 supportsOrcaRemoteWorkerAgentRelocation(2026-11-12)；共享任务访客始终不能挪。
     expect(source).toContain('const agentLocationMovable = sessionAgentSwitchSupported');
-    const locationGate = source.slice(source.indexOf('const agentLocationMovable ='),
-      source.indexOf('/** Agent 现在所在的电脑'));
+    const locationGateStart = source.indexOf('const agentLocationMovable =');
+    const locationGateEnd = source.indexOf(
+      'const currentAgentDeviceId = sessionAgentRunsOnOtherComputer(currentSession)',
+      locationGateStart,
+    );
+    expect(locationGateStart).toBeGreaterThan(-1);
+    expect(locationGateEnd).toBeGreaterThan(locationGateStart);
+    const locationGate = source.slice(locationGateStart, locationGateEnd);
     expect(locationGate).toContain('&& !orcaAgentLocationLocked');
     expect(locationGate).toContain('&& !orcaRemoteWorkerLocationLocked');
     const expression = locationGate.match(/const agentLocationMovable = ([\s\S]*?);/)?.[1];
@@ -120,11 +123,9 @@ describe('session Agent switch UI wiring', () => {
       orcaRemoteLead: { leadDeviceId: 'lead', leadSessionId: 'lead-s1', workerLabel: 'worker' } };
     const relocation = { supportsOrcaAgentRelocation: true };
     const remoteWorkerRelocation = { supportsOrcaAgentRelocation: true, supportsOrcaRemoteWorkerAgentRelocation: true };
-    // 旧被控端(没声明运行设备 Worker 换位置)仍不开放，避免点了被拒。
     expect(movable(worker)).toBe(false);
     expect(movable(worker, relocation)).toBe(false);
     expect(movable({ ...worker, orcaRemoteLead: { ...worker.orcaRemoteLead, releasedAt: 1 } })).toBe(false);
-    // 声明后运行设备 Worker(含已结束协同的)与普通任务一样可换电脑。
     expect(movable(worker, remoteWorkerRelocation)).toBe(true);
     expect(movable({ ...worker, orcaRemoteLead: { ...worker.orcaRemoteLead, releasedAt: 1 } }, remoteWorkerRelocation))
       .toBe(true);
@@ -138,11 +139,9 @@ describe('session Agent switch UI wiring', () => {
     }
     expect(source).toContain("&& !isSharedTaskPeer(deviceId)");
     expect(source).toContain("Object.prototype.hasOwnProperty.call(currentSession, 'agentDeviceId')");
-    // 模型列表另列其他电脑的供应商,选中态跟着下一条消息时 Agent 所在的电脑。
     expect(source).toContain(
       'catalogs: modelSheetRemoteCatalogs,\n                    selectedDeviceId: nextAgentDeviceId,',
     );
-    // 供应商组:归组的任务在组那一项里选模型留在此刻运行的那台;挂着换电脑的意图时不按组显示。
     expect(source).toContain('providerGroup: remoteProviderGroup,');
     expect(source).toContain(
       'enabled: agentLocationMovable && modelSheetOpen && !intentChangesAgentLocation(agentSwitchIntent),',
@@ -162,7 +161,6 @@ describe('session Agent switch UI wiring', () => {
       source.indexOf('const browseComposerModelAgent'),
     );
     for (const selector of [rowSelector, unifiedSelector, flatSelector]) {
-      // 位置受限的任务不能借任一选择入口把 Agent 挪出许可范围。
       expect(selector).toContain('resolveAgentLocationPick({');
       expect(selector).toContain('movable: agentLocationMovable,');
       expect(selector).toContain('if (!location) return');
@@ -171,12 +169,10 @@ describe('session Agent switch UI wiring', () => {
         selector.indexOf('setComposerModel('),
       );
     }
-    // 被控电脑自己的列表(旧版 / 扁平)只来自被控电脑。
     expect(rowSelector).toContain('catalogDeviceId: null,');
     expect(flatSelector).toContain('catalogDeviceId: null,');
     expect(unifiedSelector).toContain('const catalogDeviceId = source?.deviceId ?? null;');
 
-    // 已登记换位置时,推理强度 / Fast 改的是 intent 本身(带着位置),不是 setEffort / setFastMode。
     const toggles = source.slice(
       source.indexOf('const changeComposerSelectedEffort'),
       source.indexOf('const toggleComposerModelPicker'),
@@ -185,7 +181,6 @@ describe('session Agent switch UI wiring', () => {
       /\(pluginEngineTask \|\| modelSelectionUsesWindowIntent \|\| orcaModelSelectionUsesIntent \|\| modelSheetAgentKind !== sessionAgentKind \|\| intentChangesAgentLocation\(agentSwitchIntent\)\)/g,
     )).toHaveLength(2);
 
-    // 模型药丸按 Agent 所在电脑的目录显示,带远程标记;读屏标签读出那台电脑。
     expect(source).toContain('providers: composerAgentCatalog.providers,');
     expect(source).toContain('remote={Boolean(nextAgentDeviceId)}');
     expect(source).toContain('accessibilityLabel={composerRuntimeAccessibilityLabel}');
@@ -215,14 +210,17 @@ describe('session Agent switch UI wiring', () => {
       source.indexOf('const browseComposerModelAgent'),
     );
     const helperStart = source.indexOf('const setComposerModel = useCallback');
+    const helperEnd = source.indexOf(
+      'const selectComposerModelRow = useCallback((row: ProviderModelRow) => {',
+      helperStart,
+    );
+    expect(helperStart).toBeGreaterThan(-1);
+    expect(helperEnd).toBeGreaterThan(helperStart);
     const alertHelper = source.slice(
       source.indexOf('const showRemoteModelWindowUnsupported = useCallback'),
       helperStart,
     );
-    const helper = source.slice(
-      helperStart,
-      source.indexOf('// 选行 = 原子切', helperStart),
-    );
+    const helper = source.slice(helperStart, helperEnd);
     const controlAction = source.slice(
       source.indexOf('const runControlAction = useCallback'),
       source.indexOf('const writeSessionAgentSwitchIntent'),
@@ -288,7 +286,6 @@ describe('session Agent switch UI wiring', () => {
     expect(alertHelper).toContain(
       "{ text: t('models.contextWindowSwitch.cancel'), style: 'cancel' }",
     );
-    // Read-only guest guard plus the two legacy window-switch rejection paths.
     expect(helper.match(/return false;/g)).toHaveLength(3);
     expect(helper).not.toContain('setError(');
     expect(controlAction).toContain('applied === false && rollbackPatch && deviceId');
@@ -296,7 +293,6 @@ describe('session Agent switch UI wiring', () => {
   });
 });
 
-// guard: Permission ownership: bot-owned session controls remain host-only while user send/stop remain usable.
 describe("hostManagedSession.test.ts call-site contracts", () => {
 it('hides host-owned settings while preserving permission controls and the composer', () => {
     const source = readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
@@ -311,10 +307,18 @@ it('hides host-owned settings while preserving permission controls and the compo
     expect(source).toContain('currentSession && runtimeOptions ? (');
     expect(source).not.toContain('!sessionManagedByHost ? renderSessionPermissionButton() : null');
     expect(source).toContain('{composerRuntimeSummary ? (');
-    const modelAccess = source.slice(source.indexOf('const canConfigureSessionModel'), source.indexOf('// 共享模型自造'));
+    const modelAccessStart = source.indexOf('const canConfigureSessionModel');
+    const modelAccessEnd = source.indexOf('const composerDisabledReasonKey = composerDisabledReasonI18nKey(', modelAccessStart);
+    expect(modelAccessStart).toBeGreaterThan(-1);
+    expect(modelAccessEnd).toBeGreaterThan(modelAccessStart);
+    const modelAccess = source.slice(modelAccessStart, modelAccessEnd);
     expect(modelAccess).toContain('canUseRemoteSessionControls');
     expect(modelAccess).toContain('!isSharedTaskPeer(deviceId)');
-    const modelPicker = source.slice(source.indexOf('const toggleComposerModelPicker'), source.indexOf('// 账号限额按需拉取'));
+    const modelPickerStart = source.indexOf('const toggleComposerModelPicker');
+    const modelPickerEnd = source.indexOf('const refreshAccountUsage = useCallback(async () => {', modelPickerStart);
+    expect(modelPickerStart).toBeGreaterThan(-1);
+    expect(modelPickerEnd).toBeGreaterThan(modelPickerStart);
+    const modelPicker = source.slice(modelPickerStart, modelPickerEnd);
     expect(modelPicker).toContain('if (!canConfigureSessionModel)');
     expect(modelPicker).toContain('setModelSheetOpen(false);');
     expect(source).toContain('{renderComposerAttachmentButton()}');
@@ -322,7 +326,6 @@ it('hides host-owned settings while preserving permission controls and the compo
   });
 });
 
-// guard: protocol-compatibility.md: never advertise a confirmation handshake the mobile controller cannot honor.
 it('does not advertise unimplemented model-window confirmations across context and transport', () => {
 const contextSource = readFileSync(
       resolve(process.cwd(), "src/device-link/DeviceLinkContext.tsx"),

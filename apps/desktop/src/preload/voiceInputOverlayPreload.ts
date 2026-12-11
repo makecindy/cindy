@@ -1,5 +1,3 @@
-/** 全局语音输入浮窗与词典学习 toast 专用 preload：只暴露语音浮窗、外观、本地主题与 Codex 恢复链路。 */
-
 import { contextBridge, ipcRenderer } from 'electron';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
@@ -55,8 +53,6 @@ function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-// Overlay starts hidden with backgroundThrottling: false; capture initial main
-// broadcast before the lazy renderer entry subscribes and replay it on mount.
 let windowHidden = true;
 onPayload<boolean>('window-hidden-change', (hidden) => {
   windowHidden = hidden;
@@ -115,8 +111,6 @@ async function getSystemPermissions(): Promise<SystemPermissionsSnapshot> {
   return permissions;
 }
 
-// This query broadcasts a microphone update. The microphone snapshot above
-// consumes the payload directly, without starting another system-wide query.
 void getSystemPermissions().catch(() => undefined);
 
 let cachedReadiness: VoiceInputReadinessWire | null = null;
@@ -127,8 +121,6 @@ async function getReadiness(): Promise<VoiceInputReadinessWire> {
 }
 
 function warmReadiness(): void {
-  // Prime Main after the overlay loads or the account changes. Only a check
-  // for an actual recording updates the overlay's usage snapshot.
   void ipcRenderer.invoke('voice-input:get-readiness').catch(() => undefined);
 }
 warmReadiness();

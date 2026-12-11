@@ -99,8 +99,6 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'electronAPI');
 });
 
-// Unit: a search draft survives layout changes, but a different account must not
-// inherit its query, selected projects, or a project-menu request awaiting a window.
 it('retains the search on same-account refresh and clears it on account switch', () => {
   const previous = getDataOwnerGeneration();
   try {
@@ -126,11 +124,6 @@ it('retains the search on same-account refresh and clears it on account switch',
   }
 });
 
-// Dedicated dialogue menu: the real request store and search hook must send
-// explicit group IDs to the correct local/remote origins. Existing lifecycle
-// tests only cover global/project searches. Minimal input: one local and one
-// remote group member without a project identity. Unit, fake timers.
-// Standalone Vitest: 2.79s (1.86s collection).
 describe('dialogue group search scope', () => {
   it('keeps mixed group searches scoped through filter reset, then unlocks back to global search', async () => {
     remoteProjectsStore.setDeviceSessions('remote', 'Mac', [{ id: 'remote-dialogue' } as Session]);
@@ -363,8 +356,6 @@ describe('conversation search request lifecycle', () => {
   });
 });
 
-// Regression: closing search used to erase user input. Exercise real hook state,
-// filter changes and remounts without IPC or wall-clock search delays.
 describe('search draft retention', () => {
   it('retains the exact draft on dismiss, filter changes and remount; clears only on editing', () => {
     const view = mount();

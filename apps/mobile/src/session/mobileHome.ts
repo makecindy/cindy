@@ -18,8 +18,6 @@ export * from '@cindy/maker-shared/mobile-home';
 export function buildMobileHomePresentation(options: MobileHomeOptions): MobileHomePresentation {
   const now = options.now ?? Date.now();
   const translate = createSessionListTranslator();
-  // Shared peers route individual tasks, not device scopes. Retain their task
-  // rows, but discard legacy selections of these synthetic device entries.
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
     ? null : options.selectedDeviceId;
   const base = buildMobileHomePresentationShared({ ...options, selectedDeviceId, localizer: mobilePresentationLocalizer });
@@ -104,10 +102,6 @@ function formatDeviceNames(names: readonly string[]): string {
   }
 }
 
-/**
- * 手机端将子任务收在 Lead 下；旧主机或分页遗漏 Lead 时，保留需要回答的子任务。
- * **只在 mobile 侧过滤**——桌面仍需显示/管理 worker,绝不动共享的 sessionList 过滤逻辑。
- */
 export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole'>>(
   sessions: readonly T[],
   visibleWorkers?: ReadonlySet<string>,
@@ -115,10 +109,6 @@ export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | '
   return sessions.filter((session) => session.orcaRole !== 'worker' || visibleWorkers?.has(session.id));
 }
 
-/**
- * 设备/项目「查看全部」列表的会话派生:先丢掉 Orca worker,再按规范设备 id 与项目目录收口。
- * 结果必须直接喂给该页的 sections / 计数,不能只在别处调用 helper。
- */
 export function selectVisibleDeviceSessions<
   T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
 >(

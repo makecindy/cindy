@@ -1,5 +1,3 @@
-// Read only public items attributed to this child. A forked rollout also contains
-// its parent's private instructions and conversation, sometimes several metadata records.
 import { constants } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import type {
@@ -26,8 +24,6 @@ function parse(line: string): RecordValue {
     return {};
   }
 }
-// Preserve byte offsets across partial writes, CRLF, and UTF-8 chunk boundaries.
-// Skip oversized lines without retaining their contents in memory.
 async function* lines(file: FileHandle, offset: number, size: number) {
   if (offset >= size) return;
   let chunks: Buffer[] = [];
@@ -94,8 +90,6 @@ async function readChild(path: string, childId: string, parent: string, start: n
   try {
     const stat = await file.stat();
     if (!stat.isFile()) return;
-    // Use positional reads for the metadata so the cursor never gets to choose
-    // which record establishes ownership, including on a tail read.
     const chunks: Buffer[] = [];
     let filled = 0;
     let newline = -1;

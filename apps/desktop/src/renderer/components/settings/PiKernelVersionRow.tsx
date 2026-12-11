@@ -15,11 +15,9 @@ function newer(candidate: string | undefined, current: string | null): boolean {
   for (let i = 0; i < 3; i++) {
     if (a[i] !== b[i]) return a[i] > b[i];
   }
-  // Upstream candidates are stable releases; the same core version supersedes a prerelease.
   return current.split('+', 1)[0].includes('-');
 }
 
-/** One harness, one row. Sources and recovery only appear in the action menu. */
 export function PiKernelVersionRow() {
   const { t, i18n } = useTranslation();
   const [state, setState] = useState<PiKernelState | null>(null);
@@ -27,27 +25,22 @@ export function PiKernelVersionRow() {
   const [failed, setFailed] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [target, setTarget] = useState<PiKernelInstallRequest | null>(null);
-  /** An install whose reply was lost after it was sent: settled from the Host's saved selection. */
   const [verifying, setVerifying] = useState<PiKernelInstallRequest | null>(null);
   const verifyingRef = useRef<PiKernelInstallRequest | null>(null);
   const mounted = useRef(false);
   const generation = useRef(0);
   const checkPending = useRef(false);
   const k = (key: string) => t(`settings.about.piKernel.${key}`);
-  // Read through a ref so `refresh` keeps one identity across renders.
   const settle = useRef<(next: PiKernelState) => void>(() => {});
   settle.current = (next: PiKernelState) => {
     const request = verifyingRef.current;
     if (!request || next.operation) return;
-    // The Host could not read the selection: nothing is known yet, so keep the target for the
-    // next read rather than calling it applied or not.
     if (next.error && !next.selectedVersion) return;
     verifyingRef.current = null;
     setVerifying(null);
     if (next.selectedVersion !== request.version) {
       toast.error(t('settings.about.piKernel.notApplied', { version: request.version }));
     } else if (next.error) {
-      // Selected, but the directory it names cannot run: not a usable install.
       toast.error(t('settings.about.piKernel.selectionInvalid'));
     } else {
       const restart = next.restartRequired || next.currentVersion !== request.version;
@@ -72,7 +65,6 @@ export function PiKernelVersionRow() {
     void refresh().then(() => { if (mounted.current) void refresh(true); });
     const onFocus = () => { void refresh(); };
     window.addEventListener('focus', onFocus);
-    // Also observes updates initiated through a managed Pi command.
     const interval = window.setInterval(() => { void refresh(); }, 3_000);
     return () => { mounted.current = false; generation.current++; window.clearInterval(interval); window.removeEventListener('focus', onFocus); };
   }, [refresh]);
@@ -90,8 +82,6 @@ export function PiKernelVersionRow() {
     } catch (error) {
       const detail = extractIpcError(error);
       if (detail?.code === 'RESULT_UNKNOWN') {
-        // The Host may have installed and selected it before the reply was lost: not a failure
-        // until the Host's saved selection says so. Every later state read settles it.
         verifyingRef.current = request;
         if (mounted.current) setVerifying(request);
         return;
@@ -108,9 +98,6 @@ export function PiKernelVersionRow() {
   const upstream = state?.upstream.release;
   const official = state?.official.release;
   const checkError = failed || state?.upstream.error || state?.official.error;
-  // What the next start runs, as the selected executable reports it: after a native in-place
-  // update that is newer than the saved selection. An older Host reports only the selection.
-  // An unusable selection runs nothing; the running kernel is then what an update must beat.
   const current = state?.currentVersion ?? null;
   const next = state?.error ? current : state?.nextVersion ?? state?.selectedVersion ?? current;
   const pendingRestart = !state?.error && !!next && !!current && next !== current;

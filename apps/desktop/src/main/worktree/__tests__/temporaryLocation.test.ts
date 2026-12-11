@@ -5,11 +5,6 @@ import path from 'node:path';
 
 import { isInSystemTemporaryDirectory } from '../temporaryLocation';
 
-// Unit: a repository cloned into a /tmp scratchpad lost every file to macOS tmp_cleaner and left a
-// worktree recycle pause nobody could clear (2026-12). Worktree creation now warns about such
-// locations; this pins which folders count on each platform, including paths that do not exist
-// yet (resolved lexically, so /tmp still matches although it links to /private/tmp). A new file
-// because the module is new and no existing worktree test covers path classification.
 describe('isInSystemTemporaryDirectory', () => {
   it.each([
     ['darwin', '/private/tmp/claude-501/project/scratchpad/engine', {}, true],

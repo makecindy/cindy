@@ -30,16 +30,6 @@ function isIntInRange(value: number, min: number, max: number): boolean {
   return Number.isInteger(value) && value >= min && value <= max;
 }
 
-/**
- * Rust `schemars` integer formats not covered by `ajv-formats`.
- *
- * Formats already provided by `ajv-formats` (`int32`, `int64`, `float`, `double`)
- * are intentionally left untouched to preserve upstream SDK validation semantics.
- * Widths >= 53 bits use inclusive IEEE-754 rounded upper bounds so sentinel
- * maximums such as `JSON.parse('18446744073709551615') === 2 ** 64` (`u64::MAX`)
- * and `JSON.parse('9223372036854775807') === 2 ** 63` (`i64::MAX`) remain valid,
- * while negative unsigned values and values above the rounded bit-width fail.
- */
 export const MCP_NUMERIC_SCHEMA_FORMATS: Readonly<Record<string, FormatDefinition<number>>> = {
   int8: { type: 'number', validate: (value) => isIntInRange(value, MIN_INT8, MAX_INT8) },
   int16: { type: 'number', validate: (value) => isIntInRange(value, MIN_INT16, MAX_INT16) },
@@ -54,16 +44,10 @@ export const MCP_NUMERIC_SCHEMA_FORMATS: Readonly<Record<string, FormatDefinitio
 };
 
 export interface McpJsonSchemaValidatorOptions {
-  /** Maximum compiled validators kept in the bounded LRU cache (default 256). */
   maxCacheEntries?: number;
-  /** Maximum canonicalized schema characters eligible for caching (default 65536). */
   maxCacheableSchemaChars?: number;
 }
 
-/**
- * Build an Ajv instance matching `@modelcontextprotocol/sdk`'s default options
- * plus `ajv-formats` and Rust `schemars` numeric formats not in `ajv-formats`.
- */
 export function createMcpAjvInstance(): Ajv {
   const ajv = new Ajv({
     strict: false,
@@ -176,18 +160,6 @@ function normalizeLimit(value: number | undefined, fallback: number): number {
   return Math.max(0, Math.floor(value));
 }
 
-/**
- * Create a bounded, schemars-aware MCP `jsonSchemaValidator` backed by
- * `AjvJsonSchemaValidator`.
- *
- * Each cache miss compiles on its own isolated `Ajv` instance rather than a
- * single long-lived instance: Ajv's codegen `scope._values`/`scope._scope`
- * retains every compiled schema and function for the lifetime of the `Ajv`
- * instance even after `removeSchema()`. Per-entry isolation guarantees that
- * LRU eviction, repeated oversized schemas, and failed compilations release
- * their entire compilation scope instead of accumulating unbounded memory, and
- * also isolates `$id`/`$anchor` namespaces across servers and driver upgrades.
- */
 export function createMcpJsonSchemaValidator(
   options: McpJsonSchemaValidatorOptions = {},
 ): jsonSchemaValidator {
@@ -229,13 +201,11 @@ export function createMcpJsonSchemaValidator(
 
 let sharedMcpJsonSchemaValidator: jsonSchemaValidator | undefined;
 
-/** Process-wide shared MCP JSON Schema validator for MCP Clients and schema checks. */
 export function getSharedMcpJsonSchemaValidator(): jsonSchemaValidator {
   sharedMcpJsonSchemaValidator ??= createMcpJsonSchemaValidator();
   return sharedMcpJsonSchemaValidator;
 }
 
-/** Reset the shared validator cache in unit tests for deterministic compilation assertions. */
 export function resetSharedMcpJsonSchemaValidatorForTests(): void {
   sharedMcpJsonSchemaValidator = undefined;
 }

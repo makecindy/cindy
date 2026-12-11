@@ -6,18 +6,12 @@ import { iconSize, radius, useTheme } from "@/theme";
 import type { ManagedMarketItem } from "./pluginManagementTypes";
 import { pluginMarketIconUri } from "./pluginMarketCatalog";
 
-/**
- * Market icons arrive as short-lived presigned HTTPS URLs, paired with an immutable content
- * `sha256`. Keying `expo-image`'s `memory-disk` cache by `sha256` lets refreshes and restarts
- * reuse the local disk copy without re-downloading when the signed URL rotates.
- */
-/** Row icons match the installed list (54pt); the detail hero matches the installed detail (72pt). */
 const EDGE = { row: 54, hero: 72 } as const;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 export function pluginMarketIconCacheKey(
   item: Pick<ManagedMarketItem, "icon">,
-  variant: keyof typeof EDGE,
+  variant: keyof typeof EDGE | "thumb",
 ): string | undefined {
   const sha256 = item.icon?.sha256;
   return sha256 && SHA256_RE.test(sha256)
@@ -33,18 +27,33 @@ export function PluginMarketIcon({
   variant: keyof typeof EDGE;
 }) {
   const { colors } = useTheme();
-  const remoteUri = pluginMarketIconUri(item);
-  const cacheKey = pluginMarketIconCacheKey(item, variant);
+  const fullUri = pluginMarketIconUri(item);
+  const thumbnail = variant === "row" ? pluginMarketIconUri(item, "thumbnailUrl") : undefined;
+  const [failedThumbnail, setFailedThumbnail] = useState<string>();
+  const activeThumbnail = thumbnail !== failedThumbnail ? thumbnail : undefined;
+  const remoteUri = activeThumbnail ?? fullUri;
+  const fullKey = pluginMarketIconCacheKey(item, variant);
+  const thumbKey = variant === "row" ? pluginMarketIconCacheKey(item, "thumb") : undefined;
+  const cacheKey = activeThumbnail ? thumbKey : fullKey;
   const [local, setLocal] = useState<{ key: string; uri: string }>();
   useEffect(() => {
-    if (remoteUri || !cacheKey) return;
+    if (remoteUri || !fullKey) return;
     let live = true;
-    void Promise.resolve(ExpoImage.getCachePathAsync?.(cacheKey)).then((path) => {
-      if (path && live) setLocal({ key: cacheKey, uri: path.startsWith("file://") ? path : `file://${path}` });
-    }).catch(() => undefined);
+    async function readCachedIcon() {
+      for (const key of [thumbKey, fullKey]) {
+        if (!live) return;
+        if (!key) continue;
+        const path = await ExpoImage.getCachePathAsync?.(key)?.catch(() => null);
+        if (path && live) {
+          setLocal({ key, uri: path.startsWith("file://") ? path : `file://${path}` });
+          return;
+        }
+      }
+    }
+    void readCachedIcon();
     return () => { live = false; };
-  }, [cacheKey, remoteUri]);
-  const localUri = local && local.key === cacheKey ? local.uri : undefined;
+  }, [fullKey, thumbKey, remoteUri]);
+  const localUri = local && (local.key === thumbKey || local.key === fullKey) ? local.uri : undefined;
   const uri = remoteUri ?? localUri;
   const [failed, setFailed] = useState<string>();
   const box = { width: EDGE[variant], height: EDGE[variant], borderRadius: radius.container };
@@ -60,7 +69,7 @@ export function PluginMarketIcon({
       recyclingKey={cacheKey ?? uri}
       transition={0}
       style={box}
-      onError={() => setFailed(uri)}
+      onError={() => activeThumbnail ? setFailedThumbnail(activeThumbnail) : setFailed(uri)}
       accessibilityIgnoresInvertColors
     />
   ) : (

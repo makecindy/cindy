@@ -2,9 +2,6 @@ import { connect } from 'node:net';
 import type { Server as HttpServer } from 'node:http';
 import { createServer, type SecureContextOptions } from 'node:tls';
 
-/** HTTP/WSS and TURN-over-TLS on one certificate and port. Browsers don't
- * consistently advertise TURN ALPN. Inspect only the first decrypted octet:
- * STUN requests begin with zero, HTTP methods with an ASCII letter. */
 export function createTurnIngress(tls: SecureContextOptions, http: HttpServer, turnSocket: string) {
   const pending = new Set<import('node:net').Socket>();
   let mediaStreams = 0;
@@ -36,8 +33,6 @@ export function createTurnIngress(tls: SecureContextOptions, http: HttpServer, t
     pending.add(socket);
     socket.once('close', () => pending.delete(socket));
   });
-  // The TLS listener owns the port. Mirror the HTTP server lifecycle so Node
-  // initializes its connection list and enforces headers/request deadlines.
   server.once('listening', () => http.emit('listening'));
   server.once('close', () => http.close());
   return { server, closeConnections() { for (const socket of pending) socket.destroy(); } };

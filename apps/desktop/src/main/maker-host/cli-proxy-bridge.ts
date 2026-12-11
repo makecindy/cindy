@@ -1,25 +1,3 @@
-/**
- * 本机 CLI 的 HTTPS CONNECT 代理。Pi、Claude Code 与插件引擎（如 Antigravity ACP）
- * 都可以经原生 SDK 访问外部端点。HTTPS_PROXY 对整棵进程树生效；为一个模型解析出的系统代理
- * 不能套到其它模型或工具，否则内网例外与按域名分流的 PAC 规则都会丢失。
- *
- * 这里在独立 worker_threads 线程里起一个只接受 CONNECT 的 127.0.0.1 端口，每条隧道按
- * **目标主机**解析出口（与本地 proxy 同一个解析器：代理 env 优先，其次系统代理 / PAC）：
- *   - 直连 / PAC 例外 → 直接连目标；
- *   - HTTP 代理 → 经上游 CONNECT；
- *   - SOCKS5 代理 → 经 SOCKS5 打隧道（域名交给代理端解析）。
- *
- * 为什么必须放在独立 Worker 线程：
- *   2026-12-02 实测大仓 worktree / APFS 高磁盘 I/O 期间 Electron 主进程事件循环阻塞
- *   11–26 秒；若桥与主进程共用事件循环，所有子 Agent 的外网 CONNECT 隧道都会撞上
- *   15 秒建连超时，被桥主动打回 `HTTP/1.1 502 Bad Gateway`。
- *   放进独立 Worker 后，TCP 监听、建连计时与双向转发完全脱离主进程事件循环；Worker 内
- *   只缓存已解析到的代理出口（含 stale-while-revalidate）；没有可复用出口时，解析超时即拒绝隧道。
- *
- * 纯 TCP 转发，TLS 在客户端与目标之间端到端，这里看不到请求内容与凭证。明文 HTTP 请求
- * 一律 405，不做正向代理。只监听回环地址，按需启动，整个进程生命周期复用一个端口。
- */
-
 import { Worker } from 'node:worker_threads';
 
 import { parseOutboundProxyUrl, type OutboundProxyTarget } from '@cindy/anthropic-compat-proxy';
@@ -28,23 +6,16 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('cli-proxy-bridge');
 
-/** 上游建连（直连 / CONNECT / SOCKS 握手）整体超时。 */
 const DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS = 15_000;
-/** Worker 侧按目标 URL 缓存代理出口的 TTL（命中时完全不经主进程）。 */
 const DEFAULT_ROUTE_CACHE_TTL_MS = 60_000;
-/** 缓存过期后等待主进程刷新出口的上限；超时直接复用上次有效缓存（stale-while-revalidate）。 */
 const DEFAULT_RESOLVE_STALE_WAIT_MS = 1_500;
-/** 首次冷查等待主进程解析出口的上限；超时不建立上游连接。 */
 const DEFAULT_RESOLVE_COLD_TIMEOUT_MS = 2_500;
-/** 关闭 Worker 时等待优雅退出的上限，超时后强制 terminate。 */
 const CLOSE_GRACE_TIMEOUT_MS = 2_000;
 
-/** 按目标 URL 解析出口：返回代理地址（http:// / socks5://），null = 直连。 */
 export type CliProxyResolver = (
   targetUrl: string,
 ) => string | null | undefined | Promise<string | null | undefined>;
 
-/** 可选时序覆盖（供单测在百毫秒内确定性覆盖缓存/超时分支，生产默认留空）。 */
 export interface CliProxyBridgeOptions {
   upstreamConnectTimeoutMs?: number;
   routeCacheTtlMs?: number;
@@ -64,12 +35,6 @@ type MainToWorkerMessage =
   | { type: 'reset-cache'; epoch: number }
   | { type: 'close' };
 
-/**
- * 自包含 Worker 源码（零外部包依赖，仅用 Node 内置 http/net/worker_threads）：
- * 桌面 Electron 打包、Vitest 与 Node Host（apps/host）均可直接加载，无需额外构建产物。
- * 出口 URL 解析留在主进程（复用 @cindy/anthropic-compat-proxy 的 parseOutboundProxyUrl），
- * Worker 只接收已规范化且去敏感字段后的结构化目标（proxy.url 已脱敏，不含凭证）。
- */
 const BRIDGE_WORKER_SOURCE = `'use strict';
 const http = require('node:http');
 const net = require('node:net');
@@ -554,7 +519,6 @@ function postToWorker(w: Worker, message: MainToWorkerMessage): void {
   try {
     w.postMessage(message);
   } catch {
-    // Worker already exiting or terminated.
   }
 }
 
@@ -585,10 +549,6 @@ function handleResolveRequest(w: Worker, id: number, targetUrl: string, epoch: n
     );
 }
 
-/**
- * 确保桥已监听，返回可作为 HTTPS_PROXY 的地址（`http://127.0.0.1:<port>`）。
- * resolver 按目标解析出口；之后新建的隧道都用最近一次给的 resolver。
- */
 export function ensureCliProxyBridge(
   resolver: CliProxyResolver,
   options?: CliProxyBridgeOptions,
@@ -612,7 +572,6 @@ export function ensureCliProxyBridge(
       epoch: resolverEpoch,
     },
   });
-  // Worker 线程本身不阻止主进程退出；显式关闭走 closeCliProxyBridge()。
   w.unref();
 
   let settled = false;
@@ -678,7 +637,6 @@ export function ensureCliProxyBridge(
   return pending;
 }
 
-/** 关闭桥与所有隧道（app 退出、单测）。 */
 export function closeCliProxyBridge(): Promise<void> {
   const w = activeWorker;
   activeWorker = null;

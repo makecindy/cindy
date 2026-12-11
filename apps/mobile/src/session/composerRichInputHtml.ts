@@ -1,4 +1,3 @@
-/** Self-contained HTML runtime for the mobile inline-atom composer WebView. */
 import type { ComposerDocument } from '@/session/composerDocument';
 import {
   MAX_PASTED_IMAGE_BASE64_CHARS,
@@ -36,11 +35,6 @@ export interface ComposerRichInputConfig {
   theme: ComposerRichInputTheme;
 }
 
-/**
- * The editor intentionally has no network dependencies. Native owns the
- * semantic document; this page owns IME/selection and reports normalized DOM
- * changes without replacing the active IME's DOM on native acknowledgements.
- */
 export function buildComposerRichInputHtml(config: ComposerRichInputConfig): string {
   const bootstrap = JSON.stringify(config).replace(/</g, '\\u003c');
   const composerTextPadding = composerTextPaddingForPlatform(config.platform ?? 'ios', {
@@ -530,9 +524,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     selection.addRange(range);
   };
 
-  // Android can hide the WebView before an injected Send read runs. Deliver a
-  // final DOM read at that transition, with the same pending-paste barrier.
-  if (config.platform === 'android') document.addEventListener('visibilitychange', () => {
+  if (config.platform === 'android' || config.platform === 'ios') document.addEventListener('visibilitychange', () => {
     if (!document.hidden) return;
     const pendingPaste = Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker));
     post({ type: 'hidden-snapshot', capturedAt: Date.now(), documentId, document: readDocument(), pendingPaste });

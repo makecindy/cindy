@@ -21,6 +21,7 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { usePrActions, usePrRefsForSession, usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusColor, PR_STATUS_ICON } from '@/features/cc-agent/gitContextPrVisuals';
+import { useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { cn } from '@/lib/utils';
 import { readWorkingPhase, WORKING_PHASE_KEYS } from '../../../shared/workingStatus';
 import type { BotCollaborationMeta } from '../../../shared/botCollaboration';
@@ -28,10 +29,6 @@ import { readBotCollaborationMeta } from '../../../shared/botCollaboration';
 import { useBotTaskSession } from './BotSessionTaskLink';
 import { useRemoteBots } from './useRemoteBots';
 
-/**
- * 「用时」是说给人听的，不是给日志看的：中文界面里 `8s` 和「用时」并排是两套语言。
- * 单位走 i18n，按秒 / 分 / 时+分 / 天+时+分显示。
- */
 export function formatBotCollaborationDuration(
   t: (key: string, options?: Record<string, unknown>) => string,
   startedAt: number,
@@ -54,7 +51,6 @@ export function formatBotCollaborationDuration(
   });
 }
 
-/** 只认结构化标记；形状不对就当没有卡，交回普通文本渲染。 */
 export function readBotCollaborationCardData(
   data: Record<string, unknown> | undefined,
 ): { meta: BotCollaborationMeta; text: string } | null {
@@ -65,18 +61,15 @@ export function readBotCollaborationCardData(
 
 interface Props {
   data?: Record<string, unknown>;
-  /** 卡片所在的父任务。 */
   sessionId?: string;
 }
 
-/** The one card for a V1 background task, in the reply column. Read-only history. */
 export function BotSessionTaskCard({ data, sessionId }: Props) {
   const parsed = readBotCollaborationCardData(data);
   if (!parsed || parsed.meta.role !== 'delegation-request') return null;
   return <BotTaskCard card={parsed.meta} sessionId={sessionId} />;
 }
 
-/** A quiet persisted trace for a message added to an already-running task. */
 export function BotSessionTaskMessageTrace({ data }: Pick<Props, 'data'>) {
   const parsed = readBotCollaborationCardData(data);
   const { t } = useTranslation();
@@ -86,7 +79,6 @@ export function BotSessionTaskMessageTrace({ data }: Pick<Props, 'data'>) {
     <div className="my-1.5 flex items-start gap-2 text-12 leading-relaxed text-[var(--text-tertiary)]">
       <Megaphone size={13} className="mt-[3px] shrink-0" aria-hidden="true" />
       <span className="min-w-0 break-words">
-        {/* Old traces carry no text; they keep the generic copy. */}
         {preview ? t('bots.collab.messageSentWithText', { text: preview }) : t('bots.collab.messageSent')}
       </span>
     </div>
@@ -142,13 +134,6 @@ function StatusGlyph({ state }: { state: CardState }) {
   );
 }
 
-/**
- * V1 background task card, read-only. A `delegation-request` anchor shows the stored task row
- * (nothing updates it any more: an unfinished row shows the original task's real running state,
- * otherwise "unknown"); a `delegation-result` receipt keeps its frozen status, text, files and
- * error, reading only the title and PR links from the original task. `attached` is the receipt
- * under the bot's closing reply: its result starts open.
- */
 export function BotTaskCard({
   card,
   sessionId,
@@ -158,7 +143,6 @@ export function BotTaskCard({
   card: BotCollaborationMeta;
   sessionId?: string;
   attached?: boolean;
-  /** Inside a message bubble (group chat): a flat inset instead of a bordered card. */
   inset?: boolean;
 }) {
   const { t } = useTranslation();
@@ -168,6 +152,8 @@ export function BotTaskCard({
   const frozen = card.role === 'delegation-result' ? card.result : undefined;
   const parentSessionId = sessionId ?? card.parentSessionId ?? null;
   const childSessionId = ref.targetId;
+  const peekingTaskId = useActiveBotGlanceTaskId(parentSessionId);
+  const isPeeking = Boolean(childSessionId && peekingTaskId === childSessionId);
   const remoteBots = useRemoteBots();
   const online =
     !ref.sourceDeviceId || remoteBots.some((bot) => bot.deviceId === ref.sourceDeviceId && bot.online);
@@ -196,7 +182,6 @@ export function BotTaskCard({
     ? t(`bots.collab.status.${frozen.status}`)
     : t(`bots.collab.status.${state === 'failed' && row ? row.status : state}`);
 
-  // 只在还在干活时起秒级 tick，收拢后不再空转。
   useEffect(() => {
     if (!live || frozen) return;
     setNow(Date.now());
@@ -239,15 +224,8 @@ export function BotTaskCard({
   const files: string[] = frozen
     ? frozen.artifacts.map((file) => file.absolutePath)
     : (row?.artifacts ?? []).flatMap((file) => (file.absolutePath ? [file.absolutePath] : []));
-  // Older remote hosts may omit the list; never let a missing field break the card.
   const fileCount = frozen ? frozen.artifacts.length : (row?.artifacts?.length ?? 0);
-  // Relative links in the result belong to the background task's own directory, which may
-  // differ from the Bot's main task: the frozen receipt records it, the live card reads the
-  // child session's. The surrounding chat's directory is only the last resort.
   const workingDir = frozen?.workingDir ?? session?.workingDir ?? fileContext.workingDir;
-  // The result is the child's: a confirmed-local chat does not make a child that runs on another
-  // device (or over SSH, or with a conflicting origin) local, and its directory must not be
-  // searched on this machine. Until the child's row has loaded its ownership is unknown.
   const childLocalConfirmed =
     fileContext.localConfirmed === true &&
     session !== null &&
@@ -326,10 +304,9 @@ export function BotTaskCard({
       data-bot-task-card={state}
       className={inset
         ? 'w-full min-w-0 rounded-lg bg-[var(--surface)] px-3 py-2.5'
-        : 'my-2 w-full min-w-0 max-w-[560px] rounded-xl border border-[var(--msg-tool-card-border)] bg-[var(--msg-tool-card-bg)] px-3 py-2.5'}
+        : 'my-1.5 w-full min-w-0 max-w-[620px] py-0.5'}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <StatusGlyph state={state} />
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span className="sr-only">{statusLabel}</span>
         <button
           data-chat-copy-content
@@ -337,15 +314,21 @@ export function BotTaskCard({
           disabled={!canOpen}
           onClick={ref.open}
           title={statusLabel}
-          className="min-w-0 flex-1 truncate text-left text-13 font-medium text-[var(--text-primary)] underline-offset-[3px] enabled:hover:underline disabled:cursor-default"
+          className={cn(
+            'inline-flex h-6 max-w-full items-center gap-1.5 rounded-lg border px-2 text-left text-12 font-medium text-[var(--text-primary)] transition-colors',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default',
+            isPeeking
+              ? 'border-[var(--text-tertiary)] bg-[var(--surface-chip)]'
+              : 'border-[var(--border-default)] bg-[var(--surface-elevated)] enabled:hover:border-[var(--border-default)] enabled:hover:bg-[var(--surface-chip)]',
+          )}
         >
-          {title}
+          <StatusGlyph state={state} />
+          <span className="min-w-0 truncate">{title}</span>
         </button>
-        {/* The title keeps its room in a narrow column (Thread open); the meta line gives way first. */}
         <span className="min-w-0 max-w-[55%] shrink truncate text-11 text-[var(--text-tertiary)]">{meta}</span>
       </div>
       {line2 ? (
-        <div className="mt-1 flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+        <div className="mt-1 flex min-w-0 items-center gap-1.5 pl-0.5 text-12 text-[var(--text-secondary)]">
           {line2}
         </div>
       ) : null}

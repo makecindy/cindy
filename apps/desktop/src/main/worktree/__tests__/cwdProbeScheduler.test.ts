@@ -71,11 +71,9 @@ describe('cwd probe scheduling', () => {
       const detect = createCwdProbeScheduler(probe);
       const controller = new AbortController();
       const pending = detect('/tmp/wt/cancelled', controller.signal);
-      // Let the shared probe actually start before the window closes.
       await new Promise<void>(resolve => setImmediate(resolve));
       controller.abort(new Error('window closed'));
       await expect(pending).rejects.toThrow('window closed');
-      // The shared probe rejects with no observer; give Node a full turn to report it.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(probe).toHaveBeenCalledTimes(1);
     } finally {

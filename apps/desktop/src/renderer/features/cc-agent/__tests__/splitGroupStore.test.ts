@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// 副窗口(「在新窗口打开」)与主窗共享同源 localStorage;store 依赖该判定决定
-// 是否触碰共享持久化。用可变开关模拟两种窗口环境。
 let secondaryWindow = false;
 vi.mock('@/lib/secondaryWindow', () => ({
   isSecondaryWindow: () => secondaryWindow,

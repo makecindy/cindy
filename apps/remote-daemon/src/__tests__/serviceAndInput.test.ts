@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证独立守护进程的跨平台 OS 服务安装/卸载管理（macOS LaunchAgent
- *   含独立 CindyRemoteDaemon.app 入口、Linux systemd --user、Windows Scheduled Task）、首次原子版本化安装
- *   且不覆盖已有运行版本，以及零 Electron 的 `NativeInputBridge` 真实子进程 stdin/stdout 协议（`--check`、
- *   `--lock-state`、`--lock-screen`、归一化坐标映射与 `ok` ACK 闭环）。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（独立安装目录 + OS 服务拉起 current + 零 Electron 输入桥接）。
- * - 现有覆盖缺口：serviceManager 与 nativeInputBridge 为新增关键交付，此前无独立单测。
- * - 最小失败输入：installPlatformService 若直接覆写已运行版本或 NativeInputBridge 未归一化坐标即破坏升级安全/远控精度。
- * - tier：unit（本地临时目录 + 注入 command runner + 轻量 mock helper 子进程，无 sleep，运行 < 1s）。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,7 +32,6 @@ describe('OS service manager & NativeInputBridge', () => {
       return { stdout: '', stderr: '' };
     };
 
-    // 1. macOS with independent CindyRemoteDaemon.app bundle executable
     const macBundleExec = path.posix.join(
       daemonRoot,
       'current',
@@ -69,7 +57,6 @@ describe('OS service manager & NativeInputBridge', () => {
     expect(writtenPlist).toContain('app.cindy.remote-daemon');
     expect(calls.some((c) => c.file === 'launchctl' && c.args[0] === 'bootstrap')).toBe(true);
 
-    // Calling installPlatformService again with v0.2.0 must NOT overwrite active v0.1.0 in place!
     const release2Dir = path.join(tmpRoot, 'rel-0.2.0');
     await fs.mkdir(release2Dir, { recursive: true });
     await fs.writeFile(path.join(release2Dir, 'daemon.mjs'), '// v0.2.0\n', 'utf8');
@@ -92,7 +79,6 @@ describe('OS service manager & NativeInputBridge', () => {
     });
     await expect(fs.access(macInstall.spec.unitPath)).rejects.toThrow();
 
-    // 2. Linux systemd --user
     calls.length = 0;
     const linuxInstall = await installPlatformService({
       daemonRoot,
@@ -107,7 +93,6 @@ describe('OS service manager & NativeInputBridge', () => {
       { file: 'systemctl', args: ['--user', 'enable', '--now', 'cindy-remote-daemon.service'] },
     ]);
 
-    // 3. Windows Scheduled Task
     calls.length = 0;
     const winInstall = await installPlatformService({
       daemonRoot,
@@ -122,7 +107,6 @@ describe('OS service manager & NativeInputBridge', () => {
   });
 
   it('maps input on a negative-origin display, releases before EOF, and rejects unknown bounds (#15119)', async () => {
-    // Write a lightweight POSIX/Node mock helper speaking the exact native input binary contract.
     if (process.platform === 'win32') return;
     const logFile = path.join(tmpRoot, 'received-input.jsonl');
     const helperBin = path.join(tmpRoot, 'mock-native-input');

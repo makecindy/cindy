@@ -1,11 +1,3 @@
-/**
- * Electron-free saved-account vault persistence, listing, and Passport sync core
- * shared by the Desktop main process (`authManager.ts`) and Node Host (`apps/host`).
- *
- * Locking and network transport stay with the caller; this module owns the exact
- * vault schema, tombstone-first write/rollback order, account listing sort order,
- * and compare-and-swap rules so both processes read and write one identical format.
- */
 import {
   accountVaultKey,
   AuthApiError,
@@ -55,10 +47,6 @@ function parseLogoutTombstonesRaw(raw: string | null): string[] {
   return [...new Set(parsed.accountKeys.filter((key): key is string => parseDesktopAccountKey(key) !== null))];
 }
 
-/**
- * Read the saved-account vault and logout tombstones from a generic credential store
- * (same semantics as Desktop's `readAuthAccountVault`).
- */
 export function readAuthAccountVaultFromStore(
   store: Pick<AuthVaultStore, 'read'>,
   options: { allowUnreadable?: boolean; recoverInvalidForExplicitLogin?: boolean } = {},
@@ -177,11 +165,6 @@ export function readAuthAccountVaultFromStore(
   };
 }
 
-/**
- * Persist tombstones first, then the legacy-v1-compatible aggregate vault,
- * restoring the previous tombstones if the aggregate write fails.
- * Returns a rollback function that restores both records to their pre-write state.
- */
 export function writeAuthAccountVaultToStore(
   store: AuthVaultStore,
   vault: AuthAccountVault,
@@ -206,7 +189,6 @@ export function writeAuthAccountVaultToStore(
       if (previousTombstonesRaw === null) store.remove(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
       else store.write(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, previousTombstonesRaw);
     } catch {
-      // Surface the primary write failure.
     }
     throw error;
   }
@@ -252,10 +234,6 @@ export function writePassportSessionToVaultCore(
   });
 }
 
-/**
- * Commit a freshly completed login's resource + optional passport session into `vault`
- * (same semantics as Desktop's `commitDesktopLoginSessions`).
- */
 export function applyLoginCredentialsToVault(
   vault: AuthAccountVault,
   input: {
@@ -343,21 +321,12 @@ export function listSavedAccountsFromVault(
   return { accounts, mutationAllowed };
 }
 
-/**
- * Shared Passport renewal & membership sync core (docs/host/client-mode-account-switch.md §8.4, §9.6):
- * 1. Read vault snapshot outside the lock.
- * 2. Refresh each saved passport outside the lock, and IMMEDIATELY persist the rotated
- *    `accountRefreshToken` before fetching memberships (Passport tokens have no replay grace window).
- * 3. Fetch updated memberships outside the lock, then persist them via `replacePassportIfCurrent`,
- *    which acquires the lock, re-reads the vault, and writes only if the rotated token is still current.
- */
 export async function syncSavedAccountsCore(ports: {
   readVault(): AuthAccountVault;
   refreshPassport(passport: StoredPassportSession): Promise<{
     accountToken: string;
     expectedAccountRefreshToken: string;
     accountRefreshToken: string;
-    /** Set true when `refreshPassport` itself already persisted the rotated token under lock. */
     tokenPersisted?: boolean;
   }>;
   getMemberships(realm: AuthRegion, accountToken: string): Promise<AccountMembership[]>;
@@ -407,10 +376,6 @@ export async function syncSavedAccountsCore(ports: {
   }
 }
 
-/**
- * Compare-and-swap a rotated Resource token inside a locked vault mutation,
- * without marking the account active (used by Host switch preflight step 2).
- */
 export function replaceResourceSessionInVault(
   vault: AuthAccountVault,
   input: {
@@ -428,9 +393,6 @@ export function replaceResourceSessionInVault(
   return 'stored';
 }
 
-/**
- * Compare-and-swap a rotated Passport token inside a locked vault mutation.
- */
 export function replacePassportSessionInVault(
   vault: AuthAccountVault,
   input: {
@@ -449,7 +411,6 @@ export function replacePassportSessionInVault(
   return 'stored';
 }
 
-/** Remove a saved Resource session only when the vault still holds one of the proven-rejected tokens. */
 export function removeRejectedResourceSessionInVault(
   vault: AuthAccountVault,
   input: { accountKey: string; rejectedRefreshTokens: readonly string[] },
@@ -462,10 +423,6 @@ export function removeRejectedResourceSessionInVault(
   return 'removed';
 }
 
-/**
- * Resolve the ownerId recorded by the persisted account vault or session for a profile.
- * Returns `{ ownerId, accountKey, realm, passportId }` when determinable without network.
- */
 export function readStoredActiveAccountFromVault(
   store: Pick<AuthVaultStore, 'read'>,
 ): { ownerId: string; accountKey: string; realm: AuthRegion; passportId: string } | null {

@@ -6,11 +6,6 @@ import type { GithubSetupOpenRequest } from '../../../shared/githubSetup';
 import { GithubAccountCard } from './GithubAccountCard';
 import { GithubSetupDialog } from './GithubSetupDialog';
 
-/**
- * Opens Cindy's GitHub sign-in dialog when main asks this window to (a task requested to connect a
- * plugin that signs in through this computer's GitHub login, or to refresh SAML SSO / scopes).
- * Main sends the request to one window only, so whichever window receives it shows the dialog.
- */
 export function GithubSetupRequestHost() {
   const { t } = useTranslation();
   const [request, setRequest] = useState<GithubSetupOpenRequest | null>(null);

@@ -32,10 +32,6 @@ beforeEach(() => {
 });
 afterEach(() => { usage.__resetClaudeAccountUsageForTesting(); vi.useRealTimers(); });
 
-// Unit regression: invoke the production refresh through the real serverApiClient
-// and simulated Electron HTTP exit. Old 404/501 handling read the inference Key;
-// parser-only mocks could not catch that fallback. No real network or credentials.
-// Minimal input: signed-in org, no synced credentials, unsupported /quota response.
 describe('quota through real server API client', () => {
   it('reads quota with login authentication before inference credentials exist', async () => {
     await usage.triggerClaudeAccountUsageRefresh(true);

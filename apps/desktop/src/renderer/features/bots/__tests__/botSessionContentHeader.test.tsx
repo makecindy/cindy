@@ -1,9 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 伙伴对话头部:名字/头像 + 设置齿轮,两个入口都跳设置页;电脑与切换都收进近况浮层,头部不再单列。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -62,9 +58,6 @@ afterEach(() => {
 });
 
 describe('BotSessionContentHeader', () => {
-  // Unit/jsdom, Windows feedback on #14061: use the actual route registration
-  // instead of rendering the header alone. One teammate is enough to check that
-  // the sole settings action moves to the body only on Windows.
   it.each(['win32', 'darwin'] as const)('places the settings button in the correct %s region', (platform) => {
     vi.stubGlobal('electronAPI', { ...window.electronAPI, platform });
     function HeaderSlot() {
@@ -104,7 +97,6 @@ describe('BotSessionContentHeader', () => {
     deviceData.local = [localCindy];
     const view = render(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true }} />);
     expect(screen.getByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeTruthy();
-    // Channel routes and read-only history reuse this header without the canonical flag.
     view.rerender(<BotSessionContentHeader bot={localCindy} />);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
     view.rerender(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true, deviceId: 'cloud', deviceName: 'Cloud' }} />);
@@ -153,9 +145,6 @@ describe('BotSessionContentHeader', () => {
     expect(screen.queryByText('Office')).toBeNull();
   });
 
-  // Production header, DESIGN §14.6: the old colour-class assertion did not
-  // observe keyboard use or describe the icon. Two Tabs expose the missing Tip.
-  // Tier: unit/jsdom; actual themed colours are checked by the UI fixture.
   it('describes settings on keyboard focus and opens them with Enter', async () => {
     const user = userEvent.setup();
     render(<BotSessionContentHeader bot={bot} />);

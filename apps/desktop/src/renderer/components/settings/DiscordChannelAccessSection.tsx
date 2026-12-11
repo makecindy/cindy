@@ -36,7 +36,6 @@ import { imBotSettings } from './ImBotSection.settings-search';
 
 type Permissions = DiscordBotChannelPermissions;
 
-/** 缺哪些非致命权限：机器人仍能回复，但流式编辑 / 卡片 / 文件之类会受限。 */
 const LIMITED_PERMISSION_KEYS = ['readHistory', 'embed', 'attachFiles', 'sendInThreads'] as const;
 
 function missingPermissionKeys(
@@ -45,16 +44,6 @@ function missingPermissionKeys(
   return LIMITED_PERMISSION_KEYS.filter((key) => !permissions[key]);
 }
 
-/**
- * 「服务器频道」：每个服务器一行（名称 + 开关 + 摘要），默认全部关闭。
- * 首次开启 = 该服务器全部文字频道（包含之后新增的）；「更多设置」里可改成仅指定频道。
- * 不论哪种范围，都要直接 @ 机器人才会响应；频道里的话题随父频道准入，各自独立上下文。
- *
- * - 设置 → IM 机器人 → Discord（个人 bot）：只有用户。
- * - 伙伴设置 →「消息平台」某条 Discord 连接（传 `members`）：「更多设置」里多一个「允许频道成员使用」，默认关；
- *   开启后成员沿用该伙伴既有的权限、工具与共享记忆（见 cindy-bots-runtime.md）。白名单按连接各一份，
- *   `sourceKey` 是连接 id。
- */
 export function DiscordChannelAccessSection({
   connected,
   source = personalDiscordChannelAccessSource,
@@ -80,7 +69,6 @@ export function DiscordChannelAccessSection({
     () => new Map((guilds ?? []).map((guild) => [guild.id, guild])),
     [guilds],
   );
-  // 白名单里有、但当前连接已看不到的服务器 / 频道（被删 / 机器人被移出服务器）：留着会让人以为还开着。
   const unavailable = useMemo(() => {
     if (!guilds || !access) return [];
     const items: Array<{ guildId: string; channelId?: string }> = [];
@@ -139,7 +127,6 @@ export function DiscordChannelAccessSection({
           <span className="block text-13 font-medium text-[var(--settings-section-title)]">
             {t('settings.discordBot.channels.title')}
           </span>
-          {/* 摘要只描述真实状态：读取中显示「读取中…」，读取失败 / 不支持时错误已在下面提示，不再留着加载摘要。 */}
           {(enabledCount !== null || (error !== 'load' && error !== 'unsupported')) && (
             <span className="block text-12 text-[var(--settings-section-desc)]">
               {enabledCount === null
@@ -305,7 +292,6 @@ export function DiscordChannelAccessSection({
   );
 }
 
-/** 一个服务器：主行（名称 + 摘要 + 开关）+ 开启后的「更多设置」。 */
 function GuildRows(props: {
   guild: DiscordGuilds[number];
   state: ReturnType<typeof guildState>;
@@ -426,7 +412,6 @@ function GuildRows(props: {
                       <Switch
                         data-settings-search-action="Turn one Discord server channel on or off for the bot"
                         checked={selected}
-                        // 已选的永远能取消；没有发言权限的频道不让新选（选了也答不了）。
                         disabled={!selected && !canUse}
                         onCheckedChange={(next) => props.onChannel(channel.id, next)}
                         aria-label={t('settings.discordBot.channels.toggleAria', {

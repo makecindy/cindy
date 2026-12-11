@@ -13,8 +13,6 @@ export default {
       export function useOptionalAuthDeviceId() { return 'fixture-self'; }`,
   },
   async ready(page) {
-    // The isolated HTTP fixture is not a secure context. Production runs in the
-    // trusted app renderer; fake only UUID generation at this native boundary.
     await page.evaluate(() => {
       if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', { value: () => {
         const bytes = crypto.getRandomValues(new Uint8Array(16));

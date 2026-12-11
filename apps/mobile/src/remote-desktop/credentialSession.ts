@@ -55,7 +55,6 @@ export function credentialErrorKey(error: unknown): string {
   return "credentialRequired";
 }
 
-/** Media leases may be recreated without recreating this security session. */
 export class RemoteDesktopCredentialSession {
   private state: {
     handle: string;
@@ -201,8 +200,6 @@ export class RemoteDesktopCredentialSession {
         throw error;
       }
     }
-    // Prepare the secure channel while capture starts, but do not request
-    // password/Face ID until the caller has shown this connection's first frame.
     if (unlock?.beforeAuthentication)
       await credentialStep("wait-for-first-frame", unlock.beforeAuthentication);
     check();

@@ -2,8 +2,6 @@ import AppIntents
 internal import CindyShortcuts
 import Foundation
 
-/// Registers Cindy's ready-to-use App Shortcuts with Siri, Spotlight, Shortcuts gallery, and
-/// iPhone Action Button → Shortcut picker. Phrases are localized via `AppShortcuts.strings`.
 @available(iOS 16.0, *)
 struct CindyAppShortcutsProvider: AppShortcutsProvider {
   static var shortcutTileColor: ShortcutTileColor = .red
@@ -69,8 +67,6 @@ struct CindyAppShortcutsProvider: AppShortcutsProvider {
   }
 }
 
-/// Hook discovered via `NSClassFromString("CindyShortcutsRegistrar")` from `CindyShortcutsAppDelegate`
-/// so catalog updates refresh Siri / Shortcuts dynamic parameters without patching `AppDelegate.swift`.
 @available(iOS 16.0, *)
 @objc(CindyShortcutsRegistrar)
 final class CindyShortcutsRegistrar: NSObject {

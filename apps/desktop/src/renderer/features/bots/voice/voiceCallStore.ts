@@ -7,26 +7,28 @@ import type {
 import type { VoiceQuestionBridge } from '@/components/new-chat/voiceQuestionSelection';
 import type { FloatingVoicePopoverSide } from './floatingVoiceGeometry';
 
-/** Where one window can show the call of a task it currently has on screen. */
 export type VoiceCallSlot = {
   element: HTMLElement;
   openTask(clientId: string): void;
-  /** Present only while this page's question card is on screen to take a spoken answer. */
   questionBridge?: VoiceQuestionBridge;
-  /** Page-local reasons the call must stay paused; the host reads them live. */
   blocked: boolean;
 };
-/** Stable between audio frames, so task pages do not rerender with the level meter. */
 export type VoiceCallSummary = {
   open: boolean;
   botName: string | null;
+  deviceId: string | null;
   sessionId: string | null;
   callId: string | null;
 };
 
-const CLOSED: VoiceCallSummary = { open: false, botName: null, sessionId: null, callId: null };
+const CLOSED: VoiceCallSummary = {
+  open: false,
+  botName: null,
+  deviceId: null,
+  sessionId: null,
+  callId: null,
+};
 
-/** Shared presentation signals from the out-of-flow floating slot to its portalled toolbar. */
 export type FloatingVoiceSurfaceState = {
   popoverSide: FloatingVoicePopoverSide;
   dragStartSeq: number;
@@ -34,6 +36,7 @@ export type FloatingVoiceSurfaceState = {
 
 let status: VoiceCallStatus | null = null;
 let summary = CLOSED;
+let remoteLevel = 0;
 let removeRemote: (() => void) | null = null;
 let localCommands: ((command: VoiceCallCommand) => boolean) | null = null;
 let floatingSlot: HTMLElement | null = null;
@@ -42,9 +45,9 @@ let floatingSurfaceState: FloatingVoiceSurfaceState = {
   dragStartSeq: 0,
 };
 const slots = new Map<string, VoiceCallSlot>();
-/** Tasks whose page left while holding the call paused; only the page can say it cleared. */
 const latchedBlocked = new Set<string>();
 const statusListeners = new Set<() => void>();
+const levelListeners = new Set<() => void>();
 const slotListeners = new Set<() => void>();
 const floatingSurfaceListeners = new Set<() => void>();
 
@@ -54,47 +57,65 @@ function notify(listeners: Set<() => void>): void {
 
 function setStatus(next: VoiceCallStatus | null): void {
   status = next;
+  const nextLevel = next?.open ? next.state.level : 0;
+  const levelChanged = !Object.is(remoteLevel, nextLevel);
+  if (levelChanged) remoteLevel = nextLevel;
   const open = next?.open ?? false;
+  const deviceId = next?.bot.deviceId ?? null;
   if (
     summary.open !== open ||
+    summary.deviceId !== deviceId ||
     summary.sessionId !== (next?.sessionId ?? null) ||
     summary.callId !== (next?.callId ?? null) ||
     summary.botName !== (next?.bot.name ?? null)
   )
     summary = next
-      ? { open, botName: next.bot.name, sessionId: next.sessionId, callId: next.callId }
+      ? {
+          open,
+          botName: next.bot.name,
+          deviceId,
+          sessionId: next.sessionId,
+          callId: next.callId,
+        }
       : CLOSED;
   notify(statusListeners);
+  if (levelChanged) notify(levelListeners);
 }
 
 function applyRemote(update: VoiceCallStatusUpdate): void {
   if ('ready' in update) return;
-  if ('status' in update) setStatus(update.status);
-  else if (status) setStatus({ ...status, state: { ...status.state, level: update.level } });
+  if ('status' in update) {
+    setStatus(update.status);
+    return;
+  }
+  if (!status || !status.open) return;
+  if (Object.is(remoteLevel, update.level)) return;
+  remoteLevel = update.level;
+  notify(levelListeners);
+}
+
+function ensureRemoteSubscription(): void {
+  if (removeRemote) return;
+  const api = window.electronAPI?.voiceConversation;
+  removeRemote = api?.onCallStatus?.(applyRemote) ?? (() => {});
+  void api?.callStatus?.().catch(() => undefined);
+}
+
+function maybeReleaseRemoteSubscription(): void {
+  if (statusListeners.size || levelListeners.size) return;
+  removeRemote?.();
+  removeRemote = null;
 }
 
 function subscribeStatus(listener: () => void): () => void {
   statusListeners.add(listener);
-  if (!removeRemote) {
-    const api = window.electronAPI?.voiceConversation;
-    removeRemote = api?.onCallStatus?.(applyRemote) ?? (() => {});
-    // A window opened mid-call must show it without waiting for the next update.
-    void api?.callStatus?.().then(
-      (current) => {
-        if (current && !status) setStatus(current);
-      },
-      () => undefined,
-    );
-  }
+  ensureRemoteSubscription();
   return () => {
     statusListeners.delete(listener);
-    if (statusListeners.size) return;
-    removeRemote?.();
-    removeRemote = null;
+    maybeReleaseRemoteSubscription();
   };
 }
 
-/** The main window's call host is the source of the status it publishes. */
 export function installVoiceCallHost(
   handleCommand: (command: VoiceCallCommand) => boolean,
 ): () => void {
@@ -107,9 +128,7 @@ export function installVoiceCallHost(
 
 export const publishVoiceCallStatus = setStatus;
 
-/** Operations run locally in the main window; starts and other windows go through Main. */
 export async function sendVoiceCallCommand(command: VoiceCallCommand): Promise<boolean> {
-  // Main arbitrates every start, so two windows cannot both be told they got the line.
   if (localCommands && command.type !== 'start') return localCommands(command);
   const result = await window.electronAPI.voiceConversation.callCommand(command);
   return result.ok;
@@ -127,6 +146,24 @@ export function useVoiceCallSummary(): VoiceCallSummary {
   return useSyncExternalStore(subscribeStatus, () => summary);
 }
 
+export function getVoiceCallLevel(): number {
+  return remoteLevel;
+}
+
+export function subscribeVoiceCallLevel(listener: () => void): () => void {
+  levelListeners.add(listener);
+  ensureRemoteSubscription();
+  return () => {
+    levelListeners.delete(listener);
+    maybeReleaseRemoteSubscription();
+  };
+}
+
+export const remoteVoiceCallLevelSource = {
+  getLevel: getVoiceCallLevel,
+  subscribe: subscribeVoiceCallLevel,
+};
+
 function subscribeSlots(listener: () => void): () => void {
   slotListeners.add(listener);
   return () => slotListeners.delete(listener);
@@ -139,7 +176,6 @@ export function useVoiceCallSlot(sessionId: string | null | undefined): VoiceCal
   );
 }
 
-/** Page-local pause reasons of a task, kept after its page unmounts. */
 export function useVoiceCallPageBlocked(sessionId: string): boolean {
   return useSyncExternalStore(
     subscribeSlots,
@@ -157,13 +193,11 @@ export function useFloatingVoiceCallSlot(): HTMLElement | null {
 
 export function registerVoiceCallSlot(sessionId: string, slot: VoiceCallSlot): () => void {
   slots.set(sessionId, slot);
-  // The page is back and reports its live state again.
   latchedBlocked.delete(sessionId);
   notify(slotListeners);
   return () => {
     if (slots.get(sessionId) !== slot) return;
     slots.delete(sessionId);
-    // Leaving the task page does not end its handoff or Make lock: stay paused.
     if (slot.blocked) latchedBlocked.add(sessionId);
     notify(slotListeners);
   };
@@ -192,7 +226,6 @@ export function notifyFloatingVoiceDragStart(): void {
   notify(floatingSurfaceListeners);
 }
 
-/** Publishes a mounted element after commit, so portals never target a detached node. */
 export function useFloatingVoiceCallSlotElement(): (element: HTMLElement | null) => void {
   const [element, setElement] = useState<HTMLElement | null>(null);
   useEffect(() => {

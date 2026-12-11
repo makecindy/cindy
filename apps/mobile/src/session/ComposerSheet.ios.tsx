@@ -52,7 +52,6 @@ import {
   useNativeSheetPresentation,
 } from "./nativeModalPresentation";
 
-/** One native presentation; secondary pages replace content without a second backdrop. */
 export function ComposerSheet({
   visible,
   onClose,
@@ -83,9 +82,6 @@ export function ComposerSheet({
   const { t } = useTranslation();
   const { width, height } = useWindowDimensions();
   const [sheetWidth, setSheetWidth] = useState(0);
-  // Keep SwiftUI content mounted only while presented or playing the UIKit dismiss transition.
-  // Once dismissed (onDismiss or fallback timeout), unmount the Form/RNHostView tree so hidden
-  // sheets cost nothing while the parent streams tokens or handles typing.
   const [contentMounted, setContentMounted] = useState(visible);
   if (visible && !contentMounted) setContentMounted(true);
   const visibleRef = useRef(visible);
@@ -108,11 +104,7 @@ export function ComposerSheet({
     if (!visibleRef.current) setContentMounted(false);
     onClosedProp?.();
   }, [onClosedProp, presentation]);
-  // UIKit disables the medium detent in compact-height landscape. Never bind
-  // selection to an unavailable detent, including after rotating an open sheet.
   const landscape = width > height;
-  // The hosted RN tree keeps its first detent's layout, so a pinned footer is pushed below a
-  // medium sheet or under the home indicator after resizing. Such sheets always open large.
   const largeOnly = landscape || largeOnlyRequested || (!!contentScrolls && !!footer);
   const editModeModifiers = nativeEditMode === undefined
     ? []
@@ -177,8 +169,6 @@ export function ComposerSheet({
               ]}>{aboveContentTitle}</Text>
             ) : null}
             {aboveContent ? (
-              // Constrain the photo strip to the presented sheet, which can be
-              // narrower than the window on Duo/iPad and in landscape.
               <RNHostView matchContents>
                 <View style={{ width: sheetWidth, paddingHorizontal: 20, paddingTop: aboveContentTitle ? 0 : 24 }}>
                   {sheetWidth > 0 ? aboveContent : null}
@@ -284,7 +274,6 @@ export function ComposerSheet({
               </RNHostView>
             ) : (
               <>
-                {/* Native scrolling keeps the viewport aligned with the sheet detent. */}
                 <ScrollView modifiers={[scrollDismissesKeyboard("interactively")]}>
                   <CompanionNativeContent>
                     <View testID={testID} style={{ paddingHorizontal: 16, paddingBottom: 16 }}>

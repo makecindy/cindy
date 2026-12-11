@@ -77,7 +77,6 @@ const SESSION_CONTEXT_WINDOW_BOUNDS_RESULT: HostIpcSchema = {
   },
 };
 
-/** Per-session context-window budget/bounds and per-model context limit/compaction overrides. Sorted by channel. */
 export const MAKER_CONTEXT_WINDOW_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:get-context-window-bounds',

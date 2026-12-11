@@ -44,8 +44,6 @@ const MAX_STDERR_BYTES = 512 * 1024;
 const MAX_UI_NODES = 200;
 const ARTIFACT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const ANDROID_PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
-// 与旧写法 (?:\.[A-Za-z0-9_.]+)+ 语言等价:内层字符类本就含 '.',外层 '+' 只带来
-// 指数回溯(CodeQL js/redos),去掉后接受的字符串集合不变。
 const ANDROID_ACTIVITY_RE = /^(?:\.[A-Za-z0-9_.]+|[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]+)$/;
 const SAFE_ADB_INPUT_TEXT_RE = /^[A-Za-z0-9 .,:@/_+=%+-]+$/;
 
@@ -119,13 +117,7 @@ const latestStateSnapshots = new Map<string, AndroidStateSnapshot>();
 let runnableAdbCache: ResolvedAdbCommand | null = null;
 const adbDeviceListRequests = new Map<string, Promise<AndroidConnectedDevice[]>>();
 let platformToolsDownloadTimeoutMs = DEFAULT_PLATFORM_TOOLS_DOWNLOAD_TIMEOUT_MS;
-/** 本会话用「我们分发的 adb」(bundled/prepared)跑过命令时记录其路径,退出时 kill-server 用。 */
 let managedAdbCommandUsed: string | null = null;
-/**
- * 我们第一次使用 bundled/prepared adb 时,5037 端口上是否已有 server 在跑。
- * true = 有预存 server(别人的,不能杀);false = 没有(我们 fork 的,退出时可杀);
- * null = 尚未检测。检测一次后不再变,保证整个会话的语义一致。
- */
 let serverPreExistedBeforeUs: boolean | null = null;
 
 export function clearAndroidStateSnapshotsForTest(): void {
@@ -141,17 +133,6 @@ export function setServerPreExistedForTest(value: boolean | null): void {
   serverPreExistedBeforeUs = value;
 }
 
-/**
- * App 退出清理(bootstrap 的 onQuit 链调用,sync 阶段):如果本会话确实 fork 了
- * 自己的 adb server 守护进程(即首次使用 bundled/prepared adb 时 5037 上没有
- * 已有 server),fire-and-forget 一个 `adb kill-server` 收掉它。detached + unref,
- * 绝不阻塞退出。
- *
- * 如果用户在 Cindy 之前已有 server 在跑(Android Studio / SDK 等),我们的
- * bundled adb 只是复用了它,此时 kill-server 会杀掉用户的 server、中断其 logcat
- * / 设备连接——这种情况不触发 kill。判断依据是首次使用前对 5037 端口的探活结果,
- * 记录在 serverPreExistedBeforeUs 中(一次检测,整个会话生效)。
- */
 export function disposeAndroidAdb(): void {
   const command = managedAdbCommandUsed;
   if (!command) return;
@@ -193,7 +174,6 @@ class AndroidDriverError extends Error {
   }
 }
 
-/** Identifies a timed-out adb child process without relying on its user-facing message. */
 class AdbCommandTimeoutError extends AndroidDriverError {
   readonly args: readonly string[];
 
@@ -353,7 +333,6 @@ function getBundledAdbCandidates(): string[] {
     const appPath = app.getAppPath();
     candidates.push(path.join(appPath, '..', '..', ...BUNDLED_ANDROID_PLATFORM_TOOLS_SOURCE_ROOT, key, adbName));
   } catch {
-    // app.getAppPath() is unavailable in a few test harnesses before Electron is ready.
   }
   candidates.push(path.join(process.cwd(), ...BUNDLED_ANDROID_PLATFORM_TOOLS_SOURCE_ROOT, key, adbName));
   return candidates;
@@ -376,11 +355,6 @@ function adbServerPort(): number {
   return Number.isInteger(p) && p > 0 && p < 65536 ? p : 5037;
 }
 
-/**
- * 在首次使用 bundled/prepared adb 跑 server-touching 命令前,探测 adb server
- * 端口是否已有 server 在监听。结果缓存在 serverPreExistedBeforeUs 中(整个会话
- * 只检测一次)。端口遵守 ANDROID_ADB_SERVER_PORT 环境变量(与 adb 行为一致)。
- */
 async function detectPreExistingAdbServer(): Promise<void> {
   if (serverPreExistedBeforeUs !== null) return;
   const port = adbServerPort();
@@ -401,9 +375,6 @@ function isPortListening(port: number): Promise<boolean> {
 
 async function probeAdbCandidate(candidate: AdbCandidate): Promise<ExecResult> {
   try {
-    // `adb version` 不启动 server(AOSP 直接返回版本字符串,不触发 start-server),
-    // 所以这里不设 managedAdbCommandUsed——真正的标记在 spawnAdb 里,只有跑了
-    // 会 start-server 的命令(devices/push/shell 等)才算"我们用过 server"。
     const result = await spawnAdbWithCommand(candidate.command, ['version'], STATUS_TIMEOUT_MS);
     if (result.exitCode === 0) return result;
     throw new AndroidDriverError(
@@ -481,7 +452,6 @@ async function downloadPlatformToolsZip(url: string): Promise<Buffer> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), platformToolsDownloadTimeoutMs);
   try {
-    // dl.google.com:境外下载,必须吃系统代理(见 maker-host/outbound-fetch.ts)。
     const response = await outboundFetch(url, { signal: controller.signal });
     if (!response.ok) {
       throw new AndroidDriverError(

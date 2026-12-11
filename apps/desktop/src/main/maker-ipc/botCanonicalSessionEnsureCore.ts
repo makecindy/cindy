@@ -10,11 +10,6 @@ export type EnsureBotCanonicalSessionResult =
   | { ok: true; sessionId: string; missingModel?: boolean }
   | { ok: false; errorCode: string; message: string };
 
-/**
- * The teammate's healthy main chat, created or repaired when it is missing or broken.
- * Messages to a teammate (cloud room, direct messages) land here. A healthy Session is never
- * replaced: the shared transaction compares the authoritative canonical link first.
- */
 export async function ensureBotCanonicalSessionCore(
   ports: {
     create: ReturnType<typeof createBotCanonicalSessionCore>;
@@ -48,8 +43,6 @@ export async function ensureBotCanonicalSessionCore(
       if (current?.status === 'active' && current.source === 'bot'
         && current.botId === profile.id && current.role === 'canonical') {
         if (allowMissingModel && missingModel === undefined) {
-          // A previous take-over may have created the task but failed importing history.
-          // Check the current profile route, not the task's creation-time model fields.
           const [version] = await db
             .select({ config: botProfileVersions.capabilitiesJson })
             .from(botProfileVersions)
@@ -65,7 +58,6 @@ export async function ensureBotCanonicalSessionCore(
       }
     }
     await beforeRecovery?.();
-    // An authoritative link CAS, including a dangling link (null when none is registered).
     const created = await ports.create({
       botId: profile.id,
       expectedCanonicalSessionId: expected,

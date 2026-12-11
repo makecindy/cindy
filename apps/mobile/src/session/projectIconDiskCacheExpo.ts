@@ -1,10 +1,3 @@
-/**
- * projectIconDiskCacheExpo.ts — Expo FileSystem binding for mobile project icon disk cache.
- *
- * Stores binary icon files under `Paths.cache/project-icons/<sha256(ownerKey)>/` so each
- * account has an isolated cache directory and React Native renders local `file://` URIs
- * directly instead of decoding 100–200 KB base64 strings on every mount.
- */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import {
@@ -85,7 +78,6 @@ async function createExpoIO(ownerKey: string): Promise<ProjectIconDiskCacheIO | 
           try {
             if (tmp.exists) tmp.delete();
           } catch {
-            /* best-effort temp cleanup */
           }
           return null;
         }
@@ -147,7 +139,6 @@ export async function evictMobileProjectIconDiskCacheForDevice(
     try {
       listener(trimmed);
     } catch {
-      /* isolate listener errors */
     }
   }
   await Promise.all(

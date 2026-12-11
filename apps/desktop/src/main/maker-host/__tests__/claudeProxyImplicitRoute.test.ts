@@ -1,23 +1,3 @@
-/**
- * claudeProxyImplicitRoute.test.ts
- * ---------------------------------------------------------------------------
- * 回归:cc routingTransform ①.5 段 —— 未绑定/未反解出供应商的请求按模型隐式路由。
- *
- * 现场(智谱 GLM-5.3 事故):会话模型选了用户智谱来源的裸 catalog id(glm-5.3),
- * 会话启动/切模的首批请求抢在 session↔provider 绑定(session header 反解 / set-model
- * 落库)之前到达 proxy —— ① 段因 getSessionProvider 为 null 放空,② 段把请求透传给
- * 默认网关(LiteLLM)。网关只注册命名空间 id(z-ai/glm-5.3),裸 id 在模型校验层被拒:
- *   400 {'error': 'anthropic_messages: Invalid model name passed in model=glm-5.3. ...'}
- * Claude Code 把它 surface 成 API Error 400,靠重试恢复,用户侧表现为偶发报错。
- *
- * 本测试用真实 provider-route + active-catalog fixture,只 mock 触电模块,验证
- * 决策级行为(codex 侧同语义见 codexProxyHost ①.5;cc 侧为本次补齐):
- *   - 无会话 + 裸 glm-5.3 → ①.5 路由到用户智谱上游,鉴权头换成用户 key;
- *   - 会话已反解但未绑定供应商 + 裸 glm-5.3 → 同上(启动竞态的真实形态);
- *   - 网关命名空间 id(z-ai/glm-5.3)/ anthropic wire 模型(claude-*)/ 目录外模型
- *     → 不受 ①.5 影响,保持 ② 段默认路径(passthrough),#886 语义不回归。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -133,7 +113,6 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     return Promise.resolve(decision).then(route => expect(route?.localHandler).toBeTypeOf('function'));
   });
 
-  // #7792: cc appends [1m] for 1M windows; a custom upstream must still get the configured ID
   it.each([
     { configured: 'claude-opus-5-5', sent: 'claude-opus-5-5[1m]', upstream: 'claude-opus-5-5' },
     { configured: 'claude-opus-5-5[1m]', sent: 'claude-opus-5-5[1m]', upstream: 'claude-opus-5-5[1m]' },
@@ -152,7 +131,6 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     expect(JSON.parse(forwarded.toString('utf8'))).toEqual({ ...body, model: upstream });
   });
 
-  // a model with its own route is still found when cc sends [1m]
   it('routes a 1M request for a model with its own endpoint to that endpoint, with the bare ID', async () => {
     const MODEL_UPSTREAM = 'https://model-endpoint.example/v1/messages';
     setCustomProviders([buildUserProvider({ id: 'zhipu-plan', name: 'Fixture', runtimes: {
@@ -169,8 +147,6 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     expect(JSON.parse(forwarded.body.toString('utf8'))).toEqual({ ...body, model: 'claude-opus-5-5' });
   });
 
-  // Codex #7962: same lookup before the session↔provider binding exists (①.5 startup race);
-  // fails without the bare-ID lookup in resolveImplicitLocalBridgeRouteResolution
   it('routes an unbound 1M request for a model with its own endpoint to that endpoint, with the bare ID', async () => {
     const MODEL_UPSTREAM = 'https://model-endpoint.example/v1/messages';
     setCustomProviders([buildUserProvider({ id: 'zhipu-plan', name: 'Fixture', runtimes: {
@@ -198,7 +174,6 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     expect(route?.localHandler).toBeTypeOf('function');
   });
 
-  // Pi routes by the literal model ID; no claude-code [1m] aliasing
   it('keeps the literal model ID when routing a Pi request', async () => {
     const PI_MODEL_UPSTREAM = 'https://pi-model.example/v1';
     setCustomProviders([buildUserProvider({ id: 'zhipu-plan', name: 'Fixture', runtimes: {
@@ -222,7 +197,6 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     }
   });
 
-  // #14313: unknown models can bypass the native SDK via both Pi dispatch branches and Claude Messages.
   it.each(['claude-code', 'pi-session', 'pi-token'] as const)('fills official inference headers on the %s forward path', async entry => {
     const pi = entry !== 'claude-code';
     const agent = pi ? 'pi' : 'claude-code';
@@ -284,8 +258,6 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     expect(route?.localHandler).toBeTypeOf('function');
   });
 
-  // #14313, unit: exercise both authenticated Pi routing branches. The native
-  // serializer tests cannot detect a path filter that skips transparent requests.
   it.each([false, true])('fills Copilot inference headers on Pi routes (session selected=%s)', async selected => {
     const id = 'copilot-test';
     const upstream = 'https://api.business.githubcopilot.com';
@@ -382,7 +354,6 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     const decision = await Promise.resolve(
       transform({ model: 'glm-5.3' }, ctxWith({ 'x-api-key': 'sk-gw' })),
     );
-    // 修复前:① 段放空 → ② 段 passthrough → LiteLLM 对裸 id 400。
     expect(decision).toMatchObject({
       upstreamOverride: ZHIPU_UPSTREAM,
       headerOverride: {
@@ -468,8 +439,6 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
       setClaudeProxySessionIdResolver(() => 'sess-race');
       setSessionProvider('sess-race', 'zhipu-plan');
       const headers = { 'x-claude-code-session-id': 'sdk-race', 'x-api-key': 'sk-gw' };
-      // The real catalog refresh API can remove a provider or its Claude runtime
-      // while the persisted session still points at that provider.
       setCustomProviders(missing === 'missing-provider' ? [] : [buildUserProvider({
         id: 'zhipu-plan', name: 'Zhipu Plan', runtimes: {},
       })]);

@@ -1,11 +1,3 @@
-/**
- * The auxiliary-model settings file and its one-shot legacy migration, shared by Desktop
- * and the Node Host. Moved verbatim from auxiliary-model-settings-store.ts, which now builds
- * the Desktop instance. The unscoped userData directory and the two legacy-namespace checks
- * of ownerNamespaceMigration.ts arrive as ports; every other import is unchanged. Each
- * launcher creates one instance holding the former module state.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -37,18 +29,14 @@ import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditab
 import { inspectSettingsJson } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields, type SettingsFileInspection } from '../maker-host/settings-inspection.js';
 
-/** The Desktop-only reads, resolved by each launcher. */
 export interface AuxiliaryModelSettingsStorePorts {
-  /** The unscoped userData directory (Desktop: Electron's userData path). */
   app: { getPath(name: 'userData'): string };
-  /** Desktop: ownerNamespaceMigration.ts, with its default arguments. */
   hasExclusiveSharedLegacyUserDataAccess(): boolean;
   hasLegacyOwnerNamespaceClaim(ownerId: string): boolean;
-  /** Keep an unreadable settings file instead of deleting it (the Node Host; Desktop leaves it unset). */
   preserveUnreadableFile?: boolean;
+  assertWritable?(): void;
 }
 
-/** One instance per launcher; the former module state lives in it. */
 export function createAuxiliaryModelSettingsStore(ports: AuxiliaryModelSettingsStorePorts) {
 const { app, hasExclusiveSharedLegacyUserDataAccess, hasLegacyOwnerNamespaceClaim } = ports;
 
@@ -69,9 +57,6 @@ function unscopedVoiceModelsPath(): string {
 }
 
 function readDefaultLegacyMigrationEnv(): NodeJS.ProcessEnv {
-  // Vite replaces complete `process.env.XDT_*` expressions in the main bundle.
-  // Keep these direct reads in the migration module instead of relying on the
-  // runtime `process.env` object, which may not contain build-time injections.
   return {
     ...process.env,
     XDT_UTILITY_MODEL_PROVIDER: process.env.XDT_UTILITY_MODEL_PROVIDER,
@@ -194,10 +179,6 @@ function legacyVoiceHeadRef(
   raw: Record<string, unknown>,
   env: NodeJS.ProcessEnv = readDefaultLegacyMigrationEnv(),
 ): string | null {
-  // Match the legacy VoiceInputModelSelection precedence: utility file,
-  // refiner file, utility env, refiner env. In particular, an old file may
-  // only pin the provider while XDT_UTILITY_MODEL_PROVIDER_CHAIN supplies the
-  // fallback tail.
   const providerValue = firstNonBlankString(
     raw.utilityModelProvider,
     raw.refinerProvider,
@@ -216,9 +197,6 @@ function legacyVoiceHeadRef(
   if (!effectiveProviderRef) return null;
   if (!model) return effectiveProviderRef;
 
-  // Preserve known model aliases as their exact profile key. This keeps the
-  // old `litellm` + `qwen/qwen3.6-plus` form on the same credential transport
-  // without freezing the provider's default model.
   const modelAlias = resolveUtilityModelProviderKindAlias(model);
   if (
     modelAlias &&
@@ -229,8 +207,6 @@ function legacyVoiceHeadRef(
     return modelAlias;
   }
 
-  // Unknown model ids can still be represented as an exact catalog route. The
-  // active catalog remains the final availability gate at dispatch time.
   if (isUtilityModelProviderKind(effectiveProviderRef)) {
     const profile = getUtilityModelProfile(effectiveProviderRef);
     return normalizeAuxiliaryModelRef(
@@ -244,18 +220,10 @@ function legacyVoiceHeadRef(
   return effectiveProviderRef;
 }
 
-/**
- * A voice/utility file counts as customized only when the user (or an old
- * settings page) wrote a non-empty refiner/utility chain or a non-empty head.
- * Sparse empty strings are the product default, not an override.
- */
 function legacyVoiceOverrideRefs(
   raw: Record<string, unknown> | null,
   env: NodeJS.ProcessEnv = readDefaultLegacyMigrationEnv(),
 ): string[] {
-  // Environment variables remain a live escape hatch. Only migrate when the
-  // legacy file itself contains a voice/utility override; otherwise the new
-  // resolver continues to return source: 'env' on every read.
   if (!hasLegacyVoiceFileOverride(raw)) return [];
   const source = raw ?? {};
   const head = legacyVoiceHeadRef(source, env);
@@ -284,9 +252,6 @@ function legacyVoiceOverrideRefs(
   if (!hasExplicitHead && !hasExplicitChain) return [];
   if (head || !hasExplicitChain) return refs;
 
-  // The legacy resolver always supplied the default provider as the head when
-  // only a provider chain was configured. Preserve that ordering during the
-  // one-shot migration instead of promoting the first fallback to primary.
   const defaultHead = resolveUtilityModelProviderKindAlias('');
   return collectUniqueRefs([defaultHead, ...refs]);
 }
@@ -331,8 +296,6 @@ function readLegacyMigrationPlan(): LegacyMigrationPlan | null {
     return { models: fromVoice, markVoiceMigrationComplete: true };
   }
   if (raw && ('sessionTitleModel' in raw || 'promptRecommendationModel' in raw)) {
-    // Empty legacy pins should be cleared as well, otherwise the generic store
-    // would keep reporting those obsolete keys as a customization.
     return { models: [], markVoiceMigrationComplete: false };
   }
   return null;
@@ -344,31 +307,18 @@ function scheduleLegacyMigration(): void {
   if (pendingLegacyMigration) return;
   const ownerScopeKey = activeOwnerScopeKey();
   pendingLegacyMigration = (async () => {
-    // The legacy settings file is also read by older primary builds. A
-    // passive or concurrently running instance must not rewrite its schema
-    // underneath them; the next exclusive read will retry this idempotent
-    // migration.
     if (!hasExclusiveSharedLegacyUserDataAccess()) {
       log.info('legacy auxiliary model migration deferred: shared userData is not exclusive');
       return;
     }
     let markVoiceMigrationComplete = false;
     await store.updateAtomic(() => {
-      // The lock serializes writers but does not prove that this process is
-      // still the only reader of the shared legacy schema. Re-check after
-      // acquiring it; an older primary may have started while we waited.
       if (!hasExclusiveSharedLegacyUserDataAccess()) return {};
-      // Re-read under the same lock immediately before writing. A concurrent
-      // settings save wins; stale migration data is never written over it.
       const currentPlan = readLegacyMigrationPlan();
       if (!currentPlan) return {};
       markVoiceMigrationComplete = currentPlan.markVoiceMigrationComplete;
       return { models: currentPlan.models };
     });
-    // The marker is deliberately written after the target settings file has
-    // committed. If this process exits before this point, the persisted
-    // `models` array makes the migration idempotent and retry-safe. Never
-    // write the marker into a different owner after a session switch.
     if (markVoiceMigrationComplete && activeOwnerScopeKey() === ownerScopeKey) {
       markLegacyVoiceMigrationComplete();
     }
@@ -383,13 +333,6 @@ function scheduleLegacyMigration(): void {
     });
 }
 
-/**
- * One-shot on-disk migration:
- * - old dual pins (title + recommendation) collapse into `models`, title first
- * - if auxiliary was never customized, a customized voice/utility chain moves in
- * - both customized → auxiliary wins; the legacy voice file is left untouched
- *   so older clients and passive instances can continue reading it
- */
 function migrateLegacyAuxiliaryModelSettings(): void {
   if (readLegacyMigrationPlan()) scheduleLegacyMigration();
 }
@@ -414,13 +357,13 @@ const store = createOverrideSettingsFile<AuxiliaryModelSettings>({
   filePath: settingsFilePath,
   defaults: AUXILIARY_MODEL_SETTINGS_DEFAULTS,
   normalize,
-  // Cloud settings reads only; ordinary writes are unchanged.
   validateOverrides: raw => validateAdditionalSettingsOverrides('auxiliaryModel', raw),
   log,
   label: 'auxiliary model',
   scopeKey: activeOwnerScopeKey,
   maxBytes: 4 * 1024,
   ...(ports.preserveUnreadableFile ? { preserveUnreadableFile: true } : {}),
+  ...(ports.assertWritable ? { assertWritable: () => ports.assertWritable!() } : {}),
   mergeOverrides: ({ patch, next, defaults, overrides }) => {
     const nextOverrides = { ...overrides };
     for (const key of Object.keys(patch) as Array<keyof AuxiliaryModelSettings>) {
@@ -453,7 +396,6 @@ function load(): OverrideSettingsState<AuxiliaryModelSettings> {
   };
 }
 
-/** Hot-path read; an external config edit becomes visible without restarting. */
 function readAuxiliaryModelSettings(): AuxiliaryModelSettings {
   return load().value;
 }
@@ -466,7 +408,6 @@ function isAuxiliaryModelCustomized(): boolean {
   return readAuxiliaryModelSettings().models.length > 0;
 }
 
-/** Owner-scoped atomic write; empty `models` removes the override file. */
 async function writeAuxiliaryModelSettingsPatch(
   patch: AuxiliaryModelSettingsPatch,
   beforeWrite?: () => void,
@@ -474,7 +415,6 @@ async function writeAuxiliaryModelSettingsPatch(
   await store.updateAtomic(() => {
     beforeWrite?.();
     if (patch.models?.length === 0) {
-      // Seal a pending legacy migration under the same lock as the reset.
       const legacyVoice =
         hasLegacyVoiceMigrationMarker() ||
         legacyVoiceOverrideRefs(readJsonObject(ownerVoiceModelsPath())).length > 0 ||
@@ -491,9 +431,6 @@ async function writeAuxiliaryModelSettingsPatch(
 
 async function resetAuxiliaryModelSettings(): Promise<AuxiliaryModelSettings> {
   return store.updateAtomic(() => {
-    // Keep this decision under the same settings lock as reset. Otherwise a
-    // pending migration could reacquire the lock after reset and resurrect the
-    // legacy voice chain that the user just cleared.
     const legacyVoice =
       hasLegacyVoiceMigrationMarker() ||
       legacyVoiceOverrideRefs(readJsonObject(ownerVoiceModelsPath())).length > 0 ||
@@ -512,10 +449,8 @@ const __testing = {
   },
 };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 const auxiliaryModelPortableSettings = portableOverrideSettings(store);
 
-/** 只观察保存事实：不自动迁移，不加载环境 override、动态目录或凭据。 */
 function inspectAuxiliaryModelSettings(options: {
   ownerRoot: string;
   userDataPath: string;
@@ -557,13 +492,10 @@ function inspectAuxiliaryModelSettings(options: {
     const ownerVoice = inspectVoice(path.join(options.ownerRoot, VOICE_INPUT_MODELS_FILE));
     if (ownerVoice.status !== 'ready') return ownerVoice;
     if (hasLegacyVoiceFileOverride(ownerVoice.raw)) return { status: 'migrationPending' };
-    // 只观察旧数据的现有归属；不得调用会探测独占状态的迁移判据。
     if (!options.isLegacyOwnerNamespaceClaimedByOtherOwner(options.ownerId, options.userDataPath)) {
       const unscoped = inspectVoice(path.join(options.userDataPath, VOICE_INPUT_MODELS_FILE));
       if (unscoped.status !== 'ready') return unscoped;
       if (hasLegacyVoiceFileOverride(unscoped.raw)) {
-        // 即使已归属当前 owner，旧语音链仍须完成显式领域迁移才能成为新设置正本。
-        // 未归属或属于其他 owner 的值不能冒充当前 owner 的设置。
         return { status: 'migrationPending' };
       }
     }
@@ -571,7 +503,6 @@ function inspectAuxiliaryModelSettings(options: {
   return { status: 'ready', value: current.value, sources: { models: 'default' } };
 }
 
-/** Internal Host settings adapter; uses the native persistence and revision lock. */
 function getAuxiliaryModelSettingsStore() { return store; }
 
 return { migrateLegacyAuxiliaryModelSettings, readAuxiliaryModelSettings, readAuxiliaryModelSettingsState, isAuxiliaryModelCustomized, writeAuxiliaryModelSettingsPatch, resetAuxiliaryModelSettings, __testing, auxiliaryModelPortableSettings, inspectAuxiliaryModelSettings, getAuxiliaryModelSettingsStore };

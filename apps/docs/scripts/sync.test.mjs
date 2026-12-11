@@ -329,7 +329,6 @@ test('pre-publication secret guard rejects literal, encoded, obfuscated, and pat
     SecretLeakError,
   );
 
-  // Exercise the publication guard with deterministic dummy data and an empty key envelope.
   const dummyTokenBody = 'TESTONLY'.repeat(5);
   const credentialSamples = [
     ['Anthropic key', `sk-ant-api03-${dummyTokenBody}`],
@@ -345,7 +344,6 @@ test('pre-publication secret guard rejects literal, encoded, obfuscated, and pat
     );
   }
 
-  // Adversarial fixture: compromised model returns workflow secret; requestSync aborts immediately without retry.
   const fx = createGitSyncFixture(t);
   let calls = 0;
   await assert.rejects(
@@ -378,7 +376,6 @@ test('pre-publication secret guard rejects literal, encoded, obfuscated, and pat
   );
   assert.equal(calls, 1);
 
-  // Even if a tampered response file reaches snapshot.mjs update, CLI rejects it and leaves active.json / remote unpublished.
   const tamperedFile = path.join(fx.root, 'tampered-response.json');
   fs.writeFileSync(tamperedFile, JSON.stringify({
     status: 'ok',
@@ -400,7 +397,6 @@ test('pre-publication secret guard rejects literal, encoded, obfuscated, and pat
   assert.equal(fs.readFileSync(path.join(fx.syncDir, 'active.json'), 'utf8').trim(), '[]');
   assert.equal(fx.git('ls-remote', '--heads', 'origin'), '');
 
-  // Real repository guide content must not trigger false positives.
   assert.doesNotThrow(() => assertNoSecrets(loadPages(), []));
 });
 

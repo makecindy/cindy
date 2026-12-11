@@ -64,10 +64,6 @@ export function resolveRouteLayer(
   return { scope, crumbs, nodes };
 }
 
-/**
- * Keeps scope and drill-down path valid across live view refreshes, matching macOS
- * `MenubarStore.reconcileRoute` (including not yanking an open panel onto All models when it appears).
- */
 export function reconcileRoutingState(
   state: RoutingUiState,
   routing: MenubarRouting | undefined,
@@ -110,7 +106,6 @@ export type AllModelsRow =
   | { kind: 'pool'; id: string; group: MenubarSourceGroup; members: MenubarSourceCell[]; open: boolean }
   | { kind: 'summary'; id: string; group: MenubarSourceGroup };
 
-/** Arranges All models rows and collapsible provider pools identically to Swift `QuotaRow.build`. */
 export function buildAllModelsRows(
   cells: readonly MenubarSourceCell[],
   groups: readonly MenubarSourceGroup[],
@@ -149,7 +144,6 @@ export function isCellDrained(cell: MenubarSourceCell): boolean {
   return cell.low === true && cell.fill === 0;
 }
 
-/** Expiring items scoped strictly to the active layer; a drilled-down node never falls back to its scope. */
 export function layerExpiringItems(layer: RouteLayer): MenubarExpiringItem[] {
   const parent = layer.crumbs.length > 0 ? layer.crumbs[layer.crumbs.length - 1] : null;
   return parent ? (parent.expiringItems ?? []) : (layer.scope.expiringItems ?? []);
@@ -235,9 +229,6 @@ function RouteBreadcrumb({ backLabel, layer, onBack, onPopTo }: {
   </div>;
 }
 
-/**
- * Tree fork drawn above a drilled-down layer's tubes, matching Swift `BranchRail`.
- */
 function BranchRail({ columns }: { columns: number }) {
   if (columns <= 0) return null;
   const width = 320;
@@ -385,7 +376,6 @@ function ExpiringLayerView({ items, locale, visible, tubeHeight, onOpenDetail }:
   </section>;
 }
 
-/** Horizontal quota bar matching Swift `QuotaBar` (solid level, recovery hatch, reserve hatch, drained rim). */
 function QuotaBar({ fill, level, cycleFill = null, reserve = false, drained = false, visible, index }: {
   fill: number | null; level: string; cycleFill?: number | null; reserve?: boolean; drained?: boolean; visible: boolean; index: number;
 }) {
@@ -652,7 +642,6 @@ export function QuotaSection({
     </div>;
   }
 
-  // Flat view (no merged providers or custom routes): mirrors macOS FlatHeaderBar + tubes.
   const headerTitle = view.providersLabel ?? '';
   const flatExpiring = view.expiringItems ?? [];
   const showFlatExpiring = showingExpiring && flatExpiring.length > 0;

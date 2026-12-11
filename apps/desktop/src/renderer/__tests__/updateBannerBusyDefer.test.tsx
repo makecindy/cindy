@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 更新就绪后完整 banner 的自动弹出时机:有任务在跑(与「立即重启」二次确认同一条
- * 探针)就不占侧栏,只留最小化入口;全部停下后再弹出。用户点 X 关掉的不自动恢复。
- *
- * 本文件覆盖这条自动路径。点入口之后「拦不拦重启」仍由 updateBannerRelaunchEntry 负责。
- */
-
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -341,8 +334,6 @@ describe('UpdateBanner busy defer', () => {
   });
 });
 
-// 手动检查必须重新展开已关闭/忙碌隐藏的提醒；既有用例只覆盖自动展示及火焰入口。
-// 最小失败输入：ready + 已关闭。unit，通过真实手动检查入口观察真实横幅。
 describe('manual update check reveals banner', () => {
   it.each([
     ['ready', false], ['downloading', false], ['ready', true], ['downloading', true],
@@ -362,7 +353,6 @@ describe('manual update check reveals banner', () => {
     act(() => dismissUpdateBanner('ready', '1.2.3'));
     expect(screen.queryByRole('button', { name: EXPANDED })).toBeNull();
   });
-  // 评审回归：同一次下载期间用户关闭提醒后再次点击检查，要重新展开（每次明确检查都生效）。
   it('reveals again on a second manual check after dismissing during superseding', async () => {
     anyActivityBlockingRelaunch.mockResolvedValue(true);
     updateStatus.current = { status: 'superseding', version: '1.2.3', errorCode: null };
@@ -377,7 +367,6 @@ describe('manual update check reveals banner', () => {
     expect(getUpdateBannerDismissState().pinnedByUser).toBe(true);
   });
 
-  // 评审回归：关闭后切页面导致横幅重新挂载（如进出设置页），同一请求不得再次展开。
   it('does not reopen a dismissed banner when the banner remounts', async () => {
     anyActivityBlockingRelaunch.mockResolvedValue(true);
     updateStatus.current = { status: 'superseding', version: '1.2.3', errorCode: null };
@@ -392,8 +381,6 @@ describe('manual update check reveals banner', () => {
     expect(getUpdateBannerDismissState().dismissed).toBe(true);
   });
 
-  // 评审回归：superseding 期间手动检查（主进程回 downloading），旧补丁版本不能吞掉请求；
-  // 新版 ready 且任务忙碌时仍要展开，且之后用户关闭不会被重新弹出。
   it('keeps the request through superseding and reveals the new version while busy', async () => {
     anyActivityBlockingRelaunch.mockResolvedValue(true);
     updateStatus.current = { status: 'superseding', version: '1.2.3', errorCode: null };

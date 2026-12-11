@@ -6,6 +6,8 @@ export default {
   notCovered:
     'Engine processes, ACP sessions, task creation and sending, and the full composer and sidebar',
   cases: {
+    'byok-droid-not-installed': { about: 'Plugin-only BYOK model: missing Droid CLI and plugin settings action' },
+    'byok-droid-not-signed-in': { about: 'BYOK model with a built-in engine: Droid sign-in guidance in the configuration flyout' },
     default: { about: 'New-task picker shows available and unknown engines and hides an unavailable candidate' },
     'antigravity-quota': { about: 'Antigravity engine shows one calm rail quota bar (no red dot), single focused pool in header, calm neutral exhausted sub-lines on limited rows, and single-pool tooltip alongside a single-group plugin engine' },
     'draft-selected': { about: 'An engine model is the draft choice: its row carries the selected fill, no built-in model row is selected' },
@@ -18,8 +20,43 @@ export default {
     'task-engine-gone': { about: 'The plugin providing the task engine was removed: generic engine label and built-in models for switching' },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('byok-droid-')) {
+      await page.locator('[data-rail-item="all"]').click();
+      const catalog = page.getByRole('group', { name: 'Acme BYOK', exact: true });
+      const modelRows = catalog.getByRole('option');
+      const first = modelRows.filter({ hasText: 'Sonnet 5.5 · Droid' });
+      const second = modelRows.filter({ hasText: 'Haiku · Droid' });
+      await first.getByText('claude-sonnet-droid').waitFor();
+      await second.getByText('claude-haiku-droid').waitFor();
+      await first.locator('[data-price-tier]').getByText('¥', { exact: true }).waitFor();
+      await second.getByText(await ui.t('newChat.modelSelector.pricing.free')).waitFor();
+      if (await modelRows.count() !== 3) throw new Error('Expected one group of three Acme BYOK models');
+      await ui.capture('provider-group');
+      if (ui.case === 'byok-droid-not-signed-in') {
+        const row = modelRows.filter({ has: page.getByText('Sonnet 5.5', { exact: true }) });
+        await row.hover();
+        await row.locator('[data-row-customize]').click();
+      } else {
+        await first.click();
+      }
+      const droid = page.getByRole('group', { name: 'Factory Droid', exact: true });
+      const engine = droid.getByRole('button', { name: 'Factory Droid', exact: true });
+      if (!(await engine.isDisabled()) || !(await engine.locator('img').isVisible()))
+        throw new Error('Droid must have its own disabled engine row and plugin icon');
+      const action = droid.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true });
+      await action.waitFor();
+      const reason = ui.case === 'byok-droid-not-installed' ? '未找到 Droid' : 'Droid 尚未登录';
+      if (!(await droid.getByText(reason, { exact: false }).isVisible())) throw new Error('Droid’s reason is not visible');
+      const box = await action.boundingBox();
+      const width = await page.evaluate(() => window.innerWidth);
+      if (!box || box.height < 36 || box.width < 36 || box.x < 0 || box.x + box.width > width)
+        throw new Error(`Plugin settings click target is too small or clipped: ${JSON.stringify(box)}`);
+      if (await page.getByRole('option', { name: 'Factory Droid' }).count())
+        throw new Error('Droid is unavailable and must not be selectable');
+      await ui.capture('unavailable');
+      return;
+    }
     if (ui.case === 'quick-draft' || ui.case === 'quick-task') {
-      // 插件引擎(Antigravity)的强度不在面板底栏调:草稿从行尾强度标点开拉杆,任务从胶囊右侧的强度按钮调。
       const menu = page.locator('[data-effort-quick-menu]');
       const high = await ui.t('effortLevels.high');
       const xhigh = await ui.t('effortLevels.xhigh');
@@ -97,7 +134,6 @@ export default {
       return;
     }
     if (ui.case === 'agent-modes') {
-      // 2026-11-19:Agent 公布了自己的模式时，权限菜单列出这些模式并在末尾保留「全部允许」。
       await page.getByRole('button').first().click();
       const labels = ['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'];
       for (const id of labels) await page.getByText(await ui.t(`newChat.permissionSelector.modes.acp.${id}.label`), { exact: true }).last().waitFor();
@@ -133,7 +169,6 @@ export default {
     const group = page.getByRole('group', { name: await ui.t('newChat.pluginEngines.group') });
     await group.waitFor();
     if (ui.case === 'effort-config') {
-      // 2026-11-19:插件引擎模型的思考深度与内置模型同一位置、同一配置浮层。
       const row = page.locator('[data-plugin-engine-model="acp-plugin:opencode-plugin:opencode#oc-large"]').first();
       await row.scrollIntoViewIfNeeded();
       if ((await row.locator('[data-plugin-engine-effort]').getAttribute('data-plugin-engine-effort')) !== 'max') {
@@ -152,7 +187,6 @@ export default {
     }
     await group.scrollIntoViewIfNeeded();
     await ui.capture('engines');
-    // 每个引擎在左侧栏单独一格(插件图标)：停在供应商格时也能直达，只列这个引擎。
     const tab = page.getByRole('button', { name: 'DeepSeek Harness', exact: true });
     if ((await tab.locator('img').count()) !== 1) throw new Error('engine rail tab does not show the plugin icon');
     await tab.click();

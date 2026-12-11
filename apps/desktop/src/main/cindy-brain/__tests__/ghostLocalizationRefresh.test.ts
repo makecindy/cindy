@@ -4,16 +4,20 @@ import { PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/devic
 import { refreshGhostLocalizationIfChanged } from '../ghostLocalizationRefresh';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
 import { hasPluginHostToolGroupApproval } from '../taskCapability.js';
-import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost.js';
+import {
+  ghostAppContextLanguages,
+  ghostAppContextOrganization,
+  ghostAppContextSessionUser,
+  ghostInstallApprovalToken,
+  type GhostAppContextOrganization,
+  type InstalledGhost,
+} from '../../../shared/ghost.js';
 import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity.js';
 import { GHOST_UI_PROMPTS_CHANGED } from '../pluginUiPreferences.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
 const GHOSTS = ['plugin-a', 'plugin-b'];
 
-// Unit: exercise the production refresh routing. The localization helper alone
-// cannot catch a caller accidentally scheduling installation work on every push.
-// Roster changes also rebuild the task-event index; locale-only projection must not.
 const refreshCallbacks = createGhostProductionCallbacks<{
   refreshGhostLocalization(locale: string): void;
   broadcastGhostsChanged(ghosts: InstalledGhost[]): void;
@@ -63,7 +67,6 @@ it('projects a locale change without installation effects, while real roster cha
   const { apps, ...installation } = r.installation;
   expect(apps).toHaveBeenCalledOnce();
   for (const effect of Object.values(installation)) expect(effect).not.toHaveBeenCalled();
-  // Task engine names are chosen by UI language, so a locale change re-projects the engine list.
   expect(r.harnesses).toHaveBeenCalledOnce();
   r.callbacks.broadcastGhostsChanged(r.ghosts);
   expect(apps).toHaveBeenCalledTimes(2);
@@ -72,9 +75,6 @@ it('projects a locale change without installation effects, while real roster cha
   expect(installation.computer).toHaveBeenCalledWith(new Map([['plugin-a', 'approved:fixture']]));
 });
 
-// Unit performance regression: the production roster callback built a computer
-// approval map with no live consumer; existing cases always had one. Zero live
-// connections must skip the new reconciliation without skipping ordinary effects.
 it('skips computer approval reconciliation when no plugin has a live computer runtime', () => {
   const r = routing(false);
   r.callbacks.broadcastGhostsChanged(r.ghosts);
@@ -103,8 +103,6 @@ const promptCallbacks = createGhostProductionCallbacks<{
   functions: ['notifyMobilePluginsChanged'],
 });
 
-// Unit: run the production IPC callback and remote invalidation function. A
-// single local deferral must refresh remote subscribers only in embedded mode.
 it.each([false, true])('routes deferral invalidation for hostClientMode=%s', hostClientMode => {
   const ghost: InstalledGhost = {
     dir: '/fixture/plugin-a', enabled: true, approval: { state: 'approved', revision: 'fixture' },
@@ -135,12 +133,58 @@ it.each([false, true])('routes deferral invalidation for hostClientMode=%s', hos
   );
 });
 
-function setup() {
+const appContextCallbacks = createGhostProductionCallbacks<{
+  currentGhostAppContext(): { ok: true; context: Record<string, unknown> };
+}>({ functions: ['currentGhostAppContext', 'currentGhostAppContextUser'] });
+
+const ORG_USER = { id: 'membership-org', membershipKind: 'org', orgId: 'org-1', orgSlug: 'acme', orgName: 'Acme' };
+
+function appContextFor(options: {
+  user?: Record<string, unknown> | null;
+  isAuthenticated?: boolean;
+  session?: { mode: string; dataOwnerId: string | null };
+  boundaryPending?: boolean;
+}) {
+  const user = options.user === undefined ? ORG_USER : options.user;
+  return appContextCallbacks({
+    CURRENT_CINDY_REGION: 'global', getResolvedMainLocale: () => 'en',
+    ghostAppContextLanguages, ghostAppContextOrganization, ghostAppContextSessionUser,
+    isAppSessionBoundaryPending: () => options.boundaryPending ?? false,
+    getAuthState: () => ({ isAuthenticated: options.isAuthenticated ?? true, user }),
+    getActiveAppSession: () => options.session ?? { mode: 'cloud', dataOwnerId: 'membership-org' },
+  }).currentGhostAppContext();
+}
+
+describe('currentGhostAppContext', () => {
+  it('exposes only the organization id for the organization identity that owns the running plugins', () => {
+    expect(appContextFor({})).toEqual({
+      ok: true,
+      context: { region: 'global', locale: 'en', uiLocale: 'en', organization: { id: 'org-1' } },
+    });
+  });
+
+  it.each([
+    ['personal identity', { user: { id: 'membership-org', membershipKind: 'personal', orgId: null } }],
+    ['signed out', { user: null, isAuthenticated: false, session: { mode: 'signed-out', dataOwnerId: null } }],
+    ['stale user after sign-out', { isAuthenticated: false }],
+    ['local mode', { session: { mode: 'local', dataOwnerId: 'membership-org' } }],
+    ['identity switch in flight', { boundaryPending: true }],
+    ['plugins still owned by the previous identity', { session: { mode: 'cloud', dataOwnerId: 'membership-personal' } }],
+  ] as const)('omits organization for %s', (_label, options) => {
+    expect(appContextFor(options)).toEqual({
+      ok: true,
+      context: { region: 'global', locale: 'en', uiLocale: 'en' },
+    });
+  });
+});
+
+function setup(organization?: GhostAppContextOrganization) {
   const broadcastChanged = vi.fn();
   const sendContextChanged = vi.fn();
   const refresh = (previousLocale: 'zh-CN' | 'en' | 'zh-TW' | 'ja', currentLocale: 'zh-CN' | 'en' | 'zh-TW' | 'ja') =>
     refreshGhostLocalizationIfChanged({
       region: 'global',
+      ...(organization ? { organization } : {}),
       previousLocale,
       currentLocale,
       list: () => GHOSTS,
@@ -183,5 +227,15 @@ describe('refreshGhostLocalizationIfChanged', () => {
     expect(sendContextChanged).toHaveBeenCalledWith('plugin-a', expect.objectContaining({
       context: { region: 'global', locale: 'en', uiLocale: 'zh-TW' },
     }));
+  });
+
+  it('keeps the organization in the context pushed on a locale change', () => {
+    const { refresh, sendContextChanged } = setup({ id: 'org-1' });
+    refresh('zh-CN', 'en');
+    expect(sendContextChanged).toHaveBeenCalledWith('plugin-a', {
+      type: 'host-context-changed',
+      ok: true,
+      context: { region: 'global', locale: 'en', uiLocale: 'en', organization: { id: 'org-1' } },
+    });
   });
 });

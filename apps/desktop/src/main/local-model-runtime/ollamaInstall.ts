@@ -1,3 +1,5 @@
+import { windowsTarBin } from './windowsTarBin.js';
+export { windowsTarBin };
 import { createReadStream, constants as fsConstants } from 'node:fs';
 import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
@@ -32,22 +34,14 @@ const WINDOWS_EXTRACT_TIMEOUT_MS = 15 * 60_000;
 const LINUX_EXTRACT_TIMEOUT_MS = 15 * 60_000;
 const MAX_TAR_STDERR_BYTES = 2048;
 
-export function windowsTarBin(env: NodeJS.ProcessEnv = process.env): string {
-  const root = env.SystemRoot || env.windir || 'C:\\Windows';
-  return `${root}\\System32\\tar.exe`;
-}
-
 export async function resolveLinuxTarBin(): Promise<string> {
   for (const candidate of LINUX_TAR_CANDIDATES) {
     try {
       await access(candidate, fsConstants.X_OK);
       return candidate;
     } catch {
-      /* try next candidate */
     }
   }
-  // Never fall back to a PATH lookup: extraction must not run whatever "tar"
-  // an untrusted PATH entry provides (macOS uses a fixed path too).
   throw new Error('system tar not found');
 }
 
@@ -290,9 +284,8 @@ export async function installOfficialSidecar(
   const platform = opts.platform ?? process.platform;
   const arch = opts.arch ?? process.arch;
   const emit = (progress: LocalRuntimeInstallProgress) => opts.onProgress?.(progress);
-  // Byte-level updates (retries, speed, time left) go out as the standard `download` shape.
   let installPhase: LocalRuntimeInstallPhase = 'resolving';
-  let version: string | undefined = undefined; // set once the release is resolved
+  let version: string | undefined = undefined;
   const reporter = createDownloadProgressReporter({
     initialPhase: downloadPhaseOfInstall(installPhase),
     emit: (download) => {

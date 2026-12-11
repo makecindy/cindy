@@ -42,7 +42,6 @@ export default {
       const tooltip = page.getByRole('tooltip');
       await tooltip.waitFor();
       await ui.capture('remote-reset');
-      // The countdown reads "1h" or "1h 1m" depending on the second the page was built, so match its two ends.
       const hour = `1${await ui.t('todaySpend.unit.hour')}`;
       const [resetBefore, resetAfter = ''] = (await ui.t('quotaCard.resetIn', { duration: '{time}' })).split('{time}');
       const tooltipText = (await tooltip.textContent()) ?? '';
@@ -67,9 +66,7 @@ export default {
       await page.locator('[data-morph-side][data-state="open"]').waitFor();
       await page.locator('[data-rail-item="provider:anthropic"]').click();
       await page.locator('[data-pool-quota-summary]').filter({hasText:'42%'}).waitFor();
-      // The rail cell and the group header both carry the mark.
       await page.locator('[data-pool-reset-soon]').first().waitFor();
-      // Settle the production MorphPopover width animation before measuring or capturing.
       await page.waitForTimeout(350);
       const heading = page.locator('[data-group-provider="anthropic"]');
       const title = heading.locator(':scope > span').first();
@@ -100,12 +97,10 @@ export default {
     if (!pool)
       await page.locator(`[data-weekly-remaining="${ui.case === 'bound' ? 34 : 80}"]`).waitFor();
     else {
-      // Capacity-weighted (owner decision 2026-12-05): Max at 34% weighs five times Pro at 80%, so the pool reads 42%, not the plain average 57%.
       const label = ui.case === 'unknown' ? await ui.t('subscriptionAccounts.quotaUpdating') : '42%';
       await page.locator('[data-pool-quota-summary]').filter({hasText:label}).waitFor();
       if (ui.case !== 'unknown') await page.locator('[data-weekly-remaining="42"]').waitFor();
       if (ui.case === 'reset-soon' || ui.case === 'reset-urgent' || ui.case === 'unknown') await page.locator('[data-pool-reset-soon]').first().waitFor();
-      // 2026-12-05: quota left at reset is an invitation to use it freely; one teal however near the reset is.
       if (ui.case !== 'ambiguous') await page.locator('[data-pool-reset-time][class*="quota-bar-spare"]').waitFor();
       await ui.capture('overview');
       await page.locator('[data-pool-quota-summary]').click();

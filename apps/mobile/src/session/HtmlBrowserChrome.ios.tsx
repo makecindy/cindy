@@ -48,7 +48,6 @@ import {
   type DocumentPreviewChromeProps,
 } from "./HtmlBrowserChrome.types";
 
-/** Native SwiftUI controls float above the WebView; the empty space passes touches through. */
 export function HtmlBrowserChrome(p: HtmlBrowserChromeProps | DocumentPreviewChromeProps) {
   return p.document ? (
     <DocumentPreviewChrome {...p} />
@@ -61,10 +60,8 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
   const { colors, mode } = useTheme();
   const { t } = useTranslation();
   const glass = useLiquidGlassAvailable();
-  // A vertical system bar (Duo landscape) hosts close and the document menu as native items.
   const systemBack = useSystemNavigationBack() && !p.standalone;
   const sharedStatusRow = usePreviewChromeFrame().sharedStatusRow && !p.standalone;
-  // Center the document title on screen, except beside a status area sharing its row.
   const [editing, setEditing] = useState(false);
   const addressText = useNativeState(p.address);
   const addressRef = useRef<TextFieldRef>(null);
@@ -73,10 +70,6 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
   const submitAddress = () => { if (p.onNavigate(addressText.get())) setEditing(false); };
   const showFileInfo = () => Alert.alert(p.title, [p.meta, p.path].filter(Boolean).join('\n'));
   const website = p.website;
-  // Size the visible glass itself, not an outer frame around a system-sized label.
-  // Menu and Button have different intrinsic sizes (especially ellipsis vs share).
-  // Untinted glass adapts to the page behind it: a light page in Dark mode turned it light
-  // under light icons. A theme tint keeps the controls in the app's polarity.
   const tint = navigationChrome.pageTint[mode];
   const circle = [
     buttonStyle("plain"),

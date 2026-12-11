@@ -53,8 +53,6 @@ function ResultFileAction({
       return invoke<RemotePathStatResult>(deviceId, 'fs:stat-path', [{ path }]);
     });
   }, [absPath, cacheGen, childSessionId, deviceId, invoke, openLink, workdir]);
-  // A lexical path (or an offline/unknown verdict) is not an actionable result.
-  // Keep the label readable and selectable until the child file is confirmed.
   const verified = !!childSessionId && !!deviceId
     && peekRemotePathVerdictForRender(deviceId, workdir, absPath) === 'file';
   const icon = <FileText size={iconSize.sm} color={colors.textSecondary} />;
@@ -69,7 +67,6 @@ function ResultFileAction({
   </Pressable>;
 }
 
-/** The delegated task's own files: chips in the result resolve against its directory, not the chat's. */
 function useResultFileContext(deviceId: string, childSessionId: string | null | undefined, workdir: string | undefined) {
   const parent = useContext(ChatFilePathContext);
   const { openLink, invoke } = useDeviceLink();
@@ -96,7 +93,6 @@ function useResultFileContext(deviceId: string, childSessionId: string | null | 
           ...(target.line !== undefined ? { line: String(target.line) } : {}),
         } });
       },
-      // The chat's action menu runs against the child task, not the conversation holding the card.
       ...(parent?.onLongPressPath ? {
         onLongPressPath: (target: ChatFilePathTarget) => parent.onLongPressPath?.({ ...target, scope: { sessionId: childSessionId, workdir } }),
       } : {}),
@@ -104,13 +100,11 @@ function useResultFileContext(deviceId: string, childSessionId: string | null | 
   }, [childSessionId, deviceId, invoke, openLink, parent, push, workdir]);
 }
 
-/** Frozen result data; legacy receipts may read the existing task title only. */
 export function CompanionTaskResultCard({ meta, deviceId, parentSessionId, renderMarkdown, attached = false }: {
   meta: BotCollaborationMeta;
   attached?: boolean;
   deviceId: string;
   parentSessionId?: string;
-  /** The conversation's own Markdown renderer, so links, code and file chips read like a reply. */
   renderMarkdown?: (text: string) => ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -139,7 +133,6 @@ export function CompanionTaskResultCard({ meta, deviceId, parentSessionId, rende
   };
   const rotate = turn.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] });
   return <View style={[styles.card, attached && styles.attached]} testID="companion.taskResult">
-    {/* K6: the whole card opens and closes the result; no separate 「查看结果」 button. */}
     <Pressable accessibilityRole="button" accessibilityState={{ expanded }} accessibilityLabel={`${t('devices.companions.taskResult')}, ${title}`}
       accessibilityHint={t(expanded ? 'devices.companions.collapseResult' : 'devices.companions.viewResult')}
       onPress={toggle} style={({ pressed }) => [styles.head, pressed && mobileInteractionStyles.pressed]} testID="companion.taskResult.toggle">
@@ -180,10 +173,8 @@ export function CompanionTaskResultCard({ meta, deviceId, parentSessionId, rende
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  // K1 card shell: raised surface, hairline border, radius 12, padding 16.
   card: { marginVertical: spacing.sm, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
     backgroundColor: colors.surfaceElevated, borderRadius: radius.container, padding: spacing.lg },
-  // Hung under the teammate's final reply (the result belongs to that answer): full column width, no outer gap.
   attached: { width: '100%', maxWidth: 440, alignSelf: 'flex-start', marginVertical: 0, padding: spacing.md },
   head: { gap: spacing.xs },
   eyebrow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, minHeight: lineHeight.caption },

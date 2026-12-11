@@ -13,7 +13,6 @@ const ROW_INSETS = [listRowInsets({ top: 0, bottom: 0, leading: spacing.lg, trai
 const MULTILINE_ROW_INSETS = [listRowInsets({ top: spacing.sm, bottom: spacing.sm, leading: spacing.lg, trailing: spacing.lg })];
 const LEADING_ICON_WIDTH = 24;
 
-/** Native iOS bottom sheet shared by Home section & category headers. */
 export function HomeSectionOptionsSheet({
   visible,
   title,

@@ -1,15 +1,5 @@
-import { clearBotGroupDetails, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
-/**
- * 伙伴群聊列表的 renderer 镜像，以及分工（安排）操作的调用入口。
- *
- * 权威数据在 main（当前账号本地库的 bot_groups / members / messages），这里只缓存
- * `listBotGroups()` 的最新一份摘要，供统一侧栏与群设置抽屉读取。main 每次
- * 变更都会推 `onBotGroupChanged`，收到后整表重取（IPC 没有单群摘要读取）：推送先攒
- * 300ms 再读一次，一段对话里连发的推送只读一两次；同一时刻只有一个请求在飞，期间再来的
- * 合并成一次补取；读回的摘要与当前一致时不通知订阅者，侧栏与角标不重绘。账号（data
- * owner）切换时立即清空，旧账号的迟到响应一律丢弃（electron-security-and-process-boundaries
- * §4–5：renderer 不持有真相）。
- */
+import { newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
+import { clearBotGroupDetails, forgetBotGroupDetail, patchBotGroupDetailRead, preloadBotGroupDetail } from './botGroupDetailCache';
 import { useCallback, useSyncExternalStore } from 'react';
 import { seedBotGroupReadState } from './botReadState';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
@@ -38,7 +28,6 @@ import type {
 
 export interface BotGroupListSnapshot {
   groups: readonly BotGroupSummary[];
-  /** True once the first list request for the current owner settled. */
   loaded: boolean;
 }
 
@@ -52,6 +41,7 @@ let generation = 0;
 const personalList = new Map<string, { hidden: boolean; revision: number }>();
 const visibleGroups = (groups: readonly BotGroupSummary[]) => groups.filter(group => !personalList.get(group.id)?.hidden);
 let inFlight: Promise<void> | null = null;
+let detailsDuringListRead: Map<string, BotGroupSummary> | null = null;
 let pendingRefresh: 'none' | 'passive' | 'explicit' = 'none';
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,17 +54,13 @@ let hydratedOwner = '';
 let restorePromise: Promise<readonly BotGroupSummary[]> | null = null;
 let restoredGroups: readonly BotGroupSummary[] = [];
 let listReadVersion = 0;
-/** Pushes within this window collapse into one list read. */
 const PUSH_REFRESH_DELAY_MS = 300;
 let unsubscribePush: (() => void) | null = null;
 let unsubscribeAuth: (() => void) | null = null;
 const listeners = new Set<() => void>();
 const removalListeners = new Set<(groupId: string) => void>();
+const optimisticThreadReadListeners = new Set<(groupId: string, rootId: string) => void>();
 
-/**
- * The group IPC surface, or null while the preload in this window has not
- * bridged it (secondary windows, older hosts, tests).
- */
 export function botGroupApi(): MakerApi | null {
   if (typeof window === 'undefined') return null;
   const maker = window.electronAPI?.maker;
@@ -90,6 +76,7 @@ function ensureOwner(): void {
   owner = getDataOwnerGeneration();
   generation += 1;
   inFlight = null;
+  detailsDuringListRead = null;
   pendingRefresh = 'none';
   cancelPushRefresh();
   cancelRetryRefresh();
@@ -117,7 +104,6 @@ function isInRetryCooldown(): boolean {
   return retryTimer !== null && Date.now() < retryDeadline;
 }
 
-/** A failed final push must recover even when the room has no more activity. */
 function scheduleRetryRefresh(retryAt?: number): void {
   if (syncUsers === 0 || retryTimer !== null) return;
   const requestOwner = owner;
@@ -126,8 +112,6 @@ function scheduleRetryRefresh(retryAt?: number): void {
   const now = Date.now();
   if (typeof retryAt === 'number' && Number.isFinite(retryAt) && retryAt > now) {
     retryDeadline = Math.max(retryDeadline, Math.min(now + 300_000, retryAt));
-    // Cancel any passive push timer queued before the rate-limit response arrived so it
-    // cannot cancel this retry timer and emit another IPC call during cooldown.
     cancelPushRefresh();
   }
   const serverDelay = Math.max(0, retryDeadline - now);
@@ -139,11 +123,8 @@ function scheduleRetryRefresh(retryAt?: number): void {
   }, delay);
 }
 
-/** A push changed something: read the list once the burst has settled. */
 function schedulePushRefresh(): void {
   if (pushTimer !== null) return;
-  // During an explicit server rate-limit cooldown, keep the scheduled retry deadline
-  // instead of firing redundant IPC calls on every push burst.
   if (isInRetryCooldown()) return;
   pushTimer = setTimeout(() => {
     pushTimer = null;
@@ -183,19 +164,16 @@ function summaryFromDetail(detail: BotGroupDetail): BotGroupSummary {
   return summary;
 }
 
-/**
- * Hydrate an archived/dissolved group's list summary from a freshly loaded `getBotGroup()`
- * detail so `BotGroupSettingsDrawer` has authoritative members/roles (unarchive, leave,
- * members tab) even after cold start when `listGroups()` skips per-room snapshot reads.
- */
-export function syncBotGroupSummaryFromDetail(detail: BotGroupDetail): void {
+export function syncBotGroupSummaryFromDetail(detail: BotGroupDetail, source: 'live' | 'cache' = 'live'): void {
   ensureOwner();
   if (detail.conversationKind === 'direct') return;
+  const nextSummary = summaryFromDetail(detail);
+  if (source === 'live' && detail.serverBacked) detailsDuringListRead?.set(detail.id, nextSummary);
   const index = snapshot.groups.findIndex(group => group.id === detail.id);
   if (index < 0) return;
   const current = snapshot.groups[index]!;
+  if (newerGroupSummary(current, detail) || Boolean(current.archived) !== Boolean(detail.archived)) return;
   if (!detail.archived && !detail.dissolvedAt && !(current.members.length === 0 && detail.members.length > 0)) return;
-  const nextSummary = summaryFromDetail(detail);
   if (JSON.stringify(current) === JSON.stringify(nextSummary)) return;
   const groups = snapshot.groups.slice();
   groups[index] = nextSummary;
@@ -234,11 +212,6 @@ function restoreList(): Promise<readonly BotGroupSummary[]> | null {
   return pending;
 }
 
-/**
- * Archived and dissolved rooms skip per-room snapshot reads during list refresh, so cold-start
- * list results may arrive with `members: []`. Preserve persisted member projections from the
- * previous/restored list so member-name search (TeammateSearchResults) still finds them.
- */
 function mergePersistedInactiveMembers(
   incoming: readonly BotGroupSummary[],
   cached: readonly BotGroupSummary[],
@@ -285,7 +258,6 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
       retryDeadline = 0;
       readFailures = 0;
       if (syncUsers > 0 && isRecoverableOnAuthStateChange(nonRetryableAuthCode) && authRecoveryEpoch !== requestAuthRecovery) {
-        // Cloud auth recovered while this request was in flight; schedule one immediate follow-up read.
         retryHaltedAuthCode = null;
         pendingRefresh = 'explicit';
       } else {
@@ -296,9 +268,10 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
     retryHaltedAuthCode = null;
     scheduleRetryRefresh(retryAt);
   };
+  const concurrentDetails = new Map<string, BotGroupSummary>();
+  detailsDuringListRead = concurrentDetails;
   const request = (async () => {
     try {
-      // Every change kind re-reads the list, including 'plan' (open-plan status in the row).
       const result = await api.listBotGroups();
       if (!isCurrent()) return;
       if (result.ok) { readFailures = 0; retryDeadline = 0; retryHaltedAuthCode = null; listReadVersion++; }
@@ -312,6 +285,12 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
           nextGroups,
           snapshot.groups.length > 0 ? [...restoredGroups, ...snapshot.groups] : restoredGroups,
         );
+        if (concurrentDetails.size) nextGroups = nextGroups.map(group => {
+          const detail = concurrentDetails.get(group.id);
+          if (!detail || !group.serverBacked || group.conversationKind === 'direct' || newerGroupSummary(group, detail)) return group;
+          if (!newerGroupSummary(detail, group)) return withBotGroupMembership(group, detail);
+          return { ...detail, serverUnread: group.serverUnread, lastMessage: group.lastMessage, lastReplyAt: group.lastReplyAt };
+        });
         seedBotGroupReadState(nextGroups);
       }
       if (result.ok && snapshot.loaded) {
@@ -324,12 +303,9 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
             && group.lastMessage.messageId !== previous.lastMessage?.messageId
             && group.lastMessage.createdAt > (newestUnread?.lastMessage?.createdAt ?? -Infinity)) newestUnread = group;
         }
-        // Reconnect may update many summaries together. Speculate on one room per list read.
         if (newestUnread) void preloadBotGroupDetail(newestUnread.id, newestUnread.conversationKind === 'direct');
       }
-      // An unchanged list keeps its snapshot: subscribers (sidebar, Dock badge) do not re-render.
       if (result.ok && snapshot.loaded && JSON.stringify(nextGroups) === JSON.stringify(snapshot.groups)) return;
-      // 失败时保留上一份列表：侧栏不因一次读失败把所有群清空。
       if (!result.ok && snapshot.loaded) return;
       applySnapshot(result.ok ? { groups: nextGroups, loaded: true } : { ...snapshot, loaded: true });
       if (result.ok) persistList();
@@ -344,6 +320,7 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
   void request.finally(() => {
     if (inFlight !== request) return;
     inFlight = null;
+    detailsDuringListRead = null;
     const next = pendingRefresh;
     pendingRefresh = 'none';
     if (next === 'explicit' || (next === 'passive' && !isInRetryCooldown())) {
@@ -352,15 +329,10 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
   });
 }
 
-/** Re-read the list from main; concurrent calls collapse into one follow-up. */
 export function refreshBotGroups(): void {
   runRefreshBotGroups('explicit');
 }
 
-/**
- * Keep the list in sync with main while a Bots surface is mounted. Returns the
- * release callback; the push subscription is shared by all users.
- */
 export function startBotGroupSync(): () => void {
   syncUsers += 1;
   if (syncUsers === 1) {
@@ -432,11 +404,35 @@ export function subscribeBotGroupRemoval(listener: (groupId: string) => void): (
   return () => removalListeners.delete(listener);
 }
 
+export function subscribeOptimisticBotGroupThreadRead(
+  listener: (groupId: string, rootId: string) => void,
+): () => void {
+  optimisticThreadReadListeners.add(listener);
+  return () => optimisticThreadReadListeners.delete(listener);
+}
+
+export function applyOptimisticBotGroupMainRead(
+  groupId: string,
+  readSeq: string,
+): (ok: boolean) => void {
+  if (!groupId) return () => {};
+  const revert = patchBotGroupDetailRead(groupId, { readSeq });
+  return ok => { if (!ok) revert(); };
+}
+
+export function applyOptimisticBotGroupThreadRead(
+  groupId: string,
+  rootId: string,
+): void {
+  if (!groupId || !rootId) return;
+  patchBotGroupDetailRead(groupId, { clearedThreadRootId: rootId });
+  for (const listener of [...optimisticThreadReadListeners]) listener(groupId, rootId);
+}
+
 export function useBotGroupList(): BotGroupListSnapshot {
   return useSyncExternalStore(subscribeBotGroups, getBotGroupListSnapshot, getBotGroupListSnapshot);
 }
 
-/** One listed group, or null; a null id reads nothing and never re-renders on list refreshes. */
 export function useBotGroupSummary(groupId: string | null): BotGroupSummary | null {
   const read = useCallback(
     () => (groupId ? getBotGroupListSnapshot().groups.find((group) => group.id === groupId) ?? null : null),
@@ -447,12 +443,6 @@ export function useBotGroupSummary(groupId: string | null): BotGroupSummary | nu
 
 const NOT_READY: BotGroupMutationResult = { ok: false, errorCode: 'HOST_NOT_READY', message: '' };
 
-/**
- * Run a 分工 action (开始 / 不用了 / 继续 / 重试) on a plan. Main pushes a `'plan'`
- * change afterwards, which every mounted surface re-reads; the list is refreshed here
- * as well so the sidebar follows at once. Resolves null when the data owner changed
- * while the call was in flight — the answer belongs to another account.
- */
 export async function runBotGroupPlanAction(
   action: BotGroupPlanAction,
   input: BotGroupPlanActionInput,
@@ -470,14 +460,12 @@ export async function runBotGroupPlanAction(
   return settlePlanMutation(() => call(input));
 }
 
-/** Reassign or remove a step of a proposed plan. */
 export async function editBotGroupPlanStep(input: BotGroupPlanEditInput): Promise<BotGroupMutationResult | null> {
   const api = botGroupApi();
   if (!api || typeof api.editBotGroupPlanStep !== 'function') return NOT_READY;
   return settlePlanMutation(() => api.editBotGroupPlanStep(input));
 }
 
-/** Whether 分工 you start here go on by themselves; kept on this computer (§7.4). */
 export async function setBotGroupAutoContinue(groupId: string, autoContinue: boolean): Promise<BotGroupMutationResult | null> {
   const api = botGroupApi();
   if (!api || typeof api.updateBotGroup !== 'function') return NOT_READY;
@@ -494,7 +482,6 @@ async function settlePlanMutation(
   return result;
 }
 
-/** Test-only reset of the module state. */
 export function resetBotGroupStoreForTests(): void {
   clearBotGroupDetails();
   hydratedOwner = ''; listReadVersion++;
@@ -505,6 +492,7 @@ export function resetBotGroupStoreForTests(): void {
   syncUsers = 0;
   generation += 1;
   inFlight = null;
+  detailsDuringListRead = null;
   pendingRefresh = 'none';
   cancelPushRefresh();
   cancelRetryRefresh();
@@ -519,4 +507,5 @@ export function resetBotGroupStoreForTests(): void {
   personalList.clear();
   listeners.clear();
   removalListeners.clear();
+  optimisticThreadReadListeners.clear();
 }

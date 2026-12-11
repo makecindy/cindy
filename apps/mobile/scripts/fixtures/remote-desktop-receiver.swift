@@ -1,5 +1,3 @@
-// Test-only framework doubles. SDP/ICE completions are explicitly controlled;
-// production Timer and DispatchQueue behavior is exercised using the run loop.
 final class UIApplication {
   enum State { case active, background }
   static let shared = UIApplication()
@@ -77,7 +75,6 @@ final class RTCRtpCodecCapability {
 final class RTCRtpCapabilities { var codecs: [RTCRtpCodecCapability] = [] }
 let kRTCMediaStreamTrackKindVideo = "video"
 extension RTCPeerConnectionFactory {
-  // A VP8-first engine order, as in browsers; the viewer must still offer H.264 first.
   static let capabilities = [RTCRtpCodecCapability("VP8"), RTCRtpCodecCapability("rtx"),
     RTCRtpCodecCapability("H264", ["packetization-mode": "0"]), RTCRtpCodecCapability("H264", ["packetization-mode": "1"]),
     RTCRtpCodecCapability("VP9"), RTCRtpCodecCapability("red")]
@@ -150,8 +147,6 @@ struct ReceiverTests {
       receiver.receive(message(receiver, "iceConfig"))
       return (receiver, RTCPeerConnectionFactory.latest)
     }
-    // The native receiver consumes the selected group through its existing array bridge.
-    // Two selected nodes, including turns TCP, must reach the actual receiver's RTCConfiguration.
     let bridge = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: [:])
     bridge.receive(message(bridge, "iceConfig", ["iceServers": [
       ["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"],
@@ -170,10 +165,7 @@ struct ReceiverTests {
     ]))
     assert(RTCPeerConnectionFactory.latestConfig!.iceTransportPolicy == .relay)
     relayBridge.stop()
-    // A replacement attempt must reject SDP and ICE from its predecessor.
     let (old, oldPeer) = start()
-    // Hosts answer in offer order: hardware-decoded H.264 (mode 1 first) leads, and every
-    // other codec keeps its relative order so hosts without H.264 negotiate as before.
     assert(oldPeer.transceivers[.video]!.codecPreferences.map { "\($0.name)\($0.parameters["packetization-mode"] ?? "")" }
       == ["H2641", "H2640", "VP8", "rtx", "VP9", "red"])
     assert(oldPeer.transceivers[.audio]!.codecPreferences.isEmpty)
@@ -188,7 +180,6 @@ struct ReceiverTests {
     oldPeer.offerCallback?(RTCSessionDescription(type: .offer, sdp: "late"), nil)
     drain()
     assert(events.isEmpty && oldPeer.localDescription == nil)
-    // Late answer completion and disconnect timer cannot revive stopped media.
     current.receive(message(current, "answer", ["sdp": "answer"]))
     current.peerConnection(peer, didChange: RTCPeerConnectionState.disconnected)
     drain()
@@ -207,7 +198,6 @@ struct ReceiverTests {
     assert(icePeer.candidateCallbacks.isEmpty)
     ice.receive(message(ice, "ice", ["exchangeId": exchange + 1, "candidates": [candidate], "next": 1]))
     assert(icePeer.candidateCallbacks.isEmpty)
-    // Expo's untyped dictionaries carry Double for all JS numbers.
     ice.receive(message(ice, "ice", ["exchangeId": Double(exchange), "candidates": [candidate], "next": Double(1)]))
     assert(icePeer.candidateCallbacks.count == 1)
     ice.stop(); let iceCount = iceEvents.count
@@ -235,8 +225,6 @@ struct ReceiverTests {
     assert(!numeric.sendInput(["sequence": 1.5, "events": [["type": "move"]]]))
     numeric.stop()
 
-    // The native wait must cover a configuration that arrives after the old
-    // 3.5-second fallback, while independent receivers remain usable.
     let slowConfig = RemoteDesktopReceiver(epoch: "slow", audio: false, trickle: true, net: ["iceConfigMs": 8_000.0])
     let beforeConfig = RTCPeerConnectionFactory.latest
     slowConfig.begin(fallbackServers: [])
@@ -246,7 +234,6 @@ struct ReceiverTests {
     assert(RTCPeerConnectionFactory.latest !== beforeConfig)
     slowConfig.stop()
 
-    // A decoder frame already queued when stop occurs must not announce readiness.
     let (frames, framePeer) = start()
     let transceiver = RTCRtpTransceiver()
     let track = RTCVideoTrack()
@@ -261,7 +248,6 @@ struct ReceiverTests {
     frames.stop(); drain()
     assert(rendered == 1 && track.sink == nil)
 
-    // Challenges require BOTH actual PiP and current authorization; stop clears it.
     let (view, viewPeer) = start()
     var presenting = false; var authorized = false
     view.isPresenting = { presenting }; view.isPresentationAuthorized = { authorized }
@@ -279,7 +265,6 @@ struct ReceiverTests {
     assert(viewPeer.channel.sent.count == 1)
     UIApplication.shared.applicationState = .active
 
-    // Recovery cancels the disconnect deadline; an unrecovered disconnect fails once.
     let (recovered, recoveredPeer) = start()
     recovered.peerConnection(recoveredPeer, didChange: RTCPeerConnectionState.disconnected)
     recoveredPeer.connectionState = .connected
@@ -291,8 +276,6 @@ struct ReceiverTests {
     failed.peerConnection(failedPeer, didChange: RTCPeerConnectionState.disconnected); drain(0.08)
     assert(failures == 1 && failedPeer.closes == 1)
     failed.stop(); assert(failedPeer.closes == 1)
-    // Native integration (§3.2), real receiver timer + SDK report double.
-    // Unlike the lifecycle fixture above this covers the emitted network values.
     let (measured, measuredPeer) = start()
     measuredPeer.connectionState = .connected
     var samples: [[String: Any]] = []
@@ -305,7 +288,6 @@ struct ReceiverTests {
       transport.values = ["selectedCandidatePairId": "pair"]
       let pair = RTCStatistics(); pair.id = "pair"; pair.type = "candidate-pair"
       measuredPeer.statsReport.statistics = ["stream": rtp, "transport": transport, "pair": pair]
-      // real-wait: validate the production one-second receiver timer and callback queue.
       drain(1.04)
     }
     sample(1_000_000, 13, 0, -2)
@@ -320,8 +302,6 @@ struct ReceiverTests {
     assert(samples.last?["decodedFps"] == nil && samples.last?["packetLossPercent"] == nil)
     measured.stop()
 
-    // Link-local host candidates are skipped, excess local candidates cap at 128 without
-    // killing the attempt, and selected-pair reports privacy-safe network/protocol enums.
     let filtered = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: ["pollMs": 20.0], diagnostics: true)
     var filteredEvents: [[String: Any]] = []
     filtered.emit = { filteredEvents.append($0) }

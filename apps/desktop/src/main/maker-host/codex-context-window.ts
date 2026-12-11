@@ -16,7 +16,6 @@ interface CodexContextSession {
   getCodexContextWindowInfo(): Promise<CodexContextWindowInfo | null>;
 }
 
-/** Bind native facts to the existing task/route across the asynchronous native read. */
 export async function readCodexTaskContextWindowInfo(
   target: { modelId: string; providerId: string },
   sessionId: string,
@@ -39,13 +38,11 @@ const record = (value: unknown): RecordValue =>
     ? (value as RecordValue)
     : {};
 
-/** Native Codex metadata only: never consult Cindy's provider/model catalog. */
 export function resolveCodexContextWindowInfo(
   model: RecordValue | undefined,
   config: RecordValue,
   reportedUsableWindow?: number | null,
 ): CodexContextWindowInfo | null {
-  // Codex 0.153's model_info_from_slug uses these values for unknown model ids.
   const native = model ?? {
     context_window: 272_000,
     max_context_window: 272_000,
@@ -59,8 +56,6 @@ export function resolveCodexContextWindowInfo(
     ? Math.min(config.model_context_window, maximum ?? Infinity)
     : defaultWindow;
   if (!configuredWindow) return null;
-  // A running thread may have applied different config from the current defaults.
-  // Reconstruct its total using the native model's headroom, never a fixed UI /0.95.
   const contextWindow = positive(reportedUsableWindow)
     ? Math.floor((configuredWindow * percentage) / 100) === reportedUsableWindow
       ? configuredWindow
@@ -84,7 +79,6 @@ export function resolveCodexContextWindowInfo(
 }
 
 const bundled = new Map<string, ReturnType<typeof extractBundledCodexModelCatalog>>();
-/** Reads only the managed CLI's configuration/metadata; does not start a process or write config. */
 export async function readCodexContextWindowInfo(options: {
   codexHome: string;
   binaryPath?: string;
@@ -159,8 +153,6 @@ export async function readCodexContextWindowInfo(options: {
       };
     }
     const model = findCodexCatalogModel(catalog as CodexModelCatalog, options.modelId);
-    // A percentage edit also applies when the user has not overridden the window.
-    // Only preview future settings here; a live thread keeps its captured native facts.
     if (positive(options.compactionPctOverride) && !positive(options.reportedUsableWindow)) {
       const preview = resolveCodexContextWindowInfo(model, config);
       if (preview)
@@ -173,7 +165,6 @@ export async function readCodexContextWindowInfo(options: {
     }
     return resolveCodexContextWindowInfo(model, config, options.reportedUsableWindow);
   } catch {
-    // No fabricated value when a configured native catalog cannot be read.
     return null;
   }
 }

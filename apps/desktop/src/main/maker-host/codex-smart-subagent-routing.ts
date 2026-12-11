@@ -127,11 +127,6 @@ const STORED_PARENT_EFFORTS = new Set([
   'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
 ]);
 
-/**
- * Parent task effort stamped onto every smart-route candidate.
- * Undefined (never stored, or a fixed-effort model) leaves the field off so the
- * proxy keeps spawn_agent's own choice instead of inventing a higher level.
- */
 export function parentReasoningEffortForSmartRoute(
   effort: string | null | undefined,
 ): CodexSubagentRouteSnapshot['reasoningEffort'] {
@@ -166,8 +161,6 @@ export function buildCodexSmartModelCatalog(
   const nextModels = models.map((record) => {
     const candidate = candidateBySlug.get(record.slug);
     if (!candidate) return record;
-    // Native subscription models already carry their own multi-agent contract.
-    // In particular, max_context_window can exceed the default context_window.
     if (candidate.providerId === oauthProviderId && record.multi_agent_version === 'v2') return record;
     return {
       ...record,
@@ -220,13 +213,6 @@ export function buildCodexSmartModelCatalog(
   };
 }
 
-/**
- * Stamp the parent task's stored effort onto smart routes for this thread only.
- * The catalog itself stays shared across tasks; the level travels with the
- * thread registration so one parent's xhigh cannot leak into another task.
- * A missing level stays off the route, and the proxy then leaves the child
- * request's own effort (or its absence) alone instead of inventing a higher one.
- */
 export function withParentReasoningEffort(
   routes: readonly CodexSubagentRouteSnapshot[],
   effort: string | null | undefined,
@@ -260,7 +246,6 @@ export function prepareCodexSmartSubagentConfig(args: {
   try {
     unchanged = fs.readFileSync(catalogPath, 'utf8') === nextContent;
   } catch {
-    // Missing or unreadable catalog falls through to atomicWriteFileSync.
   }
   if (!unchanged) {
     atomicWriteFileSync(catalogPath, nextContent);

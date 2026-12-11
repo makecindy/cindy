@@ -1,4 +1,3 @@
-/** Standard App pages; existing main.js handlers remain the only tool implementation. */
 import { mockAppHtml } from './mcp-apps-mock.mjs';
 import { RAW_APP_HTML } from './mcp-apps-raw-fixture.mjs';
 export async function pluginUiFixture(raw = false, allowed, probes = false) {

@@ -25,7 +25,6 @@ import { BotAvatar } from '../../../features/bots/BotAvatar';
 import { VideoSitePreview } from '../VideoSitePreview';
 import { GhostSummonCard } from '../GhostSummonCard';
 
-// Other SystemCard variants are unrelated to the context header under test.
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/bots/BotCollaborationCard', () => ({
   BotSessionTaskCard: () => null, BotSessionTaskMessageTrace: () => null,
@@ -34,7 +33,6 @@ vi.mock('@/features/learn/LearnStatusCard', () => ({ LearnStatusCard: () => null
 
 const { taskLink } = vi.hoisted(() => ({ taskLink: vi.fn() }));
 
-// Isolate task/plugin live stores, while testing their actual presentation below.
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => [{
   manifest: { id: 'clipboard-plugin', name: 'Clipboard plugin' }, namespace: null, instanceKey: '_root__clipboard-plugin',
   iconDataUrl: 'https://example.com/plugin.png',
@@ -48,7 +46,6 @@ vi.mock('@/contexts/PrRefsContext', () => ({
   usePrStatuses: () => ({ statuses: new Map(), successfulStatuses: new Map() }),
 }));
 
-// Isolate filesystem lookup; FileTargetChip itself is rendered by Markdown.
 vi.mock('@/lib/localPathResolver', async original => ({
   ...(await original<typeof import('@/lib/localPathResolver')>()),
   peekResolveLocalPathSmart: (path: string) => path === '/tmp/clipboard-note.ts'
@@ -57,14 +54,11 @@ vi.mock('@/lib/localPathResolver', async original => ({
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'clipboard-owner' } }) }));
 vi.mock('@/hooks/useRemoteMediaUrl', () => ({ useRemoteMediaUrl: (url: string) => url }));
-// Isolate the external drawing engine, not the production diagram wrapper.
 vi.mock('mermaid', () => ({ default: {
   initialize: vi.fn(), parse: vi.fn().mockResolvedValue(true),
   render: vi.fn().mockResolvedValue({ svg: '<svg width="3000" height="2000" viewBox="0 0 3000 2000"><path d="M0 0L20 20" style="fill:none;stroke:purple"/><text>diagram label</text></svg>' }),
 } }));
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-// The upstream inline player observes visibility; jsdom has no layout observer.
-// Keep the real player and copy handler, isolating only the browser layout API.
 vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
 
 vi.mock('../useCopyAsImage', () => ({
@@ -72,10 +66,6 @@ vi.mock('../useCopyAsImage', () => ({
 }));
 vi.mock('react-i18next', async (importOriginal) => ({ ...(await importOriginal<typeof import('react-i18next')>()), useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, vars?: { count?: unknown }) => vars?.count === undefined ? key : `${key}:${vars.count}` }) }));
 
-// Regression: selecting chat text and copying to a rich-text editor carries
-// Cindy's background/theme. Existing copy-button tests do not exercise native
-// selection copy. This unit suite dispatches copy through the production handler
-// and checks the exported clipboard formats and the native-copy fallbacks.
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
   cleanup();
@@ -110,10 +100,6 @@ function setup(content: string | React.ReactNode) {
 }
 
 describe('chat selection clipboard', () => {
-  // Review #4367801832: existing tool/card cases miss message-level chrome.
-  // Unit: render the actual action bar, select across it, and export through
-  // production copy. Time/cost/token state must stay out of both formats,
-  // including visible/fading bars; selected message text must remain.
   it.each([true, false].flatMap(money => [1, 0.5, 0].map(opacity => ({ money, opacity }))))('omits message action metadata (money=$money, opacity=$opacity)', ({ money, opacity }) => {
     productionSelectionCss();
     const { root, select, copy } = setup(<TooltipProvider><p>Message body</p>
@@ -137,7 +123,6 @@ describe('chat selection clipboard', () => {
       expect(value).not.toContain(time.textContent!);
       expect(value).not.toContain(metadata);
     }
-    // The common selection ancestor may itself be inside the excluded bar.
     select(time.firstChild!);
     const excluded = copy();
     expect(excluded.event.defaultPrevented).toBe(true);
@@ -162,8 +147,6 @@ describe('chat selection clipboard', () => {
     }
   });
 
-  // Reviews #4360500198/#4360500214: copy the real task status and
-  // unmarked video/plugin images; existing gallery fixtures miss these paths.
   it('omits the production screen-reader status without dropping the task title', async () => {
     const { BotTaskCard } = await vi.importActual<typeof import('@/features/bots/BotCollaborationCard')>('@/features/bots/BotCollaborationCard');
     const { root, select, copy } = setup(<><p>before task</p>
@@ -183,8 +166,6 @@ describe('chat selection clipboard', () => {
     expect(copy().clipboardData.setData.mock.calls.every(([, value]) => value === '')).toBe(true);
   });
 
-  // Review #4360830856: live/completed task actions are application controls,
-  // while the title and expanded result remain selectable message content.
   it.each(['running', 'waiting', 'completed'].flatMap(state => [false, true].map(selectText => ({ state, selectText }))))('omits production task action chips ($state, select-text=$selectText)', async ({ state, selectText }) => {
     productionSelectionCss();
     taskLink.mockReturnValue({
@@ -197,8 +178,6 @@ describe('chat selection clipboard', () => {
       <p>after task</p></>);
     root.classList.toggle('select-text', selectText);
     const buttons = [...root.querySelectorAll('button')];
-    // Old delegation cards are read-only since V1 delegation was removed (PR #9314): every state only
-    // opens its task (no look-at, add-a-note or stop).
     const action = buttons.find(button => button.textContent?.includes('bots.collab.watchWork'))!;
     expect(getComputedStyle(action).userSelect).toBe(selectText ? 'text' : 'none');
     expect(buttons.some(button => /bots\.collab\.(?:lookAt|addNote|stop)/.test(button.textContent ?? ''))).toBe(false);
@@ -215,11 +194,7 @@ describe('chat selection clipboard', () => {
     const html = formats.find(([type]) => type === 'text/html')![1];
     const pasted = document.createElement('div');
     pasted.innerHTML = html;
-    // Upstream now renders the running status as a decorative aria-hidden CSS
-    // dot (no longer an SVG spinner); the empty dot is dropped as decoration,
-    // and no action-row icons may leak into either format.
     expect(pasted.querySelectorAll('svg')).toHaveLength(0);
-    // Excluding copy must not remove or disable the original task actions.
     expect(root.querySelectorAll('button').length).toBeGreaterThan(1);
   });
 
@@ -228,7 +203,6 @@ describe('chat selection clipboard', () => {
       <VideoSitePreview src="https://www.youtube.com/watch?v=dQw4w9WgXcQ" title="Video poster" />
       <GhostSummonCard directive={{ kind: 'mention', ghosts: [{ name: 'Clipboard plugin', ghostId: '_root__clipboard-plugin' }], raw: '' }} />
       <p>after previews</p></>);
-    // Actual production utilities own sizes; do not overwrite component output.
     const poster = root.querySelector('img[alt="Video poster"]') as HTMLImageElement;
     const avatar = root.querySelector('img[src="https://example.com/plugin.png"]') as HTMLImageElement;
     expect(poster).toBeTruthy();
@@ -248,8 +222,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.textContent).toContain('after previews');
   });
 
-  // Review #4361430969: other clickable content wrappers are not inline chips.
-  // Keep their labels/code and real links, but no detached activation semantics.
   it.each([false, true])('copies actual file/image paths as inert content (global CSS=%s)', async (globalCss) => {
     if (globalCss) productionSelectionCss();
     const { root, select, copy } = setup(<><p>before paths</p>
@@ -274,7 +246,6 @@ describe('chat selection clipboard', () => {
     expect(root.querySelectorAll('[role="button"][tabindex="0"]')).toHaveLength(2);
   });
 
-  // Review #4361701135: file delivery labels live in content buttons too.
   it('copies actual generated document and image labels under global control CSS', async () => {
     productionSelectionCss();
     const previous = window.electronAPI;
@@ -292,7 +263,6 @@ describe('chat selection clipboard', () => {
         ]} /><p>after generated</p></>);
       await waitFor(() => expect(root.querySelector('button[title="/workspace/report.pdf"]:not(:disabled)')).toBeTruthy());
       expect(root.querySelector('button[title="/workspace/preview.png"]')).toBeTruthy();
-      // Review4434278361: compile actual block/flex/gap utilities before copy.
       await installRendererClipboardStyles(root);
       select();
       const formats = copy().clipboardData.setData.mock.calls;
@@ -302,8 +272,6 @@ describe('chat selection clipboard', () => {
       const pasted = document.createElement('div');
       pasted.innerHTML = formats.find(([type]) => type === 'text/html')![1];
       expect(pasted.querySelector('button, [role="button"], [tabindex]')).toBeNull();
-      // Unit: title and metadata must remain separate after stripping layout;
-      // both clipboard formats retain authored content boundaries.
       for (const value of [pasted.textContent!, formats.find(([type]) => type === 'text/plain')![1]]) {
         expect(value).toMatch(/Quarterly report\s+chat\.generatedFiles\.formats\.pdf/);
         expect(value).toContain('chat.generatedFiles.formats.pdf · chat.generatedFiles.summary.pages:3 · report.pdf');
@@ -316,8 +284,6 @@ describe('chat selection clipboard', () => {
     }
   });
 
-  // Review4434597238: actual XLSX preview grid with adjacent numeric cells.
-  // Include a row-only Range so the grid is also the common selection element.
   it.each([false, true])('preserves sheet cell boundaries (row only=%s)', async rowOnly => {
     const { root, select, copy } = setup(<><p>before sheet</p>
       <ArtifactPreview title="Numbers" artifact={{ format: 'xlsx', preview: {
@@ -339,9 +305,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.innerHTML).not.toMatch(/background|class=/);
   });
 
-  // Review #4359931559: the real bar renderer uses empty div geometry rather
-  // than SVG. Copy-entry unit regression protects signed/zero widths and paint;
-  // existing vector/line coverage does not reach this production branch.
   it('retains production bar geometry with destination ink and explicit paint', () => {
     const source = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'bars', kind: 'chart', props: {
       label: 'Balances', variant: 'bar', colors: ['primary', 'success', 'primary'],
@@ -366,9 +329,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.textContent).toContain('after bars');
   });
 
-  // Review #4359639062: media-only button unwrapping misses selectable card
-  // summaries. Render the actual context card and copy across its header;
-  // unit/jsdom verifies plain summary content without a dead pasted button.
   it.each([false, true])('copies a production context header with boundaries (header only=%s)', async headerOnly => {
     productionSelectionCss();
     const { root, select, copy } = setup(<>
@@ -381,13 +341,11 @@ describe('chat selection clipboard', () => {
       <p>after context</p>
     </>);
     const header = root.querySelector('button[aria-expanded]')!;
-    // Review4434400851: real gap-2, no JSX whitespace between labels.
     await installRendererClipboardStyles(root);
     const labels = [...header.querySelectorAll(':scope > span')].map(e => e.textContent!);
     expect(labels).toHaveLength(2);
     const summary = labels.join(' ');
     if (headerOnly) {
-      // Review4434554285: drag between text leaves so common ancestor is button.
       const range = document.createRange();
       range.setStart(header.querySelector(':scope > span')!.firstChild!, 0);
       const last = header.querySelectorAll(':scope > span')[1].firstChild!;
@@ -415,8 +373,6 @@ describe('chat selection clipboard', () => {
     expect(header.getAttribute('aria-expanded')).toBe('false');
   });
 
-  // Review4434400853: unit through the real decorative BotAvatar between
-  // message bodies; a real message attachment remains copyable alongside it.
   it.each([false, true])('omits decorative bot artwork without losing content images (select-text=%s)', async selectable => {
     productionSelectionCss();
     const { root, select, copy } = setup(<div className={selectable ? 'select-text' : undefined}><p>first message body</p>
@@ -441,9 +397,6 @@ describe('chat selection clipboard', () => {
     }
   });
 
-  // Review #4334258580: real RichAnswer shapes/chart store presentation in
-  // inline styles and CSS. Unit/jsdom copy-entry regression, alongside the
-  // existing real reference-chip test that protects decorative SVG filtering.
   it('exports portable presentation from production RichAnswer vectors and line charts', () => {
     const source = [
       { id: 'vector', kind: 'svg', props: { label: 'Drawing', viewBox: [0, 0, 20, 20], shapes: [
@@ -479,7 +432,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.textContent).toContain('after drawing');
   });
 
-  // Review4434965004: authored RichAnswer text decoration changes meaning.
   it.each(['line-through', 'underline'])('preserves authored RichAnswer %s without theme styles', decoration => {
     installRichAnswerClipboardStyles();
     const source = [
@@ -500,8 +452,6 @@ describe('chat selection clipboard', () => {
     expect(calls.find(([type]) => type === 'text/plain')![1]).toContain('Current price');
   });
 
-  // Review4434278365: unit through real RichAnswer props.style, not a raw
-  // SVG fixture. Explicit author typography survives; inherited host fonts do not.
   it('preserves explicit vector font geometry without freezing inherited theme fonts', () => {
     const source = [
       { id: 'sized', kind: 'svg', props: { label: 'Sized lettering', viewBox: [0, 0, 200, 100], style: {
@@ -527,8 +477,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.innerHTML).not.toContain('SourceTheme');
   });
 
-  // Review4434334651: real props.style.color colors currentColor shapes
-  // from the SVG root. Unit: retain semantic ink; neutral/host ink stays portable.
   it.each(['success', 'warning', 'danger'] as const)('keeps explicit %s vector ink without copying neutral host color', role => {
     const source = [
       { id: 'semantic', kind: 'svg', props: { label: 'Semantic ink', viewBox: [0, 0, 20, 20],
@@ -553,9 +501,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.innerHTML).not.toMatch(/color:\s*white|var\(--text-/);
   });
 
-  // Review #4334592398: RichAnswer role colors come from the host theme,
-  // unlike Mermaid's drawing stylesheet. A dark-source/light-target paste
-  // must inherit target ink while explicit semantic drawing colors survive.
   it('keeps RichAnswer theme ink adaptable without losing explicit drawing paints', () => {
     const source = [
       { id: 'vector', kind: 'svg', props: { viewBox: [0, 0, 20, 20], shapes: [
@@ -584,10 +529,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.innerHTML).not.toMatch(/SourceTheme|color:\s*(?:white|rgb)|var\(--(?:text|border)-/);
   });
 
-  // Review #4334258590: hand-built marker fixtures cannot catch production
-  // integration drift. Render the actual four media components; mock only
-  // remote URL resolution/drawing and export effects. Assert copied behavior,
-  // not marker spellings or JSX/source text (unit/jsdom tier).
   it('copies real media components without preview controls or lost drawing/image presentation', async () => {
     productionSelectionCss();
     const { root, select, copy } = setup(<>
@@ -611,7 +552,6 @@ describe('chat selection clipboard', () => {
     const { clipboardData } = copy();
     const pasted = document.createElement('div');
     pasted.innerHTML = clipboardData.setData.mock.calls.find(([type]) => type === 'text/html')![1];
-    // Review #4360233963: loaded ChatImageView images own their preview bounds.
     const attachment = pasted.querySelector('img[alt="Attachment"]') as HTMLImageElement;
     const toolImage = pasted.querySelector('img[alt="Tool image"]') as HTMLImageElement;
     expect(attachment.style.maxWidth).toBe('280px');
@@ -631,7 +571,6 @@ describe('chat selection clipboard', () => {
     expect(cover.style.height).toBe('96px');
     expect(cover.style.objectFit).toBe('cover');
     const drawing = pasted.querySelector('path[d="M0 0L20 20"]') as SVGElement;
-    // Compiled production utilities own these bounds; no fixture sizing rule.
     expect(drawing.ownerSVGElement!.style.maxWidth).toBe('100%');
     expect(drawing.ownerSVGElement!.style.maxHeight).toBe('60vh');
     expect(drawing.style.fill).toBe(getComputedStyle(root.querySelector('path[d="M0 0L20 20"]')!).fill);
@@ -642,20 +581,15 @@ describe('chat selection clipboard', () => {
     expect(pasted.textContent).toContain('before media');
     expect(pasted.textContent).toContain('after media');
     const plain = clipboardData.setData.mock.calls.find(([type]) => type === 'text/plain')![1];
-    // Self-review: omit the complete player transport, not only its button.
-    // Progress/time labels are UI state; preserve the adjacent track content.
     expect(plain).not.toMatch(/chat\.media|chat\.mermaid|0:00|0:30/);
     expect(pasted.querySelector('[role="slider"]')).toBeNull();
     expect(pasted.textContent).not.toMatch(/0:00|0:30/);
     expect(pasted.textContent).toContain('Ambient');
   });
 
-  // Review4434467983: real Markdown/RichAnswer media override, not a
-  // hand-sized img. Authored wrapper variables must survive detached export.
   it.each([
     { style: { width: 120 }, width: '120px', height: 'auto', maxWidth: '100%' },
     { style: { width: 120, height: 60 }, width: '120px', height: '60px', maxWidth: '100%' },
-    // Review4434554280: max-width-only wrapper has no explicit image width.
     { style: { maxWidth: 120 }, width: '', height: 'auto', maxWidth: 'min(100%, 120px)' },
   ])('keeps effective authored image dimensions $maxWidth/$height', async ({ style, width, height, maxWidth }) => {
     const source = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'photo', kind: 'image', props: {
@@ -674,9 +608,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.textContent).toContain('before photo'); expect(pasted.textContent).toContain('after photo');
   });
 
-  // Review 4434198424: ordinary image fixtures never load a tall attachment.
-  // Unit: load the real component's 10:1 image, then copy mixed text through
-  // the production event; exported geometry must survive removal of its parent.
   it('bounds a loaded long attachment independently of its preview wrapper', async () => {
     productionSelectionCss();
     const { root, select, copy } = setup(<><p>before tall image</p>
@@ -737,9 +668,6 @@ describe('chat selection clipboard', () => {
     expect(copy().clipboardData.setData).toHaveBeenCalledWith('text/html', '<p><strong><a href="https://example.com">world</a></strong></p>');
   });
 
-  // PR #6609 review: user messages preserve literal newlines/indentation via
-  // CSS, while measurement mirrors and quote summaries must not enter HTML.
-  // These outputs were not covered by the original theme-only fixtures.
   it('preserves multiline whitespace inherited by a partial inline selection', () => {
     const { root, select, copy } = setup('<div style="white-space:pre-wrap;background:red"><span>first\n  second</span></div>');
     select(root.querySelector('span')!.firstChild!);
@@ -763,9 +691,6 @@ describe('chat selection clipboard', () => {
     expect(html).toContain('end');
   });
 
-  // Review regressions: HTML consumers must keep table coordinates, omit
-  // collapsed mail-history fields, and receive one equation representation.
-  // Tier: renderer unit, exercising the production copy event entry point.
   it('preserves empty header and body cells without shifting later columns', () => {
     const { select, copy } = setup('<table><thead><tr><th>A</th><th></th><th>C</th></tr></thead><tbody><tr><td>1</td><td></td><td>3</td></tr></tbody></table>');
     select();
@@ -806,8 +731,6 @@ describe('chat selection clipboard', () => {
     expect(html).not.toMatch(/class=|height:|vertical-align:/);
   });
 
-  // New review boundaries: a prose-to-formula drag must not acquire an
-  // unselected suffix, and GFM task items must retain their distinct states.
   it.each(['end', 'start'])('limits a partial equation at the selection %s', (boundary) => {
     const { root, copy } = setup(`<p>before ${katex.renderToString('x + y')} after</p>`);
     const range = document.createRange();
@@ -828,8 +751,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.textContent).toBe(boundary === 'end' ? 'before x' : 'y after');
     expect(clipboardData.setData).toHaveBeenCalledWith('text/plain', boundary === 'end' ? 'before x' : 'y after');
     expect(pasted.querySelector('math, annotation')).toBeNull();
-    // The visual slice is now the only representation, so it must be exposed
-    // to assistive technology rather than retaining KaTeX's duplicate-hiding.
     expect(pasted.querySelector('[aria-hidden="true"]')).toBeNull();
   });
 
@@ -844,8 +765,6 @@ describe('chat selection clipboard', () => {
     const range = document.createRange();
     range.setStart(nodes[0], 0);
     range.setEnd(nodes.at(-1)!, nodes.at(-1)!.length);
-    // The radical is an SVG sibling outside its radicand's text leaves.
-    // A whole-formula positive case must include that visible glyph too.
     if (visual.querySelector('svg')) range.selectNodeContents(visual);
     window.getSelection()!.addRange(range);
     const html = copy().clipboardData.setData.mock.calls.find(([type]) => type === 'text/html')?.[1];
@@ -857,8 +776,6 @@ describe('chat selection clipboard', () => {
     expect(html).not.toMatch(/before|after|aria-hidden|class=/);
   });
 
-  // Review4434467975: real KaTeX layout, selected structured slices only.
-  // Unit geometry declarations supplement the detached native-browser check.
   it.each(['power', 'fraction'])('keeps portable layout for a partial %s', kind => {
     installKatexClipboardStyles();
     const { root, copy } = setup(katex.renderToString(kind === 'power' ? 'x^2 + y' : '\\frac{a}{b} + y'));
@@ -883,8 +800,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.innerHTML).not.toMatch(/background|color:/);
   });
 
-  // Review4434819471: KaTeX radical SVG paint is stylesheet-owned; partial
-  // equation export must inherit destination ink after that stylesheet is gone.
   it('keeps partial radical SVG paint relative to destination ink', () => {
     installKatexClipboardStyles();
     const { root, copy } = setup(katex.renderToString('\\sqrt{x} + y'));
@@ -907,7 +822,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.innerHTML).not.toMatch(/background|(?:^|[;" ])color:/);
   });
 
-  // Review4434882815: an SVG radical adds no text leaf, but remains unselected.
   it.each(['x + y', '\\sqrt{x}', '\\sqrt{x^2}'])('does not expand an internal text selection in %s', source => {
     const { root, copy } = setup(katex.renderToString(source));
     const letter = root.querySelector('.katex-html .mord.mathnormal')!.firstChild!;
@@ -966,9 +880,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.querySelector('svg text')?.textContent).toBe('diagram label');
   });
 
-  // Review 4434198428: full-list coverage misses an omitted prefix. Unit:
-  // select across two real Markdown list items and keep their original numbers;
-  // raw HTML variants exercise the same handler's start/reversed/value semantics.
   it.each([
     { content: <MarkdownRenderer workingDir="" content={'1. first\n2. second\n3. third'} />, start: 2 },
     { content: '<ol start="7"><li>first</li><li>second</li><li>third</li></ol>', start: 8 },
@@ -1058,8 +969,6 @@ describe('chat selection clipboard', () => {
     expect(chip.container.querySelector('[role="button"][tabindex="0"]')).toBeTruthy();
   });
 
-  // Review 4333633275: opacity-only coverage missed hover/focus/fade states.
-  // Unit: production copy must omit marked application controls at any opacity.
   it.each(['1', '0.5'])('omits visible or transitioning toolbars at opacity %s', (opacity) => {
     const { select, copy } = setup(`<p>before</p><pre><code>visible code</code></pre><button data-chat-copy-exclude style="opacity:${opacity}"><svg><path d="M0 0L2 2"/></svg>copy code</button><div data-chat-copy-exclude style="opacity:${opacity}"><button>view source</button></div><p>after</p>`);
     select();
@@ -1072,9 +981,6 @@ describe('chat selection clipboard', () => {
     expect(plain).not.toMatch(/copy code|view source/);
   });
 
-  // Review 4333807318: generic marked fixtures cannot detect an unmarked
-  // production toolbar. Unit: render the real table/formula wrapper (only its
-  // image-export side effects are stubbed), then inspect actual copy output.
   it.each(['1', '0.5'])('excludes CopyAsImageBlock controls at opacity %s', (opacity) => {
     const equation = katex.renderToString('x^2', { displayMode: true });
     const view = render(<div onCopy={copyChatSelection}>
@@ -1084,7 +990,6 @@ describe('chat selection clipboard', () => {
       <p>after</p>
     </div>);
     const root = view.container.firstElementChild!;
-    // Simulate hover/focus or mid-transition; do not manually add export markers.
     for (const button of root.querySelectorAll('button')) button.parentElement!.style.opacity = opacity;
     const range = document.createRange(); range.selectNodeContents(root);
     window.getSelection()!.addRange(range);
@@ -1103,8 +1008,6 @@ describe('chat selection clipboard', () => {
     expect(pasted.textContent).toContain('after');
   });
 
-  // Review 4333633280: the prior sizing case only covered LightboxImage.
-  // Unit: a high-resolution audio cover must retain its production 96px box.
   it('retains audio cover dimensions without carrying the card theme', () => {
     const { select, copy } = setup('<p>before</p><div style="width:96px;height:96px;background:red"><img data-chat-audio-cover src="https://example.com/cover.png" alt="track" style="width:100%;height:100%;object-fit:cover;color:purple"/></div><p>after</p>');
     select();
@@ -1167,11 +1070,6 @@ describe('chat selection clipboard', () => {
     outside.remove();
   });
 
-  // Reviews 4334030899/4334030908: cross-control ranges bypass endpoint
-  // guards. Unit copy must omit dropdown alternatives and interactive state,
-  // while disabled GFM task markers remain message content.
-  // Review4434709908: real RichAnswer label flex containers lose their layout
-  // after live input/select state is removed. Labels remain separate content.
   it.each([false, true])('retains RichAnswer form label boundaries (form only=%s)', formOnly => {
     installRichAnswerClipboardStyles();
     const source = [

@@ -17,7 +17,6 @@ function EntryIcon({ entry, localPath }: { entry: DirEntry; localPath?: string }
     setSrc(null);
     if (!localPath || typeof window.electronAPI.getFileThumbnail !== 'function') return;
     let current = true;
-    // Let fast scrolling settle before asking the OS to generate a thumbnail.
     const timer = window.setTimeout(() => {
       void window.electronAPI
         .getFileThumbnail({ path: localPath, size: 128 })

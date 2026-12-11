@@ -4,8 +4,6 @@ import { InvokeScheduler } from '../../../../packages/device-link/src/invokeSche
 import { act, createElement as el, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-// Unit: a completed turn must not hide records the reader opened, including after
-// virtualized remount. Exercise the production shell and its shared disclosure memory.
 const h = vi.hoisted(() => ({ reduceMotion: true, heightMotions: [] as number[] }));
 vi.mock('react-native', () => ({
   View: ({ children, onLayout }: { children: ReactNode; onLayout?: (event: any) => void }) => {
@@ -39,8 +37,6 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invo
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: any) => el('button', { onClick: action.onPress }, 'Retry') }));
 vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: ({ content }: any) => el('p', null, content) }));
 vi.mock('@/session/useBotGroupRemoteMedia', () => ({ useBotGroupRemoteMedia: (device: string) => { history.mediaDevice = device; return history.resolveMedia; } }));
-// Only adapt the native viewer. Exercise the group callback and its resolver
-// handoff, not a fake claim that native image/video decoding was tested.
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ images, onResolveRemoteMedia, onClose }: any) => {
   const [uri, setUri] = useState('');
   useEffect(() => {
@@ -48,8 +44,6 @@ vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ images, onResolveR
   }, [images, onResolveRemoteMedia]);
   return el('div', { 'data-testid': 'process-lightbox', 'data-url': uri }, el('button', { onClick: onClose }, 'Close media'));
 } }));
-// Adapt native rows/viewers; keep the real payload builder, normalization,
-// callbacks and disclosure state so this checks the group-to-viewer handoff.
 vi.mock('@/session/MessageRenderer', async () => {
   const { buildToolResultPayload, buildTextPayload, buildMediaPayload } = await import('@/session/messagePayload');
   const { readToolProcessMedia } = await import('@cindy/maker-shared/tool-process-media');
@@ -58,7 +52,6 @@ vi.mock('@/session/MessageRenderer', async () => {
       history.toolActions = actions;
       const tool = activity.message.normalized;
       return el('div', { 'data-message-id': tool.source.id, 'data-session-id': tool.source.sessionId },
-        // Match the native row: details come from the normalized message only.
         el('p', null, tool.label, tool.body, tool.secondaryBody),
         ...readToolProcessMedia(tool.secondaryBody).map(media => el('button', { key: media.url, onClick: () => actions.onOpenPayload(buildMediaPayload({ ...media, previewable: false }, 'Process media')) }, 'Open process media')),
         tool.toolInputProjection && el('button', { disabled: !actions.onLoadToolInput, onClick: () => {
@@ -114,9 +107,6 @@ const meta = { botPrivateReply: true, botGroupLane: true };
 const source = { clientId: 'source', role: 'user', content: 'Request' };
 const final = { clientId: 'final', role: 'assistant', content: 'Final answer', agentMeta: { ...meta, turnCompleted: true } };
 
-// #10412 r4578678478 / unit: virtualized rows used to rescan every history page
-// on return. Earlier remount coverage checked text, not remote reads/subscriptions.
-// Keep the real timeline cache owner mounted while its process cell leaves.
 const cachedGroup = (visible = true) => el(BotGroupProcessCacheProvider, { scope: 'group', children: visible ? group() : null });
 it('reuses a bounded historical turn across virtualized remounts without reads or subscriptions', async () => {
   history.invoke.mockResolvedValue([source,
@@ -173,8 +163,6 @@ it('keeps a cached failure retryable without retrying just because the cell remo
   expect(history.invoke.mock.calls.length).toBeGreaterThan(1);
 });
 
-// The cache must not turn a completed reply into proof that late records cannot
-// arrive, nor reuse a previous account/device/execution's private process data.
 it.each(['account', 'device', 'execution', 'ownership'] as const)('isolates cached history across %s changes', async boundary => {
   const tree = (deviceId = 'mac', executionId = process.executionId, owned = true) => el(BotGroupProcessCacheProvider, {
     scope: 'group', children: el(BotGroupProcess, { process: { ...process, executionId }, deviceId, owned }),
@@ -217,8 +205,6 @@ it('keeps already-read notes when a refresh and the explicit retry both fail', a
   expect(node.textContent).toContain('Retry');
 });
 
-// Unit: main now explains final-only records; settle all bounded windows and
-// preserve #8979's no-disclosure-before-read guarantee.
 it('waits for the complete group read before explaining final-only history', async () => {
   let finish!: (rows: unknown[]) => void;
   const pending = new Promise<unknown[]>(resolve => { finish = resolve; });
@@ -267,8 +253,6 @@ it('keeps missing group history retryable and does not remove the heading on ret
   expect(node.textContent).toContain('Recovered note');
 });
 
-// Exercise the real group live/history component swap with the same policies
-// tested above for private chat: auto-collapse unless the owner inspected it.
 it.each(['automatic', 'inspected', 'collapsed'] as const)('uses private-chat completion policy for %s group work', async mode => {
   const messages = [source,
     { clientId: 'note', role: 'assistant', content: 'Live stage', agentMeta: { ...meta, assistantPhase: 'commentary' } },
@@ -285,8 +269,6 @@ it.each(['automatic', 'inspected', 'collapsed'] as const)('uses private-chat com
   expect(header()).not.toBeNull();
 });
 
-// Extended acceptance: different executions and owners must never receive a
-// delayed response from the history that was visible before the switch.
 it.each(['execution', 'account'] as const)('ignores an old history response after switching %s', async boundary => {
   let finishOld!: (rows: unknown[]) => void;
   history.invoke.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
@@ -409,9 +391,6 @@ it.each([false, true])('loads a projected input from its execution device and re
   await expect(history.toolActions.onLoadToolInput(projection)).resolves.toMatchObject({ toolName: 'WebFetch' });
 });
 
-// #8979 r4523117292 / unit: a normal Bash input is below the projection limit,
-// but its shared command detail is clipped at 200 characters. Preserve its tail
-// through the group's payload handoff for both live and historical records.
 it.each([false, true])('opens the full ordinary tool input without fetching it (running=%s)', async running => {
   const command = 'x'.repeat(250) + 'COMPLETE_COMMAND_END';
   const tool = { clientId: 'ordinary-tool', role: 'tool_use', toolUseId: 'ordinary-tool-id',
@@ -440,10 +419,6 @@ it.each(['AskUserQuestion', 'ExitPlanMode'])('retains %s call, input and result 
   expect(node.textContent).toContain('Interaction result detail');
 });
 
-// #8979 r4511953405 / unit: dispatch cards omit normalized result details.
-// Existing Read/interaction cases never exercise those three dispatch branches.
-// Render the real group projection and open its payload, not activity.toolResult
-// in the native-row adapter (which previously hid this result-loss regression).
 it.each([
   { toolName: 'create_worker', input: { label: 'Reader', initial_task: 'Inspect notes' }, result: '{"session_id":"dispatch-one"}', expected: 'dispatch-one' },
   { toolName: 'create_workers', input: { workers: [{ label: 'Reader', initial_task: 'Inspect notes' }] }, result: '{"workers":[{"session_id":"dispatch-batch"}]}', expected: 'dispatch-batch' },
@@ -458,10 +433,6 @@ it.each([
   expect(node.querySelector('[role="dialog"]')?.textContent).toContain(expected);
 });
 
-// PR #8979 / unit: real focused history and reader, native rendering adapted.
-// Existing created pushes resolved immediately; dirty signals leave the mirror
-// array unchanged. A slow read plus spaced invalidations
-// must keep one request and one trailing refresh, including failure/blur cleanup.
 it.each(['created', 'invalidation', 'recovery'].flatMap(signal => ['success', 'failure', 'unmount'].map(outcome => ({ signal, outcome }))))('coalesces in-flight group history refreshes ($signal, $outcome)', async ({ signal, outcome }) => {
   vi.useFakeTimers();
   const acks = new SubscriptionAcknowledgements(() => undefined);
@@ -486,7 +457,6 @@ it.each(['created', 'invalidation', 'recovery'].flatMap(signal => ['success', 'f
           acks.delete('mac');
           acks.set('mac', new Set([`session:${process.sessionId}` as const]));
           root.render(group());
-          // Flush the context rerender, then the existing 50ms read debounce.
           await vi.advanceTimersByTimeAsync(0);
         } else if (signal === 'invalidation') {
           remoteSessionStore.applyRemotePush('mac', SESSION_SYNC_CHANNEL, { sessionId: process.sessionId, resyncRequired: true });
@@ -518,8 +488,6 @@ it.each(['created', 'invalidation', 'recovery'].flatMap(signal => ['success', 'f
   }
 });
 
-// PR #8979 / unit: production normalization previously filtered out commentary,
-// making an unfinished tool falsely adjacent to another tool's result.
 it('preserves commentary boundaries when pairing group tool results', async () => {
   await act(async () => root.render(el(BotGroupProcessEntries, { id: 'pairing-boundary', deviceId: 'mac', sessionId: 'lane', messages: [
     { clientId: 'tool-b', role: 'tool_use', toolUseId: 'B', content: { toolName: 'Read', input: { file_path: '/repo/b.md' } } },
@@ -534,8 +502,6 @@ it('preserves commentary boundaries when pairing group tool results', async () =
   expect(node.querySelector('[data-message-id="tool-b"]')!.textContent).toContain('OUTPUT FROM B ONLY');
 });
 
-// PR #8979 / unit: real process-media parsing/payloads and group viewer routing;
-// the native viewer is adapted, preserving execution-device resolver handoff.
 it.each(['image', 'video'] as const)('routes group tool %s through the execution-device resolver and shared lightbox', async kind => {
   const url = `cindy-media://blobs/${'c'.repeat(64)}.${kind === 'image' ? 'png' : 'mp4'}`;
   await act(async () => root.render(el(BotGroupProcessEntries, { id: `media-${kind}`, deviceId: 'execution-mac', sessionId: 'execution-lane', messages: [
@@ -554,9 +520,6 @@ it.each(['image', 'video'] as const)('routes group tool %s through the execution
   expect(node.querySelector('[data-message-id="capture"]')).not.toBeNull();
 });
 
-// PR #8979 / unit: a dropped created push sends resyncRequired without changing
-// the mirror array. Earlier tests only used created pushes. Both mounted turns
-// must see each dirty signal without consuming the task page's pending refresh.
 it('refreshes every group history on repeated invalidations without a created push', async () => {
   vi.useFakeTimers();
   let note = 'Before lost push';
@@ -594,9 +557,6 @@ it('refreshes every group history on repeated invalidations without a created pu
   }
 });
 
-// PR #8979 / unit: real group mounts + production invoke policy/scheduler.
-// Twelve pending hidden reads used to fill every foreground slot. A task read
-// must start before any hidden read returns; no real network or timer wait.
 it('keeps foreground capacity and cancels queued history reads after leaving', async () => {
   const scheduler = new InvokeScheduler();
   let release!: () => void;
@@ -618,7 +578,6 @@ it('keeps foreground capacity and cancels queued history reads after leaving', a
     await act(async () => { root.render(null); });
     await act(async () => { root.render(group()); });
     await act(async () => { release(); await foreground; });
-    // All eight queued old reads must be rejected at the real send boundary.
     expect(started).toBe(5);
     expect(sent[4]).toBe('source');
   } finally {
@@ -626,10 +585,6 @@ it('keeps foreground capacity and cancels queued history reads after leaving', a
   }
 });
 
-// PR #8979 / unit: a restarted execution host has no replay buffer and hidden
-// lanes have no sessionDeviceIndex entry, so the global snapshot is discarded.
-// An actual re-ACK, not mirror rows or another device's recovery, must refresh
-// the cached collapsed turn through the existing reader without owner churn.
 it('reconciles a hidden group history after its original execution host re-ACKs', async () => {
   vi.useFakeTimers();
   const acks = new SubscriptionAcknowledgements(() => undefined);
@@ -655,7 +610,6 @@ it('reconciles a hidden group history after its original execution host re-ACKs'
   acks.set('neighbor-mac', new Set(['session:neighbor']));
   await act(async () => { root.render(tree()); await vi.advanceTimersByTimeAsync(50); });
   expect(history.invoke).toHaveBeenCalledTimes(reads);
-  // Same device, unrelated lane: the current topic has never lost its ACK.
   for (const topicsOnHost of [new Set<Topic>([...topics, 'session:other']), new Set<Topic>(topics)]) {
     acks.set('execution-mac', topicsOnHost);
     await act(async () => { root.render(tree()); await vi.advanceTimersByTimeAsync(0); });
@@ -678,9 +632,6 @@ it('reconciles a hidden group history after its original execution host re-ACKs'
   expect(node.textContent).toContain(note);
 });
 
-// Unit regression: switching tasks replayed a 0→30pt disclosure, moving all earlier
-// messages. Existing cases only checked which text survived, with motion disabled.
-// Mount a live turn, then remount remembered expansion through the production shell.
 it('lays out initially and remembered expanded work immediately while preserving disclosure motion', async () => {
   h.reduceMotion = false;
   await show(true);
@@ -698,10 +649,6 @@ it('lays out initially and remembered expanded work immediately while preserving
   expect(h.heightMotions).toEqual([]);
 });
 
-// Unit regression: the native iOS group header moved 336pt on manual disclosure (2026-11-07).
-// Existing tests only cover remembered expansion, not viewport ownership. Minimal input: a
-// 300pt body at the end of a 1400pt list in a 600pt viewport. Exercise the real shell/provider;
-// the reserved footer must exist before shrinking, and layout scrolls cannot resume following.
 it('reserves the shrinking scroll range before collapse and releases it only on user navigation', async () => {
   const metrics = { offsetY: 800, contentHeight: 1400, viewportHeight: 600 };
   let following = true;

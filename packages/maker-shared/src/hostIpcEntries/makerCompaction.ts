@@ -25,7 +25,6 @@ const CODEX_COMPACTION_RESULT: HostIpcSchema = {
   },
 };
 
-/** Owner-scoped Claude Code, Pi, and Codex auto-compaction settings. Sorted by channel. */
 export const MAKER_COMPACTION_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:codex-compaction:get',

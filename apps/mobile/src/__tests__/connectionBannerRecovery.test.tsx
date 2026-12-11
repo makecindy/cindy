@@ -65,8 +65,6 @@ function render(
 }
 const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
 
-// Unit regression: render the real banner, replacing only native views/placement.
-// Existing tests covered delay but missed phone outages overriding stale host errors.
 function banner(status: DeviceLinkStatus, cachedOnly = false, deviceUnresponsive = false) {
   act(() => root.render(createElement(ConnectionBanner, {
     status, cachedOnly, deviceUnresponsive, loading: false, error: null,
@@ -92,8 +90,6 @@ it('shows only confirmed offline computers, staying quiet for service loss and u
   expect(banner('online', false, true)).toBeUndefined();
 });
 
-// Unit regression: a retained non-network history error must not override recovered presence
-// or remove its real retry action, while transient offline errors clear quietly on reconnect.
 it('restores history retry after the computer reconnects for a retained non-network error', () => {
   const onSync = vi.fn();
   const props = {
@@ -111,7 +107,6 @@ it('restores history retry after the computer reconnects for a retained non-netw
   act(() => button!.click());
   expect(onSync).toHaveBeenCalledOnce();
 
-  // Transient DEVICE_OFFLINE history errors stay quiet once the computer is back online.
   act(() => root.render(createElement(ConnectionBanner, {
     ...props, error: '[DEVICE_OFFLINE] unavailable', cachedOnly: false,
   })));
@@ -119,8 +114,6 @@ it('restores history retry after the computer reconnects for a retained non-netw
   expect(container.textContent).toBe('');
 });
 
-// Unit regression (2026-11-23 removed-phone rejoin): the real banner offers 「重新加入」 for this phone's own removal on the
-// official network instead of a resync; a self-hosted relay's removal keeps its re-pairing hint and offers no rejoin.
 it('offers rejoin for this phone’s removal on the official network only', async () => {
   const run = vi.fn(async () => ({ agentNet: 'rejoined' as const }));
   const dispose = registerMobileDeviceRejoin(run);
@@ -139,7 +132,6 @@ it('offers rejoin for this phone’s removal on the official network only', asyn
     const official = show();
     expect(official.copy).toBe(i18n.t('deviceLink.deviceRemovedHint'));
     expect(container.querySelector('[data-testid="connection.syncButton"]')).toBeNull();
-    // The tap's attempt settles in a few microtasks (busy on, handler, busy off); keep all of it inside act.
     await act(async () => { official.rejoin!.click(); for (let i = 0; i < 5; i++) await Promise.resolve(); });
     expect(run).toHaveBeenCalledOnce();
 

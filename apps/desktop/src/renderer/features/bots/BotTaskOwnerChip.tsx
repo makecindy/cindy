@@ -10,11 +10,6 @@ import { BotAvatar } from './BotAvatar';
 import { useSessionDelegatingBot } from './botFollowScopes';
 import { ensureBotProfilesLoaded } from './botStore';
 
-/**
- * A task a teammate opened is an ordinary task; this quiet chip in its header
- * says which teammate opened it and leads back to that teammate. A task the
- * teammate only follows keeps the sidebar's follow mark and no chip.
- */
 export function BotTaskOwnerChip({ session }: { session: Session }) {
   const { t } = useTranslation();
   const navigate = useNavigate();

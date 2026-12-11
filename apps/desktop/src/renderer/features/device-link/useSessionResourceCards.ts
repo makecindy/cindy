@@ -34,7 +34,6 @@ interface Snapshot {
   stale?: boolean;
 }
 
-/** A projection of host-owned state; reconnect only reads and never replays writes. */
 export function useSessionResourceCards({
   deviceId,
   sessionId,
@@ -57,7 +56,6 @@ export function useSessionResourceCards({
   const owner = getDataOwnerGeneration();
   const enabled = !!deviceId && !isSharedTaskPeer(deviceId) && !!sessionId && !!source;
   const binding = JSON.stringify([owner, deviceId, sessionId, source, i18n.language]);
-  // Identity must not repeat after disconnect -> reconnect with the same inputs.
   const scope = useMemo(
     () => ({ binding, connected, active, readOnly, running }),
     [binding, connected, active, readOnly, running],
@@ -70,7 +68,6 @@ export function useSessionResourceCards({
   const request = useRef<{ binding: string } | null>(null);
   const refresh = useRef<() => void>(() => undefined);
   const lifetime = useRef<AbortController | undefined>(undefined);
-  // Mutable freshness closes the push -> React render window for action handlers.
   const ready = useRef(false);
 
   useEffect(() => {
@@ -102,7 +99,6 @@ export function useSessionResourceCards({
             if (!valid()) return;
             collections = sessionResourceCollections(raw, source!);
           } catch (error) {
-            // Old hosts lack the allowlisted channel. Preserve their read-only history.
             const code = extractIpcError(error)?.code ?? (error as { code?: string } | null)?.code;
             if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' || code === 'CHANNEL_NOT_ALLOWED')
               collections = [];
@@ -176,7 +172,6 @@ export function useSessionResourceCards({
       }, 150);
     };
     refresh.current = () => schedule(true, true);
-    // The desktop remote-session synchronizer already owns the sessions topic.
     const off = api.onRemotePush((push, stamp) => {
       if (
         !valid() ||
@@ -212,7 +207,6 @@ export function useSessionResourceCards({
     };
     document.addEventListener('visibilitychange', visibility);
     void load();
-    // Bound foreground recovery for missed pushes. Slow reads are never overlapped.
     const poll = setInterval(() => {
       if (collections?.length) schedule(false);
     }, 5000);

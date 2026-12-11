@@ -43,7 +43,6 @@ function readGithubPluginToken(): string | null {
   return readGhostSecret(cindyGithubRootInstance(), 'github_pat') ?? readGhostSecret('cindy-github', 'github_pat');
 }
 
-/** Host-only credential for actions the user invokes with their local GitHub sign-in. */
 export async function readLocalGithubToken(): Promise<string | null> {
   const owner = activeOwnerScopeKey();
   const source = getSharedGhCliTokenSource();
@@ -56,11 +55,6 @@ export async function readLocalGithubToken(): Promise<string | null> {
   return appToken ?? readGithubPluginToken();
 }
 
-/**
- * This computer's effective GitHub sign-in for the active owner: gh first, then the fallback token the
- * requested plugin would actually use (`fallback`: its installed instance and declared secret key; the
- * GitHub plugin's own token when omitted).
- */
 export async function readGithubConnection(
   fallback?: { instanceId: string; key: string },
 ): Promise<GithubConnectionState> {
@@ -87,13 +81,6 @@ export async function readGithubConnection(
   return result;
 }
 
-/**
- * Open Cindy's own GitHub sign-in dialog in the window the user is looking at (or the main window),
- * but only a window that mounts the App (the main and secondary windows; detached sidebar windows run
- * their own entry and could not show it),
- * for a task that asked to connect a plugin signing in through this computer's GitHub login.
- * Does not take focus; returns false when no app window can show it.
- */
 export function openGithubSignIn(request?: GithubSetupOpenRequest): boolean {
   const main = getDeepLinkMainWindow();
   const focused = BrowserWindow.getFocusedWindow();
@@ -112,11 +99,6 @@ export function openGithubSignIn(request?: GithubSetupOpenRequest): boolean {
   return true;
 }
 
-/**
- * Start the shared host-owned GitHub CLI device flow without installing `gh` in the background,
- * and wait briefly for the public one-time device code so both Desktop and IM/remote channels can
- * present it immediately.
- */
 export async function startGithubDeviceFlow(
   options?: GithubSetupStartOptions,
   signal?: AbortSignal,
@@ -126,27 +108,20 @@ export async function startGithubDeviceFlow(
 }
 
 const connectedListeners = new Set<() => void>();
-/**
- * Called whenever this computer's GitHub sign-in may have changed (Cindy's sign-in finished, the
- * GitHub plugin's token changed). Main-side waiters re-read the connection themselves.
- */
 export function onGithubConnectionChanged(listener: () => void): () => void {
   connectedListeners.add(listener);
   return () => { connectedListeners.delete(listener); };
 }
 
-/** Local app UI only. These channels intentionally have no device-link grant:
- * authorizing this machine's GitHub identity is not a shared-task capability. */
 export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   const root = path.join(app.getPath('userData'), 'managed-tools');
   configureManagedGhRoot(root);
-  // A gh installed by onboarding in an earlier launch; a missing one stays missing.
   void exposeInstalledManagedGh().catch(() => undefined);
   const changed = () => {
     getSharedGhCliTokenSource().invalidate();
     invalidateStatuses();
     for (const listener of [...connectedListeners]) {
-      try { listener(); } catch { /* a waiter's failure never blocks the sign-in */ }
+      try { listener(); } catch { }
     }
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) win.webContents.send('git-context:github-connected');
@@ -173,13 +148,11 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
     owner: () => getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
     readToken: async () => {
       const owner = activeOwnerScopeKey();
-      // `gh auth switch` happens outside Cindy: never act as a previously cached account.
       const source = getSharedGhCliTokenSource();
       source.invalidate();
       const token = await source.readToken();
       if (owner !== activeOwnerScopeKey()) return null;
       if (token) return token;
-      // A temporary App refresh failure falls through to backup PAT instead of failing the action.
       const appToken = await readGithubAppToken().catch(() => null);
       if (owner !== activeOwnerScopeKey()) return null;
       return appToken ?? readGithubPluginToken();

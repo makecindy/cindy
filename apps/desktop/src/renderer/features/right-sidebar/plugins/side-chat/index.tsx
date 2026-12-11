@@ -29,8 +29,6 @@ const plugin: TabKindPlugin<SideChatState> = {
       return true;
     }
     if (hasTabCloseInterceptor(ctx.tabId)) return true;
-    // Recovered, unmounted tabs must install the close handler before a task
-    // can be reclaimed.
     await setActiveTab(ctx.sessionId, ctx.tabId);
     return false;
   },

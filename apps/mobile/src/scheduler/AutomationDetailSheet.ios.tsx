@@ -59,11 +59,6 @@ import type { AutomationDetailProps } from './AutomationDetailSheet';
 
 export type { AutomationDetailProps } from './AutomationDetailSheet';
 
-/**
- * iOS native BottomSheet must finish dismissing (`onDismiss` / `onClosed`) before
- * presenting a follow-up sheet such as the Edit form, avoiding stacked backdrops or
- * dropped presentations.
- */
 export const defersFollowupModalUntilDetailClosed = true;
 
 const PROMPT_COLLAPSED_LINES = 4;

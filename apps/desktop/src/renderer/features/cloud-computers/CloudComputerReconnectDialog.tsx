@@ -39,13 +39,6 @@ function remainingMinutes(expiresAt: string | null | undefined, nowMs: number): 
   return Math.max(1, Math.ceil(diff / 60_000));
 }
 
-/**
- * 云主机登录失效一键重新连接弹窗（云主机专属）。
- *
- * 复用服务端 `POST /api/model-access/personal/cloud-computer/computers/:id/reconnect`
- * 开放 15 分钟单次重连窗口，并实时展示 4 步恢复进度；支持点「后台进行」收起弹窗，
- * 卡片仍继续展示等待状态并在上线后自动完成。
- */
 export function CloudComputerReconnectDialog({
   open,
   machine,
@@ -74,7 +67,6 @@ export function CloudComputerReconnectDialog({
     }
   }, [activeWindow, open]);
 
-  // Keep the remaining-minutes readout ticking only while the dialog is open and waiting.
   useEffect(() => {
     if (!open || !isWaiting) return;
     setNowMs(Date.now());

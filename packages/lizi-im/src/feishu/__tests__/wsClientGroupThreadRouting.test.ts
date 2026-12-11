@@ -1,8 +1,3 @@
-/**
- * Main-timeline questions stay in the group lane; topic questions stay in their
- * own topic lane. Duplicate deliveries elect a single route before queueing an
- * anchor. Account changes discard pending leases, same-account reconnects keep them.
- */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pendingTopicLeaseCountForTest, resetDualDeliveryForTest } from '../dualDelivery.js';
@@ -29,7 +24,6 @@ const mocks = {
   getAccountEpoch: vi.fn(() => 1),
   sendText: vi.fn(async () => ({ messageId: 'om_sent' })),
   replyText: vi.fn(async () => ({ messageId: 'om_reply' })),
-  // Guard against accidentally creating topics for incoming messages.
   openThread: vi.fn<
     (messageId?: string) => Promise<
       | { kind: 'opened'; messageId: string; threadId: string }
@@ -129,8 +123,6 @@ const credentials = {
 const OWNER = 'ou_owner';
 const BOT = 'ou_bot';
 
-// message_id 可覆写 —— 入站层按 message_id 去重(飞书重推闸门), 用例里模拟
-// "两条不同的消息" 必须给不同 id, 否则第二条会被当成重推丢掉。
 function groupMainFlowMessage(text: string, messageId = 'om_msg1'): unknown {
   return {
     sender: { sender_id: { open_id: OWNER } },
@@ -175,8 +167,6 @@ function collectMessages(): IMMessageEvent[] {
 
 beforeEach(async () => {
   await wsClient.stop({ announceOffline: false, reason: 'test-reset' });
-  // 去重账本按设计跨 stop/start 保留, 用例之间必须显式清掉才能复用同一个
-  // message_id。
   wsClient.resetInboundDedupeForTest();
   resetDualDeliveryForTest();
   mocks.options.length = 0;
@@ -224,10 +214,8 @@ describe('feishu group thread routing', () => {
     expect(mocks.pushPatchableOpener).not.toHaveBeenCalled();
     expect(events).toHaveLength(1);
     expect(events[0].senderId).toBe('g/oc_chat1');
-    // Context follows the original main-timeline lane.
     expect(events[0].groupContextLane).toBeUndefined();
     expect(events[0].text).toBe('开个新话题');
-    // Events have stable IDs but no display names; the host uses chatId fallback.
     expect(events[0].interactionSource).toBeUndefined();
     expect(events[0].chatId).toBe('oc_chat1');
   });
@@ -255,7 +243,6 @@ describe('feishu group thread routing', () => {
     expect(mocks.openThread).not.toHaveBeenCalled();
     expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_existing', 'om_msg1');
     expect(events[0].senderId).toBe('g/oc_chat1/omt_existing');
-    // 话题内触发: 取数 lane 就是话题自己(不带 groupContextLane 覆写)。
     expect(events[0].groupContextLane).toBeUndefined();
   });
 
@@ -311,7 +298,6 @@ describe('feishu group thread routing', () => {
   it('releases the topic lease when a topic delivery has nothing to relay', async () => {
     const events = collectMessages();
     await connect();
-    // image 消息缺 image_key → 解析为空; @bot 的 mention 仍在, 能走到话题租约。
     const empty = groupTopicImageMessage('omt_existing', 'om_empty_image') as {
       message: Record<string, unknown>;
     };
@@ -436,8 +422,6 @@ describe('feishu group thread routing', () => {
       groupTopicImageMessage('omt_existing', 'om_topic_img_switch_gap'),
     );
     await started;
-    // unbindClient 位于 stop() 尾部；这里同步放行下载，让旧 handler 恰好在
-    // currentBotAppId 已清空、新账号尚未装入的微任务空窗恢复。
     mocks.unbindClient.mockImplementationOnce(() => {
       releaseDownload?.({
         attachments: [

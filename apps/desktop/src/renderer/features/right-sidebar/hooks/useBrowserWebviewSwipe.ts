@@ -1,13 +1,3 @@
-/**
- * useBrowserWebviewSwipe —— 承接 RSB 内置浏览器 `<webview>` 的双指左右滑与侧键信号。
- *
- * guest preload（guestSwipeNavigation.ts）通过 `ipcRenderer.sendToHost(RSB_BROWSER_SWIPE_HOST_CHANNEL)`
- * 推来三类消息：
- *  - `progress`：仅当当前方向可导航（canGoBack / canGoForward）时更新局部边缘指示器；
- *  - `end`：收起指示器；
- *  - `navigate`：执行 `goBack()` / `goForward()`（对刚完成导航的 120ms 窗口内重复侧键做去重）。
- */
-
 import { useEffect, useRef, useState } from 'react';
 import type { IpcMessageEvent, WebviewTag } from 'electron';
 
@@ -92,7 +82,6 @@ export function useBrowserWebviewSwipe({
         return;
       }
 
-      // parsed.type === 'navigate'
       setIndicator(null);
       if (parsed.source !== 'wheel' && Date.now() - lastNavigateAt < NAVIGATE_DEDUP_MS) {
         return;

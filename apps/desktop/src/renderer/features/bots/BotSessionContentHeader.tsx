@@ -1,17 +1,3 @@
-/**
- * The ContentHeader lockup for a teammate's canonical chat.
- *
- * A Bot chat is not a task the user manages, so it does not get the task header
- * (rename / pin / archive / export …). It gets what an IM conversation gets: who
- * you are talking to, and the way into their settings. Two entrances, both
- * leading to the same place — the name/avatar lockup itself, and the gear at the
- * right end of the bar — because "click the name" is the discoverable one and
- * "the gear is on the right" is the learned one. Every teammate with a live main
- * task (this computer's or another computer's) also gets the 近况 popover here —
- * where it runs (and switching computers), the user's todos and its outputs —
- * plus, for local teammates, the IM-style "add people" entry that turns this chat
- * into a group or brings the teammate into one.
- */
 import { useMemo } from 'react';
 import { Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -19,6 +5,10 @@ import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
+import {
+  useRightSidebarHost,
+  type RightSidebarHostBridge,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
@@ -32,12 +22,10 @@ export interface BotChatIdentity {
   templateId?: string;
   deviceId?: string;
   deviceName?: string;
-  /** 伙伴主任务的 session id(本机或那台电脑上的);有它才有近况入口。名册里尚未就绪时为 null。 */
   sessionId?: string | null;
   name: string;
   avatar?: string | null;
   avatarColor?: string | null;
-  /** Only the teammate's own canonical private chat (not channel routes or read-only history) can start a group. */
   canonicalChat?: boolean;
 }
 
@@ -51,19 +39,25 @@ function useOpenBotSettings() {
   };
 }
 
-function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
+function BotSessionActions({
+  bot,
+  rightSidebarHost,
+}: {
+  bot: BotChatIdentity;
+  rightSidebarHost?: RightSidebarHostBridge | null;
+}) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   const cloud = useCompanionCloud();
-  // A cloud companion is one teammate wherever it runs: 近况 names its main computer and
-  // switches it, instead of listing per-computer copies (the older Cindy device picker).
   const homeKnown =
     cloud.enabled &&
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
       {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
-      {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} /> : null}
+      {bot.sessionId ? (
+        <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} />
+      ) : null}
       <ChromeIconButton
         tooltip={t('bots.settings')}
         onClick={openSettings}
@@ -79,7 +73,15 @@ function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
   );
 }
 
-export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotChatIdentity; showActions?: boolean }) {
+export function BotSessionContentHeader({
+  bot,
+  showActions = true,
+  rightSidebarHost,
+}: {
+  bot: BotChatIdentity;
+  showActions?: boolean;
+  rightSidebarHost?: RightSidebarHostBridge | null;
+}) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   return (
@@ -99,22 +101,28 @@ export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotC
         <BotAvatar bot={bot} size="xs" />
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={bot} />}
+      {showActions && <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />}
     </div>
   );
 }
 
-/**
- * Registration wrapper — same contract as `SessionContentHeaderRegistration`:
- * mounting registers, unmounting clears, and only the route-owning chat instance
- * renders it. On Windows this wrapper also renders the actions in the chat body.
- */
 export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity }) {
   const { bot } = props;
+  const rightSidebarHost = useRightSidebarHost();
   const actionsInContent = window.electronAPI?.platform === 'win32';
   useRegisterContentHeader(useMemo(
-    () => <BotSessionContentHeader bot={bot} showActions={!actionsInContent} />,
-    [bot, actionsInContent],
+    () => (
+      <BotSessionContentHeader
+        bot={bot}
+        showActions={!actionsInContent}
+        rightSidebarHost={rightSidebarHost}
+      />
+    ),
+    [bot, actionsInContent, rightSidebarHost],
   ));
-  return actionsInContent ? <BotChatContentActions><BotSessionActions bot={bot} /></BotChatContentActions> : null;
+  return actionsInContent ? (
+    <BotChatContentActions>
+      <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />
+    </BotChatContentActions>
+  ) : null;
 }

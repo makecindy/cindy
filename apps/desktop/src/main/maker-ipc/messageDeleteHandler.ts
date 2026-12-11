@@ -1,13 +1,3 @@
-/**
- * 聊天消息删除：user 只清目标行；assistant 清除同一真实用户轮内的全部 AI 产出。
- * 本地保留无内容墓碑与其它轮次，并让下一次发送从删除后的本地历史重建原生 Agent 上下文。
- *
- * Claude/Codex 都不能在既有原生 transcript/thread 中间挖掉任意一行；因此本
- * handler 先关闭 idle live session，再由 DB 原子事务清除消息内容、清 sdkSessionId、
- * 写隐藏 handoff 标记。下一次任意发送入口复用 agentHandoffPending，把删除后的
- * 有效历史作为 wire-only 前缀注入到全新原生会话，显示/落库仍只有用户新消息。
- */
-
 import { buildHandoff, type HandoffCoverage, type HandoffSourceMessage } from './agentHandoff.js';
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
@@ -26,11 +16,6 @@ interface MessageDeleteSessionRow {
   agentKind: string;
 }
 
-/**
- * 不含 messageCount:删除对 `_count.messages` 权威口径(全部 messages 行数)的影响只有
- * 0 或 +1(见 commitMessageDeletion 的注释),不值得为此每次删除多跑一次全表 count,故
- * 删除路径不 patch 该字段,由 sessions:list / reseed 提供权威值。见 issue #1282。
- */
 interface MessageDeleteCommittedPayload {
   sessionId: string;
   deletedClientIds: string[];
@@ -50,7 +35,6 @@ export interface MessageDeleteHandlerDeps {
   getLiveSession(sessionId: string): { isTurnRunning(): boolean } | null | undefined;
   hasBackgroundActivity(sessionId: string): boolean;
   closeSession(sessionId: string): Promise<void>;
-  /** Wait for chat/Subagent observations queued before the deletion barrier. */
   drainPersistQueue(): Promise<void>;
   commitDeletion(
     sessionId: string,
@@ -59,9 +43,7 @@ export interface MessageDeleteHandlerDeps {
     subagentTurnWindow?: SubagentTurnDeletionWindow,
     handoffCoverage?: HandoffCoverage,
   ): Promise<MessageDeleteCommittedPayload>;
-  /** 见 sessionAgentSwitchHandler 同名字段:带代次写,防 /clear 竞态。 */
   setPendingHandoff(sessionId: string, handoff: string, expectedGeneration?: number): void;
-  /** 读交接注册表的当前代次(在读历史之前取一次)。 */
   readPendingHandoffGeneration?(sessionId: string): number;
   onCommitted(
     payload: MessageDeleteCommittedPayload,
@@ -109,8 +91,6 @@ export async function performMessageDeletion(
   }
 
   return deps.withCloseSuppressed(sessionId, async () => {
-    // 上面的读取和真正 close 之间仍可能有 dispatch 抢先；提交前再查一次，
-    // 绝不在运行中的 turn 继续落输出时挖消息/切上下文。
     const currentLive = deps.getLiveSession(sessionId);
     if (currentLive?.isTurnRunning()) {
       throwIpcError('SESSION_RUNNING', `Session ${sessionId} is running a turn`);
@@ -121,9 +101,6 @@ export async function performMessageDeletion(
     if (currentLive) await deps.closeSession(sessionId);
     await deps.drainPersistQueue();
 
-    // durable FIFO 里可能仍有在删除请求前产生、但尚未落库的 tool_result / Subagent
-    // 观察。屏障后必须重读目标与历史，确保它们进入同一轮的删除范围且不会混入 handoff。
-    // 代次也在这份最终历史之前读取；期间若发生 /clear，registry 会拒绝旧代 handoff。
     const targetContextWindow = await deps.resolveHandoffWindow?.(sessionId);
     const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
     const [target, source] = await Promise.all([

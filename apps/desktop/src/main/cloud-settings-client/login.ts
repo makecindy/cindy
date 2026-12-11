@@ -67,8 +67,6 @@ const safeFailure = (error: unknown) =>
       ? error.code
       : 'AUTH_REQUEST_FAILED';
 
-/** Native presentation over the existing CIS continuation protocol. This never
- * calls the local account switcher or adopts a cloud token into the Mac profile. */
 export function createCloudInstanceLogin(deps: CloudLoginDependencies) {
   const sessions = new Map<string, Session>();
   const opening = new Map<number, symbol>();
@@ -234,8 +232,6 @@ export function createCloudInstanceLogin(deps: CloudLoginDependencies) {
         s.view.state = { step: 'identifier', providers: s.providers };
         return;
       case 'discover-sso-org': {
-        // Keep the native enterprise-ID entry. Only the owning enterprise may
-        // complete the attempt; a personal instance cannot become an org one.
         if (!s.target.status.ownership?.orgSlug)
           throw new CloudLoginRemoteError('LOGIN_OWNERSHIP_MISMATCH');
         const discovery = await s.auth.client.discoverSsoOrg(action.org);

@@ -15,7 +15,6 @@ export interface NativeBackgroundWork {
   getForegroundState?(): Promise<NativeForegroundState>;
 }
 
-/** Without a grant the app may be suspended at any moment; do not plan long work. */
 const UNGRANTED_BUDGET_MS = 8_000;
 
 export function createBackgroundWorkAdapter(deps: {
@@ -25,16 +24,12 @@ export function createBackgroundWorkAdapter(deps: {
 }) {
   const native = deps.platform === 'ios' || deps.platform === 'android' ? deps.native : null;
 
-  // The native task keeps RN's timer loop running after Activity.onPause. Its
-  // promise settles on explicit release or the native deadline, including when
-  // release wins the race with this JS task starting. Old Android builds omit it.
   if (deps.platform === 'android' && native?.waitUntilEnded) {
     deps.registerHeadlessTask?.('CindyBackgroundWork', () => async ({ id }: { id: number }) => {
       await native.waitUntilEnded!(id).catch(() => undefined);
     });
   }
 
-  /** Leave the system's last seconds unused: an overrun terminates the app. */
   const safetyMarginMs = deps.platform === 'ios' ? 3_000 : 0;
 
   async function beginBackgroundWork(maxMs: number): Promise<{ budgetMs: number; end(): void }> {
@@ -81,16 +76,6 @@ const defaultAdapter = createBackgroundWorkAdapter({
   registerHeadlessTask: (taskKey, taskProvider) => AppRegistry?.registerHeadlessTask?.(taskKey, taskProvider),
 });
 
-/**
- * Asks the system for background run time for one piece of work the person
- * started explicitly. `budgetMs` is how long that work may take.
- * Always call `end`. Installed apps without this native module get a short
- * budget and no grant. Android only keeps RN timers active, not the process.
- */
 export const beginBackgroundWork = defaultAdapter.beginBackgroundWork;
 
-/**
- * Queries UIKit's real application and UIWindowScene activation state on iOS.
- * Returns null on Android and on older iOS binaries that predate `getForegroundState`.
- */
 export const getNativeForegroundState = defaultAdapter.getNativeForegroundState;

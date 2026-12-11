@@ -1,10 +1,11 @@
+import { installSharedPlugin } from './localShareInstallCore.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app } from 'electron';
 import {
-  isLocalPluginSnapshotId, parseLocalPluginShareCheck, parseLocalPluginShareDownload, parseLocalPluginShareSnapshot, parseLocalPluginShareUpload, type LocalPluginShareSnapshot,
+  isLocalPluginSnapshotId, parseLocalPluginShareCheck, parseLocalPluginShareSnapshot, parseLocalPluginShareUpload, type LocalPluginShareSnapshot,
 } from '@cindy/plugin-protocol';
 import { ghostInstallApprovalToken, isGhostInstallApprovalToken } from '../../shared/ghost.js';
 import { findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../shared/pluginIdentity.js';
@@ -148,8 +149,6 @@ function bindOperationSnapshot(snapshot: LocalPluginShareSnapshot, operation: Op
   if (snapshot.contentSha256 !== operation.content?.sha256 || snapshot.ghostId !== operation.content?.ghostId ||
       snapshot.version !== operation.expected.version || (id && snapshot.snapshotId !== id))
     throwIpcError('PRECONDITION_FAILED', 'Local share does not match the checked content');
-  // The server may retain another ZIP encoding of the same verified content.
-  // Once selected, that exact ZIP remains fixed for this operation's material.
   if (operation.snapshot && (snapshot.sha256 !== operation.snapshot.sha256 || snapshot.sizeBytes !== operation.snapshot.sizeBytes))
     throwIpcError('PRECONDITION_FAILED', 'Local share does not match the selected package');
   return snapshot;
@@ -191,7 +190,6 @@ async function upload(operation: Operation): Promise<LocalPluginShareSnapshot> {
       await putLocalFile(handle, { putUrl: prepared.putUrl, headers: prepared.headers, sizeBytes: bundle.sizeBytes });
     } catch (error) {
       if (!(error instanceof PluginPublisherPutError) || error.disposition !== 'commit_same_upload') throw error;
-      // The PUT may have completed: commit this operation before deciding to resend.
     } finally { await handle.close(); }
   } else if (prepared.status !== 'validating') throwIpcError('PRECONDITION_FAILED', 'Local share upload is unavailable');
   let progress = parseLocalPluginShareUpload(await request('plugin', `/api/local-plugin-shares/uploads/${prepared.snapshotId}/commit`, 'POST'));
@@ -205,7 +203,6 @@ async function upload(operation: Operation): Promise<LocalPluginShareSnapshot> {
   return bindOperationSnapshot(progress.snapshot!, operation, prepared.snapshotId);
 }
 
-/** Exact instance + per-dialog operation; never accepts filesystem paths or publish targets. */
 export async function prepareLocalPluginShare(caller: number, instanceId: string, id: string, options: ShareOptions, expected: LocalPluginShareBinding, uploadConfirmed: boolean): Promise<SharePreparation> {
   if (!Number.isSafeInteger(caller) || caller <= 0 || typeof instanceId !== 'string' || instanceId.length > 256 ||
       typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(id) || !options || typeof options !== 'object' ||
@@ -286,31 +283,18 @@ export async function readLocalPluginShare(snapshotId: string): Promise<LocalPlu
   return snapshot;
 }
 
-/** Download only the clicked snapshot; the original manual transaction owns consent and placement. */
 export async function installLocalPluginShare(snapshotId: string, expected: unknown, prompt: GhostInstallConsentPrompt, assertScope?: () => void) {
-  if (!isLocalPluginSnapshotId(snapshotId)) throwIpcError('INVALID_PARAMS', 'Invalid local share ID');
-  const snapshot = parseLocalPluginShareSnapshot(expected);
-  if (snapshot.snapshotId !== snapshotId) throwIpcError('INVALID_PARAMS', 'Invalid local share binding');
-  const access = accessForOwner();
-  const assertCurrent = () => { access.assertCurrent(); assertScope?.(); };
-  assertCurrent();
-  const ticket = parseLocalPluginShareDownload(await access.request('plugin', `/api/local-plugin-shares/${snapshotId}/download`), pluginObjectUrlOptions());
-  assertCurrent();
-  if (ticket.snapshot.snapshotId !== snapshotId || ticket.snapshot.sha256 !== snapshot.sha256 ||
-      ticket.snapshot.sizeBytes !== snapshot.sizeBytes || ticket.snapshot.ghostId !== snapshot.ghostId ||
-      ticket.snapshot.version !== snapshot.version || new Date(ticket.expiresAt).getTime() <= Date.now())
-    throwIpcError('PRECONDITION_FAILED', 'The shared package changed');
-  const directory = await fs.mkdtemp(path.join(app.getPath('temp'), 'cindy-shared-plugin-install-'));
-  const filePath = path.join(directory, 'package.cindy');
-  try {
-    assertCurrent();
-    await downloadVerifiedPlugin(ticket.url, { sha256: snapshot.sha256, sizeBytes: snapshot.sizeBytes }, filePath);
-    assertCurrent();
-    return await installLocalPluginSharePackage(filePath, {
-      ghostId: snapshot.ghostId, version: snapshot.version, sha256: snapshot.sha256,
-      prompt, assertCurrent,
-    });
-  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+  return installSharedPlugin(snapshotId, expected, prompt, {
+    access() {
+      const access = accessForOwner();
+      return {
+        assertCurrent() { access.assertCurrent(); assertScope?.(); },
+        ticket: id => access.request('plugin', `/api/local-plugin-shares/${id}/download`),
+      };
+    },
+    tempRoot: () => app.getPath('temp'), urlOptions: pluginObjectUrlOptions,
+    download: downloadVerifiedPlugin, install: installLocalPluginSharePackage,
+  });
 }
 
 onQuit('local-plugin-share-snapshots', async () => {

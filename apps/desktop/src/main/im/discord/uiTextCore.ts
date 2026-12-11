@@ -1,13 +1,3 @@
-/**
- * main/im/discord/uiTextCore.ts
- * ---------------------------------------------------------------------------
- * Discord 私聊与服务器频道 / thread 的用户文案。thread 已编码进 lane id，
- * 不启用共享编排层的 threadScoped 文案。
- *
- * 控制文案跟随用户在 Cindy 里选的界面语言（`imBot.text.discord.*`），每个叶子在
- * 读取 / 调用时现取，切换语言后下一条消息即生效；不要在模块加载时把文案取成常量。
- */
-
 import type { IMUnsupportedEntry } from '@cindy/im';
 
 import type { ImTextVars } from '../shared/imTextCore';
@@ -62,12 +52,10 @@ export function createDiscordUiText(imText: (key: string, vars?: ImTextVars) => 
         position <= 1
           ? imText(`${K}.agent.queuedNoticeNext`)
           : imText(`${K}.agent.queuedNoticePosition`, { position }),
-      /** `!stop` 生效 — 当前执行已中止, 任务保留可继续。 */
       stopDone: (droppedQueued: number) =>
         droppedQueued > 0
           ? imText(`${K}.agent.stopDoneDropped`, { count: droppedQueued })
           : imText(`${K}.agent.stopDone`),
-      /** `!stop` 时没有任务在跑。 */
       get stopIdle() { return imText(`${K}.agent.stopIdle`); },
       scheduledTaskHeader: (name: string | null) =>
         name
@@ -158,7 +146,6 @@ export function createDiscordUiText(imText: (key: string, vars?: ImTextVars) => 
         takeoverLoadingPrompts: [1, 2, 3, 4].map(
           (n) => (sessionTitle: string) => imText(`${K}.cards.control.takeoverLoadingPrompt${n}`, { sessionTitle }),
         ),
-        // 发给模型的接管引导语（不是给 IM 用户看的控制文案），保持原样。
         sessionAttachedOneshotPrompts: [
           '我刚通过 Discord 远程上号了——简单同步下战况：上回合咋样、当前在哪一步，然后问我下一步咋走。',
           '我接力了——一句话过下进度，告诉我现在到哪、刚做了啥，再问我要不要继续推进或者换方向。',

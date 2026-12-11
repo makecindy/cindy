@@ -3,13 +3,11 @@ import type {
   VoiceConductorTokenSummary,
 } from './types.js';
 
-/** Reference USD -> CNY conversion used solely for comparable benchmark estimates. */
 export const BENCHMARK_USD_TO_CNY = 7.0;
 
 export type RealtimePricingProfile = {
   key: string;
   sourceLabel: string;
-  /** Per 1M tokens in USD. */
   inputTextPer1M: number;
   cachedTextPer1M: number;
   inputAudioPer1M: number;
@@ -115,17 +113,6 @@ function roundCny(value: number): number {
   return Math.round(value * 10_000) / 10_000;
 }
 
-/**
- * Estimate actual benchmark run cost + projected 5-minute / 10-minute active
- * voice call cost using the model's observed prompt cache hit rate.
- *
- * Workload model for active call projection (per 5 minutes):
- * - 10 interactive turns (~30s/turn average)
- * - ~4,000 text context tokens/turn (system + snapshots + rolling turns = 40,000 text input tokens),
- *   split into cached vs uncached using the model's observed `finalCacheHitPct`
- * - ~150s cumulative user speech input (~1,500 audio input tokens at ~10 tok/s, growing context ~4,500 audio tokens)
- * - ~90s assistant spoken output (~1,800 output audio tokens at ~20 tok/s) + ~600 output text/transcript tokens
- */
 export function estimateVoiceConductorCost(
   modelId: string,
   tokens: VoiceConductorTokenSummary,
@@ -134,9 +121,6 @@ export function estimateVoiceConductorCost(
   const profile = resolveRealtimePricingProfile(modelId, serverModel);
   if (!profile) return undefined;
 
-  // A provider can report only one side's modality details. Price the
-  // unattributed remainder on each side with the conservative fallback:
-  // input text and output audio.
   const inputTextTokens =
     tokens.totalInputTextTokens +
     Math.max(
@@ -159,7 +143,6 @@ export function estimateVoiceConductorCost(
     inputAudioTokens,
     Math.max(0, totalCached - cachedText),
   );
-  // Some providers report total cached_tokens without splitting cached text vs audio.
   const unattributedCached = Math.max(0, totalCached - cachedText - cachedAudio);
   const extraCachedText = Math.min(unattributedCached, Math.max(0, inputTextTokens - cachedText));
   const extraCachedAudio = Math.min(
@@ -185,7 +168,6 @@ export function estimateVoiceConductorCost(
       ? Math.max(0, Math.min(1, tokens.finalCacheHitPct / 100))
       : 0;
 
-  // 5-minute interactive call projection
   const proj5TextIn = 40_000;
   const proj5CachedText = proj5TextIn * cacheRatio;
   const proj5UncachedText = proj5TextIn - proj5CachedText;
@@ -204,7 +186,6 @@ export function estimateVoiceConductorCost(
       proj5OutAudio * profile.outputAudioPer1M) /
     1_000_000;
 
-  // 10-minute call has ~2.15x input context accumulation vs 5-minute call.
   const projected10MinUsd = projected5MinUsd * 2.15;
 
   return {

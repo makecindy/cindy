@@ -25,7 +25,6 @@ import java.util.UUID
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
-// Bound encoded buffers before Bitmap/JSON/Base64 can multiply their footprint.
 private const val IMAGE_BYTES = 8 * 1024 * 1024
 private const val IMAGE_PIXELS = 4_000_000L
 private fun decodeClipboardPng(encoded: String): ByteArray {
@@ -59,9 +58,6 @@ class CindyRemotePresentationModule : Module() {
   private val clipboard: ClipboardManager
     get() = appContext.reactContext!!.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
-  // No payload is retained: notifications and foreground transitions only
-  // invalidate the version. Atomic because Expo lifecycle callbacks may run
-  // outside the MAIN queue used by clipboard operations.
   private val clipboardGeneration = AtomicLong(0)
   private val clipboardEpoch = UUID.randomUUID().toString()
   private var observedClipboard: ClipboardManager? = null
@@ -78,7 +74,6 @@ class CindyRemotePresentationModule : Module() {
         observedClipboard = null
       }
     }
-    // Android WebView owns playback; only iOS needs an AVAudioSession override.
     AsyncFunction("playback") { _: Boolean -> Unit }
     Function("thermalState") { thermalState() }
     AsyncFunction("clipboardVersion") { foreground(); clipboardVersion() }.runOnQueue(Queues.MAIN)
@@ -114,9 +109,6 @@ class CindyRemotePresentationModule : Module() {
     }
   }
 
-  // Poll only a change token, never primaryClip or item text/HTML/URI. The
-  // description timestamp also detects a change whose listener callback is
-  // still queued; API 24/25 use the listener and foreground invalidation.
   private fun clipboardVersion(): String {
     val manager = clipboard
     if (observedClipboard == null) {
@@ -175,7 +167,6 @@ class CindyRemotePresentationModule : Module() {
     val text = content.optString("text", null) ?: html?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() }
     val uri = content.optString("url", null)?.let { Uri.parse(it) }
     val png = content.optString("png", null)
-    // Process incarnation, shared by all module instances without an ownership registry.
     val pendingPrefix = "${android.os.Process.myPid()}-${android.os.Process.getStartElapsedRealtime()}-"
     var imageFile: File? = null
     var committed = false
@@ -185,7 +176,6 @@ class CindyRemotePresentationModule : Module() {
           val bytes = decodeClipboardPng(png)
           val context = appContext.reactContext!!
           val directory = File(context.cacheDir, "remote-clipboard").apply { mkdirs() }
-          // Other writes must not reclaim an image that is still being prepared.
           imageFile = File(directory, "$pendingPrefix${UUID.randomUUID()}.png.pending")
           imageFile!!.writeBytes(bytes)
           val publishedFile = File(directory, imageFile!!.name.removeSuffix(".pending"))
@@ -212,12 +202,7 @@ class CindyRemotePresentationModule : Module() {
         }
         clipboard.setPrimaryClip(clip)
         committed = true
-        // Change the token before returning even if the notification is delayed.
         clipboardGeneration.incrementAndGet()
-        // Every replacement (including text/URL) reclaims published images.
-        // Inspect metadata in this non-suspending publication block so concurrent
-        // writes cannot escape the cap or lose their pending file. No image IO.
-        // Failure to inspect the current clipboard means retaining every file.
         runCatching {
           val current = clipboard.primaryClip ?: return@runCatching
           val retained = (0 until current.itemCount).mapNotNull { current.getItemAt(it).uri }.toSet()
@@ -230,13 +215,9 @@ class CindyRemotePresentationModule : Module() {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.remoteclipboard", file)
             if (uri in retained) continue
             if (file.name.endsWith(".png.pending")) {
-              // Only stale files from previous processes (including legacy names).
-              // Never age out this process's work, even across module recreation
-              // or a long suspension. Pending files were never published as URIs.
               if (!file.name.startsWith(pendingPrefix) && System.currentTimeMillis() - file.lastModified() > 3_600_000) file.delete()
               continue
             }
-            // At most three previous images (24 MiB) get a read grace period.
             if (System.currentTimeMillis() - file.lastModified() <= 3_600_000 && graceFiles < 3) {
               graceFiles++
             } else file.delete()
@@ -245,7 +226,6 @@ class CindyRemotePresentationModule : Module() {
         clipboardVersion()
       }
     } finally {
-      // Cancellation after publishing must not delete the image Android now owns.
       if (!committed) imageFile?.delete()
     }
   }

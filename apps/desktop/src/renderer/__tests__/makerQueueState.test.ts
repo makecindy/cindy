@@ -164,7 +164,6 @@ describe('makerQueueState', () => {
   });
 
   it('treats a projection-applied stop point as not drainable', () => {
-    // 停点来自 main 的 projection(held 字段), renderer 不得把它当成可派发的队首。
     const held = { ...queued('held'), held: true as const };
 
     expect(getDrainableQueueHead(state({ pendingQueue: [held, queued('after')] }))).toBeNull();

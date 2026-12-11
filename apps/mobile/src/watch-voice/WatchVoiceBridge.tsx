@@ -205,20 +205,10 @@ export function buildWatchTranscriptItems(
 }
 
 export type WatchVoiceBridgeProps = {
-  /** Optional native module injection for deterministic testing / simulated Watch harness. */
   nativeModule?: NativeWatchVoice | null;
-  /** Override Watch unreachable grace window for testing. */
   unreachableGraceMs?: number;
 };
 
-/**
- * Root-level iPhone <-> Apple Watch realtime voice bridge.
- *
- * Sits beside `CarPlayCompanionBridge` inside `AuthProvider` / `DeviceLinkProvider`,
- * sharing the same account boundary, buddy roster (`local-db:bots:get`), and
- * `MobileVoiceCallHost` / `device-link:voice:call` stack over Device-Link and Agent-Net.
- * Degrades cleanly to a no-op on Android and on older iOS binaries lacking `CindyWatchVoice`.
- */
 export function WatchVoiceBridge({
   nativeModule,
   unreachableGraceMs,

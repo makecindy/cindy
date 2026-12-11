@@ -1,14 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { RemoteResourceBlock, RemoteResourceChangedPayload } from '@cindy/device-link';
 
-/** Matches the Host's PR status cache TTL (PrStatusService default 60s). */
 export const PLUGIN_RESOURCE_PR_REFRESH_MS = 60_000;
 
-/** Bounded LRU memory budget (entries + UTF-8 payload bytes), mirroring Desktop's ghostCardStore. */
 export const MAX_PLUGIN_RESOURCE_CACHE_ENTRIES = 256;
 export const MAX_PLUGIN_RESOURCE_CACHE_BYTES = 4 * 1024 * 1024;
 
-/** Cold-start disk persistence bounds (lightweight non-mail cards only, well inside Android's 6 MiB AsyncStorage cap). */
 const STORAGE_KEY_PREFIX = 'cindy.mobile.pluginResultCard.v1.';
 export const MAX_PERSISTED_CARD_ENTRIES = 120;
 export const MAX_PERSISTED_CARD_BYTES = 256 * 1024;
@@ -24,7 +21,6 @@ export interface PluginResourceCacheMeta {
   collectionId: string;
   kind: string;
   followMailReplacement: boolean;
-  /** Signed-in user ID for account-scoped cold-start persistence; omitted when unknown. */
   persistUserId?: string;
 }
 
@@ -65,9 +61,6 @@ interface InFlightRead {
   activeConsumers: Set<() => boolean>;
 }
 
-// Child discovery can mount hundreds of cold cards. Keep those GETs out of the
-// transport's 12-active/128-queued admission burst; ordinary roots keep their
-// existing path. Pending work is bounded by the execution card-store ceiling.
 const MAX_ACTIVE_SPAWN_READS = 4;
 const MAX_QUEUED_SPAWN_READS = 5000;
 interface QueuedSpawnRead {
@@ -138,7 +131,6 @@ let pendingPersist: { accountGeneration: number; userId: string } | null = null;
 let activePersistScope: { accountGeneration: number; userId: string } | null = null;
 let diskQueue: Promise<void> = Promise.resolve();
 
-/** Serialize AsyncStorage mutations so revoke/clear can never race with an in-flight debounced snapshot write. */
 function enqueueDiskOp(op: () => Promise<void>): Promise<void> {
   const next = diskQueue.then(op, op);
   diskQueue = next.catch(() => undefined);
@@ -189,10 +181,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * Persist only lightweight, non-mail, non-form plugin cards (such as PR/MR cards).
- * Mail drafts / editable forms stay memory-only for privacy; plugin icons stay memory-only for size.
- */
 function isPersistableCardBlocks(blocks: readonly RemoteResourceBlock[], bytes: number): boolean {
   if (bytes > MAX_PERSISTED_CARD_ENTRY_BYTES) return false;
   for (const block of blocks) {
@@ -261,18 +249,15 @@ export function isPluginResourceUnavailableError(error: unknown): boolean {
 function evictOverflow(protectedBinding?: string): void {
   for (const binding of [...entries.keys()]) {
     if (entries.size <= MAX_PLUGIN_RESOURCE_CACHE_ENTRIES && totalBytes <= MAX_PLUGIN_RESOURCE_CACHE_BYTES) break;
-    // Never evict an entry currently displayed by a mounted subscriber.
     if (binding === protectedBinding || listeners.has(binding)) continue;
     removeEntry(binding);
   }
 }
 
-/** Pure lookup safe to call inside useSyncExternalStore getSnapshot during React render. */
 export function peekPluginResourceCache(binding: string): CachedPluginResource | undefined {
   return entries.get(binding);
 }
 
-/** Refresh LRU recency outside render (in useEffect) so hot cards survive eviction. */
 export function touchPluginResourceCache(binding: string): void {
   const existing = entries.get(binding);
   if (!existing) return;
@@ -312,7 +297,6 @@ export function isPluginResourceReadCurrent(
   );
 }
 
-/** Monotonic fence for non-cached (oversized) local fallbacks so revoke/clear hides them too. */
 export function isPluginResourceFenceCurrent(deviceId: string, epoch: number, deviceEpoch: number): boolean {
   return epoch === clearEpoch && deviceEpoch === deviceEpochOf(deviceId);
 }
@@ -325,11 +309,6 @@ export interface PluginResourceReadHandle {
   version: number;
 }
 
-/**
- * Deduplicate concurrent ordinary reads for the same (binding, connectionEpoch), while
- * allowing forced refreshes (push, foreground, retry, reconnect, PR poll) to bypass older
- * in-flight requests so stale replies never overwrite newer state.
- */
 export function beginPluginResourceRead(
   meta: PluginResourceCacheMeta,
   options: {
@@ -413,7 +392,6 @@ export function beginPluginResourceRead(
       if (activeReads.count === 0 && activeReadCounts.get(meta.binding) === activeReads) {
         activeReadCounts.delete(meta.binding);
       }
-      // The Hook also checks this version after awaiting the read.
       queueMicrotask(() => releaseUnusedVersion(meta.binding));
     })
     .catch(() => undefined);
@@ -501,7 +479,6 @@ export function deleteCachedPluginResource(
   return true;
 }
 
-/** Keep last-known blocks visible after a transient failure, but force the next remount to revalidate. */
 export function markCachedPluginResourceStale(
   meta: Pick<PluginResourceCacheMeta, 'binding' | 'deviceId' | 'accountGeneration'>,
   handle: Pick<PluginResourceReadHandle, 'clearEpoch' | 'deviceEpoch' | 'version'>,
@@ -540,10 +517,6 @@ function matchesPush(
   );
 }
 
-/**
- * Mark matching cached plugin cards/identities stale when the Host pushes a resource change,
- * including cards currently scrolled off-screen (unmounted) so returning revalidates without flashing loading.
- */
 export function invalidatePluginResourceCache(
   deviceId: string,
   payload: RemoteResourceChangedPayload,
@@ -562,10 +535,6 @@ export function invalidatePluginResourceCache(
   }
 }
 
-/**
- * Retain cached display blocks while marking them stale so offline / backgrounded / unsubscribed
- * intervals never flash "Loading", yet silently revalidate once online & focused again.
- */
 export function markPluginResultCardCacheStaleForDevice(deviceId?: string): void {
   for (const [binding, entry] of [...entries]) {
     if (deviceId !== undefined && entry.deviceId !== deviceId) continue;
@@ -587,10 +556,6 @@ export function markPluginResultCardCacheStaleForReleasedTopics(
   if (topics.includes('sessions')) markPluginResultCardCacheStaleForDevice(deviceId);
 }
 
-/**
- * Drop all cached entries for a revoked or removed device, fence any in-flight reads,
- * and scrub that device's persisted snapshots from AsyncStorage so restart never revives them.
- */
 export function evictPluginResultCardCacheForDevice(deviceId: string): void {
   deviceEvictionEpochs.set(deviceId, deviceEpochOf(deviceId) + 1);
   const removed = new Set<string>();
@@ -611,18 +576,12 @@ export function evictPluginResultCardCacheForDevice(deviceId: string): void {
       const parsed: unknown = JSON.parse(binding);
       if (Array.isArray(parsed) && parsed[1] === deviceId) removed.add(binding);
     } catch {
-      // Ignore malformed keys
     }
   }
   notifyAllBindings(removed);
   void purgeDeviceFromPersistedStorage(deviceId);
 }
 
-/**
- * Hydrate persisted lightweight plugin cards for this account into process memory.
- * Hydrated entries start marked stale (fetchedAt=0, connectionEpoch=-1) so cold starts
- * paint immediately and silently revalidate as soon as the Host is reachable.
- */
 export function hydratePluginResultCardCache(accountGeneration: number, userId: string): Promise<void> {
   if (!userId.trim()) return Promise.resolve();
   activePersistScope = { accountGeneration, userId };
@@ -637,7 +596,6 @@ export function hydratePluginResultCardCache(accountGeneration: number, userId: 
     .then((raw) => {
       if (!raw || epoch !== storageEpoch || capturedClearEpoch !== clearEpoch) return;
       const notified: string[] = [];
-      // Stored newest-first; reverse so newest entries land at the LRU tail.
       for (const row of parseStoredRows(raw).reverse()) {
         if (deviceEpochOf(row.deviceId) > 0) continue;
         const binding = buildPluginResourceCacheKey(
@@ -649,7 +607,6 @@ export function hydratePluginResultCardCache(accountGeneration: number, userId: 
           'card',
           false,
         );
-        // Never overwrite a live response or resurrect a card already confirmed deleted/revoked.
         if (entries.has(binding) || deletedBindings.has(binding)) continue;
         const bytes = estimateSnapshotBytes({ blocks: row.blocks, title: row.title });
         if (!isPersistableCardBlocks(row.blocks, bytes)) continue;
@@ -683,7 +640,6 @@ export function hydratePluginResultCardCache(accountGeneration: number, userId: 
     }).finally(() => {
       if (epoch !== storageEpoch || capturedClearEpoch !== clearEpoch) return;
       pendingHydrations.delete(hydrationKey);
-      // Tombstones only fence the disk read that was in progress.
       if (pendingHydrations.size === 0) deletedBindings.clear();
     });
   hydrations.set(hydrationKey, task);
@@ -705,7 +661,6 @@ function schedulePersist(accountGeneration: number, userId: string): void {
 
 async function writeSnapshot(accountGeneration: number, userId: string): Promise<void> {
   const epoch = storageEpoch;
-  // Wait for cold-start hydration first so the first live card does not overwrite older stored cards.
   await hydrations.get(JSON.stringify([accountGeneration, userId]));
   if (epoch !== storageEpoch) return;
   await enqueueDiskOp(async () => {
@@ -838,7 +793,6 @@ function parseStoredRows(raw: string): StoredCardRow[] {
   return out;
 }
 
-/** Clear every cached entry in memory (synchronously) and on disk on account switch / sign out. */
 export async function clearPluginResultCardCache(): Promise<void> {
   clearEpoch += 1;
   storageEpoch += 1;

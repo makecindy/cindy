@@ -90,15 +90,6 @@
     "authTrial": "此乃互動示範，不啟第三方網站，亦不繫真實名籍。",
     "authConnected": "已連",
     "authDisconnected": "未連",
-    "cliDetect": {
-      "groupLabel": "察得雲端 Cindy 上之 CLI",
-      "groupLabelDevice": "察得此機上之 CLI",
-      "action": "用其名籍",
-      "hintLoggedIn": "察得 {{cli}} 已登門，可用其名籍連之",
-      "hintInstalled": "察得已裝 {{cli}}",
-      "hintLoggedInDevice": "察得 {{cli}} 已登門，可用其名籍連之",
-      "hintInstalledDevice": "察得已裝 {{cli}}"
-    },
     "mcpCredentials": "授權之設",
     "mcpCredentialsAfterSave": "存後可於「授權之設」中填憑證。",
     "mcpClearCredentialsBeforeUrl": "欲易位址，須先除已存之 Token 與請求標頭。",

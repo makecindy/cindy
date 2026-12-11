@@ -1,12 +1,3 @@
-/**
- * Static compatibility inspection for Pi extensions loaded by Cindy's RPC host.
- *
- * This is advisory, not a security scanner. It follows statically resolvable local
- * imports and reports calls to Pi UI APIs that Cindy cannot currently present.
- * Absence of a finding means "no known incompatible API was found", never proof
- * that arbitrary third-party code is fully compatible or safe.
- */
-
 import { PI_EXTENSION_UI_CAPABILITIES } from '@cindy/maker-core/pi-extension-ui';
 import { parse } from '@babel/parser';
 import { createRequire } from 'node:module';
@@ -26,9 +17,6 @@ import {
 } from './pi-package-file-boundary.js';
 
 const MAX_FILES = 256;
-// Bundled Pi extensions (for example context-mode 2.2.3) ship a single ~2.3 MB
-// index.js. Parsing that file takes ~350 ms, so keep the bounded analysis useful
-// instead of reporting every such package as unknown.
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
 const MAX_ANALYSIS_MS = 2_000;
@@ -414,7 +402,6 @@ function collectDetectedApis(root: AstNode): { apis: Set<PiExtensionUiApi>; time
         member && isUiExpression(member.object, contextBindings, uiBindings)
           ? member.property as PiExtensionUiApi : undefined
       );
-      // Pi's editor(title, prefill) has no timeout options argument.
       if (calledUiApi && calledUiApi !== 'editor' && KNOWN_UI_APIS.has(calledUiApi)
         && PI_EXTENSION_UI_CAPABILITIES[calledUiApi].handling === 'dialog') {
         const options = Array.isArray(node.arguments) ? node.arguments[2] : undefined;
@@ -543,7 +530,6 @@ async function resolveLocalModule(
       if (canonical !== packageRoot && !canonical.startsWith(rootPrefix)) continue;
       if (stat.isFile()) return canonical;
     } catch {
-      // Try the next legal module candidate.
     }
   }
   return null;

@@ -78,7 +78,6 @@ describe('Pi compact version management', () => {
     expect(screen.getByRole('menuitem', { name: /restore.*0.84.4/ }).getAttribute('aria-disabled')).toBe('true');
   });
 
-  // Review 4G-5b r2: the Host saved the selection, then the reply was lost on the way back.
   async function confirmUpdate() {
     render(<PiKernelVersionRow />); await menu();
     fireEvent.click(screen.getByRole('menuitem', { name: /update.*0.87.1/ }));
@@ -96,11 +95,9 @@ describe('Pi compact version management', () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(`${key('restartRequired')} 0.87.1`));
     expect(toast.error).not.toHaveBeenCalled();
     expect(install).toHaveBeenCalledTimes(1);
-    // The old kernel still runs: the row says what is selected, not that the update failed.
     expect(await screen.findByText(`${key('selectedRestart')} 0.87.1`)).toBeTruthy();
     expect(screen.getByText('0.85.1')).toBeTruthy();
     expect(screen.queryByText(key('available'))).toBeNull();
-    // The selected version is not offered again as an update.
     fireEvent.keyDown(screen.getByRole('button', { name: key('manage') }), { key: 'ArrowDown' });
     expect((await screen.findByRole('menuitem', { name: /update.*0.87.1/ })).getAttribute('aria-disabled')).toBe('true');
   });
@@ -133,8 +130,6 @@ describe('Pi compact version management', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(key('installFailed')));
   });
 
-  // Review 4G-5b r3: a native in-place update leaves the saved selection older than what runs.
-  // These states are the ones the Host reports (batch4g5b-agent-binaries.test.mjs).
   const nativeUpdate: PiKernelState = { ...baseline, currentVersion: '1.2.4', selectedVersion: '1.2.1', nextVersion: '1.2.4',
     upstream: { release: { version: '1.2.3' }, checkedAt: 123, error: false } };
   async function openMenu(version: string) {
@@ -155,7 +150,6 @@ describe('Pi compact version management', () => {
     expect(screen.queryByText(/selectedRestart/)).toBeNull();
   });
   it('judges the update by what the next start runs, not by the saved selection', async () => {
-    // The saved selection says 1.2.3 while its executable reports 1.2.2: 1.2.3 is a real update.
     getState.mockResolvedValue({ ...nativeUpdate, currentVersion: '1.2.2', selectedVersion: '1.2.3', nextVersion: '1.2.2' });
     render(<PiKernelVersionRow />); await openMenu('1.2.2');
     expect(screen.getByRole('menuitem', { name: /update.*1.2.3/ }).getAttribute('aria-disabled')).toBeNull();
@@ -210,7 +204,6 @@ describe('Pi compact version management', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(key('versionUnknown')));
   });
 
-  // Regression (2026-11-17): the Pi download showed only a phase word, never bytes or retries.
   it('shows the standard download progress while the kernel downloads', async () => {
     const download = { ...initialDownloadProgress('retrying', 100), loaded: 40, percent: 40, attempt: 2, retryReason: 'slow' as const };
     getState.mockResolvedValue({ ...baseline, operation: { source: 'upstream', phase: 'download', download } });

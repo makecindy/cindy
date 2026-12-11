@@ -1,14 +1,3 @@
-/**
- * Test value (engineering-conventions §3.2)
- * Basis: P1-1 two-phase async worktree provisioning state machine (fast-path success/failure,
- * async yield, busy-queue immediate yield, failure lock retention + retry, delete/archive abort
- * & orphan cleanup, restart reconciliation + multi-owner isolation). PR #13831 review additionally
- * found partial DB binding and temporary Host profile holds could unlock the base repo or strand a task.
- * Coverage gap: new production entry createHandoffProvisioningService has no prior tests.
- * Minimal failing input: slow createWorktree crossing fastWaitMs, failing after async handoff,
- * cancelling mid-flight, restarting with a partial DB binding, or yielding to Desktop during creation.
- * Tier: unit (temp dir for JSON store + fake timers; no real git or Electron).
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -199,7 +188,6 @@ describe('handoffProvisioning', () => {
       name: 'eager-turing',
     });
 
-    // Complete background worktree creation.
     const meta = makeMeta('s-slow', '/repo/.cindy-worktrees/eager-turing', [
       'Unity Client/Library/ was skipped because the Unity versions differ',
     ]);
@@ -222,7 +210,6 @@ describe('handoffProvisioning', () => {
       createWorktree: () => createGate.promise,
     });
 
-    // Must resolve without advancing any timer (fastWaitMs bypassed to 0ms).
     const outcome = await h.service.beginProvisioning({
       sessionId: 's-busy',
       baseRepo: '/repo',
@@ -265,7 +252,6 @@ describe('handoffProvisioning', () => {
     });
     await h.service.whenIdle('s-fail');
 
-    // Lock MUST stay held so queued messages never drain into baseRepo.
     expect(h.locks.get('s-fail')).toBe(true);
     expect(h.service.isBlocked('s-fail')).toBe(true);
     const failedSnap = h.service.getSnapshot('s-fail');
@@ -274,7 +260,6 @@ describe('handoffProvisioning', () => {
     expect(failedSnap?.error).not.toContain('SYNTHETIC_TEST_MARKER');
     expect(failedSnap?.error).not.toContain('/Users/example');
 
-    // Retry transitions back to provisioning and unlocks upon success.
     const retried = await h.service.retryProvisioning('s-fail');
     expect(retried.ok).toBe(true);
     expect(h.service.getSnapshot('s-fail')?.status).toBe('provisioning');
@@ -286,6 +271,26 @@ describe('handoffProvisioning', () => {
     expect(h.locks.get('s-fail')).toBe(false);
     expect(h.service.isBlocked('s-fail')).toBe(false);
     expect(h.boundWorktrees.get('s-fail')?.path).toBe('/repo/.cindy-worktrees/s-fail');
+  });
+
+  it.each([false, true])('reports the settled admitted retry result (created: %s)', async (created) => {
+    const firstCreation = deferred<PrepareHandoffWorktreeResult>();
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: vi.fn()
+        .mockReturnValueOnce(firstCreation.promise)
+        .mockResolvedValueOnce(created
+          ? { ok: true, sessionId: 'admitted-retry', meta: makeMeta('admitted-retry') }
+          : { ok: false, message: 'retry creation failed' }),
+    });
+    await h.service.beginProvisioning({ sessionId: 'admitted-retry', baseRepo: '/repo', workingDir: '/repo' });
+    firstCreation.resolve({ ok: false, message: 'initial creation failed' });
+    await h.service.whenIdle('admitted-retry');
+
+    const result = await h.service.retryProvisioning('admitted-retry', () => {});
+    expect(result).toEqual(created ? { ok: true } : { ok: false, errorCode: 'INTERNAL', message: 'retry creation failed' });
+    expect(h.boundWorktrees.has('admitted-retry')).toBe(created);
+    expect(h.service.getSnapshot('admitted-retry')?.status).toBe(created ? undefined : 'failed');
   });
 
   it('allows only one retry while the first retry awaits the session lookup', async () => {
@@ -344,7 +349,6 @@ describe('handoffProvisioning', () => {
     expect(h.locks.get('s-cancel')).toBe(false);
     expect(h.service.isBlocked('s-cancel')).toBe(false);
 
-    // Even if git finishes concurrently with ok:true, orphan worktree must be discarded.
     gate.resolve({ ok: true, sessionId: 's-cancel', meta: makeMeta('s-cancel') });
     await Promise.resolve();
     await Promise.resolve();
@@ -353,7 +357,6 @@ describe('handoffProvisioning', () => {
     ]);
     expect(h.boundWorktrees.has('s-cancel')).toBe(false);
 
-    // Second scenario: session marked terminal in DB right before worktree finishes.
     const gate2 = deferred<PrepareHandoffWorktreeResult>();
     const h2 = await createHarness({
       isQueueBusy: async () => true,
@@ -388,7 +391,6 @@ describe('handoffProvisioning', () => {
       workingDir: '/repo',
     });
 
-    // Simulate process restart with a fresh service instance reading the same userDataDir.
     const restartedLocks = new Map<string, boolean>();
     const ownerBToken = { id: 'owner-b:new-generation' };
     const restartedOtherOwner = createHandoffProvisioningService({
@@ -399,7 +401,6 @@ describe('handoffProvisioning', () => {
       setProvisioningLock: (sid, locked) => restartedLocks.set(sid, locked),
     });
     await restartedOtherOwner.reconcileForCurrentOwner();
-    // Foreign owner must not see or delete owner-a's entry.
     expect(restartedOtherOwner.listSnapshots()).toEqual([]);
 
     const signedOut = createHandoffProvisioningService({
@@ -431,7 +432,6 @@ describe('handoffProvisioning', () => {
     expect(restartedLocks.get('s-interrupted')).toBe(true);
     expect(restartedSameOwner.isBlocked('s-interrupted')).toBe(true);
 
-    // Clean up gate from first harness.
     h.service.cancelProvisioning('s-interrupted');
     gate.resolve({ ok: false, message: 'aborted' });
   });
@@ -445,7 +445,6 @@ describe('handoffProvisioning', () => {
       getRegisteredWorktree: () => meta,
     });
     await h.service.beginProvisioning({ sessionId: 's-partial', baseRepo: '/repo', workingDir: '/repo' });
-    // WorktreeManager persisted the path, but the session's workingDir is still the base repo.
     h.lifecycles.set('s-partial', { state: 'active', worktreePath: meta.path, workingDir: '/repo' });
 
     const restoredLocks = new Map<string, boolean>();
@@ -496,11 +495,11 @@ describe('handoffProvisioning', () => {
     await h.service.reconcileForCurrentOwner();
     await h.service.beginProvisioning({ sessionId: 's-held', baseRepo: '/repo', workingDir: '/repo' });
 
-    h.service.onOwnerChanged(); // Host temporarily yields the profile to Desktop.
+    h.service.onOwnerChanged();
     ownerCurrent = false;
-    await h.service.reconcileForCurrentOwner(); // A held profile must not consume the one-time reconciliation.
+    await h.service.reconcileForCurrentOwner();
     ownerCurrent = true;
-    await h.service.reconcileForCurrentOwner(); // Same owner and DB token after Desktop exits.
+    await h.service.reconcileForCurrentOwner();
 
     expect(h.service.getSnapshot('s-held')).toMatchObject({
       status: 'failed',

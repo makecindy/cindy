@@ -36,15 +36,9 @@ async function openWechatTestDb() {
   return { sql, db };
 }
 
-// #10135: db tier (existing localDb/** include), real SQLite/migration/store/worker
-// and public outbox lifecycle. Unit host-boundary tests retain only fake DBs. The
-// prior fake DB cases never exercised aged rows after context recovery. Transport
-// and secrets are synthetic; the historical attempt count is seeded, not traffic.
 it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'media', 'media-missing', 'media-empty', 'media-too-large', 'media-mixed-missing', 'media-later-missing', 'media-removed-after-notice', 'body-failed', 'body-failed-same-context', 'chunks', 'same-context-refresh', 'localized-time', 'classical-time'] as const)('labels recovered old output and preserves fresh long-task results: %s', async mode => {
   vi.useFakeTimers();
   const localizedTime = mode === 'localized-time' || mode === 'classical-time';
-  // Vitest worker threads cannot reliably change the process's timezone via TZ.
-  // Simulate host timezone discovery while retaining real Intl date formatting.
   const timeZone = localizedTime ? 'America/Los_Angeles' : 'Asia/Shanghai';
   const DateTimeFormat = Intl.DateTimeFormat;
   const dateTimeFormatSpy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales, options) {
@@ -74,12 +68,10 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
       VALUES(?, 'epoch', ?, ?, 'final',0,?,'[]','pending',?,?,?)`).run(id+'-out',id,id+'-client',id+'-reply',attempts,now,created);
   };
   seed('old', oldAt, 9753);
-  // The inbound task is four days old, but its result has only just completed.
   seed('fresh', now, 0);
   if (mode === 'platform-time') sql.prepare("UPDATE wechat_inbox SET received_at=?, platform_created_at=? WHERE id='old'").run(now, oldAt - 24 * 60 * 60 * 1000);
   if (mode === 'platform-time-fallback') sql.prepare("UPDATE wechat_inbox SET platform_created_at=0 WHERE id='old'").run();
   if (mode === 'chunks') {
-    // commitFinal persists all chunks with one task, kind and creation time.
     for (let index = 1; index < 3; index += 1) {
       sql.prepare(`INSERT INTO wechat_outbox(id,binding_epoch,task_id,client_id,kind,chunk_index,text,media_json,status,attempts,next_retry_at,created_at)
         SELECT ?,binding_epoch,task_id,?,kind,?,?,'[]','pending',attempts,next_retry_at,created_at
@@ -119,7 +111,6 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
       visible.push({ ...input });
     }
     if (mode === 'media-removed-after-notice' && input.contextToken === 'new-question-context') {
-      // The bytes validated before the notice must be the bytes subsequently sent.
       await files.rm(mediaPath!);
     }
     return { clientId: input.clientId };
@@ -139,9 +130,8 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
     sends.length = 0;
     order.length = 0;
     if (sameContextRefresh) {
-      // Retain the old task's accepted notice, excluding the separate fresh control.
       visible.splice(0, visible.length, ...visible.filter(item => item.contextToken === 'old-context'));
-    } else visible.length = 0; // A new question starts a new visible timeline.
+    } else visible.length = 0;
     now += bodyFailureCase && !sameContextRefresh ? 4 * 24 * 60 * 60 * 1000 : 2000;
     oldBodyBlocked = false;
     if (mode === 'media-missing' || mode === 'media-mixed-missing') await files.rm(mediaPath!);
@@ -167,7 +157,7 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
         expect(order).toEqual(['text', 'upload', 'media']);
         expect(transport.sendMedia).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'old-media-client' }), expect.any(AbortSignal));
       } else {
-        expect(sends).toEqual([]); // No attribution for content that cannot be delivered.
+        expect(sends).toEqual([]);
         expect(visible).toEqual([]);
       }
       if (mode !== 'media-later-missing') {
@@ -180,18 +170,16 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
     if (mode === 'chunks') {
       await vi.waitFor(() => expect(sql.prepare("SELECT count(*) FROM wechat_outbox WHERE task_id='old' AND status='delivered'").pluck().get()).toBe(3));
       expect(visible.map(item => item.text)).toEqual([expect.stringContaining('old-question'), 'old-reply', 'old-reply-1', 'old-reply-2']);
-      expect(sends).toHaveLength(4); // One notice request, then the three original chunks.
+      expect(sends).toHaveLength(4);
       expect(sends.slice(1).map(item => item.clientId)).toEqual(['old-client', 'old-client-1', 'old-client-2']);
     }
-    // Original payload/client IDs remain unchanged. Notice retries are stable
-    // within one context and delivery window, including unknown send results.
     expect(sends).toHaveLength(mode === 'notice-unknown' ? 3 : isMedia ? 1 : mode === 'chunks' ? 4 : 2);
-    if (sameContextRefresh) expect(visible).toHaveLength(2); // Same token must not renew the accepted notice.
+    if (sameContextRefresh) expect(visible).toHaveLength(2);
     expect(sends[0]?.text).toContain(localizedTime ? '2026/11/06' : '2026/11/07');
     expect(sends[0]?.text).toContain(localizedTime ? '17:14:00' : '23:14:00');
     expect(sends[0]?.text).toContain(localizedTime ? 'GMT-8' : 'GMT+8');
     if (mode === 'platform-time') {
-      expect(sends[0]?.text).toContain('2026/11/06'); // Platform send time, before delayed poll ingestion.
+      expect(sends[0]?.text).toContain('2026/11/06');
       expect(sends[0]?.text).not.toContain('2026/11/11');
     }
     expect(sends[0]?.text).toContain('old-question');
@@ -223,8 +211,6 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
   }
 });
 
-// #15765, DB tier: a live accepted turn blocks the task pump. The delivery
-// pump must settle its queued image even if no more inbound polls complete.
 it.each(['poll before sweep', 'refresh during send'] as const)('delivers a queued image expiry before the accepted turn ends: %s', async order => {
   vi.useFakeTimers();
   const { sql, db } = await openWechatTestDb();
@@ -283,7 +269,6 @@ it.each(['poll before sweep', 'refresh during send'] as const)('delivers a queue
     now += 30 * 60_000;
     if (order === 'poll before sweep') {
       receiveFreshPoll();
-      // The duplicate poll carries a fresh token but cannot create another model task.
       await vi.waitFor(() => expect(transport.poll).toHaveBeenCalledTimes(2));
     }
     await vi.advanceTimersByTimeAsync(1_000);
@@ -315,8 +300,6 @@ it.each(['poll before sweep', 'refresh during send'] as const)('delivers a queue
   }
 });
 
-// #15771, DB tier: expired receipts outlive the live queue limit. One more
-// than the worker transaction limit must still recover on the next peer token.
 it('refreshes all 101 queued expiry receipts when the peer sends a new token', async () => {
   const { sql, db } = await openWechatTestDb();
   const { WechatTaskStore } = await import('../../im/wechat/taskStore');

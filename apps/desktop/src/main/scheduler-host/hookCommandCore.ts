@@ -1,4 +1,3 @@
-/** Node-only parsing and stabilization of scheduler hook commands shared by Desktop and Host. */
 import { existsSync, realpathSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
@@ -21,12 +20,12 @@ const PYTHON_SCRIPT_EXTENSIONS = new Set(['.py']);
 const SHELL_SCRIPT_EXTENSIONS = new Set(['.sh']);
 const POWERSHELL_SCRIPT_EXTENSIONS = new Set(['.ps1']);
 const DIRECT_SCRIPT_EXTENSIONS = new Set(['.bat', '.cmd', '.exe']);
+const POSIX_LITERAL_COMMAND = /^[ \t]*(?:[\p{L}\p{M}\p{N}./_@+-]+|'[^'\r\n]+'|"[^"$`\\\r\n]+")[ \t]*$/u;
 
 function parsedPath(match: RegExpExecArray, offset: number): string {
   return match[offset] ?? match[offset + 1] ?? match[offset + 2];
 }
 
-/** Parse the single-script command shapes emitted by the scheduler UI/installer. */
 function parseSingleFileHookCommand(command: string): ParsedSingleFileHookCommand | null {
   const trimmed = command.trim();
   let match = /^(node|xdt-node)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(trimmed);
@@ -74,7 +73,6 @@ function parseSingleFileHookCommand(command: string): ParsedSingleFileHookComman
   return null;
 }
 
-/** Per-process link folder through which Claude Code sees Cindy-managed Skills (maker-core prepareManagedSkillPlugins). */
 const MANAGED_SKILL_LINK_SEGMENT = /^cindy-claude-skills-/;
 const SHELL_TOKEN_RE = process.platform === 'win32'
   ? /"([^"]*)"|'([^']*)'|([^\s;&|<>()]+)/g
@@ -85,10 +83,6 @@ function shellTokenPath(doubled?: string, single?: string, bare?: string): strin
   return doubled ?? single ?? bare ?? '';
 }
 
-/**
- * An approved plugin snapshot is revision-specific. The sibling projection
- * directory contains stable entries pointing to the currently approved Skills.
- */
 export function pluginSkillProjectionRoot(snapshotPath: string): string | undefined {
   const segments = snapshotPath.split(/[\\/]/);
   const at = segments.lastIndexOf('skill-snapshots');
@@ -129,26 +123,17 @@ function pluginSkillProjectionPath(
   return resolved;
 }
 
-/**
- * A Skill's own check script reached through that per-process link folder disappears when Cindy restarts,
- * so every later run would fail closed. Persist the Skill's real location instead, through the shared
- * bundle's `.active` entry or the plugin Skill's projection entry when that exists, so the hook also
- * survives Cindy and plugin updates.
- */
 export function stabilizeManagedSkillLinks(
   command: string,
   realpath: (filePath: string) => string = realpathSync,
   exists: (filePath: string) => boolean = existsSync,
   readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
 ): string {
-  // A bare word ends at whitespace or a shell operator, so `…/gate.mjs&&exit 0` keeps `&&exit` out of the path.
   return command.replace(SHELL_TOKEN_RE, (token, doubled?: string, single?: string, bare?: string) => {
     const value = shellTokenPath(doubled, single, bare);
     const segments = value.split(/[\\/]/);
     const at = segments.findIndex((segment) => MANAGED_SKILL_LINK_SEGMENT.test(segment));
-    // <link folder>/<plugin>/skills/<skill>/...: the <skill> entry is the link to the real Skill directory.
     if (at < 0 || segments.length < at + 5 || segments[at + 2] !== 'skills') {
-      // Already the real snapshot path (Codex and Pi agents resolve their Skill directory first).
       if (!path.isAbsolute(value) || !segments.includes('skill-snapshots')) return token;
       const stable = pluginSkillProjectionPath(value, realpath, readdir);
       return stable === value ? token : shellQuotePath(stable);
@@ -198,24 +183,10 @@ function extractSkillsRootOwnerKey(skillsRoot: string): string | null {
 }
 
 export interface PluginSkillProjectionRemapTarget {
-  /** Active owner's plugin skill projection directory (`<approvalStateRoot>/agent-skills/skills`). */
   skillsRoot: string;
-  /**
-   * Look up the physical projection `storagePart` (`instanceKey`) for the unique active,
-   * approved, enabled, namespace-confirmed plugin in the active owner's registry matching
-   * `identity`. Return `null` when unavailable, ambiguous, unconfirmed/pending, or absent.
-   */
   resolveStoragePart: (identity: PluginLogicalIdentity) => string | null;
 }
 
-/**
- * Parse a projection storage key ONLY when it explicitly encodes its logical namespace
- * (`_root__<ghostId>` or `_ns__<namespace>__<ghostId>`).
- *
- * A bare `<ghostId>` is rejected because legacy in-place namespace-confirmed organization
- * plugins (and migrated simulators) keep bare physical keys, so a missing bare path from
- * another instance cannot prove its logical identity.
- */
 function parseExplicitPluginStoragePart(storagePart: string): PluginLogicalIdentity | null {
   if (
     !storagePart.startsWith(`${PLUGIN_ROOT_INSTALL_DIR}__`) &&
@@ -255,17 +226,6 @@ function extractPluginSkillProjectionRef(filePath: string): PluginSkillProjectio
   return { ownerKey: rawSegments[at - 2], skillName, identity, rest };
 }
 
-/**
- * Remap a missing plugin-skill projection path whose source key explicitly encodes its
- * logical identity (`_root__<id>--<skill>` or `_ns__<ns>__<id>--<skill>`) to the current
- * instance's installed projection entry for the exact same owner and registry-confirmed
- * logical plugin identity.
- *
- * Never touches existing paths, never infers a target plugin's namespace from directory
- * names alone, never guesses the namespace of a missing bare `<id>--<skill>` source path,
- * never crosses owner directories or plugin namespaces, and fails closed when identity
- * cannot be confirmed or the target plugin skill is absent.
- */
 export function remapMissingPluginSkillProjection(
   command: string,
   target?: PluginSkillProjectionRemapTarget,
@@ -297,10 +257,6 @@ export function remapMissingPluginSkillProjection(
   });
 }
 
-/**
- * Make a supported single-file hook command independent from its execution cwd.
- * Arbitrary shell commands (for example `pnpm check`) intentionally stay cwd-relative.
- */
 export function stabilizeHookCommand(
   command: string,
   workingDir?: string,
@@ -316,6 +272,13 @@ export function stabilizeHookCommand(
   const parsed = parseSingleFileHookCommand(command);
   if (!parsed) return command;
   const extension = path.extname(parsed.scriptPath).toLowerCase();
+  if (process.platform !== 'win32' && !parsed.prefix && extension === '.mjs') {
+    if (!workingDir || !path.isAbsolute(workingDir) || !parsed.scriptPath.startsWith('./') ||
+        !POSIX_LITERAL_COMMAND.test(command)) return command;
+    const directory = workingDir.endsWith('/') ? workingDir : workingDir + '/';
+    const absolutePath = directory + parsed.scriptPath.slice(2);
+    return exists(absolutePath) ? shellQuotePath(absolutePath) : command;
+  }
   if (!parsed.extensions.has(extension)) return command;
   if (path.isAbsolute(parsed.scriptPath)) return command;
   if (!workingDir?.trim()) {
@@ -331,12 +294,187 @@ export function stabilizeHookCommand(
   return parsed.prefix ? `${parsed.prefix} ${quotedPath}` : quotedPath;
 }
 
-/**
- * 平台 shell 转义(与 renderer scheduleFormLogic 的 quote 同口径,保持两份同步):
- * POSIX 单引号包裹(单引号内无任何解释,内嵌单引号按 '\'' 拼接)——双引号内
- * $()/`` /$var 照样展开,不是转义;Windows 双引号包裹(文件名不允许含 ",
- * cmd 引号内 & ( ) ^ 为字面量;%VAR% 展开是 cmd 关不掉的边缘,接受)。
- */
 export function shellQuotePath(p: string): string {
   return process.platform === 'win32' ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`;
+}
+
+const PR_GATE_URL_RE = /^https:\/\/github\.com\/([a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100})\/pull\/([1-9]\d*)\/?$/i;
+const PR_GATE_REPO_RE = /^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i;
+const PR_GATE_POSITIVE_INT_RE = /^[1-9]\d*$/;
+const PR_GATE_RULES = new Set(['default', 'author_replies', 'final']);
+const PR_GATE_BOOLEAN_FLAGS = new Set(['--json', '--triggered', '--no-pacing']);
+const PR_GATE_NUMERIC_FLAGS = new Set([
+  '--max-snapshot-failures',
+  '--max-pass-attempts',
+  '--retry-backoff-minutes',
+  '--min-pass-spacing-minutes',
+  '--max-silence-hours',
+]);
+
+function tokenizeSimpleHookCommand(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] | null {
+  if (!command || /[\r\n$`%]/.test(command)) return null;
+  const tokens: string[] = [];
+  let current = '';
+  let inToken = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (platform === 'win32') {
+        if (ch === '\\' && command[i + 1] === '"') return null;
+        current += ch;
+      } else if (ch === '\\' && i + 1 < command.length && (command[i + 1] === '"' || command[i + 1] === '\\')) {
+        current += command[i + 1]!;
+        i += 1;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+      continue;
+    }
+    if (';|&<>()'.includes(ch)) return null;
+    if (platform === 'win32' && ch === '^') return null;
+    if (ch === "'") {
+      if (platform === 'win32') return null;
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '\\' && platform !== 'win32') {
+      if (i + 1 >= command.length) return null;
+      current += command[i + 1]!;
+      i += 1;
+      inToken = true;
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+function isCwdIndependentAbsolutePath(value: string, platform: NodeJS.Platform): boolean {
+  if (platform === 'win32') {
+    return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/?*<>|"]+\\[^\\/?*<>|"]+/.test(value);
+  }
+  return value.startsWith('/');
+}
+
+function pathBasenameForPlatform(filePath: string, platform: NodeJS.Platform): string {
+  const parts = (platform === 'win32' ? filePath.split(/[\\/]/) : filePath.split('/')).filter(Boolean);
+  return (parts[parts.length - 1] ?? '').toLowerCase();
+}
+
+function readEnvValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const direct = env[name];
+  if (typeof direct === 'string') return direct;
+  if (platform !== 'win32') return undefined;
+  const upper = name.toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === upper && typeof value === 'string') return value;
+  }
+  return undefined;
+}
+
+export function isCwdIndependentPrGateCommand(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (readEnvValue(env, 'PR_SNAPSHOT_SCRIPT', platform)?.trim()) return false;
+  const envStateDir = readEnvValue(env, 'CINDY_PR_STATE_DIR', platform)?.trim();
+  if (envStateDir && !isCwdIndependentAbsolutePath(envStateDir, platform)) return false;
+  if (readEnvValue(env, 'NODE_OPTIONS', platform)?.trim()) return false;
+
+  const tokens = tokenizeSimpleHookCommand(command.trim(), platform);
+  if (!tokens || tokens.length < 3) return false;
+  if (!/^(?:node|xdt-node)$/i.test(tokens[0]!)) return false;
+
+  const firstScript = tokens[1]!;
+  if (!isCwdIndependentAbsolutePath(firstScript, platform)) return false;
+  if (platform === 'win32' ? /[\\/]$/.test(firstScript) : firstScript.endsWith('/')) return false;
+  const firstBase = pathBasenameForPlatform(firstScript, platform);
+  let argIndex: number;
+  if (firstBase === 'pr-node.cjs') {
+    if (tokens.length < 4 || tokens[2] !== 'pr-heartbeat-gate.mjs') return false;
+    argIndex = 3;
+  } else if (firstBase === 'pr-heartbeat-gate.mjs') {
+    argIndex = 2;
+  } else {
+    return false;
+  }
+
+  let hasPrUrl = false;
+  let hasPrNumber = false;
+  let hasRepo = false;
+  for (let i = argIndex; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (PR_GATE_BOOLEAN_FLAGS.has(token)) continue;
+    if (token === '--repo') {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_REPO_RE.test(value)) return false;
+      hasRepo = true;
+      continue;
+    }
+    if (token === '--rule') {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_RULES.has(value)) return false;
+      continue;
+    }
+    if (token === '--state-dir') {
+      const value = tokens[++i];
+      if (!value || !isCwdIndependentAbsolutePath(value, platform)) return false;
+      continue;
+    }
+    if (PR_GATE_NUMERIC_FLAGS.has(token)) {
+      const value = tokens[++i];
+      if (!value || !PR_GATE_POSITIVE_INT_RE.test(value)) return false;
+      continue;
+    }
+    if (token.startsWith('-')) return false;
+    if (PR_GATE_URL_RE.test(token)) {
+      if (hasPrUrl || hasPrNumber) return false;
+      hasPrUrl = true;
+      continue;
+    }
+    if (PR_GATE_POSITIVE_INT_RE.test(token)) {
+      if (hasPrUrl || hasPrNumber) return false;
+      hasPrNumber = true;
+      continue;
+    }
+    return false;
+  }
+
+  return hasPrUrl || (hasPrNumber && hasRepo);
 }

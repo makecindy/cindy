@@ -94,8 +94,6 @@ function parseOutputs(report: string): Output[] {
   return outputs;
 }
 
-/** X11 output identity comes from the active RandR geometry in the same display
- * as Electron's screen. Mirrored geometry is not safe to switch. */
 export class LinuxX11Modes {
   constructor(
     private readonly pin: () => Promise<{
@@ -119,7 +117,6 @@ export class LinuxX11Modes {
     }
   }
 
-  /** Active connected RandR outputs in exact X11 root physical pixels. */
   async readOutputs(): Promise<X11RandrOutput[]> {
     const display = await this.pin().catch(() => {
       throw unavailable();
@@ -132,11 +129,6 @@ export class LinuxX11Modes {
     }));
   }
 
-  /** Match an unrotated (`normal`), non-mirrored RandR output strictly within the
-   * caller's declared coordinate space (`absolute` RandR root coordinates vs
-   * `normalized` coordinates relative to the top-left active output). Never falls
-   * back across coordinate spaces, so offset multi-monitor setups cannot hit the
-   * wrong output. */
   private matching(outputs: Output[], target: X11ModeTarget): Output | undefined {
     const normalOutputs = outputs.filter((output) => output.normal);
     if (!normalOutputs.length) return undefined;
@@ -222,9 +214,6 @@ export class LinuxX11Modes {
     await this.applyMode(display, output, modeId, beforeChange, onBeforeWrite);
   }
 
-  /** Switch a previously resolved RandR output directly by connector name,
-   * avoiding re-matching display bounds when a temporary switch made the
-   * current multi-monitor topology ambiguous. */
   async setOutput(
     outputName: string,
     modeId: string,

@@ -2,10 +2,6 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-// The providers page reads and writes through its source, so another device's settings can
-// show the same page. A direct window.electronAPI use in one of its parts would answer from this
-// computer there, and so would the custom provider key and write calls the source carries.
-// providersPageApi.ts and providersPageSource.tsx define this computer's calls.
 const RENDERER_ROOT = join(__dirname, '..', '..', '..');
 const PAGE_SOURCE_IMPORT = /from '[^']*\/providersPage(?:Api|Source)'/;
 const SOURCE_CUSTOM_PROVIDER_CALLS = [
@@ -16,7 +12,6 @@ const SOURCE_CUSTOM_PROVIDER_CALLS = [
 ];
 const LOCAL_SOURCE = 'components/settings/providersPageSource.tsx';
 const ALLOWED = new Set([
-  // Labels the Ollama download for the computer showing the page.
   'components/settings/OllamaProviderDetail.tsx#platform',
 ]);
 
@@ -48,7 +43,6 @@ describe('providers page electronAPI guard', () => {
       new RegExp(`\\b${name}\\b`).test(readFileSync(join(RENDERER_ROOT, file), 'utf8')));
     expect(pageFiles.filter((file) => file !== LOCAL_SOURCE).flatMap((file) =>
       customProviderCalls(file).map((name) => `${file}#${name}`))).toEqual([]);
-    // Keeps the names above in step with the calls the source defines.
     expect(customProviderCalls(LOCAL_SOURCE)).toEqual(SOURCE_CUSTOM_PROVIDER_CALLS);
   });
 });

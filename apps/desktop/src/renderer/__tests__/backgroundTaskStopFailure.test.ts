@@ -34,7 +34,6 @@ describe('reportBackgroundTaskStopFailure', () => {
   });
 
   it('其余失败保持静默(按钮保留可重试)', () => {
-    // A current remote receiver can refuse this task without lacking the stop channel.
     reportBackgroundTaskStopFailure(
       new Error('[UNSUPPORTED_CAPABILITY] stopBackgroundTask is not supported for this session'),
       t,

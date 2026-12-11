@@ -8,11 +8,6 @@ export interface SessionSnapshotRequestIdentity {
   subscriptionIdentity?: number | null;
   signal?: AbortSignal;
   resource: SessionSnapshotResource;
-  /**
-   * Exact request semantics and local authority fence. Requests only share a
-   * physical invoke when this value also matches, so a different history
-   * window or a snapshot started before a newer local push never gets reused.
-   */
   variant: string;
 }
 
@@ -43,12 +38,6 @@ export function sessionProjectionSnapshotVariant(
 const snapshotReferenceIds = new WeakMap<object, number>();
 let nextSnapshotReferenceId = 0;
 
-/**
- * Pending interactions do not expose an authority counter. The store keeps a
- * stable array reference until its visible snapshot changes, so object identity
- * is an exact in-process freshness fence without putting card contents in keys
- * or logs. WeakMap entries disappear with the old snapshot.
- */
 export function sessionPendingInteractionsSnapshotVariant(
   snapshot: readonly unknown[],
 ): string {
@@ -64,7 +53,6 @@ interface SnapshotRead {
   promise: Promise<unknown>;
   cancel(): void;
 }
-/** Local invalidation, not a transport failure or a permanent missing resource. */
 export class SnapshotReadSupersededError extends Error {
   constructor() {
     super('Remote sync superseded');
@@ -84,10 +72,6 @@ function requestKey(identity: SessionSnapshotRequestIdentity): string {
   ]);
 }
 
-/**
- * Shares only an identical in-flight read. Results are not cached: once the
- * request settles, a later caller performs a fresh authoritative read.
- */
 export function runSessionSnapshotSingleFlight<T>(
   identity: SessionSnapshotRequestIdentity,
   read: () => Promise<T>,
@@ -109,7 +93,6 @@ export function runSessionSnapshotSingleFlight<T>(
   let cancel!: () => void;
   const shared = new Promise<T>((resolve, reject) => {
     cancel = () => reject(new SnapshotReadSupersededError());
-    // Always observe the physical response, including rejection after cancellation.
     void request.then(resolve, reject);
   });
   const entry: SnapshotRead = { promise: shared, cancel };
@@ -124,14 +107,10 @@ export function runSessionSnapshotSingleFlight<T>(
   return shared;
 }
 
-/** Cancelled callers must not lend a pre-recovery physical response to a newer run. */
 function invalidateOnCancellation(key: string, entry: SnapshotRead, signal?: AbortSignal): void {
   if (!signal) return;
   const invalidate = () => {
     if (inFlightSessionSnapshotRequests.get(key) === entry) inFlightSessionSnapshotRequests.delete(key);
-    // All consumers of this exact stale response lose commit eligibility, including
-    // a rehydrate caller sharing it with the detail page. Rehydrate classifies this
-    // local invalidation as needing a fresh snapshot. Other peers are untouched.
     entry.cancel();
   };
   signal.addEventListener('abort', invalidate, { once: true });
@@ -190,10 +169,6 @@ type ReadResults<Reads extends readonly AsyncRead[]> = {
   [Index in keyof Reads]: Awaited<ReturnType<Reads[Index]>>;
 };
 
-/**
- * Publishes authoritative session metadata as soon as that read succeeds,
- * independently from sibling snapshots in the same opening batch.
- */
 export async function runConnectionScopedSessionMetadataRead<T>(
   read: () => Promise<T>,
   isCurrent: () => boolean,
@@ -204,7 +179,6 @@ export async function runConnectionScopedSessionMetadataRead<T>(
   return value;
 }
 
-/** The visible message window never waits for unrelated control-state snapshots. */
 export async function readProgressiveMessageWindow<Metadata, History>(options: {
   readMetadata(): Promise<Metadata>;
   readMessages(): Promise<History>;
@@ -224,7 +198,6 @@ export async function readProgressiveMessageWindow<Metadata, History>(options: {
   return { metadata: metadataValue, history: historyValue };
 }
 
-/** Do not let one rejected read cancel still-useful siblings at the coordinator boundary. */
 export async function waitForIndependentSnapshotReads<T extends readonly unknown[]>(
   reads: { [K in keyof T]: Promise<T[K]> },
 ): Promise<T> {
@@ -234,7 +207,6 @@ export async function waitForIndependentSnapshotReads<T extends readonly unknown
   return results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as unknown as T;
 }
 
-/** Apply each successful response immediately while retaining allSettled failure classification. */
 export async function settleProgressiveSnapshot<T>(
   read: Promise<T>,
   commit: (value: T) => void,
@@ -248,10 +220,6 @@ export async function settleProgressiveSnapshot<T>(
   }
 }
 
-/**
- * Applies retry to each read independently. One timeout therefore retries only
- * that item instead of replaying every sibling request in the opening batch.
- */
 export function runIndependentSnapshotReads<Reads extends readonly AsyncRead[]>(
   reads: Reads,
   retry: <T>(read: () => Promise<T>) => Promise<T>,

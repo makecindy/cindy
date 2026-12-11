@@ -41,10 +41,6 @@ import { ModelQuotaBar } from './ModelQuotaBar';
 import { QuotaLeftPie } from './QuotaLeftPie';
 import { formatQuotaResetCountdown } from './sessionUsagePresentation';
 
-/**
- * 用量卡上的模型名:优先调用方从模型目录解析出的展示名;目录里找不到时把原始 id
- * 去掉路由前缀(如 `anthropic/`)再走与降级提示行同口径的短标签;都不行才回退原始 id。
- */
 export function sessionUsageModelLabel(
   model: string | null | undefined,
   modelLabel?: string | null,
@@ -75,12 +71,7 @@ export function SessionUsageSummary({
   detail?: boolean;
   translucent?: boolean;
   providerName?: string;
-  /** 模型目录里的用户可读展示名;缺席时按 sessionUsageModelLabel 兜底。 */
   modelLabel?: string | null;
-  /**
-   * 任务选的是一条路由或一个有几个账号的供应商时它的混合余额(useSessionMixedBalance)：外面只写它一共剩多少，
-   * 不再写任务此刻落在的那一个账号；详情里再列出正在用的账号、可以尽情用的额度和全部来源。
-   */
   mixed?: MobileMixedBalance | null;
 }) {
   const { t, i18n } = useTranslation();
@@ -96,13 +87,11 @@ export function SessionUsageSummary({
     source !== "unavailable"
       ? t(`session.menu.usage.source.${source}`)
       : null);
-  // Overall and model-specific limits both constrain the task; never hide an exhausted one.
   const rows = accountUsageRows(account, t, i18n.language);
   const rawContext =
     contextUsage && typeof contextUsage === "object"
       ? (contextUsage as Record<string, unknown>)
       : {};
-  // Session counters are live pushes; an earlier detail read must not freeze this summary.
   const contextTokens = [
     session.contextTokens,
     rawContext.totalTokens,
@@ -493,7 +482,6 @@ const makeStyles = (colors: ThemeColors) =>
       fontWeight: fontWeight.medium,
       flexShrink: 1,
     },
-    // 成句说明:§3「说明、提示」档 13/18 · 400 · textSecondary。
     note: {
       color: colors.textSecondary,
       fontSize: typeScale.footnote,
@@ -511,7 +499,6 @@ const makeStyles = (colors: ThemeColors) =>
     metric: { flexGrow: 1, flexBasis: 0, minWidth: 100, gap: spacing.xs },
     quotaWarn: { color: colors.quotaBarWarn },
     quotaCrit: { color: colors.quotaBarCrit },
-    // 「多久后回满」：尽情用的邀请色，不按离重置的远近变黄变红。
     quotaSpare: { color: colors.quotaBarSpare },
     detailBar: { width: "100%", height: 5 },
     memberBar: { width: 40, height: 4 },

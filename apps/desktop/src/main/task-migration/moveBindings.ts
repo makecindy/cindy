@@ -1,3 +1,4 @@
+import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { createHash } from 'node:crypto';
 import type { TaskMoveBinding, TaskMoveBindingReason } from '@cindy/device-link';
 import {
@@ -29,7 +30,6 @@ const log = createLogger('task-migration');
 const movedGoalPauseReason = 'paused: task moved to this computer';
 type ScheduleStayReason = Exclude<TaskMoveBindingReason, 'failed'> | 'group-delivery';
 
-/** Why an automation cannot go along; null when it can. */
 function stayReason(
   schedule: Pick<Schedule, 'source'> &
     Pick<CreateScheduleInput, 'executionMode' | 'preRunHook' | 'webhookTrigger' | 'groupDelivery'>,
@@ -37,13 +37,11 @@ function stayReason(
   if (schedule.source === 'bot') return 'teammate';
   if (schedule.executionMode === 'script' || schedule.preRunHook != null) return 'script';
   if (schedule.groupDelivery != null) return 'group-delivery';
-  // A Webhook address is this computer's; GitHub App and plugin events follow the account.
   if (schedule.webhookTrigger && !isManagedWebhookSource(schedule.webhookTrigger.source))
     return 'webhook';
   return null;
 }
 
-/** Automations acting on these tasks; paused ones go along too, so they never act on a read-only copy. */
 async function boundSchedules(sessionIds: string[]): Promise<Schedule[]> {
   const ids = new Set(sessionIds);
   return (await scheduleHostAccess.list().catch(() => [] as Schedule[])).filter(
@@ -63,24 +61,15 @@ async function liveGoal(sessionId: string) {
 
 interface Found {
   binding: TaskMoveBinding;
-  /** The automation's id, for automations. */
   scheduleId?: string;
-  /** The member task, for goals. */
   goalSessionId?: string;
-  /** Stops it acting on this copy; absent when the input fence is the only stop. */
   pause?: () => Promise<unknown>;
 }
 
-/**
- * What keeps acting on a task from this computer and would act on the moved (read-only) copy.
- * Automations and the goal go along with the task; a shared link, an IM conversation and a bot
- * route stay here and pause.
- */
-async function find(sessionIds: string[]): Promise<Found[]> {
+async function find(sessionIds: string[], assertCurrent?: () => void): Promise<Found[]> {
   const found: Found[] = [];
   for (const schedule of await boundSchedules(sessionIds)) {
     const reason = stayReason(schedule);
-    // A paused automation that stays here is already still; it is not news.
     if (reason && schedule.status !== 'active') continue;
     found.push({
       binding: {
@@ -89,7 +78,6 @@ async function find(sessionIds: string[]): Promise<Found[]> {
         ...(reason === null ? { moves: true as const } : reason !== 'group-delivery' ? { reason } : {}),
       },
       scheduleId: schedule.id,
-      // A teammate's automation belongs to that teammate; its runs skip the moved task.
       ...(reason === 'teammate' || schedule.status !== 'active'
         ? {}
         : { pause: () => pauseScheduleClearingUnread(schedule.id) }),
@@ -124,8 +112,10 @@ async function find(sessionIds: string[]): Promise<Found[]> {
       found.push({
         binding: { kind: 'im' },
         pause: async () => {
-          const { wasAttached } = await executeDetach(identity, 'desktop-revoke');
-          // The chat that controlled the task learns where it went (as with a revoke, best effort).
+          const { wasAttached } = assertCurrent
+            ? await executeDetach(identity, 'desktop-revoke', assertCurrent)
+            : await executeDetach(identity, 'desktop-revoke');
+          assertCurrent?.();
           const notice = wasAttached ? taskMoveImNotice(sessionId) : null;
           const im = notice ? getImOrchestrator(identity.channel)?.adapter.im : undefined;
           if (notice && im)
@@ -148,7 +138,6 @@ export async function listTaskMoveBindings(sessionIds: string[]): Promise<TaskMo
   return (await find(sessionIds)).map((entry) => entry.binding);
 }
 
-/** The definition the target creates again; device-relative fields are mapped there. */
 function portableInput(schedule: Schedule): MovedSchedule['input'] {
   const trigger = schedule.webhookTrigger;
   return {
@@ -181,7 +170,6 @@ function portableInput(schedule: Schedule): MovedSchedule['input'] {
     ...(schedule.silentWhenIdle !== undefined ? { silentWhenIdle: schedule.silentWhenIdle } : {}),
     ...(schedule.executionMode ? { executionMode: schedule.executionMode } : {}),
     ...(schedule.prTrigger !== undefined ? { prTrigger: schedule.prTrigger } : {}),
-    // A new address is made there; GitHub App and plugin sources have none to keep.
     ...(trigger
       ? {
           webhookTrigger: {
@@ -198,7 +186,6 @@ function portableInput(schedule: Schedule): MovedSchedule['input'] {
   };
 }
 
-/** Source, while packing: the automations and goals that go along. */
 export async function packTaskMoveBindings(
   sessionIds: string[],
   goalStatusForExport?: (goal: GoalStatusPayload) => MovedGoal['status'],
@@ -236,7 +223,6 @@ export async function packTaskMoveBindings(
   return { schedules, goals };
 }
 
-/** Where the source's folder is on this computer, for paths inside the task's project. */
 export interface MovedFolders {
   from: string;
   to: string;
@@ -247,10 +233,8 @@ function mapPath(value: string | undefined, folders: MovedFolders): string | und
   for (const sep of ['/', '\\'])
     if (value.startsWith(folders.from + sep))
       return folders.to + value.slice(folders.from.length);
-  // Another folder of the source computer means nothing here.
   return undefined;
 }
-/** The input the target creates: a fixed set of fields, bound to the moved task here. */
 function targetInput(
   raw: Record<string, unknown>,
   targetSessionId: string,
@@ -267,7 +251,6 @@ function targetInput(
   ];
   const next: Record<string, unknown> = {};
   for (const key of allowed) if (input[key as keyof typeof input] !== undefined) next[key] = input[key as keyof typeof input];
-  // The source's own folders and this computer's id mean something else here.
   next.workingDir = mapPath(input.workingDir, folders);
   next.inheritedProjectDir = mapPath(input.inheritedProjectDir, folders);
   if (next.workingDir === undefined) delete next.workingDir;
@@ -291,15 +274,11 @@ async function engineKindOf(sessionId: string) {
   return kind === 'cc' ? ('claude-code' as const) : (kind as 'codex' | 'pi' | 'acp');
 }
 
-/**
- * Target, when the moved task arrives: creates its automations and goal here, bound to the task
- * here. Idempotent by source automation identity and target task; an existing goal is kept.
- * Never throws; what failed stays paused on the source.
- */
 export async function restoreTaskMoveBindings(
   bundle: TaskMoveBindingsBundle,
   members: ReadonlyMap<string, MovedBindingTarget>,
 ): Promise<RestoredBindings> {
+  const check = currentDeviceOperation();
   const restored: RestoredBindings = { schedules: [], goals: [] };
   const self = (() => {
     try {
@@ -315,6 +294,7 @@ export async function restoreTaskMoveBindings(
     try {
       const input = targetInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);
       const digest = createHash('sha256').update(JSON.stringify([targetSessionId, moved.id])).digest('hex');
+      check?.();
       await scheduleHostAccess.restoreMoved(input, {
         id: 'task-move-' + digest,
         paused: moved.paused,
@@ -322,6 +302,7 @@ export async function restoreTaskMoveBindings(
       });
       restored.schedules.push(moved.id);
     } catch (error) {
+      check?.();
       log.warn('moved task could not set up an automation here', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -333,6 +314,8 @@ export async function restoreTaskMoveBindings(
     if (!sessionId || !goals) continue;
     try {
       const now = Date.now();
+      const agentKind = await engineKindOf(sessionId);
+      check?.();
       const imported = await goals.importMovedGoal({
         sessionId,
         objective: moved.objective,
@@ -347,7 +330,7 @@ export async function restoreTaskMoveBindings(
         networkFirstFailedAt: null,
         networkOnlineAttempts: 0,
         lastReason: movedGoalPauseReason,
-        agentKind: await engineKindOf(sessionId),
+        agentKind,
         startedAt: moved.startedAt,
         updatedAt: now,
       });
@@ -357,6 +340,7 @@ export async function restoreTaskMoveBindings(
         existing.startedAt === moved.startedAt && existing.objective === moved.objective
       )) restored.goals.push(moved.sessionId);
     } catch (error) {
+      check?.();
       log.warn('moved task could not set up its goal here', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -365,17 +349,19 @@ export async function restoreTaskMoveBindings(
   return restored;
 }
 
-/** Target, once the moved task continues by itself: its goals that were running run on. */
 export async function resumeMovedGoals(sessionIds: string[]): Promise<void> {
+  const check = currentDeviceOperation();
   const goals = getGoalController();
   if (!goals) return;
   for (const sessionId of sessionIds) {
     try {
       const goal = await goals.getStatus(sessionId);
       if (goal?.status === 'paused' && goal.lastReason === movedGoalPauseReason) {
+        check?.();
         await goals.resumeGoal(sessionId, { auto: true });
       }
     } catch (error) {
+      check?.();
       log.warn('moved task could not resume its goal', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -383,14 +369,11 @@ export async function resumeMovedGoals(sessionIds: string[]): Promise<void> {
   }
 }
 
-/**
- * Source, once the target has the task: removes the automations the target set up again, pauses
- * the goal it took over, and pauses what stays here. One failure never stops the others.
- */
 export async function settleTaskMoveBindings(
   sessionIds: string[],
   restored: RestoredBindings | undefined,
 ): Promise<{ moved: TaskMoveBinding[]; paused: TaskMoveBinding[] }> {
+  const check = currentDeviceOperation();
   const moved: TaskMoveBinding[] = [];
   const paused: TaskMoveBinding[] = [];
   const schedulesThere = new Set(restored?.schedules ?? []);
@@ -400,7 +383,8 @@ export async function settleTaskMoveBindings(
       kind,
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
     });
-  for (const entry of await find(sessionIds)) {
+  for (const entry of await find(sessionIds, check)) {
+    check?.();
     const { binding } = entry;
     const there =
       binding.moves &&
@@ -410,20 +394,20 @@ export async function settleTaskMoveBindings(
         if (entry.scheduleId) await scheduleHostAccess.delete(entry.scheduleId);
         else await entry.pause?.();
       } catch (error) {
+        check?.();
         warn(binding.kind, error);
-        // Runs of an automation left here skip the moved task (runner), so it does no harm.
         await Promise.resolve(entry.pause?.()).catch(() => undefined);
       }
       moved.push(binding);
       continue;
     }
-    // A teammate's routine is not ours to pause; its runs skip the moved task.
     if (binding.reason === 'teammate') continue;
     try {
       await entry.pause?.();
       const { moves: _moves, ...stays } = binding;
       paused.push(binding.moves ? { ...stays, reason: 'failed' } : stays);
     } catch (error) {
+      check?.();
       warn(binding.kind, error);
     }
   }

@@ -19,34 +19,16 @@ import type {
 type DesktopCloseBehavior = LinuxCloseBehavior | WindowsCloseBehavior;
 
 interface WindowControlsProps {
-  /**
-   * Tailwind text color class for the icons. Defaults to the title-bar
-   * warm-gray token so LoginPage / regular title bars stay unchanged.
-   * Splash screens override this with `text-[hsl(var(--splash-text))]`
-   * to match the Stone/Silver tones from docs/design-rules/cindy-design-system.md.
-   */
   iconClassName?: string;
-  /** Override the default minimize action for an auxiliary window. */
   onMinimize?: () => void | Promise<void>;
-  /** Hide minimize when the current surface explicitly opts out of that action. */
   showMinimize?: boolean;
-  /** Override the default close action for an auxiliary window. */
   onClose?: () => void | Promise<void>;
 }
 
 const DEFAULT_ICON_CLASS = 'text-titlebar-icon';
 
-/**
- * Windows 关闭按钮悬停：系统标准红 `#E81123` + 白色图标，Light / Dark 同值。
- * 平台约定色，不是主题语义色（docs/design-rules/exceptions/color.md「Windows window close button」）。
- */
 const WINDOWS_CLOSE_HOVER_CLASS = 'hover:bg-[#E81123] hover:text-white';
 
-/**
- * Windows 窗口「还原」图标（最大化状态下的切换按钮）：两个等大重叠的圆角方框，
- * 前框在左下、后框从右上探出，与同组 lucide `Minus` / `Square` / `X` 保持一致的
- * 24×24 视口、3..21 视觉外框、2px 线宽与 2px 圆角。
- */
 function WindowRestoreIcon({ size = 14 }: { size?: number }) {
   return (
     <svg
@@ -67,13 +49,6 @@ function WindowRestoreIcon({ size = 14 }: { size?: number }) {
   );
 }
 
-/**
- * True when this renderer is served by `cindy-host` into a browser tab.
- *
- * A tab already has the browser's own chrome, so drawing minimize/maximize/close
- * here would duplicate those buttons and target a window that does not exist.
- * The flag is set by the host shim before the app module runs.
- */
 function isHostServedWebClient(): boolean {
   return Boolean((window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__);
 }
@@ -89,12 +64,6 @@ export function WindowControls({
   const [savingCloseBehavior, setSavingCloseBehavior] = useState(false);
   const savingCloseBehaviorRef = useRef(false);
   const closeBehaviorDialogVisibleRef = useRef(false);
-  // 点 X 后 (无论走确认框还是直接关) 进入不可取消的 closing 态:
-  //   - 有 in-flight turn 路径: ConfirmDialog 显示 loading spinner + 锁住关闭
-  //   - 无 in-flight 路径:      全屏 ClosingOverlay 显示 spinner + "正在关闭…"
-  // 期间 main 端走 disposer chain (~4-5s, 受 db.backup 体积影响), 完成后窗口/进程退出。
-  // closingRef 与 setClosing 同步设置,用来让 onOpenChange 在 Radix Action
-  // 同步触发的 onOpenChange(false) 里也能立刻拦住 (state 还没 flush 到 props)。
   const [closing, setClosing] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const closingRef = useRef(false);
@@ -120,7 +89,6 @@ export function WindowControls({
           if (!cancelled && !receivedChange) setIsMaximized(Boolean(maximized));
         })
         .catch(() => {
-          // Older preload or tearing-down window; keep the default unmaximized icon.
         });
     }
     return () => {
@@ -179,8 +147,6 @@ export function WindowControls({
     window.electronAPI.windowMinimize();
   };
 
-  // 进入 closing 态 + 调 main 端关闭。同时被"点 X 无 in-flight 直走"和 ConfirmDialog
-  // 的 onConfirm 调用,共用一份语义。幂等: closingRef 守住重复调用。
   const beginClose = (): void => {
     if (closingRef.current) return;
     closingRef.current = true;
@@ -242,23 +208,11 @@ export function WindowControls({
     await continueCloseWithBehavior(behavior, !saved);
   };
 
-  // 点 X 的入口: Windows 首次关闭先在 renderer 内选择关闭行为,之后再查是否
-  // 有 in-flight turn。系统 Alt+F4 / 任务栏关闭由 main 发同一个 request 事件,
-  // 复用这里的自绘弹窗与后续关闭流程。
-  //   - 有 → 走 ConfirmDialog 确认 (防止误关丢未完成的 turn)
-  //   - 无 → 直接 beginClose, 全屏 overlay 反馈 (跳过一次点击)
-  //
-  // splash / login 阶段 maker-ipc handler 还没注册, invoke 会 reject ——
-  // catch 后当作 false 处理 (那个阶段本来就不可能有 in-flight)。
   const handleCloseClick = async (): Promise<void> => {
     if (onClose) {
       await onClose();
       return;
     }
-    // 「在新窗口打开」的副窗口 / 右侧栏子窗口 / 插件面板子窗口:关闭只关本窗
-    // (会话活在主进程,不受影响),不退出 app,也没有 disposer chain,所以跳过
-    // in-flight 确认框 + 全屏 closing overlay,直接调 windowClose(main 端按
-    // sender 解析为 win.close())。
     if (
       isSecondaryWindow() ||
       isSidebarWindow() ||
@@ -272,7 +226,6 @@ export function WindowControls({
       try {
         closeBehavior = await window.electronAPI.windowBehavior.getWindowsCloseBehavior();
       } catch {
-        // Main close handler remains the final authority for the persisted behavior.
       }
       if (!closeBehavior) {
         setShowCloseBehaviorDialog(true);
@@ -286,7 +239,6 @@ export function WindowControls({
       try {
         closeBehavior = await window.electronAPI.windowBehavior.getLinuxCloseBehavior();
       } catch {
-        // Main close handler remains the final authority for the persisted behavior.
       }
       if (!closeBehavior) {
         setShowCloseBehaviorDialog(true);
@@ -301,7 +253,6 @@ export function WindowControls({
   const keepRunningBehavior: Exclude<DesktopCloseBehavior, 'quit'> =
     window.electronAPI.platform === 'linux' ? 'minimize' : 'tray';
 
-  // Browser tab: no desktop window chrome to control (see isHostServedWebClient).
   if (isHostServedWebClient()) return null;
 
   return (
@@ -356,7 +307,6 @@ export function WindowControls({
       <ConfirmDialog
         open={showCloseBehaviorDialog}
         onOpenChange={(next) => {
-          // Dismissal cancels this close request without saving a choice or closing the window.
           if (savingCloseBehaviorRef.current && !next) return;
           setShowCloseBehaviorDialog(next);
         }}
@@ -382,8 +332,6 @@ export function WindowControls({
       <ConfirmDialog
         open={showCloseDialog}
         onOpenChange={(next) => {
-          // loading 期间 Radix Action 的同步 onOpenChange(false) / Cancel /
-          // 外部状态变化都一律不放过 —— 弹框必须留着直到进程死。
           if (closingRef.current && !next) return;
           if (!next) closeOnceRef.current = undefined;
           setShowCloseDialog(next);
@@ -400,24 +348,11 @@ export function WindowControls({
   );
 }
 
-/**
- * 全屏 closing 反馈层 —— 无 in-flight 直接关闭路径专用 (有 in-flight 时由 ConfirmDialog
- * 自己显示 loading spinner, 不需要这层避免双层 spinner)。
- *
- * 视觉方案: 整窗轻 dim + 中央 capsule (浮卡 + spinner + 单行文字), 用户选定的方案 B
- * (vs 全屏强 dim 双行文字 vs 顶部进度条 vs 标题栏 inline)。内容可见但锁定操作。
- *
- * 走 Portal 渲染到 document.body, 与 title-bar 解耦, 保证整窗 (含其它 modal 之上) 覆盖。
- * 整窗 dim 用极轻的 rgba(0,0,0,0.2) (比 `--overlay-modal` 的 0.5 更克制),
- * capsule bg 用 `--surface-elevated` 主题 token (规则 18), light/dark 自动适配。
- * 不响应点击 / 键盘 / region drag, 锁住所有交互直到进程退出。
- */
 function ClosingOverlay({ visible }: { visible: boolean }) {
   const { t } = useTranslation();
   if (!visible) return null;
   return createPortal(
     <div
-      // z-modal(10000): 高于 splash 的 fullscreen 层(9999), 保证退出 overlay 永远在最顶层
       className="fixed inset-0 z-modal flex select-none items-center justify-center"
       style={{ background: 'rgba(0, 0, 0, 0.2)' }}
       role="alertdialog"

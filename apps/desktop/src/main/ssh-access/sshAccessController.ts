@@ -1,34 +1,3 @@
-/**
- * SSH access CONTROLLER (decisions 2026-11-26, docs/dev-rules/protocol-compatibility/device-link-ssh-access.md): this
- * desktop's side of "my other devices can SSH into that computer". When a same-account desktop TARGET announces that
- * SSH access is on, this computer enrolls its dedicated key there (dedicatedKey.ts), reads the endpoint and keeps one
- * host for it in 远程连接 → SSH 远程主机 and the terminal alias `ssh cindy-<name>` (~/.ssh/cindy.conf), with the
- * device's host keys pinned for both (~/.ssh/cindy_known_hosts and Cindy's own host-key store). Desktop only; the
- * device link, the SSH host list and the key generator arrive through ports (assembly: sshAccessController.desktop.ts).
- *
- * - Triggers: the device's announce push, the person's 「添加到 SSH 远程主机」, and bounded retries. No relay polling: the
- *   steady state costs nothing on the relay. An announce whose revision equals the one the host was last brought up
- *   to date with (and whose `authorized` matches this computer's current key) needs no call at all.
- * - One operation per device at a time; a newer trigger waits and runs once afterwards. Busy, backpressure and
- *   timeouts retry after 30 s, 2 min and 10 min, then wait for the next announce. Calls run at background priority.
- * - Every step is tied to the owner scope and a generation captured at the start: an account switch or the device link
- *   stopping drops the work in flight, and the next owner's record is read from its own file.
- * - A device answering CHANNEL_NOT_ALLOWED (or lacking background links) "needs a Cindy update": it is not called
- *   again until its app version changes. Version numbers are never used to guess the capability.
- * - This computer's own 「控制它」 switch for a device being off means no enrollment there (decision 2).
- * - Deleting the host in the SSH list (or its block in cindy.conf) is final: it is never added back automatically; the
- *   enrollment stays and 「添加到 SSH 远程主机」 brings the host back.
- * - The alias follows the device's name (decision 2026-11-28): when the device is renamed in the device list, the
- *   host moves to `cindy-<new name>` (chooseDeviceAlias when that is taken) without a call to the device; the pinned
- *   HostKeyAlias does not change. The old alias stops working. A deleted host stays deleted, and a host that remote
- *   sessions still use keeps its alias until they are gone.
- * - A device turning access off, revoking this computer or leaving the account marks the host unavailable; nothing the
- *   person can see is deleted, and the next good status makes it available again.
- * - Several Cindy profiles on one computer (the official app next to a development build) share ~/.ssh/cindy.conf. A host
- *   another profile keeps for the same device, with a key file that is still there, is never taken over: this profile
- *   adds its own alias. A host whose key file is gone (its profile was removed) is taken over, and on start this profile
- *   writes its own key back into a ready host whose key file is gone, so its alias keeps working.
- */
 import {
   parseSshAccessAnnounce,
   parseSshAccessStatus,
@@ -54,24 +23,18 @@ import {
   type SshDeviceTargetRecord,
 } from './sshDeviceAccessRecord.js';
 
-/** Transient failures retry after these delays, then wait for the device's next announce. */
 const RETRY_DELAYS_MS = [30_000, 120_000, 600_000] as const;
 const KEY_COMMENT = 'cindy-ssh-access';
-/** The order Cindy's ssh2 client offers host key types: the first one the device has is the one to pin. */
 const HOST_KEY_PREFERENCE = ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521', 'ssh-rsa'];
 
 export interface SshAccessControllerPeer {
-  /** A same-account desktop: not a phone, not a shared-task or provider-share peer, not this computer. */
   desktop: boolean;
-  /** Its name in the device list, for the alias and the host's display name. */
   name?: string;
 }
 
-/** One host for one of the person's devices, written through the SSH host list (remote-ssh/index.ts). */
 export interface DeviceHostSpec {
   alias: string;
   displayName: string;
-  /** The display name Cindy set before; the host's own name follows a rename only while it still equals this. */
   previousDisplayName: string | null;
   hostname: string;
   port: number;
@@ -79,61 +42,37 @@ export interface DeviceHostSpec {
   identityFile: string;
   hostKeyAlias: string;
   userKnownHostsFile: string;
-  /** `SHA256:…` of the host key Cindy's ssh2 client negotiates first, pinned under `hostKeyAlias`. */
   hostKeyFingerprint: string;
 }
 
-/** `missing`: the host should be there and is not (the person deleted it). `alias-taken`: one of their own hosts. */
 export type DeviceHostUpsertOutcome = 'created' | 'updated' | 'unchanged' | 'missing' | 'alias-taken';
-/** `missing`: gone or no longer this device's. `alias-taken`: another host has it. `in-use`: sessions use the old alias. */
 export type DeviceHostRenameOutcome = 'renamed' | 'missing' | 'alias-taken' | 'in-use';
 
 type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
 export interface SshAccessControllerPorts {
-  /** The committed owner's scope, or null while signed out or during an owner transition. */
   ownerScope(): string | null;
-  /** `owners/<owner>/ssh-device-access.json` of that owner, or null. */
   recordPath(): string | null;
-  /** `owners/<owner>/ssh-access` (the dedicated key's directory), or null. */
   keyDir(): string | null;
-  /** This computer's device id on the device link, or null before it is known. */
   selfDeviceId(): string | null;
   homeDir(): string;
   peer(deviceId: string): SshAccessControllerPeer | null;
-  /** This computer's own 「控制它」 switch for that device is off. */
   controlDisabled(deviceId: string): boolean;
-  /** `device-link:ssh-access:v1` in the background; the invoke result, or a thrown transport error. */
   invoke(deviceId: string, request: SshAccessRequest): Promise<InvokeResult>;
-  /** Bounded local SSH banner probe; no relay request. Host keys are still verified when connecting. */
   probeAddress(host: string, port: number): Promise<boolean>;
-  /**
-   * Every alias in the SSH host list (any file), for picking a free one, with the HostKeyAlias of hosts Cindy
-   * pins in its own file (null for the others).
-   */
   hostAliases(): Promise<ReadonlyMap<string, string | null>>;
-  /**
-   * The IdentityFile of the host Cindy pins under `alias`, read from disk, or null. Another Cindy profile on this computer
-   * keeps its own host for the same device in the same file.
-   */
   hostIdentityFile(alias: string): Promise<string | null>;
-  /** Whether a key file is still on this computer (the profile that made it was not removed). */
   keyFileExists(file: string): Promise<boolean>;
   upsertHost(spec: DeviceHostSpec, options: { expectPresent: boolean }): Promise<DeviceHostUpsertOutcome>;
-  /** Moves the host from `fromAlias` to `spec.alias` (same HostKeyAlias and pin); never reported as the person's deletion. */
   renameHost(fromAlias: string, spec: DeviceHostSpec): Promise<DeviceHostRenameOutcome>;
   generateKeyPair(comment: string): Promise<OpenSshKeyPair>;
-  /** Local UI: the device hosts' state may have changed. */
   onChanged?(): void;
   now?(): number;
   random?(): number;
   log: { info(message: string): void; warn(message: string): void };
 }
 
-/** `rename`: the device's name changed; the host follows it from what is recorded, without calling the device. */
 type Trigger = { kind: 'announce'; announce: SshAccessAnnounce } | { kind: 'refresh' } | { kind: 'rename' };
-/** How a failed call is handled: recorded on the device (`needs-update`, `off`, `revoked`, `refused`), shown
- * (`control-off`), retried (`transient`) or left for the device's next announce (`offline`, `write-failed`). */
 export type SshAccessCallFailure =
   | 'needs-update' | 'off' | 'revoked' | 'control-off' | 'offline' | 'transient' | 'write-failed' | 'refused';
 type Failure = SshAccessCallFailure;
@@ -146,7 +85,6 @@ class AccountChangedError extends Error {
   }
 }
 
-/** Errors thrown by the device link (the target was never reached, or refused at admission). */
 export function classifySshAccessThrown(error: unknown): Failure {
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes('[DEVICE_LINK_CONTROL_DISABLED]')) return 'control-off';
@@ -159,7 +97,6 @@ export function classifySshAccessThrown(error: unknown): Failure {
   return 'transient';
 }
 
-/** An error the target's dispatcher answered with. */
 export function classifySshAccessResult(error: { code: string; message: string }): Failure {
   if (error.code === 'CHANNEL_NOT_ALLOWED') return 'needs-update';
   if (error.code === 'ACCESS_REVOKED') return 'revoked';
@@ -197,16 +134,12 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   const retries = new Map<string, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
   const lastAnnounce = new Map<string, SshAccessAnnounce>();
   const controlOff = new Set<string>();
-  /**
-   * Hosts found on start naming a key that is gone: repaired by the next run for the device once it is known to be a
-   * desktop (presence may arrive after start), and that run does not skip as "nothing changed".
-   */
   const keyRepairs = new Set<string>();
   const versions = new Map<string, string>();
   const backgroundTasks = new Set<Promise<unknown>>();
 
   function changed(): void {
-    try { ports.onChanged?.(); } catch { /* UI refresh is best effort */ }
+    try { ports.onChanged?.(); } catch { }
   }
 
   function clearRetries(): void {
@@ -214,7 +147,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     retries.clear();
   }
 
-  /** Switches to the current owner: everything cached for the previous one is forgotten. */
   function adoptScope(): string | null {
     const next = ports.ownerScope();
     if (next === scope) return scope;
@@ -278,7 +210,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return next;
   }
 
-  /** Changes one device's entry from its value on disk; `create` adds it when missing. */
   function patchTarget(
     captured: Captured,
     deviceId: string,
@@ -295,7 +226,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     });
   }
 
-  /** The dedicated key, made once per owner and again when the record says it was made for another device. */
   function ensureKey(captured: Captured, forDevice: string): Promise<DedicatedKey> {
     keyReady ??= (async () => {
       const dir = ports.keyDir();
@@ -306,7 +236,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       const madeFor = record?.keyDeviceId ?? null;
       const replaced = !!key || Object.values(record?.targets ?? {}).some((target) => target.enrolledFingerprint);
       if (!key || (madeFor !== null && madeFor !== self)) {
-        // No key yet, or the profile was copied from another computer: one fingerprint belongs to one device.
         key = await createDedicatedKey(dir, (comment) => ports.generateKeyPair(comment), KEY_COMMENT);
         ports.log.info(`ssh-access controller created its dedicated key ${key.fingerprint}`);
         if (replaced) repairAfterNewKey(forDevice);
@@ -320,7 +249,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return ready;
   }
 
-  /** Listed hosts use the key file that just changed: each of their devices enrolls the new key once. */
   function repairAfterNewKey(except: string): void {
     for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
       if (deviceId !== except && target.hostAdded && !target.userDeleted) {
@@ -366,7 +294,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         changed();
         return;
       case 'write-failed':
-        // The device saved the key and retries writing its file; it announces once the key is in.
         await patchTarget(captured, deviceId, () => ({ status: 'pending', revision: null }));
         return;
       case 'refused':
@@ -381,7 +308,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     }
   }
 
-  /** One call; null after a failure (already recorded or scheduled). */
   async function call(captured: Captured, deviceId: string, request: SshAccessRequest): Promise<SshAccessStatus<SshAccessParsedBlock> | null> {
     let result: InvokeResult;
     try {
@@ -409,7 +335,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return { action: 'enroll', requestId: `enroll-${now().toString(36)}-${random}`.slice(0, 64), publicKey: key.publicKey };
   }
 
-  /** Brings the host in line with an authorized, unblocked status (never re-adding one the person deleted). */
   async function placeHost(captured: Captured, deviceId: string, status: SshAccessStatus<SshAccessParsedBlock>, key: DedicatedKey): Promise<void> {
     const endpoint = status.endpoint!;
     const hostKeyAlias = deviceHostKeyAlias(deviceId);
@@ -433,7 +358,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     try {
       await updateCindyKnownHosts(ports.homeDir(), [{ hostKeyAlias, hostKeys: facts.hostKeys }]);
     } catch (error) {
-      // The terminal alias cannot verify the device until this is fixed; Cindy's own connection still can.
       if (!(error instanceof KnownHostsFileError)) throw error;
       ports.log.warn(`ssh-access controller could not update cindy_known_hosts: ${error.message}`);
     }
@@ -441,28 +365,21 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     await writeHost(captured, deviceId, facts, hostKey, ready, key);
   }
 
-  /** The device's name in the device list, or null while it is not known. */
   function peerName(deviceId: string): string | null {
     return ports.peer(deviceId)?.name?.trim() || null;
   }
 
-  /** A listed host whose device has a name Cindy has not given the host yet. */
   function nameStale(deviceId: string, target: SshDeviceTargetRecord): boolean {
     const name = peerName(deviceId);
     return target.hostAdded && !target.userDeleted && name !== null && name !== target.displayName;
   }
 
-  /** The device was renamed: rewrite its listed host from the recorded endpoint (no call to the device). */
   async function followRename(captured: Captured, deviceId: string, target: SshDeviceTargetRecord, key: DedicatedKey): Promise<void> {
     const hostKey = target.endpoint ? pinnedHostKey(target.endpoint.hostKeys) : null;
     if (!target.endpoint || !hostKey || target.status !== 'ready' || target.enrolledFingerprint !== key.fingerprint) return;
     await writeHost(captured, deviceId, target.endpoint, hostKey, {}, key);
   }
 
-  /**
-   * Writes the listed host of a device whose key is enrolled and whose endpoint is known. The alias follows the
-   * device's name: a new name moves the host to the alias chooseDeviceAlias gives it (the pin stays).
-   */
   async function writeHost(
     captured: Captured,
     deviceId: string,
@@ -505,19 +422,16 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         if (moved === 'renamed') {
           ports.log.info(`ssh-access controller: the host for ${deviceId.slice(0, 8)} follows the device's new name`);
           alias = desired;
-          // The host exists only under the new alias now; record it before anything else can fail.
           await patchTarget(captured, deviceId, () => ({ alias: desired }));
         } else if (moved === 'in-use') {
           ports.log.info(`ssh-access controller: remote sessions still use the host for ${deviceId.slice(0, 8)}; keeping its alias`);
         }
-        // `missing` is found again by the upsert below and recorded as the person's deletion; `alias-taken` keeps it.
       }
     }
     assertCurrent(captured);
     target = record?.targets[deviceId] ?? target;
     let outcome = await ports.upsertHost(spec(alias), { expectPresent: target.hostAdded });
     if (outcome === 'alias-taken' && !target.hostAdded) {
-      // One of the person's own hosts has that name now: take another free one.
       alias = chooseDeviceAlias(name, deviceId, new Set([...(await ports.hostAliases()).keys(), ...others(), alias]));
       outcome = await ports.upsertHost(spec(alias), { expectPresent: false });
     }
@@ -530,12 +444,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     await patchTarget(captured, deviceId, () => ({ ...ready, alias, hostAdded: true, displayName: name ?? alias }));
   }
 
-  /**
-   * A host Cindy already keeps for this device that this profile may use instead of adding another: one with this
-   * profile's key (its record was lost), else one whose key file is gone. A host with another profile's key that is
-   * still on this computer belongs to that profile; taking it over would leave that profile's alias on this profile's
-   * key, broken once this profile is removed.
-   */
   async function reusableHost(known: ReadonlyMap<string, string | null>, hostKeyAlias: string, key: DedicatedKey): Promise<string | null> {
     let orphaned: string | null = null;
     for (const [alias, pinned] of known) {
@@ -547,16 +455,11 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return orphaned;
   }
 
-  /**
-   * On start: a ready host of this profile whose IdentityFile is a key file that is gone (another profile took the host
-   * over earlier, then was removed) is brought up to date, which writes this profile's key back. One status call each.
-   */
   async function recheckHostKeys(captured: Captured): Promise<void> {
     const listed = Object.entries(record?.targets ?? {})
       .filter(([, target]) => target.status === 'ready' && target.hostAdded && !target.userDeleted && target.alias);
     const dir = ports.keyDir();
     if (!listed.length || !dir) return;
-    // Only an existing key: making one is left to the first announce, as before.
     const key = await loadDedicatedKey(dir);
     assertCurrent(captured);
     if (!key) return;
@@ -584,7 +487,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     }
     if (announce) lastAnnounce.set(deviceId, announce);
     if (target?.needsUpdateVersion) {
-      // An announce proves the channel exists now; a new app version may have it too.
       const version = versions.get(deviceId);
       if (!announce && (!version || version === target.needsUpdateVersion)) return;
       await patchTarget(captured, deviceId, () => ({ needsUpdateVersion: null }));
@@ -595,7 +497,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     }
     if (!target && !announce) return;
     if (target?.userDeleted && announce) {
-      // Never re-added automatically: only remember that the device offers access again.
       if (target.status !== 'pending' && target.status !== 'ready') await patchTarget(captured, deviceId, () => ({ status: 'pending' }));
       return;
     }
@@ -613,7 +514,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       if (nameStale(deviceId, target)) await followRename(captured, deviceId, target, key);
       return;
     }
-    // The device does not hold this computer's current key: enroll, which replaces this computer's line only.
     let enrolled = !!announce && (!announce.authorized || stale);
     let status = await call(captured, deviceId, enrolled ? enrollRequest(key) : { action: 'status' });
     if (!status) return;
@@ -631,7 +531,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       await patchTarget(captured, deviceId, () => ({ status: 'blocked', blocked: status!.blocked, revision: null, ...confirmed }));
     } else if (!status.authorized) {
       resetRetries(deviceId);
-      // The device keeps the key and announces once its authorized-keys file holds it.
       await patchTarget(captured, deviceId, () => ({ status: 'pending', revision: null }));
     } else if (!status.endpoint) {
       resetRetries(deviceId);
@@ -644,7 +543,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
 
   function schedule(deviceId: string, trigger: Trigger): void {
     if (running.has(deviceId)) {
-      // Every other trigger also brings the name up to date; a rename must not replace one of them.
       if (trigger.kind !== 'rename' || !pending.has(deviceId)) pending.set(deviceId, trigger);
       return;
     }
@@ -695,7 +593,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     }
   }
 
-  /** Runs a record change outside a device's queue; account changes and busy records are only logged. */
   function background(task: (captured: Captured) => Promise<unknown>): void {
     const captured = capture();
     if (!captured) return;
@@ -710,7 +607,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   }
 
   return {
-    /** The device link is up for the signed-in owner: load the record so the SSH list can label device hosts. */
     activate(): void {
       active = true;
       background(async (captured) => {
@@ -718,7 +614,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         await recheckHostKeys(captured);
       });
     },
-    /** The device link stopped (sign-out, lost ownership, quit): drop work in flight; files stay as they are. */
     deactivate(): void {
       active = false;
       generation += 1;
@@ -729,31 +624,23 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       lastAnnounce.clear();
       keyReady = null;
     },
-    /** `device-link:ssh-access:announce` from a peer (the caller checked it is a same-account desktop). */
     receiveAnnounce(deviceId: string, payload: unknown): void {
       const announce = parseSshAccessAnnounce(payload);
       if (!active || !announce || !ports.peer(deviceId)?.desktop) return;
       resetRetries(deviceId);
       schedule(deviceId, { kind: 'announce', announce });
     },
-    /**
-     * The app version a peer reports (presence). A device marked "needs a Cindy update" is asked once more when its
-     * version changes, and not before.
-     */
     notePeerVersion(deviceId: string, version: string | undefined): void {
-      // Presence tells this computer the device is a desktop: a key repair found on start can run now.
       if (active && keyRepairs.has(deviceId) && ports.peer(deviceId)?.desktop) schedule(deviceId, { kind: 'refresh' });
       if (!active || !version || versions.get(deviceId) === version) return;
       versions.set(deviceId, version);
       const marked = record?.targets[deviceId]?.needsUpdateVersion;
       if (marked && marked !== version) schedule(deviceId, { kind: 'refresh' });
     },
-    /** The device's name in the device list may have changed: its listed host and alias follow it. */
     peerRenamed(deviceId: string): void {
       const target = record?.targets[deviceId];
       if (active && target && nameStale(deviceId, target)) schedule(deviceId, { kind: 'rename' });
     },
-    /** A complete device list: devices that left the account are unavailable, ones that came back wait for them. */
     noteDeviceList(deviceIds: readonly string[]): void {
       const present = new Set(deviceIds);
       background(async (captured) => {
@@ -767,7 +654,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         }
       });
     },
-    /** The device closed this computer's link as revoked. */
     revokedBy(deviceId: string): void {
       background(async (captured) => {
         if (record?.targets[deviceId] && record.targets[deviceId]!.status !== 'revoked') {
@@ -775,7 +661,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         }
       });
     },
-    /** This computer's own settings changed: a device whose 「控制它」 came back on gets its last announce again. */
     settingsChanged(): void {
       if (!active) return;
       for (const deviceId of [...controlOff]) {
@@ -786,14 +671,12 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         schedule(deviceId, announce ? { kind: 'announce', announce } : { kind: 'refresh' });
       }
     },
-    /** The person deleted a host in the SSH list: if it is a device host, never add it back automatically. */
     hostRemovedByUser(hostId: string): void {
       background(async (captured) => {
         const entry = Object.entries(record?.targets ?? {}).find(([, target]) => target.alias === hostId && target.hostAdded);
         if (entry) await patchTarget(captured, entry[0], () => ({ userDeleted: true, hostAdded: false }));
       });
     },
-    /** 「添加到 SSH 远程主机」 on a device whose host the person deleted. */
     async restoreHost(deviceId: string): Promise<SshDeviceHostView[]> {
       const captured = capture();
       if (!captured) return [];
@@ -806,7 +689,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       return readState();
     },
     readState,
-    /** The SSH list's label for a host: which device it belongs to and whether it can be used now. */
     deviceHostFor(hostId: string): { deviceId: string; available: boolean } | null {
       for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
         if (target.alias === hostId && target.hostAdded) {
@@ -815,7 +697,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       }
       return null;
     },
-    /** Test and shutdown helper: resolves once every queued device operation and record update has finished. */
     async idle(): Promise<void> {
       while (running.size || backgroundTasks.size) await Promise.allSettled([...running.values(), ...backgroundTasks]);
     },

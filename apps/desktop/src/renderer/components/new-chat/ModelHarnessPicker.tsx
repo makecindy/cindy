@@ -17,13 +17,6 @@ export interface HostRoutedPluginHarnessOption {
   onSelect: () => void;
 }
 
-/**
- * Harness choices for one model row, recommended first, then native protocols, then
- * compatibility routes. Shared by the configuration flyout and the panel's quick-config
- * footer so both list the same engines in the same order.
- * Candidate membership already reflects the executing device's settings and availability:
- * never restore compatibility routes the user has turned off.
- */
 export function harnessChoicesOf(
   entry: UnifiedModelEntry,
   value: UnifiedEngine,
@@ -33,13 +26,12 @@ export function harnessChoicesOf(
   const rank = (agent: UnifiedModelEntry['recommended']) =>
     agent === entry.recommended
       ? 0
-      : entry.capabilities[agent]?.protocolMode === 'matching'
+      : entry?.capabilities[agent]?.protocolMode === 'matching'
         ? 1
         : 2;
   return [...entry.candidates].sort((a, b) => rank(a) - rank(b)).map(engineOfAgentKind);
 }
 
-/** All available harnesses stay visible; protocol details do not compete with the choices. */
 export function ModelHarnessPicker({
   entry,
   value,
@@ -47,37 +39,36 @@ export function ModelHarnessPicker({
   locked = false,
   selectOnClick = false,
   pluginHarnesses,
+  boundPluginUnavailable,
   onChange,
 }: {
-  entry: UnifiedModelEntry;
-  value: UnifiedEngine;
+  entry: UnifiedModelEntry | null;
+  value: UnifiedEngine | null;
   disabled?: boolean;
   locked?: boolean;
-  /** An explicit choice also submits a model with a single available Harness. */
   selectOnClick?: boolean;
-  /** Host-routed plugin harnesses compatible with this model row. */
   pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
+  boundPluginUnavailable?: React.ReactNode;
   onChange: (engine: UnifiedEngine) => void;
 }) {
   const { t } = useTranslation();
-  const engines = harnessChoicesOf(entry, value, locked);
+  const engines = entry && value ? harnessChoicesOf(entry, value, locked) : [];
   const visiblePlugins = locked ? [] : (pluginHarnesses ?? []);
   const pluginActive = visiblePlugins.some((item) => item.active);
-  const current = entry.capabilities[agentKindOfEngine(value)];
-  const nativeApi = current?.nativeApi;
+  const current = value && entry?.capabilities[agentKindOfEngine(value)];
+  const nativeApi = current ? current.nativeApi : undefined;
   const labelOf = (engine: UnifiedEngine) =>
     engine === 'cc' ? 'Claude Code' : agentOptionOf(engine).label;
   const detailOf = (engine: UnifiedEngine) => {
     const agent = agentKindOfEngine(engine);
-    const capability = entry.capabilities[agent];
+    const capability = entry?.capabilities[agent];
     const api = capability?.outboundApi && MODEL_PROTOCOL_LABEL[capability.outboundApi];
     return [
       labelOf(engine),
       api,
-      // A served interface needs no label; only Cindy's local conversion or missing metadata is named.
       capability?.protocolMode !== 'matching' &&
         t(`settings.providers.models.advanced.protocol.${capability?.protocolMode ?? 'unknown'}`),
-      agent === entry.recommended && t('newChat.modelSelector.unified.recommended'),
+      agent === entry?.recommended && t('newChat.modelSelector.unified.recommended'),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -87,7 +78,7 @@ export function ModelHarnessPicker({
   return (
     <div role="group" aria-label={t('settings.providers.models.advanced.engines')} className="pt-2">
       {engines.map((engine) => {
-        const capability = entry.capabilities[agentKindOfEngine(engine)];
+        const capability = entry?.capabilities[agentKindOfEngine(engine)];
         const mode = capability?.protocolMode ?? 'unknown';
         const option = agentOptionOf(engine);
         const active = !pluginActive && value === engine;
@@ -95,8 +86,6 @@ export function ModelHarnessPicker({
           <div
             key={engine}
             className={cn(
-              // 8px 行高亮档;悬停与共享菜单同一灰。模型菜单是「选中 = 勾 + 500」的例外:
-              // 选中行保留整行底色和勾(DESIGN §4 Composer dropdown rows)。
               'relative flex min-h-7 items-center gap-1 rounded-lg pr-1',
               active && 'bg-sidebar-item-hover',
               interactive && 'hover:bg-sidebar-item-hover',
@@ -141,6 +130,7 @@ export function ModelHarnessPicker({
           </div>
         );
       })}
+      {!locked && boundPluginUnavailable}
       {visiblePlugins.map(({ engine, active, onSelect }) => (
         <div
           key={`plugin:${engine.key}`}

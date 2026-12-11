@@ -19,7 +19,6 @@ function readConsoleTime(value: unknown): number {
   return /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
 }
 
-/** Only expose known display fields. Console records may also carry an inference key. */
 export function parseQianfanPersonalQuota(value: unknown, now: number): QianfanPersonalUsageSnapshot | null {
   const raw = object(value);
   const items = object(raw?.result)?.items;
@@ -31,7 +30,6 @@ export function parseQianfanPersonalQuota(value: unknown, now: number): QianfanP
     const effectiveAt = item?.effectiveAt === undefined ? -Infinity : readConsoleTime(item.effectiveAt);
     return expiresAt > now && effectiveAt <= now;
   });
-  // A provider connection does not yet identify an individual subscription.
   if (current.length !== 1) return null;
   const item = current[0];
   const unit = item?.billingMode === 'credit' ? 'credits' : item?.billingMode === 'token' ? 'tokens' : undefined;

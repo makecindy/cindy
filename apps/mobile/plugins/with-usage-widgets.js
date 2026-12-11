@@ -3,8 +3,6 @@ const path = require('node:path');
 const plist = require('@expo/plist');
 const { withInfoPlist, withXcodeProject } = require('@expo/config-plugins');
 
-// iOS home-screen widgets (subscription quota and daily usage). The app writes the snapshot
-// into the App Group expo-sharing already provisions (`group.<bundle id>`); the extension reads it.
 const TARGET = 'CindyHomeWidgets';
 const SOURCES = [
   'CindyUsageWidgets.swift',
@@ -19,9 +17,7 @@ const SOURCES = [
   'CindyAgentActivityWidget.swift',
   'CindyAgentActivityAttributes.swift',
 ];
-// The edit sheet's strings ("Data source", "Accounts first", "Hidden accounts") (App Intents metadata reads the Localizable table).
 const LOCALIZATIONS = ['en.lproj', 'zh-Hans.lproj', 'zh-Hant.lproj', 'ja.lproj', 'ko.lproj', 'de.lproj', 'es.lproj', 'fr.lproj', 'pt-BR.lproj', 'pt-PT.lproj', 'id.lproj'];
-// Same number font as the macOS menu bar panel (OFL, shipped next to its helper).
 const FONTS = ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf'];
 const FONT_DIR = '../desktop/native/menubar';
 const APP_GROUPS = 'com.apple.security.application-groups';
@@ -86,7 +82,6 @@ function configureProject(project, config, platformRoot, projectRoot) {
       [`${TARGET}/Assets.xcassets`, ...FONTS.map(font => `${TARGET}/${font}`), ...LOCALIZATIONS.map(folder => `${TARGET}/${folder}`)],
       'PBXResourcesBuildPhase', 'Resources', added.uuid,
     );
-    // Copied as folders, so each lands in the bundle as `<language>.lproj/Localizable.strings`.
     for (const [key, file] of Object.entries(project.pbxFileReferenceSection())) {
       if (!key.endsWith('_comment') && String(file.path ?? '').replaceAll('"', '').endsWith('.lproj')) {
         file.lastKnownFileType = 'folder';
@@ -94,7 +89,6 @@ function configureProject(project, config, platformRoot, projectRoot) {
     }
   }
   const [, nativeTarget] = target;
-  // Prebuild also runs on an existing project: register newly introduced sources there.
   for (const file of SOURCES) {
     const sourcePath = `${TARGET}/${file}`;
     if (!project.hasFile(sourcePath)) project.addSourceFile(sourcePath, { target: target[0] });
@@ -109,7 +103,6 @@ function configureProject(project, config, platformRoot, projectRoot) {
       CODE_SIGN_STYLE: 'Automatic',
       SWIFT_VERSION: '5.0',
       SWIFT_ACTIVE_COMPILATION_CONDITIONS: '"$(inherited) CINDY_WIDGET_EXTENSION"',
-      // containerBackground and contentMarginsDisabled; older systems simply have no widgets.
       IPHONEOS_DEPLOYMENT_TARGET: '17.0',
       TARGETED_DEVICE_FAMILY: '"1,2"',
       APPLICATION_EXTENSION_API_ONLY: 'YES',
@@ -123,7 +116,6 @@ function configureProject(project, config, platformRoot, projectRoot) {
   return project;
 }
 
-/** Background App Refresh for the widgets (`UsageWidgetBackgroundRefresh.swift` in cindy-usage-widgets). */
 function refreshTaskIdOf(config) {
   return `${config.ios.bundleIdentifier}.usage-widget-refresh`;
 }
@@ -142,7 +134,6 @@ function withWidgetBackgroundRefresh(config) {
 module.exports = function withUsageWidgets(config) {
   config.ios = { ...config.ios, infoPlist: { ...config.ios?.infoPlist, NSSupportsLiveActivities: true } };
   config = withWidgetBackgroundRefresh(config);
-  // EAS needs extension credentials before prebuild creates the native target.
   const experimental = config.extra?.eas?.build?.experimental ?? {};
   config.extra = { ...config.extra, eas: { ...config.extra?.eas, build: {
     ...config.extra?.eas?.build,

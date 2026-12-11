@@ -53,13 +53,14 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
     } as unknown as ProviderView],
   }));
   const persist = vi.fn(async () => {});
+  const clearProviderGroupBinding = vi.fn(async () => {});
   const bindings = {
     broadcastSessionPatched: vi.fn(),
     maker: { getSession: () => live, closeSession: close }, agentSwitchPending: pending,
     isSessionInTurn: () => false,
     assertAgentDeviceRouteUsable: vi.fn(async () => null), readUsableAgentDeviceCatalog: readProviders,
     resolveHandoffWindow: async () => null, contextOverflowRolloverHolder: rollover,
-    agentSwitchDeps: { onPendingSwitchChanged: vi.fn() },
+    agentSwitchDeps: { onPendingSwitchChanged: vi.fn(), clearProviderGroupBinding },
     wakeSessionInputAfterCredentialSwitch: vi.fn(), persistSessionFields: persist,
     updateScheduledPreference: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
@@ -86,15 +87,12 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
   const fallback = () => applyRemote({ sessionId: 's1', model: 'new', providerId: 'other',
     atomicSelection: { effort: 'high', fastMode: true }, internalOptions: { source: 'fallback' }, runtimeStatus: row,
     assertRuntimeOwnerCurrent, assertSharedTaskCurrent: { admit: vi.fn() }, supersededByOwnerBoundary: () => false });
-  return { state, stage, fallback, history,
+  return { state, stage, fallback, history, clearProviderGroupBinding,
     send: (nextInputChars?: number) => applyPendingAgentSwitchIfIdle(deps, 's1', { nextInputChars }),
     readProviders, pending, runtime, close, rebuild, persist, rollover, drainPersistQueue, assertRuntimeOwnerCurrent };
 }
 
 describe('Orca remote-Agent window protection at send', () => {
-  // 2026-11-18 owner Device Link decision. The production pending apply and rollover must
-  // accept a pressured 240k/200k owner intent without a numeric receipt, but still reject
-  // unverified windows before closing. This guard-tier fixture substitutes device and DB IO.
   it('uses the owner intent, rechecks the executor window and rebuilds only on send', async () => {
     const h = setup('cc', 'lead', true);
     h.state.tokens = 240_000;
@@ -107,8 +105,6 @@ describe('Orca remote-Agent window protection at send', () => {
     expect(h.persist).not.toHaveBeenCalled();
     expect(h.rebuild).not.toHaveBeenCalled();
     h.state.verified = true;
-    // 105K input leaves a 25K-token replay at a verified 200K window. This
-    // catches losing the verified budget or losing the send's workspace reserve.
     h.history.push({ role: 'assistant', content: 'Prior output '.repeat(8_000), clientId: 'a1', createdAt: 2 });
     await h.send(105_000);
     expect(h.rebuild).toHaveBeenCalledOnce();
@@ -127,7 +123,6 @@ describe('Orca remote-Agent window protection at send', () => {
     const h = setup(agent, role, cold);
     await h.stage();
     expect(h.readProviders).not.toHaveBeenCalled();
-    // A running turn can grow after selection, before the next dispatch.
     h.state.tokens = 190000;
     await expect(h.send()).rejects.toThrow('select the model again');
     expect(h.readProviders).toHaveBeenCalledWith('executor', agent === 'cc' ? 'claude-code' : agent, 'new', 'provider');
@@ -136,7 +131,6 @@ describe('Orca remote-Agent window protection at send', () => {
     expect(h.close).not.toHaveBeenCalled();
     expect(h.rebuild).not.toHaveBeenCalled();
     expect(h.persist).not.toHaveBeenCalled();
-    // Lower pressure allows retry without losing or duplicating the selection.
     h.state.tokens = 1000;
     await h.send();
     expect(h.pending.get('s1')).toBeUndefined();
@@ -148,9 +142,6 @@ describe('Orca remote-Agent window protection at send', () => {
     }
   });
 
-  // Unit: remote Orca dispatch must preserve Codex native history even when the
-  // fresh target window is smaller than the current turn or an old acknowledgement.
-  // Covers the production send adapter for both roles and cold/live runtimes.
   it.each(['lead', 'worker'].flatMap(role => [false, true].map(cold => ({ role, cold }))))(
     'keeps native Codex history for $role cold=$cold despite target pressure', async ({ role, cold }) => {
       const h = setup('codex', role, cold);
@@ -248,11 +239,6 @@ function guestContext() {
   };
 }
 
-// #7825 review regression, unit: the production remote adapter must reject
-// revoked guest sends before setModel/close/persistence and retain the owner choice.
-// The local runtime preflight tests do not exercise either remote admission site.
-// Standalone: 12.29s (11.88s collecting the existing adapter/rollover dependency
-// graph, 149ms executing tests); no module resets, real I/O or timed waits added.
 describe('shared-task remote selection admission', () => {
   it.each([
     { role: null, rebuild: false },
@@ -313,13 +299,6 @@ it('applies same-location fallback to the remote runtime and retains its executi
   });
 });
 
-// set_session_runtime → the production runtime writer → register.ts's remote-Agent selection →
-// the production turn-end settlement, over the real runtime control state. Device IO, the live
-// runtime and persistence are replaced.
-// 2026-11-28: with four tasks working on another computer, set_session_runtime({ effort }) answered
-// CONFLICT "generation changed" although the generation had not moved: this path ignored
-// deferWhileRunning. Gap: every case above is a user selection or a fallback; none is an Agent tool
-// change. Minimal failing input: an effort-only patch while isSessionInTurn is true.
 describe('an Agent tool changing a working task whose Agent runs on another computer', () => {
   function setupTool() {
     clearSessionRuntimeControlState('s1');
@@ -360,7 +339,6 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       readSessionRuntimeProfiles: async () => ({ effective: effective(), control: getSessionRuntimeControlSnapshot('s1') }),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
       keepSessionTaskChoice: async () => {},
-      // As register.ts binds it.
       settlePendingRuntimeControlIfIdle: (id: string) => { if (!state.inTurn) settle(id, 'agent-change-after-turn-end'); },
     } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
     const set = (patch: { effort: 'medium' | 'high' | 'max' | 'ultra' }) =>
@@ -381,7 +359,6 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       effectiveProfile: { effort: 'high' },
       pendingMutation: { generation: 1, profile: { agentDeviceId: 'executor', model: 'old', providerId: 'provider', effort: 'medium' } } });
     expect(h.catalog).toHaveBeenCalledWith('executor', 'codex', 'old', 'provider');
-    // The working turn is left alone.
     expect(h.runtime.setModel).not.toHaveBeenCalled();
     expect(h.persist).not.toHaveBeenCalled();
 
@@ -391,7 +368,6 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(h.onTurnErrorEvent).not.toHaveBeenCalled();
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 1, pending: null,
       effectiveOverride: { agentDeviceId: 'executor', model: 'old', effort: 'medium' } });
-    // The receipt's generation is still current: the caller's next change is not a conflict.
     expect(await h.set({ effort: 'high' })).toMatchObject({ ok: true, status: 'applied', generation: 2 });
   });
 
@@ -403,7 +379,6 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 0, pending: null });
   });
 
-  // The picker's effort change must use the pending route's capabilities on its execution computer.
   it('lets a compatible later effort choice replace the queued one', async () => {
     const h = setupTool();
     await h.set({ effort: 'medium' });
@@ -430,10 +405,6 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(getPendingSessionRuntimeMutation('s1')).toBeNull();
   });
 
-  // PR #13828 review, 2026-11-29: the turn ended during the catalog read while a model switch was
-  // already queued. The effort went to the idle path: it cleared the queued switch, whose caller
-  // had been told it would take effect, and wrote a value ruled on for the new model onto the old
-  // one. Minimal failing input: a queued route, then { effort } whose catalog read outlives the turn.
   const newModelCatalog = (): DeviceProviderCatalogRead => ({ stale: false, views: [{
     id: 'provider', connected: true, routing: { codex: {} },
     models: { codex: [{ id: 'new', efforts: ['ultra'], defaultEffort: 'ultra' }] } } as unknown as ProviderView] });
@@ -448,7 +419,6 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     const receipt = await h.set({ effort: 'ultra' });
     expect(receipt).toMatchObject({ ok: true, status: 'deferred',
       pendingMutation: { profile: { model: 'new', providerId: 'provider', effort: 'ultra' } } });
-    // Nothing ruled on for the new model reached the old one.
     expect(h.runtime.setEffort).not.toHaveBeenCalled();
     expect(h.persist).not.toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'old' }));
 
@@ -510,5 +480,18 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
 
     expect(await h.set({ effort: 'medium' })).toMatchObject({ ok: true, status: 'deferred',
       pendingMutation: { profile: { effort: 'medium' } } });
+  });
+
+  it('clears a stale provider-group binding only when the provider changes on the same remote computer', async () => {
+    const sameProvider = setup('cc', null, false);
+    await sameProvider.stage();
+    await sameProvider.send();
+    expect(sameProvider.persist).toHaveBeenCalledOnce();
+    expect(sameProvider.clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    const changedProvider = setup('cc', null, false);
+    await changedProvider.fallback();
+    expect(changedProvider.persist).toHaveBeenCalledOnce();
+    expect(changedProvider.clearProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('s1');
   });
 });

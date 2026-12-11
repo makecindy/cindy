@@ -18,7 +18,6 @@ export interface NewTaskDefaultSettings {
 export interface PersonalizationSettings { userPrompt: string }
 export interface DatabaseWarningSettings { thresholdGiB: number; disabled: boolean }
 export interface SettingsOwnerStamp { dataOwnerId: string | null; ownerGeneration: number }
-/** value is the saved override + current defaults, NOT proof of application to a running task/window. */
 export type HostSettingState<T> =
   | { status: 'ready'; value: T; defaults: T; customizedKeys: string[]; revision: string; isCustomized: boolean }
   | { status: 'unreadable' | 'unavailable'; revision: null };
@@ -30,7 +29,6 @@ export interface HostSettingsSnapshot {
   appearance: HostSettingState<AppearanceSettings>;
 }
 export interface HostSettingsRendererApi {
-  /** True only on a managed cloud instance. The window keeps its own settings. */
   readonly hostOwned: boolean;
 }
 export interface HostSettingsChange {
@@ -42,7 +40,6 @@ export interface HostSettingsUpdate {
   domain: HostSettingsDomain;
   expectedRevision: string;
   operationId: string;
-  /** Opaque, Host-issued identity of a known local workspace; no paths accepted. */
   workspaceId?: string;
   set?: Record<string, unknown>;
   clear?: string[];
@@ -69,7 +66,6 @@ const fields: Record<typeof NATIVE_HOST_SETTINGS_DOMAINS[number], readonly strin
 };
 const effortValues = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
-/** Closed grammar shared by native UI and tools; never accepts paths, owners or permissions. */
 export function normalizeHostSettingsChange(raw: unknown): HostSettingsChange {
   if (!isRecord(raw) || !isHostSettingsDomain(raw.domain)) throw new Error('INVALID_SETTINGS_CHANGE');
   if (Object.keys(raw).some((key) => !['domain', 'set', 'clear'].includes(key))) throw new Error('INVALID_SETTINGS_CHANGE');

@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-/** Regression: a permanent catalog failure must retire the mounted rows instead of
- * leaving a retained display snapshot on screen. */
 import { act, createElement, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,14 +32,8 @@ import {
 import { CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL } from '@cindy/device-link';
 import type { ProviderShareReceivedSnapshot, ProviderShareRegionBudget } from '../../shared/providerShare';
 
-// This mounted fixture uses empty model lists and does not exercise the full
-// catalog package. Keep the real store/hook; only avoid loading the unrelated
-// catalog graph for every share-lifecycle case. Catalog behavior has its own tests.
 vi.mock('@cindy/model-providers', () => ({ defaultEffortForCapabilities: () => null }));
 
-// Load the real SDK submodules used by this mounted graph instead of the root
-// index's unused client/transport assembly. The root export wiring is covered by
-// SDK build/typechecks; this file still uses the actual helpers below.
 vi.mock('@cindy/device-link', async () => {
   const [metadata, protocol, favorites, topics] = await Promise.all([
     import('../../../../../packages/device-link/src/metadataContinuity'),
@@ -307,8 +299,6 @@ async function mountSharePicker(options: { deferInitial?: boolean } = {}) {
 async function retainUnconfirmedGlobal(f: Awaited<ReturnType<typeof mountSharePicker>>, budget: ProviderShareRegionBudget): Promise<void> {
   f.setSnapshot(receivedSnapshot([receivedShare()], ['global'], true, { global: budget }));
   await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
-  // The next projection only confirms the neighboring region. The global row
-  // must inherit the first request's remaining budget, not this read's time.
   f.setSnapshot(receivedSnapshot([], ['cn'], true));
   await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
 }
@@ -366,12 +356,6 @@ describe('provider share catalog identity changes', () => {
     expect(f.providerReads()).toBe(1);
   });
 
-  // Test value
-  // - Production entry/observable result: useProviderShareReceived + useDeviceProviders after an owner change.
-  // - Rule: account switch retires old rows/catalogs immediately; same-owner incomplete projections keep their rows.
-  // - Coverage gap: the seed covered inactive boundaries and same-owner partial snapshots, not a new owner with no confirmed regions or a pending/failed snapshot.
-  // - Minimal input: old owner has one share; switch owners; new snapshot is empty/unconfirmed, pending or failed; a late old list resolves.
-  // - Tier: unit against the real store/hook; only the preload IPC is mocked.
   it('does not retain the previous account shares when the new owner has no confirmed regions', async () => {
     const f = await mountSharePicker();
     setDataOwnerGeneration('new-owner', 1);
@@ -380,8 +364,6 @@ describe('provider share catalog identity changes', () => {
       ownerStamp: { dataOwnerId: 'new-owner', ownerGeneration: 1 },
       confirmedRegions: [], received: [], active: true,
     });
-    // Mirror AuthContext.publishDataOwnerGeneration's global catalog fence, then the
-    // ProviderShareGlobalHost owner-change effect. No share push or snapshot is sent.
     await act(() => {
       invalidateRemoteCatalogSnapshots();
       refreshProviderShareFavoriteMembership();
@@ -440,8 +422,6 @@ describe('provider share catalog identity changes', () => {
     expect(f.store.result.current.received).toEqual([freshA]);
   });
 
-  // Value: the real owner-change entry has a valid new-owner snapshot but no push;
-  // clearing old rows must still allow that confirmed account's catalog to load.
   it('loads a confirmed new-owner snapshot through the owner entry without a share push', async () => {
     const f = await mountSharePicker();
     const next = receivedShare({ shareId: 'new-owner-share', memberId: 'new-owner-member' });
@@ -473,7 +453,6 @@ describe('provider share catalog identity changes', () => {
       });
       expect(f.store.result.current.received).toEqual([]);
       expect(f.latest().providers).toEqual([]);
-      // Expiry retires the mounted target; it must not reopen the old share.
       expect(f.providerReads()).toBe(reads);
     } finally {
       vi.useRealTimers();
@@ -562,8 +541,6 @@ describe('provider share catalog identity changes', () => {
     const monoNow = vi.spyOn(performance, 'now').mockImplementation(() => mono.now);
     try {
       await retainUnconfirmedGlobal(f, regionBudget('global-list-timer', 1_000, wall.now));
-      // Move the wall clock past the deadline without running the timer. A
-      // cached push must still be checked synchronously against the deadline.
       wall.now += 2_000;
       f.setSnapshotFailure();
       await act(async () => {
@@ -616,8 +593,6 @@ describe('provider share catalog identity changes', () => {
         { global: regionBudget('same-source', 10 * 60_000, Date.now(), 20) }));
       await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
       expect(f.store.result.current.received).toHaveLength(1);
-      // Keep any later membership projection from changing the same-source
-      // remainder while the timer test advances.
       f.setSnapshotFailure();
       await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000 + 1); });
       expect(f.store.result.current.received).toEqual([]);
@@ -637,8 +612,6 @@ describe('provider share catalog identity changes', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
       expect(f.store.result.current.received).toEqual([]);
 
-      // Same source id, but a cached projection after the original window;
-      // it must not turn the known expiry back into 'no budget ever'.
       f.setSnapshot(receivedSnapshot([share], ['global'], true,
         { global: { ...source, remainingMs: PROVIDER_METADATA_TRUST_MS, generatedAt: Date.now() } }));
       await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
@@ -695,8 +668,6 @@ describe('provider share catalog identity changes', () => {
       await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
       expect(f.store.result.current.received).toHaveLength(1);
 
-      // Do not advance fake timers: only the synchronous getter can hide the
-      // already-expired row on the next mount/render.
       wall.now += 2_000;
       mono.now += 2_000;
       await f.store.unmount();
@@ -807,8 +778,6 @@ describe('provider share catalog identity changes', () => {
       f.setSnapshotPending();
       await act(() => f.push([]));
 
-      // The response is delayed past Main's 10-minute mono budget while the
-      // wall clock is held. The request-start interval must still consume it.
       mono.now += 10 * 60_000 + 1;
       f.resolveSnapshot();
       await flushMounted();
@@ -857,9 +826,6 @@ describe('provider share catalog identity changes', () => {
       await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
       expect(f.latest().providers).toHaveLength(1);
 
-      // The global share is still active and only its presence changed. The cn
-      // budget is already zero in this projection, so expiring cn must retire
-      // only cn's catalog, not the healthy global neighbor.
       f.setSnapshot(receivedSnapshot([{ ...receivedShare(), hostOnline: false }, cnShare], ['global', 'cn'], true, {
         global: regionBudget('global-neighbor-2', 60_000, Date.now()),
         cn: regionBudget('cn-neighbor-2', 0, Date.now()),
@@ -892,11 +858,6 @@ describe('provider share catalog identity changes', () => {
     }
   });
 
-  // Regression 2026-12-04: peer-region Agent-Net share (owner.region='global', polled by
-  // local 'cn' runtime) used to disappear once the 30-minute cross-region 'global' V1 budget
-  // expired. Unit: real providerShareStore + useDeviceProviders; covers surviving global
-  // expiry, expiring on its own 'cn' budget, isolating legacy 'global' V1, and removing on
-  // 'cn'-only confirmation without waiting for 'global'.
   it('isolates a peer-region share mapped to the active realm budget from cross-region V1 expiry and confirmation', async () => {
     const f = await mountSharePicker();
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -921,14 +882,10 @@ describe('provider share catalog identity changes', () => {
       expect(f.store.result.current.received.map(share => share.shareId)).toEqual(['a', 'v1-global']);
       expect(f.latest().providers).toHaveLength(1);
 
-      // Cross-region V1 ('global') expires after 1s: v1-global retires, while the
-      // local-runtime Agent-Net share ('a') stays visible and its catalog stays live.
       await act(async () => { await vi.advanceTimersByTimeAsync(1_001); await Promise.resolve(); });
       expect(f.store.result.current.received.map(share => share.shareId)).toEqual(['a']);
       expect(f.latest().providers).toHaveLength(1);
 
-      // A subsequent refresh with remainingMs=0 for 'global' and fresh 'cn' still keeps 'a'
-      // and must not revive 'v1-global'.
       const renewedAt = Date.now();
       f.setSnapshot(receivedSnapshot(
         [anGlobal, v1Global],
@@ -943,8 +900,6 @@ describe('provider share catalog identity changes', () => {
       await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
       expect(f.store.result.current.received.map(share => share.shareId)).toEqual(['a']);
 
-      // When 'cn' confirms removal (without 'global' confirmed), 'a' is removed immediately
-      // instead of being retained under unconfirmed 'global'.
       const removedAt = Date.now();
       f.setSnapshot(receivedSnapshot(
         [],
@@ -958,8 +913,6 @@ describe('provider share catalog identity changes', () => {
       await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
       expect(f.store.result.current.received).toEqual([]);
 
-      // Re-add 'a' under a bounded 'cn' budget and verify it still expires and retires its
-      // catalog once 'cn' itself runs out.
       const readdedAt = Date.now();
       f.setSnapshot(receivedSnapshot(
         [anGlobal],
@@ -998,8 +951,6 @@ describe('provider share catalog identity changes', () => {
       expect(f.store.result.current.received).toHaveLength(2);
 
       await act(async () => { setDataOwnerGeneration('other-owner', 2); });
-      // The old timer is the first async work to run; no host effect cleared the
-      // previous owner yet.
       await act(async () => { await vi.advanceTimersByTimeAsync(1_100); await Promise.resolve(); });
       expect(f.store.result.current.received).toEqual([]);
       expect(f.store.result.current.loaded).toBe(false);
@@ -1029,9 +980,6 @@ describe('provider share catalog identity changes', () => {
     expect(f.providerReads()).toBe(1);
   });
 
-  // 2026-11-23: a mounted picker reads an expired catalog once more (same as Mobile) instead of
-  // staying empty until the window is focused; the host's forwarded budget still bounds the
-  // result, and a second expiry inside 5s retires without another read.
   it('re-reads an expired provider and capability snapshot once for a mounted picker, then retires it', async () => {
     const f = await mountSharePicker();
     f.setContinuity({ provider: { stale: false, remainingMs: 1_000 },
@@ -1127,7 +1075,6 @@ describe('provider share catalog identity changes', () => {
     }
   });
 
-  // #10711 P2 / unit: the task-host discovery listener shares the source's active route read.
   it('queues discovery-driven catalog reads behind a refresh from the share source', async () => {
     const target = modelCatalogKey('share:a', 'host')!;
     let finish!: () => void;
@@ -1278,15 +1225,11 @@ describe('provider share catalog identity changes', () => {
     });
     await flushMounted();
 
-    // The zero-budget push is the real onProviderMetadataDenied shape for a
-    // share peer. It must retire only that route: no denied reopen and no
-    // healthy neighbor eviction/re-read.
     expect(reads.get('share:a')).toBe(1);
     expect(reads.get('share:b')).toBe(1);
     expect(current?.a.providers).toEqual([]);
     expect(current?.b.providers).toHaveLength(1);
 
-    // A direct-host denial retires only the host key; routed healthy aliases stay.
     await act(async () => {
       remotePush?.({ deviceId: 'host', channel: 'maker:provider:changed',
         payload: { providerContinuity: { stale: true, remainingMs: 0 } } });
@@ -1297,8 +1240,6 @@ describe('provider share catalog identity changes', () => {
     expect(reads.get('share:b')).toBe(1);
     expect(current?.b.providers).toHaveLength(1);
 
-    // Main-process routed denial push (deviceId = modelCatalogKey('share:b', 'host'))
-    // retires only that routed alias without touching the host's locations list.
     await act(async () => {
       remotePush?.({ deviceId: modelCatalogKey('share:b', 'host')!, channel: 'maker:provider:changed',
         payload: { providerContinuity: { stale: true, remainingMs: 0 } } });
@@ -1310,9 +1251,6 @@ describe('provider share catalog identity changes', () => {
     expect(current?.b.providers).toEqual([]);
   });
 
-  // Regression: useControlledModelLocations must cache locations per (owner, device),
-  // avoid wiping healthy routed share catalogs on window focus / remount / unrelated
-  // device presence flaps, and still evict any source removed from the host list.
   it('caches controlled locations across remounts, revalidates non-destructively on focus, and isolates owners', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {
@@ -1368,7 +1306,6 @@ describe('provider share catalog identity changes', () => {
       expect(providers.getCachedDeviceProviders(routeA)).not.toBeNull();
       expect(providers.getCachedDeviceProviders(routeB)).not.toBeNull();
 
-      // Unmount and remount: cached locations appear immediately on first render without wiping routes.
       await first.unmount();
       let initialOnRemount: ReturnType<typeof useControlledModelLocations> | undefined;
       function RemountProbe() {
@@ -1379,18 +1316,16 @@ describe('provider share catalog identity changes', () => {
       const remounted = await renderElement(createElement(RemountProbe));
       expect(initialOnRemount?.map(item => item.agentDeviceId)).toEqual(['share:a', 'share:b']);
       await flushMounted();
-      expect(locationReads()).toBe(2); // Quiet background revalidation after detached period.
+      expect(locationReads()).toBe(2);
       expect(providers.getCachedDeviceProviders(routeA)).not.toBeNull();
       expect(providers.getCachedDeviceProviders(routeB)).not.toBeNull();
       expect(getCachedCapabilities('claude-code', routeB)).not.toBeNull();
 
-      // Window focus inside the fresh window does not trigger an extra locations read or evict routes.
       await act(async () => { window.dispatchEvent(new Event('focus')); });
       await flushMounted();
       expect(locationReads()).toBe(2);
       expect(providers.getCachedDeviceProviders(routeB)).not.toBeNull();
 
-      // Unrelated neighbor device presence going offline must not evict host's shared models.
       await act(async () => {
         onPresence?.({ deviceId: 'unrelated-phone', online: false, remoteControlEnabled: false });
       });
@@ -1398,7 +1333,6 @@ describe('provider share catalog identity changes', () => {
       expect(locationReads()).toBe(2);
       expect(providers.getCachedDeviceProviders(routeB)).not.toBeNull();
 
-      // Focus after the fresh window revalidates quietly: removed share:a is evicted, share:b stays cached.
       hostLocations = [{ agentDeviceId: 'share:b', name: 'Share B' }];
       await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
       await act(async () => { window.dispatchEvent(new Event('focus')); });
@@ -1409,7 +1343,6 @@ describe('provider share catalog identity changes', () => {
       expect(providers.getCachedDeviceProviders(routeB)).not.toBeNull();
       expect(getCachedCapabilities('claude-code', routeB)).not.toBeNull();
 
-      // Switching account owner isolates the cache completely (no leakage of previous owner's locations).
       await unmountElement(remounted);
       setDataOwnerGeneration('other-owner', 2);
       hostLocations = [];
@@ -1428,9 +1361,6 @@ describe('provider share catalog identity changes', () => {
     }
   });
 
-  // Regression (Greptile P1 #1): a retained host refresh (e.g. PROVIDER_GROUP_IPC.CHANGED
-  // triggering refreshRemoteCatalogSnapshot('host')) bumps routedGen and must keep mounted
-  // locations populated and recovered instead of returning [] silently.
   it('keeps mounted controlled locations populated and synced after a retained host catalog refresh', async () => {
     const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
       if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
@@ -1466,14 +1396,11 @@ describe('provider share catalog identity changes', () => {
     await flushMounted();
     expect(latest?.map(item => item.agentDeviceId)).toEqual(['share:a']);
 
-    // Re-rendering the hook after routedGen advanced must keep returning the live locations.
     await act(async () => { mounted.root.render(createElement(Probe, { tick: 1 })); });
     await flushMounted();
     expect(latest?.map(item => item.agentDeviceId)).toEqual(['share:a']);
   });
 
-  // Regression (Greptile P1 #2): unmounting the last subscriber while the initial locations
-  // read is still in flight and remounting promptly must queue a replacement read.
   it('recovers the initial locations read when remounted while the first request is still in flight', async () => {
     let resolveFirst!: (value: unknown) => void;
     let calls = 0;
@@ -1513,8 +1440,6 @@ describe('provider share catalog identity changes', () => {
     expect(second.result.current?.map(item => item.agentDeviceId)).toEqual(['share:a']);
   });
 
-  // Regression (Greptile P1 #3): model changes on a still-present share while detached
-  // must not stay stale on return — both with a global push watcher and standalone.
   it('refreshes stale routed share models after detach both with and without a global push watcher', async () => {
     let version = 'v1';
     const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
@@ -1546,7 +1471,6 @@ describe('provider share catalog identity changes', () => {
       (args[0] as { op?: string; channel?: string })?.op === 'read'
       && (args[0] as { channel?: string })?.channel === 'maker:provider:list').length;
 
-    // 1) Standalone (no global push watcher): returning refreshes cached routes in background.
     const first = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
     await flushMounted();
     await providers.prefetchDeviceProviders(routeA);
@@ -1559,8 +1483,6 @@ describe('provider share catalog identity changes', () => {
     expect(providers.getCachedDeviceProviders(routeA)?.providers[0]?.id).toBe('v2');
     await second.unmount();
 
-    // 2) With global push watcher: unchanged detach keeps route warm (0 extra provider reads),
-    //    while a detached CONTROLLED_MODEL_CATALOG_CHANGED push evicts the stale cache immediately.
     const offWatcher = registerControlledCatalogPushWatcher();
     try {
       const readsBeforeUnchanged = readCount();
@@ -1573,7 +1495,7 @@ describe('provider share catalog identity changes', () => {
       version = 'v3';
       invalidateDetachedControlledModelLocations('host');
       expect(providers.getCachedDeviceProviders(routeA)).toBeNull();
-      expect(readCount()).toBe(readsBeforeUnchanged); // No background read while detached.
+      expect(readCount()).toBe(readsBeforeUnchanged);
 
       const fourth = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
       await flushMounted();
@@ -1585,6 +1507,142 @@ describe('provider share catalog identity changes', () => {
       await act(async () => { evictAllRemoteCapabilities(); });
     }
   });
+
+  it('retains locations across rapid task-switch remounts while global push watcher is active, and detaches on change or grace expiry', async () => {
+    vi.useFakeTimers();
+    let onProvidersChanged: (() => void) | undefined;
+    let detachCount = 0;
+    let selfVersion = 'v1';
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL) throw new Error('unexpected channel');
+      const request = args[0] as { op?: string; channel?: string } | undefined;
+      if (request?.op === 'locations') {
+        return { status: 'complete', locations: [{ agentDeviceId: 'self', name: 'Self' }] };
+      }
+      if (request?.op === 'read') {
+        return request.channel === 'maker:provider:list' ? { providers: [provider(selfVersion)] } : capabilities;
+      }
+      throw new Error('unexpected request');
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: {
+          invoke,
+          onPresenceChanged: () => () => { detachCount += 1; },
+          onStatusChanged: () => () => undefined,
+          onRemotePush: () => () => undefined,
+          onPeerLinkReset: () => () => undefined,
+          onControlTargetChanged: () => () => undefined,
+        },
+        maker: {
+          onProvidersChanged: (cb: () => void) => {
+            onProvidersChanged = cb;
+            return () => { onProvidersChanged = undefined; };
+          },
+          onAgentsChanged: () => () => undefined,
+          onPluginEnginesChanged: () => () => undefined,
+        },
+      },
+    });
+    const offWatcher = registerControlledCatalogPushWatcher();
+    const routeSelf = modelCatalogKey('self', 'host')!;
+    const locationReads = () =>
+      invoke.mock.calls.filter(
+        ([, ch, args]) => ch === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations',
+      ).length;
+    const providerReads = () =>
+      invoke.mock.calls.filter(
+        ([, ch, args]) =>
+          ch === CONTROLLED_MODEL_CATALOG_CHANNEL
+          && (args[0] as { op?: string; channel?: string })?.op === 'read'
+          && (args[0] as { channel?: string })?.channel === 'maker:provider:list',
+      ).length;
+    try {
+      const first = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+      await flushMounted();
+      await providers.prefetchDeviceProviders(routeSelf);
+      expect(locationReads()).toBe(1);
+      expect(providerReads()).toBe(1);
+
+      await first.unmount();
+      expect(detachCount).toBe(0);
+
+      const second = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+      await flushMounted();
+      expect(locationReads()).toBe(1);
+      expect(providerReads()).toBe(1);
+      expect(second.result.current?.map(item => item.agentDeviceId)).toEqual(['self']);
+
+      await second.unmount();
+      selfVersion = 'v2';
+      act(() => { onProvidersChanged?.(); });
+      expect(detachCount).toBe(1);
+
+      const third = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+      await flushMounted();
+      expect(locationReads()).toBe(2);
+      await providers.prefetchDeviceProviders(routeSelf);
+      expect(providers.getCachedDeviceProviders(routeSelf)?.providers[0]?.id).toBe('v2');
+
+      await third.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(detachCount).toBe(2);
+    } finally {
+      offWatcher();
+      await act(async () => { evictAllRemoteCapabilities(); });
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['before', 'after'])(
+    'restores locations when a task remounts %s an in-flight catalog refresh completes',
+    async (remountTiming) => {
+      vi.useFakeTimers();
+      let remotePush: ((push: { deviceId: string; channel: string }) => void) | undefined;
+      let finishRefresh!: (value: unknown) => void;
+      const locationsResult = (name: string) => ({
+        status: 'complete', locations: [{ agentDeviceId: 'host', name }],
+      });
+      const invoke = vi.fn().mockResolvedValue(locationsResult('Latest'))
+        .mockResolvedValueOnce(locationsResult('Initial'))
+        .mockReturnValueOnce(new Promise((resolve) => { finishRefresh = resolve; }));
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: { deviceLink: {
+          invoke,
+          onRemotePush: (callback: typeof remotePush) => {
+            remotePush = callback;
+            return () => { remotePush = undefined; };
+          },
+        } },
+      });
+      const offWatcher = registerControlledCatalogPushWatcher();
+      try {
+        const first = await renderHookFixture(() => useControlledModelLocations('host'));
+        expect(first.result.current?.map(({ name }) => name)).toEqual(['Initial']);
+        await act(async () => {
+          remotePush?.({ deviceId: 'host', channel: CONTROLLED_MODEL_CATALOG_CHANGED });
+        });
+        expect(first.result.current).toEqual([]);
+        expect(invoke).toHaveBeenCalledTimes(2);
+        await first.unmount();
+
+        const completeRefresh = () => act(async () => { finishRefresh(locationsResult('Refreshed')); });
+        if (remountTiming === 'after') await completeRefresh();
+        const next = await renderHookFixture(() => useControlledModelLocations('host'));
+        if (remountTiming === 'before') await completeRefresh();
+
+        const keptRefresh = remountTiming === 'before';
+        expect(invoke).toHaveBeenCalledTimes(keptRefresh ? 2 : 3);
+        expect(next.result.current?.map(({ name }) => name)).toEqual([keptRefresh ? 'Refreshed' : 'Latest']);
+        await next.unmount();
+      } finally {
+        offWatcher();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('ignores a late initial share list from the previous owner', async () => {
     const f = await mountSharePicker({ deferInitial: true });
@@ -1616,7 +1674,6 @@ describe('agent capability cache hits', () => {
     });
     let entry: MountedRoot | undefined;
     try {
-      // Fill the real cache without going through a mounted hook.
       await prefetchDeviceCapabilities('cached');
 
       let latest: ReturnType<typeof useAgentCapabilities> | undefined;
@@ -1625,15 +1682,12 @@ describe('agent capability cache hits', () => {
         return null;
       }
 
-      // A pending target leaves the hook with inherited loading=true.
       const mounted = await renderElement(createElement(Probe, { deviceId: 'pending' }));
       entry = mounted;
       await flushMounted();
       expect(latest?.loading).toBe(true);
       expect(latest?.capabilities).toBeNull();
 
-      // Switching to a cached target must take the cache-hit branch, clear
-      // inherited loading/error, and expose the cached capabilities.
       await act(async () => {
         mounted.root.render(createElement(Probe, { deviceId: 'cached' }));
       });
@@ -1648,12 +1702,7 @@ describe('agent capability cache hits', () => {
   });
 });
 
-// #6208 / unit: exercise received-push → real shared cache → mounted consumer.
-// Existing lifecycle cases changed permission/presence, missing unchanged-share
-// metadata with a successful empty directory followed by restored models.
 describe('received-share model catalog freshness', () => {
-  // #10711 review / unit: direct details can leave a cache while the only live
-  // consumer uses a task-host route. Previously its eviction had no replacement.
   it.each(['providers', 'capabilities'] as const)('refreshes routed %s after direct details close', async (consumer) => {
     const f = await mountSharePicker();
     await f.unmountCatalog();
@@ -1704,7 +1753,7 @@ describe('received-share model catalog freshness', () => {
     expect(providers.getCachedDeviceProviders('share:a')?.providers[0]?.id).toBe('restored');
     expect(getCachedCapabilities('claude-code', 'share:a')?.availableModels[0]?.id).toBe('restored-model');
     expect(f.providerReads()).toBe(reads + 2);
-    expect(f.capabilityReads()).toBe(6); // Three engines per shared refresh.
+    expect(f.capabilityReads()).toBe(6);
   });
 
   it('does not prefetch unopened shares or reread unchanged offline/paused shares', async () => {
@@ -1719,7 +1768,7 @@ describe('received-share model catalog freshness', () => {
     const reads = f.providerReads();
     await act(async () => { f.push([...snapshot.received]); });
     await flushMounted();
-    expect(f.providerReads()).toBe(reads + 1); // Only the already-mounted active share.
+    expect(f.providerReads()).toBe(reads + 1);
     expect(providers.getCachedDeviceProviders('share:unopened')).toBeNull();
   });
   it('coalesces repeated unchanged pushes during a slow read and keeps the last catalog', async () => {
@@ -1765,7 +1814,7 @@ describe('received-share model catalog freshness', () => {
     await act(async () => { f.push([...snapshot.received]); });
     await flushMounted();
     expect(providers.getCachedDeviceProviders(target)).toBeNull();
-    expect(f.providerReads()).toBe(reads + 1); // Only the mounted share is reread.
+    expect(f.providerReads()).toBe(reads + 1);
   });
 
   it('refreshes the model capability consumer after the settings catalog unmounts', async () => {
@@ -1779,10 +1828,6 @@ describe('received-share model catalog freshness', () => {
     expect(hook.result.current.capabilities?.availableModels[0]?.id).toBe('new-capability-model');
   });
 
-  // PR #14271 (Copilot P2, unit): when locations start empty and an open picker only captures
-  // `useRemotePluginEngines.refresh()`, unscoped `{}` controlled-plugin-engines invalidation
-  // (backpressure > 8 keys) must still schedule the 250ms coalesced locations revalidation so
-  // newly available sources appear while the picker is open.
   it('revalidates locations on unscoped controlled plugin invalidation when picker only captures task host refresh', async () => {
     vi.useFakeTimers();
     try {
@@ -1819,7 +1864,6 @@ describe('received-share model catalog freshness', () => {
       ).length;
       expect(initialLocationReads).toBe(1);
 
-      // Unscoped `{}` push while picker is closed retains pending revalidation without polling.
       locations = [{ agentDeviceId: 'studio-new', name: 'Studio New' }];
       act(() => {
         onRemotePush?.({
@@ -1831,8 +1875,6 @@ describe('received-share model catalog freshness', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 50); });
       expect(hook.result.current.locations).toEqual([]);
 
-      // Opening the picker captures `remoteEngines.refresh()` for `task-host` even with empty locations,
-      // triggering the coalesced locations revalidation to discover `studio-new`.
       const releasePicker = retainActivePluginEnginePicker(() => {
         hook.result.current.remoteEngines.refresh();
       });
@@ -1840,8 +1882,6 @@ describe('received-share model catalog freshness', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 50); });
         expect(hook.result.current.locations).toEqual([{ agentDeviceId: 'studio-new', name: 'Studio New' }]);
 
-        // An invalidation arriving while a locations read is already in flight must not be cleared
-        // when the older read settles; one coalesced follow-up read discovers the newer source.
         let releaseInFlight!: () => void;
         const holdNext = new Promise<void>((resolve) => { releaseInFlight = resolve; });
         let blockedOnce = false;
@@ -1857,7 +1897,6 @@ describe('received-share model catalog freshness', () => {
           }
           return [];
         });
-        // Trigger an in-flight read with only `studio-new`, then push `studio-later` mid-flight.
         act(() => {
           onRemotePush?.({
             deviceId: 'task-host',
@@ -1885,8 +1924,6 @@ describe('received-share model catalog freshness', () => {
           { agentDeviceId: 'studio-later', name: 'Studio Later' },
         ]);
 
-        // A failing locations revalidation must keep pending state without entering an unbounded
-        // 250ms retry loop while the picker stays open.
         let failingReads = 0;
         invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
           if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
@@ -1906,7 +1943,6 @@ describe('received-share model catalog freshness', () => {
         const readsAfterFailure = failingReads;
         expect(readsAfterFailure).toBeGreaterThanOrEqual(1);
         expect(readsAfterFailure).toBeLessThanOrEqual(3);
-        // Advancing further with no new event must not issue any more requests.
         await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
         expect(failingReads).toBe(readsAfterFailure);
       } finally {

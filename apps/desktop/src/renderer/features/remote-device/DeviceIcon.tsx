@@ -1,17 +1,3 @@
-/**
- * DeviceIcon —— 统一的设备图标渲染组件。
- * ---------------------------------------------------------------------------
- * 优先级：
- *   1. 用户自定义图标（上传的 48×48 图片，或选中的预设设备/角色/平台图标）；
- *   2. 官方云主机（isCloudHost 或已知云主机 / CIS deviceId）→ Cindy 图标；
- *   3. 自动识别硬件形态与 Linux 发行版（MacBook / Mac Studio / Mac mini / iMac /
- *      Mac Pro / 迷你主机 / 掌机 / NAS / 树莓派 / Docker / Ubuntu / Arch / Debian 等）；
- *   4. 其余设备默认 → OS 平台矢量图标（PlatformGlyph）。
- *
- * 硬件形态与发行版图标都出自 deviceHardwareGlyphs（线框机身 + 实心细节）；
- * 只有场景 / 角色类预设用 Lucide 线性图标。
- */
-
 import type { ComponentType } from 'react';
 import {
   Bot,
@@ -54,7 +40,6 @@ type LucideGlyph = ComponentType<{
   'aria-hidden'?: boolean;
 }>;
 
-/** 场景 / 角色类预设不是硬件形态，沿用 Lucide 线性图标（菜单栏面板的副本见 DEVICE_ROLE_GLYPHS）。 */
 const ROLE_PRESET_GLYPHS: Partial<Record<DevicePresetIcon, LucideGlyph>> = {
   home: Home,
   building: Building2,
@@ -121,17 +106,11 @@ export function DeviceIcon({
   deviceId?: string | null;
   platform?: string | null;
   isMobile?: boolean;
-  /** 明确已知是官方云主机时传入；缺省时自动按 isCloudDeviceId + 已缓存官方云主机列表推导。 */
   isCloudHost?: boolean;
-  /** 硬件型号或 Linux 发行版信息（来自 deviceInfo.modelLabel），用于精准自动识别形态图标。 */
   modelLabel?: string | null;
-  /** 系统版本文本（来自 deviceInfo.osVersion），辅助识别发行版或 WSL。 */
   osVersion?: string | null;
-  /** 设备名（旧版对端未上报 modelLabel 时的轻度关键词兜底）。 */
   name?: string | null;
-  /** 客户端类型（如 cindy / cindy-host），辅助区分无头主机。 */
   app?: string | null;
-  /** 供图标编辑器弹窗做未保存预览；传 undefined 读取当前持久化的自定义图标。 */
   iconOverride?: DeviceCustomIcon | null;
   size?: number;
   className?: string;

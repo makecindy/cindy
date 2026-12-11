@@ -8,9 +8,6 @@ public enum CindyShortcutBridgeError: Error, Sendable {
   case invalidResponse
 }
 
-/// Thread-safe native coordinator connecting main-app `AppIntent` executions to the Expo JS
-/// `CindyShortcutsModule`. Supports both foreground launch actions (queued until JS drains them)
-/// and request-response background RPCs (with bounded timeout and cancellation safety).
 public final class CindyShortcutsBridge: @unchecked Sendable {
   public static let shared = CindyShortcutsBridge()
 
@@ -30,8 +27,6 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
   private var catalogChangedHook: (() -> Void)?
 
   private init() {}
-
-  // MARK: - Observer Wiring (Called by CindyShortcutsModule & AppShortcutsProvider)
 
   public func setForegroundObserver(_ observer: (([String: Any]) -> Void)?) {
     lock.lock()
@@ -79,8 +74,6 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
     hook?()
   }
 
-  // MARK: - Foreground Actions (Voice New Task, Voice Call, Open Destination)
-
   public func enqueueForegroundAction(_ action: [String: Any]) {
     var enriched = action
     if enriched["id"] == nil {
@@ -92,7 +85,6 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
     lock.lock()
     let observer = foregroundObserver
     if observer == nil {
-      // Keep only the latest foreground shortcut action if several fire before JS mounts.
       pendingForegroundActions = [enriched]
     }
     lock.unlock()
@@ -106,8 +98,6 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
     lock.unlock()
     return items
   }
-
-  // MARK: - Background Request / Response (Send Task, Message Buddy, Live Status/Quota)
 
   public func consumePendingRequests() -> [[String: Any]] {
     lock.lock()
@@ -142,9 +132,6 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
     pending.continuation.resume(throwing: error)
   }
 
-  /// Dispatches an async request to JS, booting React Native headlessly if needed, and awaits
-  /// JS completion within `timeoutSeconds`. Fails closed when the phone is locked so Keychain
-  /// reads and account state are never touched while protected data is unavailable.
   public func performBackgroundRequest(
     id: String = UUID().uuidString,
     kind: String,

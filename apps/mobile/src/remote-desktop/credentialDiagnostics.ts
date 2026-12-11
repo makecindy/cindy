@@ -41,7 +41,6 @@ const codes = [
   "DEVICE_LINK_OFFLINE",
 ] as const;
 
-/** Only fixed codes reach the journal. Native/transport errors can contain secrets. */
 export function credentialDiagnosticCode(error: unknown): string {
   try {
     const message =
@@ -67,7 +66,6 @@ export function credentialDiagnosticCode(error: unknown): string {
   }
 }
 
-/** Trace timings only; never inspect the action's arguments or return value. */
 export async function credentialStep<T>(
   stage: Stage,
   action: () => Promise<T>,

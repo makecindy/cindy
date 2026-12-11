@@ -6,12 +6,9 @@ import {
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
 
-/** Icon content tag: 32 lowercase hex characters (a SHA-256 prefix computed by the host). */
 export const COMPOSER_ICON_REF_RE = /^[0-9a-f]{32}$/;
-/** Upper bound for the icon tags a controller may report in one catalog read. */
 export const MAX_COMPOSER_KNOWN_ICONS = 512;
 
-/** Matches the existing Desktop ghosts:composer-list public projection. */
 export const composerPluginListSchema = z.array(z.object({
   manifest: z.object({
     id: z.string().min(1),
@@ -24,23 +21,13 @@ export const composerPluginListSchema = z.array(z.object({
     })).optional(),
   }),
   enabled: z.boolean(),
-  /** Absent on old peers. null is an explicit root instance. */
   namespace: z.string().min(1).nullable().optional(),
-  /**
-   * Physical instance key. Absent on old peers; never a filesystem path.
-   * In-place migrated installs keep their original key, which can differ from manifest.id.
-   */
   instanceKey: z.string().min(1).max(167).optional(),
   iconDataUrl: z.string().optional(),
-  /**
-   * Content tag of the icon, returned by hosts that support `iconRefs: 1`.
-   * `iconDataUrl` is omitted when the controller reported holding this tag or asked for `omitIcons`.
-   */
   iconRef: z.string().regex(COMPOSER_ICON_REF_RE).optional(),
 }));
 export type ComposerPlugin = z.infer<typeof composerPluginListSchema>[number];
 
-/** Optional second argument of remote `ghosts:composer-list`; older hosts ignore or reject it. */
 export interface ComposerPluginListOptions {
   iconRefs: 1;
   knownIcons?: string[];
@@ -69,12 +56,6 @@ export function isComposerPluginInvalidParamsError(error: unknown): boolean {
   return /^(?:\[)?INVALID_PARAMS(?:\])?(?:\s|:|$)/.test(message);
 }
 
-/**
- * Owner-scoped, device-scoped bounded LRU caches for remote composer plugins:
- * - Icon cache (`iconRef -> iconDataUrl`) avoids resending ~800 KB of plugin icons on every read.
- * - Command metadata cache (60 s TTL, invalidated on `plugins` remote-resource pushes) lets
- *   send-time `$command` expansion reuse a fresh snapshot without a round-trip.
- */
 export const MAX_CACHED_COMPOSER_ICONS = 256;
 export const MAX_CACHED_COMPOSER_ICON_BYTES = 8 * 1024 * 1024;
 export const COMPOSER_COMMAND_CACHE_TTL_MS = 60_000;
@@ -278,7 +259,6 @@ export function markLegacyComposerPluginDevice(
   }
 }
 
-/** Drop cached command metadata for a device (e.g. host `plugins` push) while retaining content-hashed icons. */
 export function invalidateComposerPluginCatalogCache(deviceId?: string): void {
   if (deviceId === undefined) {
     cachedCommandCatalogs.clear();
@@ -298,7 +278,6 @@ export function resetComposerPluginConnection(deviceId: string): void {
   legacyOptionsDevices.delete(deviceId);
 }
 
-/** Drop all composer plugin caches for one device (revocation / offline mirror wipe). */
 export function evictComposerPluginCacheForDevice(deviceId: string): void {
   resetComposerPluginConnection(deviceId);
   const refs = iconRefsByDevice.get(deviceId);

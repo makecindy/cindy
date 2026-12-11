@@ -48,11 +48,6 @@ export type PendingDbSlimmingStartupOutcome =
       originalDatabaseReady: boolean;
     };
 
-/**
- * Consumes the cross-restart marker only after the schema lease is acquired and
- * before the normal database connection is opened. A reader lease records a
- * safe failure instead of attempting any file replacement.
- */
 export async function runPendingDbSlimmingAtStartup(
   options: RunPendingDbSlimmingAtStartupOptions,
 ): Promise<PendingDbSlimmingStartupOutcome> {

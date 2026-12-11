@@ -1,14 +1,3 @@
-/**
- * remoteWorkdirGuard.test.ts —— 远程新建会话 workingDir 收敛(安全闸门)。
- *
- * dispatch 把控制端 args 原样喂本机 handler;create-session 的 workingDir 决定 agent 在哪起
- * 进程(可读写/执行)。allowlist 只挡 channel 不挡 args,故必须对 workingDir 收敛。
- * 所有本地路径都必须通过当前文件系统探测,历史 recent/session 记录不能替代可访问性。
- * checkRemoteWorkingDir 始终只探测本地;新建任务的 SSH 端点解析与远端实时探测由
- * createRemoteWorkingDirGuard 包装,不能放宽 worktree:create 或远程 /cmd 的本地目录安全闸。
- * 这里锁住:目录放行、文件/不存在路径拒、空路径拒、
- * 断线探测不阻塞事件循环且在业务超时内收敛。
- */
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -93,7 +82,6 @@ describe('isRemoteWorkingDirAllowed', () => {
   });
 
   it('路径不存在 → 拒(挡伪造/笔误路径)', async () => {
-    // 默认异步 stat 抛 ENOENT
     expect(await isRemoteWorkingDirAllowed('/does/not/exist', { stat: h.statSpy })).toBe(false);
   });
 
@@ -158,14 +146,16 @@ describe('isRemoteWorkingDirAllowed', () => {
     ).resolves.toEqual({ allowed: false, reason: 'unavailable' });
   });
 
-  // 回归测试：本机 ~ / ~/ / ~\ 路径展开（跨 POSIX/Windows，防 ~//etc 跳出主目录，不误改 ~other 或普通相对路径）。
   it.each([
     { label: 'POSIX ~', raw: '~', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice' },
     { label: 'POSIX ~/', raw: '~/', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice' },
     { label: 'POSIX ~/.dotfiles', raw: '~/.dotfiles', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice/.dotfiles' },
     { label: 'POSIX ~//etc stays under home', raw: '~//etc', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice/etc' },
+    { label: 'POSIX ~/ preserves leading backslashes', raw: '~/\\qa-backslash', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice/\\qa-backslash' },
+    { label: 'POSIX repeated slashes preserve both literal backslashes', raw: '~//\\\\qa-backslash', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice/\\\\qa-backslash' },
     { label: 'Windows ~\\repo', raw: '~\\repo', homeDir: 'C:\\Users\\alice', pathApi: path.win32, expected: 'C:\\Users\\alice\\repo' },
     { label: 'Windows ~/repo', raw: '~/repo', homeDir: 'C:\\Users\\alice', pathApi: path.win32, expected: 'C:\\Users\\alice\\repo' },
+    { label: 'Windows mixed separators stay under home', raw: '~//\\repo', homeDir: 'C:\\Users\\alice', pathApi: path.win32, expected: 'C:\\Users\\alice\\repo' },
     { label: 'other user ~bob/proj untouched', raw: '~bob/proj', homeDir: '/Users/alice', pathApi: path.posix, expected: '~bob/proj' },
     { label: 'relative path untouched', raw: 'sub/dir', homeDir: '/Users/alice', pathApi: path.posix, expected: 'sub/dir' },
     { label: 'control char path untouched', raw: '~/bad\0dir', homeDir: '/Users/alice', pathApi: path.posix, expected: '~/bad\0dir' },
@@ -201,7 +191,6 @@ describe('isRemoteWorkingDirAllowed', () => {
     });
   });
 
-  // Unit: implicit maker:create-session with ~/repo must check expanded absolute path for SSH ownership ambiguity while preserving explicit SSH requests.
   it('createRemoteWorkingDirGuard 隐式端点用展开后绝对路径反查 SSH 归属防歧义，显式 SSH 仍保留原始 ~', async () => {
     h.setStat(asDir);
     const findSshHosts = vi.fn(async (dir: string) =>

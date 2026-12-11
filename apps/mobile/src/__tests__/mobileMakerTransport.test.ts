@@ -41,10 +41,21 @@ function harness() {
 }
 
 describe("mobile maker transport", () => {
-  // #8332, unit: readBytes must return shared workdir content across the inline
-  // boundary. Existing shared tests only cover direct three-byte media reads;
-  // 65,537 bytes with readBytes' owner export fallback reproduced the rejection.
-  // Standalone file: 2.60s Vitest / 3.68s command wall time on Windows.
+  it("confirms the Host's ambiguous creation precheck against the same task's deletion status", async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, [id]: unknown[]) =>
+      id === 'absent' ? null : { id, status: 'deleted' });
+    const maker = createMobileMakerTransport({ deviceId: 'host', invoke: invoke as RemoteInvoke });
+    const missing = new Error('session not found');
+    expect(await maker.confirmMissingCreationSession('absent', missing)).toBe(true);
+    expect(await maker.confirmMissingCreationSession('deleted', missing)).toBe(false);
+    expect(await maker.confirmMissingCreationSession('denied', Object.assign(new Error('session not found'), { code: 'PERMISSION_DENIED' }))).toBe(false);
+    expect(await maker.confirmMissingCreationSession('other', new Error('read failed'))).toBe(false);
+    expect(invoke.mock.calls).toEqual([
+      ['host', 'local-db:sessions:delete-status:v1', ['absent']],
+      ['host', 'local-db:sessions:delete-status:v1', ['deleted']],
+    ]);
+  });
+
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },
@@ -93,8 +104,6 @@ describe("mobile maker transport", () => {
     } finally { uninstall(); }
   });
 
-  // Unit: validate the real transport's versioned Host protocol, including an
-  // older Host rejection. Creating a side chat is never retried as a new task.
   it('uses versioned side-chat channels and surfaces unsupported hosts without fallback', async () => {
     const calls: string[] = [];
     const maker = createMobileMakerTransport({ deviceId: 'side-host', invoke: (async (_device, channel, args) => {
@@ -120,8 +129,6 @@ describe("mobile maker transport", () => {
     await expect(maker.setCodexResetAutoUse({ enabled: true }, 'bound-account', 'openai-b')).rejects.toThrow('Account scope changed');
   });
 
-  // Unit: a visible text snapshot is already cached by the reader. Its refresh
-  // must await the Host, while retaining the existing confirmed-version cache.
   it('revalidates text without returning stale bytes or invalidating a confirmed version', async () => {
     setMobileAuthOwner('text-revalidation');
     const stale = { ossKey: '', size: 3, mimeType: 'text/plain', version: 'a'.repeat(64), inlineBase64: 'b2xk' };
@@ -167,8 +174,6 @@ describe("mobile maker transport", () => {
       await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
     } finally { authOwnerTesting.reset(); vi.clearAllMocks(); }
   });
-  // #6292 + #6299, unit: HTML owns its visible cache. Its background fetch must
-  // return fresh bytes, not re-store the transport's stale snapshot indefinitely.
   it('refreshes HTML from the host even when the transfer cache contains an older copy', async () => {
     setMobileAuthOwner('html-refresh-owner');
     const cached = { ossKey: '', size: 3, mimeType: 'text/html', version: 'a'.repeat(64), inlineBase64: 'b2xk' };
@@ -389,8 +394,6 @@ describe("mobile maker transport", () => {
       uninstall();
     }
   });
-  // Unit: exercise the complete HTML fetch adapter chain. A failed partial direct
-  // download must clear its percentage while the existing OSS fallback prepares.
   it('forwards receiver progress through HTML fetching and resets it on upload fallback', async () => {
     const progress = vi.fn();
     const metadata = { ossKey: '', size: 100, mimeType: 'text/html' };
@@ -516,6 +519,9 @@ describe("mobile maker transport", () => {
       "maker:set-session-model-pref",
       "maker:apply-new-maker-draft-pref",
       "maker:get-new-maker-defaults",
+      "maker:composer-draft:get",
+      "maker:composer-draft:list",
+      "maker:composer-draft:mutate",
       "maker:apply-new-maker-worktree-pref",
       "maker:get-new-maker-worktree-branch-pref",
       "maker:apply-new-maker-worktree-branch-pref",
@@ -614,6 +620,7 @@ describe("mobile maker transport", () => {
       "fs:mkdir-p",
       "worktree:detect-cwd",
       "worktree:list-branches",
+      "worktree:list-sparse-profiles",
       "worktree:suggest-name",
       "worktree:create",
       "worktree:discard-precreated",
@@ -909,7 +916,6 @@ describe("mobile maker transport", () => {
     expect(calls.map((call) => call.args)).toEqual([
       ["s1", "claude-code", "claude-sonnet-4-6", "anthropic", "high", false, { agentDeviceId: null }],
       ["s1", "codex", "gpt-5.5", null, null, null, { agentDeviceId: null }],
-      // 未给位置 = 位置不变:与旧 6 参 wire 完全一致,旧被控端无感。
       ["s1", "codex", "gpt-5.5", "openai", "high", true],
       ["s1", "codex", "gpt-5.5", "openai", "high", true],
     ]);
@@ -985,7 +991,11 @@ describe("mobile maker transport", () => {
       confirmedRecoveryClientId: { nativeEvent: {} } as unknown as string,
     });
     await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" });
+    await maker.input.retryLastError("s1", { expectedTailRecoveryId: "t-1" });
     await maker.input.clearError("s1");
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "t-1" });
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "" });
     await maker.input.cancelUsageLimitWait("s1");
     await maker.input.updateText("s1", "queued-1", "updated");
     await maker.input.updateContent("s1", "queued-1", {
@@ -993,6 +1003,8 @@ describe("mobile maker transport", () => {
     } as never);
     await maker.input.setEditLock("s1", "queued-1", true);
     await maker.input.setEditLock("s1", "queued-1", false);
+    await maker.input.move("s1", "queued-2", 0);
+    await maker.input.move("s1", "queued-2", 0, { beforeClientId: "queued-1" });
     await maker.fs.readTextFilePreview("/repo/spec.md");
     await maker.getModelPricing();
     await maker.getCodexRateLimits();
@@ -1066,7 +1078,11 @@ describe("mobile maker transport", () => {
       ["maker:input:retry-last-error", ["s1"]],
       ["maker:input:retry-last-error", ["s1"]],
       ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" }]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:retry-last-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
       ["maker:input:clear-error", ["s1"]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "" }]],
       ["maker:input:cancel-usage-limit-wait", ["s1"]],
       ["maker:input:update-text", ["s1", "queued-1", "updated"]],
       [
@@ -1075,6 +1091,8 @@ describe("mobile maker transport", () => {
       ],
       ["maker:input:set-edit-lock", ["s1", "queued-1", true]],
       ["maker:input:set-edit-lock", ["s1", "queued-1", false]],
+      ["maker:input:move", ["s1", "queued-2", 0]],
+      ["maker:input:move", ["s1", "queued-2", 0, { beforeClientId: "queued-1" }]],
       ["text-file:read-preview", [{ filePath: "/repo/spec.md" }]],
       ["maker:usage:model-pricing", []],
       ["maker:usage:codex-rate-limits", []],

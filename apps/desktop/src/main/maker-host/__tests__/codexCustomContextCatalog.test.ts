@@ -42,8 +42,6 @@ async function createFixtureBinary(
   return { root, binaryPath };
 }
 
-// The native Responses request requires service_tiers, even when old
-// picker metadata or another installed catalog advertises Fast.
 it('requires the selected native catalog to advertise the exact request tier', async () => {
   const bundled = {
     models: [
@@ -82,7 +80,6 @@ it('requires the selected native catalog to advertise the exact request tier', a
   expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
 });
 
-// #14827: invalid or unwritable launches must never look like a default catalog.
 it('distinguishes a missing catalog setting from failed catalog preparation', async () => {
   const { root } = await createFixtureBinary({ models: [{ slug: 'custom-model' }] });
   await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'default' });
@@ -104,6 +101,28 @@ it('distinguishes a missing catalog setting from failed catalog preparation', as
 });
 
 describe('Codex custom context model catalog', () => {
+  it.each(['\n', '\r\n'] as const)('adapts only generated fallback editing guidance (%j)', async lineEnding => {
+    const known = { slug: 'known-model', base_instructions: 'Use the declared native tools.',
+      apply_patch_tool_type: 'freeform', context_window: 272_000 };
+    const { root, binaryPath } = await createFixtureBinary({ models: [known] }, lineEnding);
+    await fs.appendFile(binaryPath, nativeFallbackPrompt.replace(/\r?\n/g, lineEnding));
+    const options = { binaryPath, codexHome: root, modelId: 'unknown-model', contextWindow: 272_000 };
+    const first = await prepareCodexCustomContextCatalog(options);
+    const second = await prepareCodexCustomContextCatalog(options);
+    expect(second.catalogPath).toBe(first.catalogPath);
+    const custom = JSON.parse(await fs.readFile(first.catalogPath, 'utf8'));
+    expect(custom.models[0]).toEqual(known);
+    const guest = await prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: ['unknown-model'] });
+    const generated = JSON.parse(await fs.readFile(guest.catalogPath, 'utf8')).models[0];
+    expect(custom.models[1].base_instructions).toBe(generated.base_instructions);
+    expect(generated).not.toHaveProperty('apply_patch_tool_type');
+    expect(generated).toMatchObject({ shell_type: 'unified_exec', experimental_supported_tools: [] });
+    expect(generated.base_instructions).toContain('Follow the current tool declarations');
+    expect(generated.base_instructions).toContain('only when declared there');
+    expect(generated.base_instructions).toContain('shell command `apply_patch`');
+    expect(generated.base_instructions).not.toContain('Use the `apply_patch` tool to edit files (NEVER');
+  });
+
   it('writes separate compaction thresholds per model and keeps the legacy ratio for unedited models', async () => {
     const { root, binaryPath } = await createFixtureBinary({ models: [
       { slug: 'gpt-a', context_window: 400_000, max_context_window: 1_000_000 },
@@ -119,9 +138,6 @@ describe('Codex custom context model catalog', () => {
       { slug: 'gpt-b', context_window: 200_000, auto_compact_token_limit: 180_000 },
     ]);
   });
-  // Unit: a guest's native Codex children used the unfiltered binary catalog.
-  // One granted model must keep native metadata while the ungranted sibling
-  // disappears from the actual model_catalog_json passed to app-server.
   it('writes only granted models for the guest app-server and preserves custom context metadata', async () => {
     const granted = { slug: 'gpt-5.5', base_instructions: 'native prompt', context_window: 272000 };
     const { root, binaryPath } = await createFixtureBinary({ models: [granted, { slug: 'private-model' }] });
@@ -273,9 +289,6 @@ describe('Codex custom context model catalog', () => {
     expect(catalog.models).toContainEqual(native);
   });
 
-  // Unit: cold resume previously omitted an old wire alias absent from native
-  // discovery, hiding its larger saved budget. Exercise the persisted spawn catalog,
-  // including the smart Subagent base, while leaving the native sibling untouched.
   it.each([false, true])('keeps the previous alias budget absent from native discovery (smart=%s)', async smart => {
     const native = { slug: 'gpt-6-astra', context_window: 272_000, max_context_window: 872_000,
       base_instructions: 'native prompt', comp_hash: 'opaque' };
@@ -295,9 +308,6 @@ describe('Codex custom context model catalog', () => {
     else expect(catalog.models).toContainEqual(native);
   });
 
-  // #14458 unit: real custom/guest catalog preparation must preserve exact native
-  // metadata with a prompt crossing the scan boundary, without reading the whole
-  // executable into memory. Previous tiny fixtures never exercised that budget.
   it.each(['\n', '\r\n'] as const)('bounds binary reads and preserves unknown-model behavior with %j line endings', async (lineEnding) => {
     const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] }, lineEnding);
     const instructions = nativeFallbackPrompt.replace(/\r?\n/g, lineEnding);
@@ -321,8 +331,6 @@ describe('Codex custom context model catalog', () => {
       .toEqual([nativeCodexFallbackModel('glm-5.3', instructions)]);
   });
 
-  // #14458 unit: the old whole-file search preferred LF even when CRLF appeared
-  // first. Streaming must preserve that observable catalog content across chunks.
   it('prefers the exact LF fallback after an earlier CRLF match', async () => {
     const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] });
     const instructions = nativeFallbackPrompt.replace(/\r\n/g, '\n');
@@ -334,9 +342,6 @@ describe('Codex custom context model catalog', () => {
       .toEqual([nativeCodexFallbackModel('glm-5.3', instructions)]);
   });
 
-  // #11025 unit: configured catalog selection must survive a BOM in either TOML
-  // layer without rewriting config or stripping a valid BOM inside a string.
-  // Previous catalog tests only supplied BOM-less files.
   it.each(['config', 'profile'])('keeps user-owned catalog instructions with a BOM in %s', async layer => {
     const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] });
     const native = { slug: 'glm', base_instructions: '## Planning\nYou have access to an `update_plan` tool\nUser-owned text.\n' };
@@ -357,8 +362,6 @@ describe('Codex custom context model catalog', () => {
     }
   });
 
-  // #11025 unit: only one BOM at offset zero is tolerated. A malformed explicit
-  // catalog config must still fail, never fall back to cached/bundled models.
   it.each([
     '\uFEFFmodel_catalog_json = [',
     '\uFEFF\uFEFFmodel_catalog_json = "custom.json"',

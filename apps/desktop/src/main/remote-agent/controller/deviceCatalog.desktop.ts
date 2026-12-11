@@ -13,7 +13,6 @@ export async function readRemoteProviderRoute(route: Parameters<typeof readProvi
   return readProviderRoute(route, remoteBackgroundInvoke);
 }
 
-/** Read visible, remote-invocation-enabled built-in providers for one execution location, preserving stale metadata. */
 export async function readRemoteVisibleProviders(
   deviceId: string,
   options: { live?: boolean; preSend?: () => void } = {},
@@ -26,7 +25,6 @@ export async function readRemoteVisibleProviders(
   });
 }
 
-/** Read the authorized plugin engine catalog for one execution location. */
 export async function readRemotePluginEngines(
   deviceId: string,
   options: { live?: boolean; preSend?: () => void } = {},
