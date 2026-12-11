@@ -676,6 +676,25 @@ it('makes a follow-up independently visible only when its worker exists', async 
   expect(raw).toEqual({ source: 'side-chat', side_chat_promoted: 1 });
 });
 
+it('does not promote a side-chat Lead when the Worker lease expires inside the route lock wait', async () => {
+  h.sqlite!.exec(`
+    UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local' WHERE id = 'codex-local';
+    INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
+    INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team');
+  `);
+  let current = true;
+  setSessionRouteLockImplementation(async (_id, task) => {
+    current = false;
+    return task();
+  });
+
+  await expect(promoteSideChatLeadInDb('codex-local', 'team', 'worker', async () => {
+    if (!current) throw Error('lease revoked');
+  })).rejects.toThrow('lease revoked');
+  const promoted = h.sqlite!.prepare("SELECT side_chat_promoted FROM sessions WHERE id = 'codex-local'").pluck().get();
+  expect(promoted).toBe(0);
+});
+
 it('recovers route attribution through single-session read after restart', async () => {
   const content = JSON.stringify({
     fromAgentKind: 'cc', toAgentKind: 'codex',

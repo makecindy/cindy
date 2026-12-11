@@ -305,20 +305,24 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     }
   }
 
-  function publishCreatedWorker(params: { leadSessionId: string; botId?: string },
-    created: { workerSessionId: string; executionDeviceId?: string | null; hidden?: boolean }, check?: () => void) {
-    const publish = () => {
-      check?.();
-      if (created.hidden !== true) deps.broadcastSessionCreated(created.workerSessionId);
-      deps.broadcastOrcaWorkerChanged(params.leadSessionId);
-    };
-    check?.();
+  async function publishCommittedWorker(
+    params: { leadSessionId: string; botId?: string },
+    teamId: string,
+    created: { workerId: string; workerSessionId: string; executionDeviceId?: string | null; hidden?: boolean },
+    assertCurrent?: () => Promise<void>,
+    check?: () => void,
+  ): Promise<void> {
+    if (leaseRejection(check)) return;
+    await deps.promoteSideChatLead?.(params.leadSessionId, teamId, created.workerId, assertCurrent).catch(() => undefined);
+    if (leaseRejection(check)) return;
     if (params.botId && !created.executionDeviceId && deps.notifyBotJoinedCollab) {
       const info = { botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId };
-      if (check) return deps.notifyBotJoinedCollab(info, check).catch(() => undefined).then(publish);
-      void deps.notifyBotJoinedCollab(info).catch(() => undefined);
+      if (check) await deps.notifyBotJoinedCollab(info, check).catch(() => undefined);
+      else void deps.notifyBotJoinedCollab(info).catch(() => undefined);
     }
-    publish();
+    if (leaseRejection(check)) return;
+    if (created.hidden !== true) deps.broadcastSessionCreated(created.workerSessionId);
+    deps.broadcastOrcaWorkerChanged(params.leadSessionId);
   }
 
   async function creationAuthority(lead: string, check?: () => void) {
@@ -401,9 +405,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     } catch (err) {
       return abandonCreatedWorker(err);
     }
-    await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
-    const notice = publishCreatedWorker(params, created, check);
-    if (notice) await notice;
+    await publishCommittedWorker(params, team.id, created, assertCreatedCurrent, check);
     return {
       ...created,
       ...(initialTask ? { dispatched: dispatchResult?.dispatched ?? false } : {}),
@@ -646,9 +648,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       });
     }
 
-    await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
-    const notice = publishCreatedWorker(params, created, check);
-    if (notice) await notice;
+    await publishCommittedWorker(params, team.id, created, assertCreatedCurrent, check);
     return {
       ok: true,
       teamId: team.id,

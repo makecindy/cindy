@@ -718,12 +718,13 @@ export async function restoreWorkerDoneIfIdle(workerId: string): Promise<boolean
   return result.changes > 0;
 }
 
-export async function removeWorker(workerId: string): Promise<void> {
+export async function removeWorker(workerId: string, assertCurrent?: () => void): Promise<void> {
   const client = getDbClient();
   const removedSessionId = await client.tx('orca.removeWorker', {
     workerId,
     now: Date.now(),
-  });
+  }, [], assertCurrent);
+  assertCurrent?.();
   if (removedSessionId) {
     output?.broadcastSessionPatch(removedSessionId, { status: 'archived', orcaRole: null });
     void output?.compactSessionToolResults({ client, sessionId: removedSessionId });

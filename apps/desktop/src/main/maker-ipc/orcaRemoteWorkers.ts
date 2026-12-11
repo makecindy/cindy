@@ -711,7 +711,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       assertOwner(owner);
       if (!row) return false;
       check?.();
-      await removeWorker(row.workerId);
+      await removeWorker(row.workerId, check);
       assertOwner(owner);
       check?.();
       runtime.untrack(proxySessionId);

@@ -192,10 +192,13 @@ export function setSideChatArchiveCleanup(cleanup: typeof finishSideChatArchive)
 const initialSessionListLogged = new Set<string>();
 const SLOW_SESSION_LIST_MS = 250;
 
-export async function promoteSideChatLeadInDb(sessionId: string, teamId: string, workerId: string): Promise<void> {
+export async function promoteSideChatLeadInDb(
+  sessionId: string, teamId: string, workerId: string, assertCurrent?: () => Promise<void>,
+): Promise<void> {
   const dbClient = getDbClient();
   const ownerScope = captureOwnerScope();
   return withSessionRouteLock(sessionId, async () => {
+    await assertCurrent?.();
     if (!isOwnerScopeCurrent(ownerScope) || getDbClient() !== dbClient) return;
     const changed = await dbClient.drizzle.update(sessions)
       .set({ sideChatPromoted: true })
@@ -205,7 +208,9 @@ export async function promoteSideChatLeadInDb(sessionId: string, teamId: string,
           WHERE team.id = ${teamId} AND team.lead_session_id = ${sessionId} AND worker.id = ${workerId}
         )`))
       .returning({ parentSessionId: sessions.parentSessionId });
-    if (!changed.length || !isOwnerScopeCurrent(ownerScope)) return;
+    if (!changed.length) return;
+    await assertCurrent?.();
+    if (!isOwnerScopeCurrent(ownerScope)) return;
     broadcastSessionPatched(sessionId, { source: 'desktop', sideChatPromoted: true, parentSessionId: changed[0].parentSessionId }, ownerScope);
   });
 }

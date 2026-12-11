@@ -19977,8 +19977,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     promoteSideChatLead: async (sessionId, teamId, workerId, assertCurrent) => {
       try {
-        await assertCurrent?.();
-        await promoteSideChatLeadInDb(sessionId, teamId, workerId);
+        await promoteSideChatLeadInDb(sessionId, teamId, workerId, assertCurrent);
       } catch (err) {
         log.warn('Could not promote side-chat lead', { err });
       }
@@ -20062,13 +20061,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       check?.();
       forgetKnownOrcaWorkerSession(workerSessionId);
-      await archiveSingleWorkerSession(workerSessionId).catch(() => undefined);
+      await archiveSingleWorkerSession(workerSessionId, check && (async () => check())).catch(() => undefined);
       check?.();
       try {
-        await removeWorker(workerId);
+        await removeWorker(workerId, check);
       } finally {
         check?.();
-        if (worktreeManager.getForSession(workerSessionId)) await discardWorkerWorktree(workerSessionId);
+        if (worktreeManager.getForSession(workerSessionId)) await discardWorkerWorktree(workerSessionId, check);
       }
     },
     broadcastSessionCreated,
