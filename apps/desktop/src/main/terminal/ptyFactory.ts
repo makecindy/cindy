@@ -21,3 +21,20 @@ export type PtySpawnFn = (
 export const defaultPtySpawn: PtySpawnFn = (command, args, options) => {
   return loadNodePty().spawn(command, args, options);
 };
+
+interface SystemConptyAgent {
+  _useConpty: boolean;
+  _useConptyDll: boolean;
+  inSocket: { destroy(): void };
+  _conoutSocketWorker: { dispose(): void };
+}
+
+export function releaseWindowsPtyOnExit(pty: IPty): void {
+  const agent = (pty as IPty & { _agent?: SystemConptyAgent })._agent;
+  if (!agent?._useConpty || agent._useConptyDll !== false) return;
+  const subscription = pty.onExit(() => {
+    subscription.dispose();
+    agent.inSocket.destroy();
+    agent._conoutSocketWorker.dispose();
+  });
+}

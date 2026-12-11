@@ -1316,6 +1316,28 @@ test("devEnvPrefix turns provider sync on in the dev instance only when it is as
 	}
 });
 
+test("devEnvPrefix forwards the Orca team opt-in to a new terminal", () => {
+	const on = { VITE_CINDY_ORCA_TEAM_MODE: "1" };
+	assert.ok(devEnvPrefix(on, "darwin").includes("VITE_CINDY_ORCA_TEAM_MODE='1'"));
+	assert.ok(devEnvPrefix(on, "win32").includes('set "VITE_CINDY_ORCA_TEAM_MODE=1"'));
+	assert.ok(!unsetKeys(darwinStaleDevEnvUnset(on)).includes("VITE_CINDY_ORCA_TEAM_MODE"));
+});
+
+test("a new terminal omits an unset Orca flag and clears stale macOS values", () => {
+	assert.ok(!devEnvPrefix({}, "darwin").includes("VITE_CINDY_ORCA_TEAM_MODE"));
+	assert.ok(!devEnvPrefix({}, "win32").includes("VITE_CINDY_ORCA_TEAM_MODE"));
+	assert.ok(unsetKeys(darwinStaleDevEnvUnset({})).includes("VITE_CINDY_ORCA_TEAM_MODE"));
+});
+
+test("a new terminal forwards an explicit Orca opt-out so it takes precedence over Vite env files", () => {
+	for (const value of ["0", "false", ""]) {
+		const off = { VITE_CINDY_ORCA_TEAM_MODE: value };
+		assert.ok(devEnvPrefix(off, "darwin").includes("VITE_CINDY_ORCA_TEAM_MODE='0'"));
+		assert.ok(devEnvPrefix(off, "win32").includes('set "VITE_CINDY_ORCA_TEAM_MODE=0"'));
+		assert.ok(!unsetKeys(darwinStaleDevEnvUnset(off)).includes("VITE_CINDY_ORCA_TEAM_MODE"));
+	}
+});
+
 test("devEnvPrefix carries the Cindy Make test-window marker through restart", () => {
 	assert.equal(
 		devEnvPrefix({ XDT_CINDY_MAKE_TEST: "1" }, "darwin"),

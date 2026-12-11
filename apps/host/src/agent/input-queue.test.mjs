@@ -61,6 +61,7 @@ import {
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+  UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS,
 } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
@@ -125,7 +126,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { isGatewayProxyTokenRecoveryErrorEventForProvider } from '../../../desktop/src/main/maker-ipc/gatewayProxyTokenRecovery.ts';
-import { GATEWAY_PROXY_TOKEN_INVALID_REASON } from '@cindy/maker-shared/error-redaction';
+import { GATEWAY_PROXY_TOKEN_INVALID_REASON, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { applyLiveSessionSettings } from './session-settings.mjs';
 import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
 import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.ts';
@@ -1255,9 +1256,15 @@ for (const facts of [{ remoteHostId: 'ssh-host' }, { agentDeviceId: 'another-dev
       },
     });
     t.after(() => h.queue.dispose());
-    await h.queue.enqueue('unsupported', { clientId: 'one', text: 'do work' });
-    await waitFor(() => Boolean(h.queue.projection('unsupported').error));
-    assert.match(h.queue.projection('unsupported').error, /\[UNSUPPORTED_CAPABILITY\]/);
+    const enqueue = h.queue.enqueue('unsupported', { clientId: 'one', text: 'do work' });
+    if (facts.source === 'review') {
+      await assert.rejects(enqueue, /\[UNSUPPORTED_CAPABILITY\]/);
+      assert.deepEqual(h.queue.projection('unsupported').pendingQueue, []);
+    } else {
+      await enqueue;
+      await waitFor(() => Boolean(h.queue.projection('unsupported').error));
+      assert.match(h.queue.projection('unsupported').error, /\[UNSUPPORTED_CAPABILITY\]/);
+    }
     assert.equal(h.maker.getSession('unsupported'), null);
     assert.equal(h.persisted.length, 0);
   });
@@ -2323,6 +2330,26 @@ test('updateText and move modify pending queue entries', async () => {
 
   const proj2 = await h.queue.move('task-6', 'b', 2);
   assert.deepEqual(proj2.pendingQueue.map((item) => item.clientId), ['c', 'b']);
+});
+
+test('move resolves a neighbour anchor against the current queue and rejects a vanished one', async () => {
+  const h = createHarness();
+  await enqueue(h, 'task-anchor', { clientId: 'a', text: 'running' });
+  for (const clientId of ['b', 'c', 'd', 'e']) await enqueue(h, 'task-anchor', { clientId, text: clientId });
+  await h.queue.remove('task-anchor', 'b');
+
+  const anchored = await h.queue.move('task-anchor', 'e', 2, { beforeClientId: 'd', expectedClearBoundaryMs: null });
+  assert.deepEqual(anchored.pendingQueue.map((item) => item.clientId), ['c', 'e', 'd']);
+
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'b' }), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'c', afterClientId: 'e' }), { code: 'INVALID_PARAMS' });
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'c', expectedClearBoundaryMs: 12345 }),
+    { code: 'PRECONDITION_FAILED', message: /REMOTE_OPTIMISTIC_INPUT_CLEARED/ });
+  const unchanged = await h.queue.move('task-anchor', 'c', 1);
+  assert.deepEqual(unchanged.pendingQueue.map((item) => item.clientId), ['c', 'e', 'd']);
+
+  const legacy = await h.queue.move('task-anchor', 'd', 0);
+  assert.deepEqual(legacy.pendingQueue.map((item) => item.clientId), ['d', 'c', 'e']);
 });
 
 test('editing a local task action preserves the full delivery guard', async t => {
@@ -3830,7 +3857,7 @@ for (const { name, agentKind, prepare } of [
       const [result] = await Promise.all([delivery, preparation]);
       assert.deepEqual(order, ['runtime prepared', 'target validated']);
       assert.deepEqual(result, { ok: true, agentKind, wakeKind: 'queued',
-        targetTitle: stored.title, targetLastUserSendAt: null });
+        queuedMessageId: clientId, targetTitle: stored.title, targetLastUserSendAt: null });
       await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
       assert.deepEqual(h.persisted.filter(row => row.clientId === clientId).map(row => row.clientId), [clientId]);
     } finally {
@@ -7210,6 +7237,63 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   } finally {
     t.mock.timers.reset();
     await resumed.h.queue.dispose();
+  }
+});
+
+test('host auto-resume recovers verified upstream-server-error turns and caps consecutive retries', async t => {
+  const upstreamError = {
+    type: 'error',
+    data: {
+      reason: UPSTREAM_SERVER_ERROR_REASON,
+      message: 'The upstream model service returned a server error.',
+      isTerminal: true,
+    },
+  };
+  const r = await resumeHarness(t);
+  try {
+    r.session.emit(upstreamError);
+    await settle();
+    assert.equal(r.response.writableEnded, false);
+    const pending = r.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, UPSTREAM_SERVER_ERROR_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS);
+
+    await r.backoff(2);
+    assert.equal(r.session.sent.length, 2);
+    r.session.emit({ type: 'text', data: { text: 'recovered after upstream server error', isFinal: true } });
+    r.session.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(r.response.writableEnded, true);
+    assert.deepEqual(r.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await r.h.queue.dispose();
+  }
+
+  const exhausted = await resumeHarness(t);
+  try {
+    const emitUpstreamError = () => {
+      const token = exhausted.session.sendOptions.at(-1)?.turnAttemptToken;
+      exhausted.session.emit({
+        ...upstreamError,
+        ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+      });
+    };
+    for (let attempt = 1; attempt <= UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS; attempt += 1) {
+      emitUpstreamError();
+      await settle();
+      assert.equal(exhausted.response.writableEnded, false);
+      await exhausted.backoff(attempt + 1);
+    }
+    emitUpstreamError();
+    await settle();
+    assert.equal(exhausted.response.writableEnded, true);
+    assert.equal(exhausted.errorRows().length, 1);
+    assert.equal(exhausted.session.sent.length, UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS + 1);
+  } finally {
+    t.mock.timers.reset();
+    await exhausted.h.queue.dispose();
   }
 });
 
@@ -11243,4 +11327,66 @@ test('maintenance refuses an input prepared before the fence even if admission r
   await assert.rejects(late, /MAINTENANCE_RETRY/);
   assert.equal(h.persisted.length, 0);
   assert.equal(h.queue.hasQueuedItems('maintenance-preparing'), false);
+});
+
+test('handoff with delivery="steer" steers an active Host turn and falls back to queue when unsupported', { timeout: 10000 }, async t => {
+  const id = 'handoff-steer-host';
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  await enqueue(h, id, { clientId: 'initial', text: 'start working' });
+  await waitFor(() => h.queue.orcaCoordinator().hasActiveDispatchedTurn(id));
+  const session = h.maker.getSession(id);
+  assert.equal(session.isTurnRunning(), true);
+
+  const steered = await h.queue.enqueue(id, { clientId: 'steer-1', text: 'correct course now' }, {
+    delivery: 'steer',
+    autoReviewUserText: 'correct course now',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(steered, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'steered',
+    queuedMessageId: 'steer-1',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.ok(session.sent.some(entry => entry.includes('correct course now')));
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+
+  session.capabilities.sameTurnSteer = { supported: false };
+  const deadline = Date.now() + 60_000;
+  const fallback = await h.queue.enqueue(id, { clientId: 'steer-2', text: 'fallback when unsupported' }, {
+    delivery: 'steer',
+    expiresAtMs: deadline,
+    autoReviewUserText: 'fallback when unsupported',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(fallback, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'queued',
+    queuedMessageId: 'steer-2',
+    steerFallbackReason: 'STEER_UNSUPPORTED',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
+  assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
 });

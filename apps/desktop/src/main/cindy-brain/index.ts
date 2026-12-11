@@ -23,6 +23,7 @@ import { hasConversationChanges, readTaskArchiveHumanRevision } from '../localDb
 import { createPluginFileAccess } from '../mcp-apps/pluginFileAccess.js';
 import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
+import { readBoundedHandleRange } from '../utils/readBoundedFile.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
 import { ghostPermissionItems } from '../../shared/ghost.js';
@@ -35,7 +36,7 @@ import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntim
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
 import { releasePluginAppearance } from '../mcp-apps/appearance.js';
 import { checkGhostSecret } from './runtime/ghostSecretCheck.js';
-import { PluginDeviceSync } from './deviceSyncSlot.js';
+import { PluginDeviceSync, supportsPluginAutomationHost, type AutomationHostSelectionChoice } from './deviceSyncSlot.js';
 import { executePluginSettings, type AgentPluginOperation } from './agentPluginManagement.js';
 import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from './agentPluginUninstall.js';
 import { pluginAutomationHostKey } from '../../shared/pluginIdentity.js';
@@ -2875,7 +2876,7 @@ export async function observeLoadedPluginVersion(ghost: InstalledGhost, current:
 async function accessPluginAutomationHost(
   ghost: InstalledGhost,
   key: string,
-  choice: { revision: number; useThisDevice: boolean } | null,
+  choice: AutomationHostSelectionChoice | null,
   current: () => boolean,
   confirm: boolean,
 ) {
@@ -2894,13 +2895,27 @@ async function accessPluginAutomationHost(
     const previousHost = choice ? toHost(role) : undefined;
     if (choice) {
       if (choice.revision !== role.revision) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
+      const { targetDeviceId, targetDeviceName, clearAnyDevice, useThisDevice, revision } = choice;
+      const crossDevice = targetDeviceId !== undefined || clearAnyDevice === true;
+      const select = crossDevice
+        ? account.prepareCrossDeviceSelection(role, { targetDeviceId, clearAnyDevice })
+        : () => account.select(revision, useThisDevice);
+      if (!select) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
       const parent = confirm ? getDeepLinkMainWindow() : null;
       if ((confirm && (!parent || parent.isDestroyed())) || primaryChoiceOpen) return { ok: false, errorCode: 'HOST_NOT_READY' };
       primaryChoiceOpen = true;
       try {
         if (confirm && parent) {
-          const message = t(choice.useThisDevice ? 'settings.ghosts.detail.automationHostSelect' : 'settings.ghosts.detail.automationHostClear')
-            .replaceAll('{{name}}', () => ghost.manifest.name);
+          const messageKey = targetDeviceId
+            ? 'settings.ghosts.detail.automationHostSelectOther'
+            : clearAnyDevice
+              ? 'settings.ghosts.detail.automationHostClearCurrent'
+              : useThisDevice
+                ? 'settings.ghosts.detail.automationHostSelect'
+                : 'settings.ghosts.detail.automationHostClear';
+          const deviceLabel = targetDeviceName || targetDeviceId?.slice(0, 8) || '';
+          const message = t(messageKey).replace(/\{\{(device|name)\}\}/g,
+            (_, field: string) => field === 'device' ? deviceLabel : ghost.manifest.name);
           const confirmed = await confirmInWindow(parent, {
             title: message,
             message,
@@ -2910,9 +2925,17 @@ async function accessPluginAutomationHost(
           if (!confirmed) return { ok: false, errorCode: 'CANCELLED' };
         }
         if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
-        try { role = await account.select(choice.revision, choice.useThisDevice); }
-        catch (err) {
-          if ((err as { statusCode?: number }).statusCode === 409) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
+        try {
+          role = await select();
+        } catch (err) {
+          const statusCode = (err as { statusCode?: number }).statusCode;
+          if (statusCode === 409) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
+          if (crossDevice && statusCode === 400) {
+            return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
+          }
+          if (targetDeviceId !== undefined && statusCode === 403) {
+            return { ok: false, errorCode: 'TARGET_UNAVAILABLE' };
+          }
           return { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' };
         }
         if (!confirm) {
@@ -2967,7 +2990,7 @@ export async function executeAgentPluginOperation(
       callSettingsTool ?? (request => getGhostPipeDispatcher().callGhostTool(request)));
   }
   if (ghost.namespaceState !== 'confirmed' || ghost.namespace === undefined ||
-      ghost.manifest.deviceSync !== true || ghost.manifest.agent?.schedule !== true) {
+      ghost.manifest.deviceSync !== true || !supportsPluginAutomationHost(ghost)) {
     return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
   }
   return accessPluginAutomationHost(ghost, pluginAutomationHostKey(ghost.namespace, ghost.manifest.id),
@@ -7320,13 +7343,20 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
           libraryMime: mediaTypeForLibraryPath,
         }).describe(id, `library:${value}`))?.size;
       },
-      readLibraryFile: (id, relativePath, signal) => createPluginFileAccess({
+      readLibraryFile: (id, relativePath, signal, rangeHeader) => createPluginFileAccess({
         libraryPath: (instance, file) => getGhostLibrarySlot().resolvePanelFilePath(instance, file),
         libraryMime: mediaTypeForLibraryPath,
-      }).read(id, `library:${relativePath}`, new Request('https://cindy.invalid/', { signal })),
+      }).read(id, `library:${relativePath}`, new Request('https://cindy.invalid/', {
+        signal,
+        ...(rangeHeader ? { headers: { Range: rangeHeader } } : {}),
+      })),
       readHandoffFile: async (id, ref, signal) => {
         signal.throwIfAborted();
         return getGhostHandoffStore().read(id, ref);
+      },
+      readHandoffFileRange: async (id, ref, offset, length, maxBytes, signal) => {
+        signal.throwIfAborted();
+        return getGhostHandoffStore().readRange(id, ref, offset, length, maxBytes);
       },
       touchHandoffFiles: (id, refs) => getGhostHandoffStore().touch(id, refs),
       getGhost: (id) => {
@@ -7386,6 +7416,26 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
           return { buffer, mimeType: info.mimeType, ext: info.ext };
         } catch {
           return null;
+        }
+      },
+      readGhostMediaRange: async (ghostId, hash, offset, length, maxBytes, signal) => {
+        signal.throwIfAborted();
+        if (!(await ledger.ghostCanRead(hash, ghostId))) return null;
+        const info = await ledger.getBlobInfo(hash);
+        if (!info) return null;
+        signal.throwIfAborted();
+        let opened: Awaited<ReturnType<typeof blobStore.openBlobFile>>;
+        try {
+          opened = await blobStore.openBlobFile(blobStore.blobUrl(hash, info.ext));
+        } catch {
+          return null;
+        }
+        try {
+          const result = await readBoundedHandleRange(opened.file, opened.totalSize, offset, length, maxBytes);
+          if (typeof result === 'string') return result;
+          return { bytes: result.bytes, totalSize: result.totalSize, mimeType: info.mimeType || opened.mimeType };
+        } finally {
+          await opened.file.close();
         }
       },
       takeDirDeposit: (ghostId, token, callId) => getDirDepositVault().take(ghostId, token, callId),

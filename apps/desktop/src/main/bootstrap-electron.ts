@@ -1,3 +1,4 @@
+import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { PLUGIN_RETIREMENT_TIMEOUT_MS } from './cindy-brain/pluginRetirement.js';
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
 import { deliverPluginRead, isAccountScopedPluginRead } from './plugin-usage/historyDelivery.js';
@@ -847,9 +848,10 @@ import {
   onRemoteVoiceCallEvent,
   remoteBackgroundInvoke,
   remoteInvoke,
-  revokeController,
+  revokeFromRemoteDesktop,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
+import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
 import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
 import {
   ensureAndAttachIndependentRemoteDaemon,
@@ -1119,6 +1121,7 @@ import {
   createProjectsRootSettingsHandlers,
 } from './createProjectFromTaskHost.js';
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
+import { windowReviewStart } from './reviewer/windowReviewStart.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
 import { registerDesktopMemoryBootstrap } from './maker-host/memory-settings-bootstrap.js';
@@ -1608,6 +1611,10 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
+let capturePickerDocument: ((sender: Electron.WebContents) => { signal: AbortSignal }) | undefined;
+const memberProjectPicks = new WeakMap<AbortSignal, {
+  owner: ReturnType<typeof projectWindowOwnerStamp>; root: ProjectRootIdentity;
+}>();
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
 function sendStampedSessionEvent(channel: string, payload: unknown, stamp: unknown) {
@@ -1820,6 +1827,7 @@ function installHostClientMode(): boolean {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
     trackWebContents(track) {
+      capturePickerDocument = track;
       app.on('web-contents-created', (_event, contents) => track(contents));
       for (const win of BrowserWindow.getAllWindows()) track(win.webContents);
     },
@@ -1829,6 +1837,33 @@ function installHostClientMode(): boolean {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'maker:orca:execution-devices') {
+        return deliverOrcaMemberRead(readMemberOwner, document.signal, async () => {
+          const revision = getPeerAccessRevision();
+          const self = getSelfDeviceId();
+          const result = await ipcProxy.invoke(entry, args, document) as { devices: import('@cindy/device-link').OrcaExecutionDeviceView[] };
+          if (revision !== getPeerAccessRevision() || self !== getSelfDeviceId())
+            throwIpcError('PRECONDITION_FAILED', 'Device directory changed');
+          const disabled = readDeviceLinkSettings().disabledControlDeviceIds;
+          return { devices: result.devices.filter(({ deviceId }) => {
+            const state = getPeerControlState(deviceId);
+            return deviceId !== self && !disabled.includes(deviceId) && !isAccessRevokedByPeer(deviceId)
+              && !state.disabled && (state.online !== false || hasOfflineDirectPath(deviceId)) && state.available !== false;
+          }) };
+        });
+      }
+      if (entry.channel === 'maker:review:start') {
+        const peer = platformClient?.id;
+        if (!peer) throw new Error('[PRECONDITION_FAILED] Review window unavailable');
+        return windowReviewStart(event, document, readMemberOwner, args[0], request => ipcProxy.invoke(entry, [{ ...request, peer }], document), () => platformClient?.id);
+      }
+      if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:switch-focus'
+        || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
+        const pick = entry.channel === 'maker:worker:project-context' ? memberProjectPicks.get(document.signal) : undefined;
+        const pickedProject = pick && args[1] === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
+          ? pick.root : undefined;
+        return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, { ...document, pickedProject }));
       }
       if (entry.channel === 'ghosts:handoff-folder') {
         if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
@@ -7593,7 +7628,8 @@ const registerIpcHandlers = () => {
       registerAtContextListIpc(() => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
       registerChatDisplayCacheIpc(projectWindowOwnerStamp);
       registerClientDesktopCommands(ipcMain, () =>
-        isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
+        isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(), undefined,
+        () => hostManagementIpcProxy?.supports(findHostIpcEntry('maker:review:start')!) ?? Promise.resolve(null));
       try {
         registerComputerUseIpc();
       } catch (err) {
@@ -7885,14 +7921,22 @@ const registerIpcHandlers = () => {
 
   ipcMain.handle(
     'show-open-directory-dialog',
-    async (): Promise<{ canceled: boolean; path?: string }> => {
-      const targetWin = getWindow() ?? BrowserWindow.getFocusedWindow();
+    async (event): Promise<{ canceled: boolean; path?: string }> => {
+      const origin = hostClientMode && event.senderFrame === event.sender.mainFrame && isTrustedAppRendererEvent(event)
+        ? capturePickerDocument?.(event.sender) : undefined;
+      const owner = origin && projectWindowOwnerStamp();
+      const targetWin = origin ? BrowserWindow.fromWebContents(event.sender) : getWindow() ?? BrowserWindow.getFocusedWindow();
       if (!targetWin) return { canceled: true };
       const result = await dialog.showOpenDialog(targetWin, {
         properties: ['openDirectory', 'createDirectory'],
       });
       if (result.canceled || result.filePaths.length === 0) {
         return { canceled: true };
+      }
+      if (origin && owner?.dataOwnerId) {
+        const root = await captureProjectRoot(result.filePaths[0]!).catch(() => null);
+        if (root && !origin.signal.aborted && matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp()))
+          memberProjectPicks.set(origin.signal, { owner, root });
       }
       return { canceled: false, path: result.filePaths[0] };
     },
@@ -10886,7 +10930,7 @@ app.on('ready', async () => {
   if (isIndependentRemoteDaemonOptIn()) {
     setRemoteDesktopDelegatedCheck(isRemoteDesktopDelegatedToDaemon);
     void ensureAndAttachIndependentRemoteDaemon({
-      capabilities: sameAccountCapabilities(),
+      capabilities: sameAccountCapabilities(false),
       onInvoke: dispatchDaemonBusinessInvoke,
       loadDesktopVideoIce: (peer) => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
       getSettings: () => {
@@ -10994,7 +11038,7 @@ app.on('ready', async () => {
     isGlobalVoiceInputOverlaySender,
     {
       name: getControllerName,
-      revoke: revokeController,
+      revoke: revokeFromRemoteDesktop,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
       notifyRemoteDesktopSessionChanged,
     },

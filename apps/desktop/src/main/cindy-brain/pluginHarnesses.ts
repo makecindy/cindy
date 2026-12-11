@@ -120,7 +120,7 @@ export interface PluginHarnessUsageReadOptions {
   force?: boolean;
   onTimeout?(): void;
   onPreview?(usage: GhostHarnessUsage): void;
-  onProbeResult?(usage: GhostHarnessUsage | null): void;
+  onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void;
 }
 
 export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry {
@@ -230,17 +230,18 @@ type UsageFlightOutcome =
   | { kind: 'value'; value: GhostHarnessUsage | null; probeResult?: GhostHarnessUsage | null }
   | { kind: 'worker-failure'; timedOut?: boolean; fallbackValue: GhostHarnessUsage | null };
 
-function usageFromFlight(outcome: UsageFlightOutcome, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
+function usageFromFlight(outcome: UsageFlightOutcome, startedAtMs: number, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
   if (outcome.kind === 'worker-failure') {
     if (outcome.timedOut) options?.onTimeout?.();
     if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
     return outcome.fallbackValue;
   }
-  if (outcome.probeResult !== undefined) options?.onProbeResult?.(outcome.probeResult);
+  if (outcome.probeResult !== undefined) options?.onProbeResult?.(outcome.probeResult, startedAtMs);
   return outcome.value;
 }
 
 interface UsageFlightRecord {
+  startedAtMs: number;
   generation: number;
   promise: Promise<UsageFlightOutcome>;
   preview: Promise<GhostHarnessUsage>;
@@ -433,7 +434,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         });
         const outcome = await existingFlight.promise;
         if (!isCurrent()) return null;
-        return usageFromFlight(outcome, options);
+        return usageFromFlight(outcome, existingFlight.startedAtMs, options);
       }
 
       const entry = usageCache.get(cacheKey);
@@ -512,14 +513,14 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         target.backoffUntil = 0;
         return { kind: 'value', value: parsed, probeResult: parsed };
       })();
-      const flightRecord: UsageFlightRecord = { generation: startGen, promise: flight, preview: firstReading.promise };
+      const flightRecord: UsageFlightRecord = { startedAtMs: now, generation: startGen, promise: flight, preview: firstReading.promise };
       usageInFlight.set(cacheKey, flightRecord);
       try {
         const outcome = await flight;
         if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
           return null;
         }
-        return usageFromFlight(outcome, options);
+        return usageFromFlight(outcome, now, options);
       } catch (err) {
         if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
         const failedAt = nowFn();

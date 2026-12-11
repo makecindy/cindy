@@ -742,7 +742,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return row ? scheduleRunToCamel(row) : null;
   }
 
-  async claimInterruptedRun(sessionId: string, heartbeatAt: number): Promise<ScheduleRun | null> {
+  async settleInterruptedRemoteRun(runId: string, sessionId: string, finishedAt: number, error?: string): Promise<void> {
+    this.admitWrite();
+    const [settled] = await this.getDb().update(scheduleRuns).set({
+      status: error ? 'failed' : 'success', finishedAt, errorMsg: error ?? null,
+    }).where(and(
+      eq(scheduleRuns.id, runId), eq(scheduleRuns.sessionId, sessionId),
+      eq(scheduleRuns.status, 'interrupted'), eq(scheduleRuns.errorMsg, 'app restarted'),
+    )).returning({ id: scheduleRuns.id });
+    if (settled) this.bumpSidebarIndexCache();
+  }
+
+  async claimInterruptedRun(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<ScheduleRun | null> {
     this.admitWrite();
     const [row] = await this.getDb().update(scheduleRuns).set({
       status: 'running', heartbeatAt, finishedAt: null, errorMsg: null, readAt: null,
@@ -751,6 +762,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       JOIN schedules s ON s.id = r.schedule_id
       JOIN sessions t ON t.id = r.session_id
       WHERE r.session_id = ${sessionId}
+        ${expectedRunId === undefined ? sql`` : sql`AND r.id = ${expectedRunId}`}
         AND r.status = 'interrupted' AND r.error_msg = 'app restarted'
         AND s.status = 'active' AND s.source != 'bot'
         AND COALESCE(s.execution_mode, 'agent') = 'agent'

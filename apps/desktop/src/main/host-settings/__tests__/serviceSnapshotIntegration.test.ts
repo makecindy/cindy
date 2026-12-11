@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { HostSettingsDomain, HostSettingsUpdate } from '../../../shared/hostSettings.js';
 
 const isolated = vi.hoisted(() => ({
-  root: '', owner: 'fixture-owner', generation: 1, pending: false,
+  root: '', owner: 'fixture-owner', generation: 1, pending: false, managed: true,
   forbiddenOwnerLoad: vi.fn(() => { throw new Error('No session loading or owner-scoped getter'); }),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -18,16 +18,17 @@ vi.mock('../../appearance-settings-ipc.js', async () => {
     resetAppearanceFromSettings: async () => { appearanceApplied(); return store.resetAppearanceSettings(); },
   };
 });
-const appWindow = vi.hoisted(() => ({ userPrompt: '', answers: true }));
+const appWindow = vi.hoisted(() => ({ userPrompt: '', answers: true, onRead: vi.fn() }));
 vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../app-settings/preferences.js')>(),
   manageAppPreferences: async (operation: string, _patch?: unknown, _visibility?: unknown, { userPrompt }: { userPrompt?: string } = {}) => {
     if (!appWindow.answers || operation !== 'user-prompt') throw new Error('PREFERENCE_WINDOW_NOT_READY');
     if (userPrompt !== undefined) appWindow.userPrompt = userPrompt;
+    else appWindow.onRead();
     return { value: {}, userPrompt: appWindow.userPrompt };
   },
 }));
-vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
+vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => isolated.managed ? {} : null }));
 vi.mock('../../logger.js', () => ({ createLogger: () => isolated.logger }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => isolated.logger } }));
 vi.mock('../../appSessionState.js', () => ({
@@ -44,7 +45,7 @@ import {
 } from '../index.js';
 import { projectSettingsSnapshot } from '../snapshotProjection.js';
 import { inspectPreferenceSettingsForSnapshot } from '../readers/preferences.js';
-import { captureHostPersonalization } from '../startup.js';
+import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../startup.js';
 import { readPersonalization } from '../personalization.js';
 import { writeDatabaseSizeWarningSettings } from '../../database-size-warning-settings.js';
 
@@ -58,8 +59,8 @@ async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdat
 }
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-service-snapshot-'));
-  isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false;
-  appWindow.userPrompt = ''; appWindow.answers = true;
+  isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false; isolated.managed = true;
+  appWindow.userPrompt = ''; appWindow.answers = true; appWindow.onRead.mockReset();
   vi.clearAllMocks(); warning.mockImplementation(() => {});
   configureHostSettingsApplication({ databaseWarning: warning });
 });
@@ -250,5 +251,69 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     fs.writeFileSync(file, '{broken-fixture');
     expect(projectSettingsSnapshot(readHostSettings()).databaseWarning).toEqual({ status: 'unavailable', scope: 'profile', boundary: 'immediate' });
     expect(fs.readFileSync(file, 'utf8')).toBe('{broken-fixture');
+  });
+});
+
+
+describe('本机后台新普通任务的个性化启动快照', () => {
+  type Startup = Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] & Parameters<typeof captureHostPersonalization>[0];
+
+  it('按启动时保存值冻结快照，清空后只影响下一任务', async () => {
+    isolated.managed = false;
+    appWindow.userPrompt = 'synthetic instruction';
+    const first: Startup = { agentKind: 'codex' };
+    await inheritDesktopOrdinaryUserPrompt(first);
+    await captureHostPersonalization(first);
+    expect(first.hostStartupPreferences?.userPrompt).toBe('synthetic instruction');
+    appWindow.userPrompt = '';
+    const next: Startup = { agentKind: 'codex' };
+    await inheritDesktopOrdinaryUserPrompt(next);
+    await captureHostPersonalization(next);
+    expect(next.hostStartupPreferences?.userPrompt).toBe('');
+    expect(first.hostStartupPreferences?.userPrompt).toBe('synthetic instruction');
+    expect(appWindow.onRead).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['explicit override', ''])('保留显式调用值 %j，不读取窗口', async userPrompt => {
+    isolated.managed = false;
+    appWindow.userPrompt = 'saved value';
+    const opts: Startup = { agentKind: 'codex', userPrompt };
+    await inheritDesktopOrdinaryUserPrompt(opts);
+    expect(opts.userPrompt).toBe(userPrompt);
+    expect(appWindow.onRead).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { agentKind: 'acp' }, { agentDeviceId: 'other-device' }, { remoteHostId: 'other-host' },
+    { reviewMode: true },
+  ])('不向其他执行范围读取本机指令 %j', async patch => {
+    isolated.managed = false;
+    const opts = { agentKind: 'codex', ...patch } as Startup;
+    await inheritDesktopOrdinaryUserPrompt(opts);
+    expect(opts.userPrompt).toBeUndefined();
+    expect(appWindow.onRead).not.toHaveBeenCalled();
+  });
+
+  it('窗口返回时若 owner 已变化，拒绝把新 owner 的文字写入旧任务', async () => {
+    isolated.managed = false;
+    appWindow.onRead.mockImplementationOnce(() => {
+      isolated.owner = 'different-owner'; isolated.generation += 1; appWindow.userPrompt = 'different owner';
+    });
+    const opts: Startup = { agentKind: 'codex' };
+    await expect(inheritDesktopOrdinaryUserPrompt(opts)).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    expect(opts.userPrompt).toBeUndefined();
+  });
+
+  it('窗口未就绪保留旧启动行为，边界待定时不读取指令', async () => {
+    isolated.managed = false;
+    const first: Startup = { agentKind: 'codex' };
+    appWindow.answers = false;
+    await inheritDesktopOrdinaryUserPrompt(first);
+    expect(first.userPrompt).toBeUndefined();
+    appWindow.answers = true; isolated.pending = true;
+    const next: Startup = { agentKind: 'codex' };
+    await inheritDesktopOrdinaryUserPrompt(next);
+    expect(next.userPrompt).toBeUndefined();
+    expect(appWindow.onRead).not.toHaveBeenCalled();
   });
 });

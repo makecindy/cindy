@@ -803,10 +803,7 @@
     "title": "回复失败",
     "one": "{{name}} 回复失败",
     "oneAnonymous": "1 条回复失败",
-    "many_one": "{{count}} 条回复失败",
-    "many_other": "{{count}} 条回复失败",
-    "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
-    "dismissAll": "全部清除"
+    "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复"
   },
   "topicCard": {
     "replyTopic": "回复话题",

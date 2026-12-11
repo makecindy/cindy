@@ -23,7 +23,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "ipaddr.js": "^2.4.0",
     "playwright-core": "1.64.0",
     "sharp": "^0.35.0",
