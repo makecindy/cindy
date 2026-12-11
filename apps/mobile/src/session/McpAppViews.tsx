@@ -5,7 +5,7 @@ import { mcpAppFrameUrlAllowed } from '@cindy/maker-shared/mcp-apps';
 import { navigateRemoteSettings, parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { router } from 'expo-router';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useTheme } from '@/theme';
 import { NativeMcpAppHost, NativeMcpAppSlot, mcpAppSurfaceAvailable } from './NativeMcpAppSurface';
@@ -23,7 +23,7 @@ export const useMcpAppViews = () => useContext(Context);
 export { NativeMcpAppSlot, mcpAppSurfaceAvailable };
 
 export function McpAppViewsProvider({ children }: { children: ReactNode }) {
-  const { invoke, readDeviceList, getUserCloseEpoch, onUserClose, prepareViewPackageLink } = useDeviceLink();
+  const { invoke, readDeviceList, getUserCloseEpoch, onUserClose, prepareViewPackageLink } = useDeviceLinkActions();
   const views = useRef(new Set<McpAppView>());
   const mounted = useRef(true);
   const [, refresh] = useState(0);

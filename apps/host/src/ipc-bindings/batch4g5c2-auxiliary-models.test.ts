@@ -46,6 +46,8 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { MODEL_GROUP_ALIGNMENT_WINDOW_MS } from '../../../desktop/src/main/model-groups/alignmentCore.ts';
 import { createModelGroupAlignmentRuntime } from '../../../desktop/src/main/model-groups/alignmentSessionCore.ts';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import type { ModelGroupCandidate } from '../../../desktop/src/shared/modelGroups.ts';
+import { writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
 import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
 import { readProviderOrder } from '../../../desktop/src/main/maker-host/provider-order-store.ts';
@@ -676,6 +678,230 @@ test('Host alignment refuses stale decisions and reports blocked targets without
   assert.equal(runtime.undo(selection.id, second.planId).undone, 0);
   assert.equal(runtime.undo(selection.id, first.planId).undone, 1);
   assert.equal((await runtime.pending(other.id)).length, 1);
+});
+
+const alignmentFixtureNow = Date.now();
+const alignmentRoute = { type: 'route' as const, id: ROUTE_ID };
+const alignmentA = { agentKind: 'codex' as const, providerId: 'fixture-align-a', model: 'fixture-model' };
+const alignmentB = { ...alignmentA, providerId: 'fixture-align-b' };
+
+function alignmentRuntime(overrides: Partial<Parameters<typeof createModelGroupAlignmentRuntime>[0]> = {}) {
+  return createModelGroupAlignmentRuntime({
+    scope: activeOwnerScopeKey, profileHeld: () => false, now: () => alignmentFixtureNow,
+    refresh: async () => {}, running: () => new Set(),
+    candidateFacts: async route => route.candidates.map(candidate => ({
+      available: true, modelName: candidate.model, sourceName: candidate.providerId, windows: null, contextWindow: 128_000,
+    })),
+    ...overrides,
+  });
+}
+
+async function insertAlignmentTasks(prefix: string, count: number, candidate: ModelGroupCandidate,
+  selection = alignmentRoute, picked = candidate, window = 128_000, tokens = 20) {
+  const ids = Array.from({ length: count }, (_, index) => `${prefix}-${index}`);
+  await getDbClient().drizzle.insert(sessions).values(ids.map(id => ({
+    id, providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind,
+    createdAt: alignmentFixtureNow, updatedAt: alignmentFixtureNow, lastActivityAt: alignmentFixtureNow - 1,
+    contextWindow: window, contextTokens: tokens,
+  }))).run();
+  for (const id of ids) assert.equal(bindModelGroupSession(id, selection, modelGroupCandidateKey(picked), alignmentFixtureNow), true);
+  return ids;
+}
+
+test('Host alignment composes an automatic parent across model children and writes only eligible child targets', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const model = 'fixture/shared';
+  const [, template] = subscriptionThenManaged(model, 'Fixture model');
+  const names = ['align-parent-a', 'align-parent-b', 'align-parent-c'];
+  const providers = names.map((id, index) => ({
+    ...template, id, name: id, logoKind: 'openai' as const, auth: { method: 'none' as const },
+    models: { codex: [
+      ...template.models.codex!,
+      ...(index === 2 ? [] : template.models.codex!.map(entry => ({ ...entry, id: 'fixture/second-child' }))),
+    ] },
+  }));
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  await h.groups.handlers.get({ includeSourceRoutes: true });
+  writeModelGroupsConfig({ routes: [], autoStrategy: { 'auto:openai': 'rotate' } });
+  const config = await h.groups.handlers.get({ includeSourceRoutes: true });
+  const parent = config.sourceRoutes?.find(item => item.id === 'auto:openai');
+  assert.ok(parent);
+  assert.equal(parent.sources.length, 3);
+  const children = config.routes.filter(item => item.parent?.id === parent.id);
+  assert.equal(children.length, 2);
+  for (const child of children) {
+    const candidate = child.candidates.find(item => item.providerId === names[0]);
+    assert.ok(candidate);
+    await insertAlignmentTasks(child.id, 4, candidate, { type: 'route', id: child.id });
+  }
+  let reads = 0;
+  const runtime = alignmentRuntime({ candidateFacts: async route => {
+    reads++;
+    return route.candidates.map(candidate => ({
+      available: true, modelName: candidate.model, sourceName: candidate.providerId, windows: null, contextWindow: 128_000,
+    }));
+  } });
+  const plan = await runtime.plan(parent.id);
+  assert.equal(reads, 2);
+  assert.equal(plan.total, 8);
+  assert.deepEqual(plan.sources.map(source => source.actual).sort((a, b) => b - a), [8, 0, 0]);
+  assert.ok(plan.moves.length >= 4);
+  for (const move of plan.moves) {
+    const child = children.find(item => move.sessionId.startsWith(item.id));
+    assert.ok(child?.candidates.some(item => modelGroupCandidateKey(item) === move.targetKey));
+  }
+  assert.equal((await runtime.apply(parent.id, plan.planId)).pending, plan.moves.length);
+  assert.deepEqual((await runtime.pending(parent.id)).map(item => item.targetKey).sort(), plan.moves.map(item => item.targetKey).sort());
+  assert.equal((await runtime.plan(parent.id)).aligned, true);
+});
+
+test('Host alignment uses a task account override even when the stored pick was a generic route', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  const original = { ...alignmentA, providerId: 'openai' };
+  const a = { ...original, accountId: 'fixture-route-account' };
+  const b = { ...original, accountId: 'default' };
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Accounts', strategy: 'rotate', candidates: [a, b] }] });
+  const ids = await insertAlignmentTasks('account-override', 4, a, alignmentRoute, original);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  await writeAccountBindings(ids.map(id => `task:${id}`), 'openai', b.accountId);
+  const throughHost = await h.groups.handlers.alignmentPlan({ routeId: ROUTE_ID });
+  assert.deepEqual(throughHost.sources.map(source => source.actual), [0, 4]);
+  const calls: string[] = [];
+  const runtime = alignmentRuntime({ taskAccount: (id, providerId) => {
+    assert.equal(providerId, 'openai');
+    calls.push(id);
+    return b.accountId;
+  } });
+  const plan = await runtime.plan(ROUTE_ID);
+  assert.deepEqual(calls.sort(), ids.sort());
+  assert.deepEqual(plan.sources.map(source => source.actual), [0, 4]);
+  assert.equal(plan.moves[0]?.targetKey, modelGroupCandidateKey(a));
+  assert.deepEqual(await runtime.apply(ROUTE_ID, plan.planId), { planId: plan.planId, pending: 1 });
+});
+
+test('Host alignment falls back to a generic provider source and stops when the route or its owner disappears', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  const runtime = alignmentRuntime({ taskAccount: () => 'fixture-account-not-expanded' });
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Generic account', strategy: 'rotate', candidates: [alignmentA, alignmentB] }] });
+  await insertAlignmentTasks('generic-account', 4, alignmentA);
+  const plan = await runtime.plan(ROUTE_ID);
+  assert.deepEqual(plan.sources.map(source => source.actual), [4, 0]);
+  assert.equal(plan.moves[0]?.targetKey, modelGroupCandidateKey(alignmentB));
+  await assert.rejects(runtime.plan('removed-route'), { code: 'PRECONDITION_FAILED' });
+  let scope = activeOwnerScopeKey();
+  const interrupted = alignmentRuntime({
+    scope: () => scope,
+    refresh: async () => { scope = 'generation-advanced'; },
+  });
+  await assert.rejects(interrupted.apply(ROUTE_ID, plan.planId), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(await runtime.pending(ROUTE_ID), []);
+});
+
+test('Host alignment keeps ACP in its own provider and requires a usable window', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  const a = { agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine', model: 'large' };
+  const b = { ...a, model: 'small' };
+  const otherEngine = { ...a, providerId: 'acp-plugin:fixture:other' };
+  const claude = { ...alignmentB, agentKind: 'cc' as const };
+  const set = (candidates: ModelGroupCandidate[]) => h.groups!.handlers.set({ routes: [{
+    id: ROUTE_ID, name: 'Plugin', strategy: 'rotate', candidates,
+  }] });
+  await insertAlignmentTasks('acp-window', 4, a, alignmentRoute, a, 128_000, 0);
+  set([a, otherEngine, alignmentB, claude]);
+  let targetWindow: number | undefined;
+  const runtime = alignmentRuntime({ candidateFacts: async route => route.candidates.map(candidate => ({
+    available: true, modelName: candidate.model, sourceName: candidate.providerId, windows: null,
+    contextWindow: candidate.model === b.model ? targetWindow : undefined,
+  })) });
+  const incompatible = await runtime.plan(ROUTE_ID);
+  assert.equal(incompatible.moves.length, 0);
+  assert.deepEqual(incompatible.blocked, ['engine']);
+  set([a, b]);
+  assert.deepEqual((await runtime.plan(ROUTE_ID)).blocked, ['context']);
+  targetWindow = 24_000;
+  assert.deepEqual((await runtime.plan(ROUTE_ID)).blocked, ['context']);
+  targetWindow = 128_000;
+  assert.equal((await runtime.plan(ROUTE_ID)).moves[0]?.targetKey, modelGroupCandidateKey(b));
+});
+
+test('Host alignment rejects a stale owner plan and never projects another owner’s pending bindings', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  const config = { routes: [{ id: ROUTE_ID, name: 'Owner scope', strategy: 'rotate' as const, candidates: [alignmentA, alignmentB] }] };
+  const runtime = alignmentRuntime();
+  const layout = hostRuntimeLayout();
+  const otherOwner = 'other-alignment-owner';
+  const originalDb = getDbClient();
+  const originalPath = ownerScopedUserDataPath('model-group-session-bindings.json');
+  h.groups.handlers.set(config);
+  await insertAlignmentTasks('same-ids', 6, alignmentA);
+  const previous = await runtime.plan(ROUTE_ID);
+  const pending = await runtime.apply(ROUTE_ID, previous.planId);
+  assert.equal(pending.pending, 2);
+  const originalBytes = fs.readFileSync(originalPath, 'utf8');
+  const opened = await openOwnerDatabase({
+    userDataDir: h.profileDir, ownerId: otherOwner, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const otherDb = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  try {
+    configureHostOwner({ userDataDir: h.profileDir, ownerId: otherOwner });
+    setCurrentDbClient(otherDb, otherOwner);
+    assert.deepEqual(await runtime.pending(ROUTE_ID), []);
+    h.groups.handlers.set(config);
+    await insertAlignmentTasks('same-ids', 6, alignmentA);
+    const current = await runtime.plan(ROUTE_ID);
+    assert.deepEqual(current.moves, previous.moves);
+    assert.notEqual(current.planId, previous.planId);
+    await assert.rejects(runtime.apply(ROUTE_ID, previous.planId), { code: 'PRECONDITION_FAILED' });
+    assert.deepEqual(await runtime.pending(ROUTE_ID), []);
+    assert.equal(fs.readFileSync(originalPath, 'utf8'), originalBytes);
+  } finally {
+    configureHostOwner({ userDataDir: h.profileDir, ownerId: OWNER });
+    setCurrentDbClient(originalDb, OWNER);
+    await otherDb.dispose();
+  }
+  assert.equal((await runtime.pending(ROUTE_ID)).length, 2);
+});
+
+test('Host alignment persists complete batches when apply, undo, and a route change interleave', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Races', strategy: 'rotate', candidates: [alignmentA, alignmentB] }] });
+  await insertAlignmentTasks('apply-race', 6, alignmentA);
+  const file = ownerScopedUserDataPath('model-group-session-bindings.json');
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8')).bindings as Record<string, { alignment?: unknown; pickedKey: string }>;
+  const markings = () => Object.values(read()).filter(binding => binding.alignment).length;
+  const runtime = alignmentRuntime();
+  const original = await runtime.plan(ROUTE_ID);
+  const results = await Promise.allSettled([runtime.apply(ROUTE_ID, original.planId), runtime.apply(ROUTE_ID, original.planId)]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(markings(), 2);
+  const stale = runtime.apply(ROUTE_ID, original.planId);
+  const staleAssertion = assert.rejects(stale, { code: 'PRECONDITION_FAILED' });
+  assert.equal(runtime.undo(ROUTE_ID, original.planId).undone, 2);
+  await staleAssertion;
+  assert.equal(markings(), 0);
+
+  let liveReads = 0;
+  const moved = original.moves[1].sessionId;
+  const race = alignmentRuntime({ running: () => {
+    if (++liveReads === 2) assert.equal(bindModelGroupSession(moved, alignmentRoute, modelGroupCandidateKey(alignmentB), alignmentFixtureNow + 1), true);
+    return new Set();
+  } });
+  const next = await runtime.plan(ROUTE_ID);
+  await assert.rejects(race.apply(ROUTE_ID, next.planId), { code: 'PRECONDITION_FAILED' });
+  assert.equal(markings(), 0);
+  assert.equal(read()[moved].pickedKey, modelGroupCandidateKey(alignmentB));
+
+  let reads = 0;
+  const newest = await runtime.plan(ROUTE_ID);
+  const started = alignmentRuntime({ running: () => new Set(++reads === 2 ? [newest.moves[0].sessionId] : []) });
+  await assert.rejects(started.apply(ROUTE_ID, newest.planId), { code: 'PRECONDITION_FAILED' });
+  assert.equal(markings(), 0);
 });
 
 test('Host session reads and binding updates both project the live account for an automatic route', { timeout: TEST_TIMEOUT_MS }, async t => {

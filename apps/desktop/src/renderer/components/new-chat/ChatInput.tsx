@@ -576,6 +576,7 @@ interface ChatInputProps {
   sessionModelPickRef?: { current: SessionModelPick | null };
   modelPickerRequest?: number;
   onModelPickerRequestConsumed?: (nonce: number) => void;
+  onModelPickerIdleClose?: () => void;
   onSend: (
     message: string,
     model: string,
@@ -923,6 +924,7 @@ export function ChatInput({
   sessionModelPickRef,
   modelPickerRequest,
   onModelPickerRequestConsumed,
+  onModelPickerIdleClose,
   onSend,
   onComposerTyping,
   onComposerVoiceBusyChange,
@@ -1812,8 +1814,17 @@ export function ChatInput({
     if (effectiveAgentDeviceId) return agentDeviceModelMemoryAccessors(effectiveAgentDeviceId);
     if (modelMemoryOverride) return modelMemoryOverride;
     if (deviceLinkDeviceId) return undefined;
-    return LOCAL_MODEL_MEMORY;
-  }, [effectiveAgentDeviceId, deviceLinkDeviceId, modelMemoryOverride, sshHostId]);
+    if (!sessionId || ('__CINDY_HOST_WEB__' in window && window.__CINDY_HOST_WEB__ === true)) return LOCAL_MODEL_MEMORY;
+    const save = (agent: AgentKind, providerId: string, model: string, patch: { effort?: Effort; fast?: boolean | 'ultrafast' }) => {
+      void window.electronAPI.setSessionModelPref({ sessionId, agent, providerId, model, ...patch })
+        .catch(error => toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' }))));
+    };
+    return {
+      ...LOCAL_MODEL_MEMORY,
+      setEffort: (agent, providerId, model, effort) => save(agent, providerId, model, { effort }),
+      setFast: (agent, providerId, model, fast) => save(agent, providerId, model, { fast }),
+    };
+  }, [effectiveAgentDeviceId, deviceLinkDeviceId, modelMemoryOverride, sshHostId, sessionId, t]);
   const taskComputerModelMemory = deviceLinkDeviceId ? modelMemoryOverride : LOCAL_MODEL_MEMORY;
 
   const remoteAgentOptions = useMemo<RemoteAgentSelectorOptions | undefined>(
@@ -6270,10 +6281,12 @@ export function ChatInput({
       const sourceRemoteDeviceId =
         (sessionId ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId)) : deviceLinkDeviceId) ??
         undefined;
+      const ownerAtChange = getDataOwnerGeneration();
       const persisted = await persistFastModeChange(enabled, {
         remoteDeviceId: sourceRemoteDeviceId,
       });
       if (!persisted) return false;
+      if (!isDataOwnerGenerationCurrent(ownerAtChange)) return true;
       if (modelId && currentModelAgentKind && memoryProviderId) {
         modelMemory?.setFast(currentModelAgentKind, memoryProviderId, modelId, enabled);
       }
@@ -8960,6 +8973,7 @@ export function ChatInput({
                         : undefined
                     }
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
+                    onPickerIdleClose={onModelPickerIdleClose}
                     sshCodex={sshCodexCatalog}
                     modelId={activeModel}
                     effort={activeEffort}

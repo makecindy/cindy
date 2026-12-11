@@ -233,6 +233,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),
     readSession: readSwitchOfferSessionRow,
+    taskAccount: readSessionBoundSubscriptionAccount,
     isShared: () => false,
     hasGoal: async () => false,
   });

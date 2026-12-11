@@ -4276,6 +4276,9 @@
     "providers": {
       "imagesOnly": "Apenas imagens",
       "tasksInUse": {
+        "modelFilter": "Filtrar por modelo",
+        "modelFilterAll": "Todos os modelos",
+        "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
         "count": {
           "running_many": "{{count}} em execução",
@@ -18901,7 +18904,9 @@
       "gatewayProxyTokenInvalid": "As credenciais do Cindy AI não são mais válidas. Clique em Tentar novamente. Se acontecer de novo, saia e entre novamente",
       "gatewayProxyTokenInvalidNoRetry": "As credenciais do Cindy AI não são mais válidas. Se acontecer de novo, saia e entre novamente",
       "modelAccessDenied": "Sua conta atual do provedor de modelos não tem acesso a este modelo. Troque de modelo ou confirme as permissões.",
-      "providerSafetyRefusal": "A política de segurança do provedor do modelo bloqueou esta resposta. Ajuste sua solicitação antes de enviar novamente",
+      "providerSafetyRefusal": "A política de segurança do provedor de modelos bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
+      "switchModelAndRetry": "Trocar modelo e tentar novamente",
+      "switchModelAndRetryTitle": "Escolher outro modelo e tentar este turno novamente",
       "silentStopContinue": "Continuar",
       "silentStopContinueTitle": "Continuar a tarefa atual",
       "piTransportClosed": "Conexão remota do Pi interrompida (canal SSH fechado). A tarefa remota continua em execução — reconecte para continuar.",
@@ -18911,7 +18916,7 @@
       "contextOverflow": "Esta solicitação excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os em partes.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo original; a mensagem não foi enviada.",
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
-      "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação e tente enviar novamente.",
+      "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
       "overloadRetryingNoCountWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente…",
       "overloadRetryingNoCount": "O serviço do modelo está ocupado. Tentando novamente de forma automática…",
@@ -20182,8 +20187,8 @@
         "summaryWithProvider": "O Cindy enviou sua solicitação exatamente como você escreveu, mas a política de segurança e conteúdo de {{provider}} bloqueou a saída. Isso não é moderação do Cindy nem bloqueio de plugins locais.",
         "cause1": "O pedido, um anexo ou o contexto anterior acionou as regras de segurança do provedor.",
         "cause2": "Um filtro de segurança interrompeu a geração da resposta no meio.",
-        "action1": "Tentar novamente do mesmo jeito costuma gerar o mesmo bloqueio; reformule ou remova o trecho sensível antes de reenviar.",
-        "action2": "Se o contexto anterior causou o bloqueio, inicie uma nova tarefa ou troque de modelo."
+        "action1": "Use «Trocar modelo e tentar novamente» para continuar com outro modelo (o mesmo modelo costuma gerar o mesmo bloqueio) ou reformule antes de reenviar.",
+        "action2": "Com a troca automática de Roteamento inteligente ativada, bloqueios de segurança mudam automaticamente para outro modelo mantendo o histórico anterior."
       },
       "overload": {
         "title": "Por que o serviço está sobrecarregado",
@@ -24498,6 +24503,7 @@
         "name": "Nome do favorito",
         "limit": "Você pode salvar até 50 favoritos. Remova um para salvar outro.",
         "invalid": "Algumas configurações precisam de atenção.",
+        "conflict": "Esta equipe salva foi atualizada em outro lugar.",
         "writeFailed": "Não foi possível salvar as alterações nos favoritos.",
         "fix": {
           "executionDevice": "Verifique o computador em que este membro é executado.",

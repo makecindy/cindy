@@ -117,11 +117,15 @@ export async function reconcileHostMedia(profileDir: string, ownerId: string, db
   const report = await reconcileBlobs(hostBlobStore, db);
   const hashOf = (file: { absPath: string }) => path.basename(file.absPath).slice(0, 64);
   const candidates = new Set(report.orphanFiles.map(hashOf));
-  const referenced = candidates.size ? knownMediaReferences(profileDir, ownerId, db, candidates) : new Set<string>();
-  if (referenced) {
-    for (const url of getHostProtectedDraftMediaUrlsSync()) {
-      const parsed = hostBlobStore.parseBlobUrl(url);
-      if (parsed?.hash) referenced.add(parsed.hash);
+  let referenced = candidates.size ? knownMediaReferences(profileDir, ownerId, db, candidates) : new Set<string>();
+  if (referenced && candidates.size) {
+    try {
+      for (const url of getHostProtectedDraftMediaUrlsSync(ownerId)) {
+        const parsed = hostBlobStore.parseBlobUrl(url);
+        if (parsed?.hash) referenced.add(parsed.hash);
+      }
+    } catch {
+      referenced = null;
     }
   }
   const orphanFiles = referenced
