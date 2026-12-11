@@ -252,3 +252,54 @@ it('attaches allowlisted failure reasons when the Wayland data-control writer fa
     vi.useRealTimers();
   }
 });
+it('writes text via /usr/bin/wl-copy stdin without argv exposure and enforces exit and timeout checks', async () => {
+  const { writeWlCopyText, WL_COPY_EXECUTABLE } = await import('../linuxWaylandDataControl');
+  const endSpy = vi.fn();
+  const okChild = Object.assign(new EventEmitter(), {
+    stdin: {
+      on: vi.fn(),
+      end: vi.fn((text: string, encoding: string) => {
+        endSpy(text, encoding);
+        okChild.emit('exit', 0, null);
+      }),
+    },
+    kill: vi.fn(),
+  });
+  h.spawn.mockReturnValueOnce(okChild);
+  await writeWlCopyText('-secret text');
+  expect(h.spawn).toHaveBeenLastCalledWith(
+    WL_COPY_EXECUTABLE,
+    ['--type', 'text/plain;charset=utf-8'],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  );
+  expect(endSpy).toHaveBeenCalledWith('-secret text', 'utf8');
+
+  const failChild = Object.assign(new EventEmitter(), {
+    stdin: {
+      on: vi.fn(),
+      end: vi.fn(() => {
+        failChild.emit('exit', 1, null);
+      }),
+    },
+    kill: vi.fn(),
+  });
+  h.spawn.mockReturnValueOnce(failChild);
+  await expect(writeWlCopyText('fail')).rejects.toThrow('WL_COPY_FAILED');
+
+  vi.useFakeTimers();
+  try {
+    const hangChild = Object.assign(new EventEmitter(), {
+      stdin: { on: vi.fn(), end: vi.fn() },
+      kill: vi.fn(),
+    });
+    h.spawn.mockReturnValueOnce(hangChild);
+    const pending = writeWlCopyText('hang').catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(2000);
+    const err = await pending;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('WL_COPY_TIMEOUT');
+    expect(hangChild.kill).toHaveBeenCalledWith('SIGKILL');
+  } finally {
+    vi.useRealTimers();
+  }
+});
