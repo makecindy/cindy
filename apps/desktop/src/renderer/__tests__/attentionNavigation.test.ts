@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -57,6 +57,8 @@ function attentionInput(extra: Partial<TaskAttentionInput> = {}): TaskAttentionI
     ...extra,
   };
 }
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('attention task navigation', () => {
   it('merges all three session catalogs by device row and retains the newest object for each row', () => {
@@ -264,5 +266,48 @@ describe('attention task navigation', () => {
     const navigation = actions({ resolveRoute: vi.fn(async () => route) });
     await openSidebarSession('same', session('mac'), navigation);
     expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith(route);
+  });
+});
+
+describe('promoted worker attention navigation', () => {
+  it('opens the promoted lead question and advances after the worker query is consumed', async () => {
+    const lead = session(undefined, { id: 'lead', orcaRole: 'lead', orcaHasPendingQuestion: true });
+    const worker = session(undefined, {
+      id: 'worker',
+      orcaRole: 'worker',
+      orcaLeadSessionId: lead.id,
+    });
+    const other = session(undefined, { id: 'other' });
+    const options = {
+      ...attentionInput({
+        sessions: [lead, worker, other],
+        unpromotedWorkerAttentionIds: new Set(['worker']),
+        localUnreadSessionIds: new Set(['lead', 'worker', 'other']),
+      }),
+      companions: [],
+      pathname: '/cc-agent/archive',
+      activeSessionId: 'archive',
+    };
+    const selected = nextAttentionTarget(options)!;
+    expect(selected.target).toEqual({ kind: 'task', key: 'task::lead', session: lead });
+    const navigation = actions({ activeSessionId: 'archive' });
+    navigation.pendingWorkerQuestion.mockReturnValue({
+      workerSessionId: 'worker',
+      chatSessionId: 'worker-chat',
+    });
+    await openSidebarSession(lead.id, lead, navigation);
+    expect(navigation.expandQuestion).toHaveBeenCalledExactlyOnceWith('worker-chat');
+    expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/lead?worker=worker');
+    expect(navigation.resolveRoute).not.toHaveBeenCalled();
+    const next = nextAttentionTarget({
+      ...options,
+      pathname: '/cc-agent/lead',
+      activeSessionId: 'lead',
+    })!;
+    expect(next.target).toEqual({ kind: 'task', key: 'task::other', session: other });
+    const nextNavigation = actions({ activeSessionId: 'lead' });
+    await openSidebarSession(other.id, other, nextNavigation);
+    expect(nextNavigation.resolveRoute).toHaveBeenCalledExactlyOnceWith('other', other);
+    expect(nextNavigation.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/other');
   });
 });

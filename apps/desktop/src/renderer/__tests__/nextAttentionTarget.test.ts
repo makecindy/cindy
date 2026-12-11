@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import type { SessionStatusInfo } from '@/lib/makerChatStore';
+import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { localOrcaWorkerSessionIds } from '../features/cc-agent/lib/orcaWorkerTaskAttention';
 import type { CompanionTarget } from '../features/bots/companionAttentionTargets';
 import {
   currentAttentionKey,
   localTaskAttentionSignals,
   nextAttentionTarget,
   taskAttentionTargets,
+  unpromotedLocalWorkerAttentionIds,
   type TaskAttentionInput,
 } from '../features/cc-agent/lib/nextAttentionTarget';
 import {
@@ -652,4 +656,354 @@ describe('ambiguous bare session ids', () => {
       ).toEqual(expected);
     },
   );
+});
+
+describe('unpromoted local worker attention', () => {
+  function status(extra: Partial<SessionStatusInfo> = {}): SessionStatusInfo {
+    return {
+      isRunning: false,
+      hasError: false,
+      hasPendingAskUser: false,
+      hasPendingPermission: false,
+      hasPendingPlanReview: false,
+      hasPendingPluginSetup: false,
+      ...extra,
+    };
+  }
+
+  function workers(
+    sessions: Session[],
+    kind: AttentionKind | undefined,
+    extra: { retained?: ReadonlySet<string>; status?: SessionStatusInfo } = {},
+  ) {
+    return unpromotedLocalWorkerAttentionIds({
+      sessions,
+      retainedLocalWorkerSessionIds: extra.retained ?? new Set(),
+      attentionKinds: new Map(kind ? [['worker', kind]] : []),
+      statuses: new Map(extra.status ? [['worker', extra.status]] : []),
+    });
+  }
+
+  it.each(['error', 'awaiting'] as const)(
+    'excludes an orphan local worker with %s attention under the archive filter',
+    (kind) => {
+      const worker = session('worker', { orcaRole: 'worker' });
+      const archived = session('archive', { status: 'archived' });
+      const ids = workers([worker, archived], kind);
+      expect([...ids]).toEqual(['worker']);
+      expect(
+        taskAttentionTargets(
+          input({
+            sessions: [archived, worker],
+            visibleSessionIds: ['archive'],
+            unpromotedWorkerAttentionIds: ids,
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each(['error', 'awaiting'] as const)(
+    'promotes unretained worker %s attention to one lead under the archive filter',
+    (kind) => {
+      const lead = session('lead', { orcaRole: 'lead', orcaHasPendingQuestion: true });
+      const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+      const archived = session('archive', { status: 'archived' });
+      const sessions = [archived, worker, lead];
+      const projectedSignals = localTaskAttentionSignals({
+        sessions,
+        scheduleSessionIndex: new Map(),
+        notifications: new Set(['worker']),
+        orcaLeadWorkerAttention: new Map([['lead', 'awaiting']]),
+        islandActivity: new Map(),
+      });
+      for (const localUnreadSessionIds of [
+        new Set<string>(),
+        projectedSignals.localUnreadSessionIds,
+      ]) {
+        expect(
+          taskAttentionTargets(
+            input({
+              sessions,
+              visibleSessionIds: ['archive'],
+              localUnreadSessionIds,
+              unpromotedWorkerAttentionIds: workers(sessions, kind),
+            }),
+          ),
+        ).toEqual([{ kind: 'task', key: 'task::lead', session: lead }]);
+      }
+    },
+  );
+
+  it.each([
+    undefined,
+    { status: 'deleted' as const },
+    { status: 'archived' as const },
+    { deviceLinkDeviceId: 'mac' },
+    { source: 'bot' as const, companion: { id: 'bot', role: 'canonical' as const } },
+  ])('excludes workers whose lead is unavailable: %j', (metadata) => {
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: 'lead' });
+    const sessions = [
+      worker,
+      ...(metadata ? [session('lead', { orcaRole: 'lead', ...metadata })] : []),
+    ];
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions,
+          localUnreadSessionIds: new Set(['worker']),
+          unpromotedWorkerAttentionIds: workers(sessions, 'error'),
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('promotes attention to an explicitly visible archived lead', () => {
+    const lead = session('lead', { orcaRole: 'lead', status: 'archived' });
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+    const sessions = [lead, worker];
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions,
+          visibleSessionIds: ['lead'],
+          unpromotedWorkerAttentionIds: workers(sessions, 'awaiting'),
+        }),
+      ),
+    ).toEqual([{ kind: 'task', key: 'task::lead', session: lead }]);
+  });
+
+  it('does not promote a worker with conflicting device origins', () => {
+    const lead = session('lead', { orcaRole: 'lead' });
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+    const sessions = [lead, worker, session('worker', { deviceLinkDeviceId: 'mac' })];
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions,
+          unpromotedWorkerAttentionIds: workers(sessions, 'error'),
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('does not bypass a lead with conflicting device origins through its worker', () => {
+    const lead = session('lead', { orcaRole: 'lead' });
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+    const sessions = [lead, worker, session('lead', { deviceLinkDeviceId: 'mac' })];
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions,
+          unpromotedWorkerAttentionIds: workers(sessions, 'awaiting'),
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('deduplicates multiple unretained workers under one lead', () => {
+    const lead = session('lead', { orcaRole: 'lead' });
+    const first = session('first-worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+    const second = session('second-worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions: [first, lead, second],
+          localUnreadSessionIds: new Set(['lead', 'first-worker', 'second-worker']),
+          unpromotedWorkerAttentionIds: unpromotedLocalWorkerAttentionIds({
+            sessions: [first, lead, second],
+            retainedLocalWorkerSessionIds: new Set(),
+            attentionKinds: new Map([
+              ['first-worker', 'error'],
+              ['second-worker', 'awaiting'],
+            ]),
+            statuses: new Map(),
+          }),
+        }),
+      ),
+    ).toEqual([{ kind: 'task', key: 'task::lead', session: lead }]);
+  });
+
+  it('keeps retained local workers represented by their lead without duplicate candidates', () => {
+    const lead = session('lead', { orcaRole: 'lead' });
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: 'lead' });
+    const retained = new Set(localOrcaWorkerSessionIds([{ sessionId: 'worker' }], lead.id));
+    const ids = workers([lead, worker], 'error', { retained });
+    expect([...ids]).toEqual([]);
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions: [lead, worker],
+          localUnreadSessionIds: new Set(['lead', 'worker']),
+          unpromotedWorkerAttentionIds: ids,
+        }),
+      ),
+    ).toEqual([{ kind: 'task', key: 'task::lead', session: lead }]);
+  });
+
+  it.each(['done', undefined] as const)(
+    'excludes a worker with %s attention even when it has an unread notification',
+    (kind) => {
+      const lead = session('lead', { orcaRole: 'lead' });
+      const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+      const ids = workers([lead, worker], kind, { status: status({ hasError: true }) });
+      expect([...ids]).toEqual([]);
+      expect(
+        taskAttentionTargets(
+          input({
+            sessions: [lead, worker],
+            localUnreadSessionIds: new Set(['worker']),
+            unpromotedWorkerAttentionIds: ids,
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    'hasPendingAskUser',
+    'hasPendingPermission',
+    'hasPendingPlanReview',
+    'hasPendingPluginSetup',
+    'hasPendingInputHandoff',
+  ] as const)('preserves canonical pending interaction attention from %s', (pending) => {
+    const lead = session('lead', { orcaRole: 'lead' });
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+    const ids = workers([lead, worker], 'done', { status: status({ [pending]: true }) });
+    expect([...ids]).toEqual(['worker']);
+    expect(
+      taskAttentionTargets(
+        input({ sessions: [lead, worker], unpromotedWorkerAttentionIds: ids }),
+      ).map((target) => target.key),
+    ).toEqual(['task::lead']);
+  });
+
+  it.each([
+    { status: 'archived' as const },
+    { status: 'deleted' as const },
+    { deviceLinkDeviceId: 'mac' },
+    { orcaRole: 'lead' as const },
+  ])('does not promote workers with excluded session metadata %j', (metadata) => {
+    const target = session('worker', { orcaRole: 'worker', ...metadata });
+    const ids = workers([target], 'error');
+    expect([...ids]).toEqual([]);
+    expect(
+      taskAttentionTargets(input({ sessions: [target], unpromotedWorkerAttentionIds: ids })),
+    ).toEqual([]);
+  });
+
+  it.each(['sticky', 'attached'] as const)(
+    'does not bypass a lead with %s remote origin',
+    (origin) => {
+      const lead = session('lead', { orcaRole: 'lead' });
+      const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+      const sessions = [lead, worker];
+      expect(
+        taskAttentionTargets(
+          input({
+            sessions,
+            localUnreadSessionIds: new Set(['lead', 'worker']),
+            unpromotedWorkerAttentionIds: workers(sessions, 'error'),
+            stickyDeviceBySessionId: new Map(origin === 'sticky' ? [['lead', 'mac']] : []),
+            sessionDeviceIdById: new Map(origin === 'attached' ? [['lead', 'mac']] : []),
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it('preserves origin and source protections when promoting a worker to its lead', () => {
+    const lead = session('lead', { orcaRole: 'lead' });
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+    const ids = workers([lead, worker], 'awaiting');
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions: [lead, worker],
+          unpromotedWorkerAttentionIds: ids,
+          stickyDeviceBySessionId: new Map([['worker', 'mac']]),
+        }),
+      ),
+    ).toEqual([]);
+    const botWorker = session('worker', {
+      orcaRole: 'worker',
+      orcaLeadSessionId: lead.id,
+      source: 'bot',
+      companion: { id: 'bot', role: 'canonical' },
+    });
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions: [lead, botWorker],
+          unpromotedWorkerAttentionIds: workers([lead, botWorker], 'error'),
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('cycles through the promoted lead after the worker query has been consumed', () => {
+    const lead = session('lead', { orcaRole: 'lead' });
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: lead.id });
+    const next = session('next');
+    const sessions = [lead, worker, next];
+    const options = {
+      ...input({
+        sessions,
+        unpromotedWorkerAttentionIds: workers(sessions, 'error'),
+        localUnreadSessionIds: new Set(['lead', 'next']),
+      }),
+      companions: [],
+      pathname: '/cc-agent/lead',
+      activeSessionId: 'lead',
+    };
+    expect(taskAttentionTargets(options).map((target) => target.key)).toEqual([
+      'task::lead',
+      'task::next',
+    ]);
+    expect(currentAttentionKey(options.pathname, 'lead', [], taskAttentionTargets(options))).toBe(
+      'task::lead',
+    );
+    expect(nextAttentionTarget(options)?.target.key).toBe('task::next');
+    const visited: string[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      const result = nextAttentionTarget(options)!;
+      visited.push(result.target.key);
+      if (result.target.kind !== 'task') throw new Error('Expected a task');
+      options.activeSessionId = result.target.session.id;
+      options.pathname = '/cc-agent/' + options.activeSessionId;
+    }
+    expect(visited).toEqual(['task::next', 'task::lead', 'task::next', 'task::lead']);
+  });
+
+  it('skips an orphan worker and continues to the next ordinary task', () => {
+    const worker = session('worker', { orcaRole: 'worker', orcaLeadSessionId: 'missing-lead' });
+    const next = session('next');
+    const sessions = [worker, next];
+    const options = {
+      ...input({
+        sessions,
+        unpromotedWorkerAttentionIds: workers(sessions, 'awaiting'),
+        localUnreadSessionIds: new Set(['worker', 'next']),
+      }),
+      companions: [],
+      pathname: '/cc-agent/missing-lead',
+      activeSessionId: 'missing-lead',
+    };
+    expect(taskAttentionTargets(options)).toEqual([
+      { kind: 'task', key: 'task::next', session: next },
+    ]);
+    expect(
+      currentAttentionKey(
+        options.pathname,
+        options.activeSessionId,
+        [],
+        taskAttentionTargets(options),
+      ),
+    ).toBeNull();
+    expect(nextAttentionTarget(options)?.target).toEqual({
+      kind: 'task',
+      key: 'task::next',
+      session: next,
+    });
+  });
 });

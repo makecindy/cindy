@@ -1,6 +1,9 @@
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import type { Session } from '@/lib/ccAgent.types';
-import { isTaskListSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaWorkerSession, isTaskListSession } from '@/lib/orcaSessionIdentity';
+import type { SessionStatusInfo } from '@/lib/makerChatStore';
+import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { resolveOrcaWorkerTaskAttention } from './orcaWorkerTaskAttention';
 import { isOrdinaryTaskListSession } from '../../../../shared/sessionSource';
 import type { CompanionTarget } from '../../bots/companionAttentionTargets';
 import type { RemoteSessionActivityPhase } from '../../device-link/remoteSessionActivityStore';
@@ -12,6 +15,7 @@ export type NextAttentionTarget = { target: AttentionTarget; alreadyCurrent: boo
 export interface TaskAttentionInput {
   sessions: Iterable<Session>;
   visibleSessionIds: readonly string[];
+  unpromotedWorkerAttentionIds?: ReadonlySet<string>;
   localUrgentSessionIds: ReadonlySet<string>;
   localUnreadSessionIds: ReadonlySet<string>;
   attachedAttentionSessionIds: ReadonlySet<string>;
@@ -52,6 +56,33 @@ export function localTaskAttentionSignals(input: {
   return { localUrgentSessionIds, localUnreadSessionIds };
 }
 
+export function unpromotedLocalWorkerAttentionIds(input: {
+  sessions: Iterable<Session>;
+  retainedLocalWorkerSessionIds: ReadonlySet<string>;
+  attentionKinds: ReadonlyMap<string, AttentionKind>;
+  statuses: ReadonlyMap<string, SessionStatusInfo>;
+}): ReadonlySet<string> {
+  const result = new Set<string>();
+  for (const session of input.sessions) {
+    if (
+      session.deviceLinkDeviceId ||
+      !isOrcaWorkerSession(session) ||
+      session.status === 'archived' ||
+      session.status === 'deleted' ||
+      input.retainedLocalWorkerSessionIds.has(session.id)
+    )
+      continue;
+    if (
+      resolveOrcaWorkerTaskAttention(
+        input.attentionKinds.get(session.id),
+        input.statuses.get(session.id),
+      )
+    )
+      result.add(session.id);
+  }
+  return result;
+}
+
 export function taskAttentionTargets(input: TaskAttentionInput): AttentionTarget[] {
   const sessions = [...input.sessions];
   const originsBySessionId = new Map<string, Set<string | undefined>>();
@@ -67,17 +98,34 @@ export function taskAttentionTargets(input: TaskAttentionInput): AttentionTarget
     originsBySessionId.set(session.id, origins);
   }
   const visibleIds = new Set(input.visibleSessionIds);
-  const candidates = new Map<string, Session>();
-  for (const session of sessions) {
+  const eligibleSessions = sessions.filter(
+    (session) =>
+      originsBySessionId.get(session.id)!.size === 1 &&
+      (session.status !== 'archived' || visibleIds.has(session.id)) &&
+      session.status !== 'deleted' &&
+      isOrdinaryTaskListSession(session) &&
+      (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)),
+  );
+  const localTaskIds = new Set(
+    eligibleSessions
+      .filter((session) => !session.deviceLinkDeviceId && isTaskListSession(session))
+      .map((session) => session.id),
+  );
+  const promotedLeadIds = new Set<string>();
+  for (const session of eligibleSessions) {
     if (
-      originsBySessionId.get(session.id)!.size > 1 ||
-      (session.status === 'archived' && !visibleIds.has(session.id)) ||
-      session.status === 'deleted' ||
-      !isTaskListSession(session) ||
-      !isOrdinaryTaskListSession(session) ||
-      (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source))
+      session.deviceLinkDeviceId ||
+      !isOrcaWorkerSession(session) ||
+      session.status === 'archived' ||
+      !input.unpromotedWorkerAttentionIds?.has(session.id)
     )
       continue;
+    if (session.orcaLeadSessionId && localTaskIds.has(session.orcaLeadSessionId))
+      promotedLeadIds.add(session.orcaLeadSessionId);
+  }
+  const candidates = new Map<string, Session>();
+  for (const session of eligibleSessions) {
+    if (!isTaskListSession(session)) continue;
     const deviceId = session.deviceLinkDeviceId;
     const rowKey = sessionRowKey(session);
     const phase = input.remotePhaseByRow.get(rowKey);
@@ -89,7 +137,9 @@ export function taskAttentionTargets(input: TaskAttentionInput): AttentionTarget
         input.remoteUnreadScheduleRows.has(rowKey) ||
         (input.attachedAttentionSessionIds.has(session.id) &&
           input.sessionDeviceIdById.get(session.id) === deviceId)
-      : input.localUrgentSessionIds.has(session.id) || input.localUnreadSessionIds.has(session.id);
+      : promotedLeadIds.has(session.id) ||
+        input.localUrgentSessionIds.has(session.id) ||
+        input.localUnreadSessionIds.has(session.id);
     if (needsAttention) candidates.set(rowKey, session);
   }
   const byId = new Map<string, Session[]>();
