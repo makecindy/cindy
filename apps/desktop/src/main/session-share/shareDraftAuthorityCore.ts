@@ -46,13 +46,21 @@ export function createShareDraftAuthority<Options, Preview, Receipt>(
     entries.set(id, { issuer, draftExpires: now() + draftTtl, unlocking: false });
   }
 
-  function lookup(id: string, scope: AccountOperationScope) {
-    scope.read();
+  function findActiveDraft(id: string) {
     const entry = entries.get(id);
-    if (!entry || isExpired(entry) || scope.origin !== 'document' || entry.issuer.document !== scope.document)
+    return entry && !isExpired(entry) ? entry : undefined;
+  }
+
+  function requireDraftForScope(entry: Entry | undefined, scope: AccountOperationScope) {
+    if (!entry || scope.origin !== 'document' || entry.issuer.document !== scope.document)
       throwIpcError('NOT_FOUND', 'Share draft unavailable');
     entry.issuer.read();
     return entry;
+  }
+
+  function lookup(id: string, scope: AccountOperationScope) {
+    scope.read();
+    return requireDraftForScope(findActiveDraft(id), scope);
   }
 
   return {
@@ -79,8 +87,9 @@ export function createShareDraftAuthority<Options, Preview, Receipt>(
     cancel(scope: AccountOperationScope, id: string) {
       scope.read();
       if (scope.origin !== 'document') throwIpcError('PERMISSION_DENIED', 'Invalid draft caller');
-      if (!entries.has(id)) return { ok: true };
-      const entry = lookup(id, scope);
+      const entry = findActiveDraft(id);
+      if (!entry) return { ok: true };
+      requireDraftForScope(entry, scope);
       if (entry.settlement) throwIpcError('PRECONDITION_FAILED', 'Import already submitted');
       scope.write();
       ports.cancel(id);

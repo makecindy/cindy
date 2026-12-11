@@ -43,6 +43,24 @@ it('binds unlock and cancel to the inspecting document, including revocation dur
   await expect(core.unlock(original, 'two', 'synthetic')).rejects.toThrow('retired');
 });
 
+it('cancels an expired draft without side effects before and after registry cleanup', () => {
+  const doc = caller();
+  let time = 0;
+  const cancelled: string[] = [];
+  const core = createShareDraftAuthority({
+    async prepareUnlock() { throw new Error('unexpected unlock'); },
+    cancel(id) { cancelled.push(id); },
+    async commit() { throw new Error('unexpected commit'); },
+    async observeCommitted() { throw new Error('unexpected observation'); },
+  }, () => time);
+  core.bindInspected('one', doc);
+  time += 10 * 60_000;
+  expect(core.cancel(doc, 'one')).toEqual({ ok: true });
+  core.bindInspected('two', doc);
+  expect(core.cancel(doc, 'one')).toEqual({ ok: true });
+  expect(cancelled).toEqual([]);
+});
+
 it('allows a new intent after the writer confirms no effects remain', async () => {
   const doc = caller();
   const attempts: boolean[] = [];
