@@ -371,9 +371,12 @@ describe('plugin harness registry', () => {
     now += 30 * 60_000;
     const onProbeResult = vi.fn();
     const options = { reportWorkerFailure: true, onProbeResult };
-    const probes = await Promise.all([registry.readUsage(key, undefined, options), registry.readUsage(key, undefined, options)]);
+    const firstProbe = registry.readUsage(key, undefined, options);
+    const startedAtMs = now;
+    now += 1000;
+    const probes = await Promise.all([firstProbe, registry.readUsage(key, undefined, options)]);
     expect(probes).toEqual([good, good]);
-    expect(onProbeResult.mock.calls).toEqual([[null], [null]]);
+    expect(onProbeResult.mock.calls).toEqual([[null, startedAtMs], [null, startedAtMs]]);
     expect(read).toHaveBeenCalledTimes(3);
     now += 4 * 60_000;
     expect(await registry.readUsage(key, undefined, options)).toEqual(good);
@@ -381,7 +384,7 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(3);
     now += 60_000;
     expect(await registry.readUsage(key, undefined, options)).toEqual(recovered);
-    expect(onProbeResult).toHaveBeenLastCalledWith(recovered);
+    expect(onProbeResult).toHaveBeenLastCalledWith(recovered, now);
     expect(read).toHaveBeenCalledTimes(4);
   });
 

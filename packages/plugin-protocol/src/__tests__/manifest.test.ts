@@ -2528,6 +2528,28 @@ describe('interactive page declarations', () => {
     expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, resources: [{ ...page, csp: {} }] } } }, updated)).toBe(true);
     expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, tools: {} } } }, updated)).toBe(true);
   });
+  it('preserves stored pages and requires approval when reopening a local-only page to remote viewers', () => {
+    const ui = base.mcpApps.ui, page = ui.resources[0];
+    const manifest = (localOnly: unknown) => ({ ...base, mcpApps: { ui: {
+      ...ui, resources: [{ ...page, localOnly }],
+    } } });
+    for (const localOnly of [true, false]) {
+      expect(validateGhostManifest(manifest(localOnly))).toMatchObject({
+        ok: true, manifest: { mcpApps: { ui: { resources: [{ localOnly }] } } },
+      });
+    }
+    for (const invalid of ['true', null, 1]) {
+      expect(validateGhostManifest(manifest(invalid))).toMatchObject({
+        ok: false, reason: expect.stringContaining('mcpApps.ui.resources[0].localOnly'),
+      });
+      expect(getPluginToolUi(manifest(invalid))?.resources[0]).toEqual(page);
+    }
+    const local = manifest(true);
+    expect(pluginUiPermissionsExpand(base, local)).toBe(false);
+    expect(pluginUiPermissionsExpand(local, local)).toBe(false);
+    expect(pluginUiPermissionsExpand(local, base)).toBe(true);
+    expect(pluginUiPermissionsExpand(local, manifest(false))).toBe(true);
+  });
   it.each([
     { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
     { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },

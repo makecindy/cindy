@@ -28,6 +28,7 @@ import {
   hostIpcFingerprint,
   hostIpcPath,
   isHostIpcFocusTicket,
+  isSavedSettingsRead,
   matchesHostIpcOwnerStamp,
   type HostIpcEntry,
   type HostIpcSchema,
@@ -541,7 +542,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         } finally { check(); }
       }
       const deliver = (result: unknown) => {
-        if (entry.channel === 'maker:get-context-breakdown') {
+        if (entry.channel === 'maker:get-context-breakdown' || isSavedSettingsRead(entry.channel)) {
           document?.signal.throwIfAborted();
           const current = deps.readOwner();
           if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current))

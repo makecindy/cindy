@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,10 @@ const knobs = vi.hoisted(() => ({
   compactResponse: null as null | { success: boolean; data?: unknown; error?: string },
   waitForThinking: undefined as (() => Promise<void>) | undefined,
   lastCompactCommand: null as null | Record<string, unknown>,
+  deliveries: [] as Array<{ type: string; message: string }>,
+  onEvent: undefined as ((event: unknown) => void) | undefined,
+  onDelivery: vi.fn<() => Promise<{ success: boolean; error?: string }>>(),
+  switchedTo: undefined as string | undefined,
 }));
 
 vi.mock('../transport.js', () => ({
@@ -30,7 +34,18 @@ vi.mock('../transport.js', () => ({
 vi.mock('../rpc-client.js', () => ({
   PiRpcProcess: class {
     isClosed = false;
-    async request(cmd: { type: string }): Promise<{ success: boolean; data?: unknown; error?: string }> {
+    constructor(opts: { onEvent: (event: unknown) => void }) {
+      knobs.onEvent = opts.onEvent;
+    }
+    async request(cmd: { type: string; message?: string; sessionPath?: string }): Promise<{ success: boolean; data?: unknown; error?: string }> {
+      if (cmd.type === 'switch_session') knobs.switchedTo = cmd.sessionPath;
+      if (cmd.type === 'get_tree') return { success: true, data: {
+        leafId: 'branch', tree: [{ entry: { id: 'branch', type: 'message', message: { role: 'user', content: 'old' } } }],
+      } };
+      if ((cmd.type === 'prompt' || cmd.type === 'steer') && cmd.message) {
+        knobs.deliveries.push({ type: cmd.type, message: cmd.message });
+        return knobs.onDelivery();
+      }
       if (cmd.type === 'get_state') {
         return { success: true, data: { sessionFile: '/mock/s.jsonl', model: { contextWindow: 200000 } } };
       }
@@ -65,6 +80,9 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
     knobs.compactResponse = null;
     knobs.waitForThinking = undefined;
     knobs.lastCompactCommand = null;
+    knobs.deliveries.length = 0;
+    knobs.onDelivery.mockReset().mockResolvedValue({ success: true });
+    knobs.switchedTo = undefined;
     agentHome = mkdtempSync(path.join(tmpdir(), 'pi-compact-unit-home-'));
     cwd = mkdtempSync(path.join(tmpdir(), 'pi-compact-unit-cwd-'));
   });
@@ -94,9 +112,123 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
     };
   }
 
-  async function start(): Promise<AgentSessionHandle> {
-    return new PiAgent(buildDeps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+  async function start(options: Partial<Parameters<PiAgent['startSession']>[0]> = {}): Promise<AgentSessionHandle> {
+    return new PiAgent(buildDeps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm', ...options });
   }
+
+  async function deliver(handle: AgentSessionHandle, kind: 'send' | 'steer' = 'send', content = 'next') {
+    await handle[kind]!({ type: 'user', content });
+    return knobs.deliveries.at(-1)!.message;
+  }
+
+  it('sends the directory prefix once across 50 ordinary prompt and steer RPCs', async () => {
+    const handle = await start({ extraDirs: ['/refs/a'], writableDirs: ['/dest'] });
+    try {
+      const first = await deliver(handle);
+      expect(first).toContain('- /refs/a');
+      expect(first).toContain('- /dest');
+      for (let turn = 1; turn < 50; turn++) {
+        expect(await deliver(handle, turn % 2 ? 'steer' : 'send')).toBe('next');
+      }
+      const prefixBytes = (message: string) => Buffer.byteLength(message) - Buffer.byteLength('next');
+      expect(prefixBytes(first) * 50).toBe(28_400);
+      expect(knobs.deliveries.reduce((total, delivery) => total + prefixBytes(delivery.message), 0)).toBe(568);
+    } finally { await handle.close(); }
+  });
+
+  it('reasserts once if an accepted follow-up is dropped without a user message event', async () => {
+    const handle = await start();
+    try {
+      await deliver(handle);
+      knobs.onEvent!({ type: 'agent_start' });
+      await handle.setExtraDirs!(['/queued']);
+      expect(await deliver(handle)).toContain('- /queued');
+      await handle.setExtraDirs!([]);
+      expect(await deliver(handle, 'steer')).toContain('Disregard all earlier extra directory grants.');
+      knobs.onEvent!({ type: 'agent_settled' });
+      expect(await deliver(handle)).toContain('Disregard all earlier extra directory grants.');
+      expect(await deliver(handle)).toBe('next');
+    } finally { await handle.close(); }
+  });
+
+  it('replaces changed grants, ignores reorder and duplicates, and explicitly revokes the final grant once', async () => {
+    const handle = await start();
+    try {
+      expect(await deliver(handle)).toBe('next');
+      await handle.setExtraDirs!(['/b', '/a']);
+      expect(await deliver(handle, 'steer')).toContain('- /a\n- /b');
+      await handle.setExtraDirs!(['/a', '/b', '/a']);
+      expect(await deliver(handle)).toBe('next');
+      await handle.setExtraDirs!(['/a']);
+      expect(await deliver(handle)).toContain('replace all earlier');
+      await handle.setExtraDirs!([]);
+      await handle.setWritableDirs!(['/a']);
+      const moved = await deliver(handle, 'steer');
+      expect(moved).not.toContain('<cindy-extra-reference-directories>');
+      expect(moved).toContain('<cindy-extra-writable-directories>');
+      await handle.setWritableDirs!([]);
+      knobs.onDelivery.mockResolvedValueOnce({ success: false, error: 'refused' });
+      await expect(deliver(handle, 'steer')).rejects.toThrow('refused');
+      expect(await deliver(handle)).toContain('No extra reference or writable directories');
+      expect(await deliver(handle)).toBe('next');
+    } finally { await handle.close(); }
+  });
+
+  it('preserves executable slash commands and sends live library mappings independently', async () => {
+    const handle = await start();
+    try {
+      await handle.setExtraDirs!([cwd, '/refs'], cwd);
+      expect(await deliver(handle, 'send', '/skill:example')).toBe('/skill:example');
+      expect(await deliver(handle, 'steer', '/skill:example')).toBe('/skill:example');
+      knobs.onDelivery.mockRejectedValueOnce(new Error('interrupted'));
+      await expect(deliver(handle)).rejects.toThrow('interrupted');
+      expect(await deliver(handle)).toContain('- /refs');
+      const ref = 'library:assets/aa/' + 'a'.repeat(64) + '/blob.png';
+      const next = await deliver(handle, 'steer', ref);
+      expect(next).not.toContain('<cindy-extra-reference-directories>');
+      expect(next).toContain(JSON.stringify({ libraryRoot: cwd }));
+      expect(next).toContain(JSON.stringify({ ref, path: path.join(cwd, ref.slice('library:'.length)) }));
+    } finally { await handle.close(); }
+  });
+
+  it('invalidates on successful manual or automatic compaction, even during dispatch', async () => {
+    const handle = await start({ extraDirs: ['/ref'] });
+    try {
+      knobs.onDelivery.mockImplementationOnce(async () => {
+        knobs.onEvent!({ type: 'compaction_end', reason: 'threshold', result: { summary: 'short' } });
+        return { success: true };
+      });
+      expect(await deliver(handle)).toContain('- /ref');
+      expect(await deliver(handle, 'steer')).toContain('- /ref');
+      knobs.onEvent!({ type: 'compaction_end', reason: 'threshold', aborted: true });
+      expect(await deliver(handle)).toBe('next');
+      await handle.compactSession!();
+      expect(await deliver(handle)).toContain('- /ref');
+      expect(await deliver(handle)).toBe('next');
+    } finally { await handle.close(); }
+  });
+
+  it.each([[], ['/ref']])('reasserts the current snapshot on native resume: %j', async (...dirs) => {
+    const resumeSessionId = path.join(cwd, 'resume.jsonl');
+    writeFileSync(resumeSessionId, '');
+    const handle = await start({ resumeSessionId, extraDirs: dirs });
+    try {
+      expect(knobs.switchedTo).toBe(resumeSessionId);
+      expect(await deliver(handle)).toContain(dirs.length ? '- /ref' : 'No extra reference or writable directories');
+      expect(await deliver(handle)).toBe('next');
+    } finally { await handle.close(); }
+  });
+
+  it('keeps fresh input unchanged after compaction and branch navigation when no directory was ever granted', async () => {
+    const handle = await start();
+    try {
+      await handle.compactSession!();
+      expect(await deliver(handle)).toBe('next');
+      await handle.navigateSessionTree!('branch');
+      expect(knobs.deliveries.at(-1)?.message).toMatch(/^\/cindy-branch-switch /);
+      expect(await deliver(handle)).toBe('next');
+    } finally { await handle.close(); }
+  });
 
   it('declares manualCompact capability', () => {
     expect(new PiAgent(buildDeps()).capabilities.manualCompact?.supported).toBe(true);
