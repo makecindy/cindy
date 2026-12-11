@@ -141,7 +141,8 @@ export interface OrcaLifecycleDeps {
     workerSessionId: string;
     releaseCreatedSession?: () => Promise<void>;
   }, check?: () => void): Promise<void>;
-  promoteSideChatLead?(leadSessionId: string, teamId: string, workerId: string, assertCurrent?: () => Promise<void>): Promise<void>;
+  promoteSideChatLead?(leadSessionId: string, teamId: string, workerId: string,
+    assertCurrent?: () => Promise<void>, assertCommit?: () => void): Promise<void>;
   broadcastSessionCreated(sessionId: string): void;
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
 }
@@ -313,7 +314,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     check?: () => void,
   ): Promise<void> {
     if (leaseRejection(check)) return;
-    await deps.promoteSideChatLead?.(params.leadSessionId, teamId, created.workerId, assertCurrent).catch(() => undefined);
+    await deps.promoteSideChatLead?.(params.leadSessionId, teamId, created.workerId, assertCurrent, check).catch(() => undefined);
     if (leaseRejection(check)) return;
     if (params.botId && !created.executionDeviceId && deps.notifyBotJoinedCollab) {
       const info = { botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId };

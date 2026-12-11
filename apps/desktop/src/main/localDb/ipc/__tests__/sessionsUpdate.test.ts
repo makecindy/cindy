@@ -658,6 +658,8 @@ it.each(['active', 'archived'])('rejects a queued close retry after a replacemen
 });
 
 it('makes a follow-up independently visible only when its worker exists', async () => {
+  const db = h.sqlite!;
+  Object.assign(h.client!, { tx: createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) }).tx });
   h.sqlite!.exec(`
     INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
     UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',

@@ -213,10 +213,11 @@ describe('OrcaLifecycleService', () => {
     async ({ action, stage }) => {
       const { lease, check, releaseCreatedSession, service, deps } = leaseScenario();
       if (action === 'create') deps.getActiveTeamByLead = async () => activeTeam();
-      deps.promoteSideChatLead = vi.fn(async (_lead, _team, _worker, assertCurrent) => {
+      deps.promoteSideChatLead = vi.fn(async (_lead, _team, _worker, assertCurrent, assertCommit) => {
         await Promise.resolve();
-        if (stage === 'promotion') lease.revoked = true;
         await assertCurrent?.();
+        if (stage === 'promotion') lease.revoked = true;
+        assertCommit?.();
       });
       deps.notifyBotJoinedCollab = vi.fn(async (_info, assertCurrent) => {
         await Promise.resolve();
@@ -228,6 +229,8 @@ describe('OrcaLifecycleService', () => {
         : service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', botId: 'buddy' }, check);
 
       await expect(result).resolves.toMatchObject({ ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1' });
+      expect(deps.promoteSideChatLead).toHaveBeenCalledWith(
+        'lead-1', action === 'create' ? 'team-existing' : 'team-1', 'worker-1', expect.any(Function), check);
       expect(deps.notifyBotJoinedCollab).toHaveBeenCalledTimes(stage === 'notice' ? 1 : 0);
       expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
       expect(deps.broadcastOrcaWorkerChanged).not.toHaveBeenCalled();
@@ -237,7 +240,7 @@ describe('OrcaLifecycleService', () => {
     },
   );
 
-  it.each(['archive', 'worktree'])('fences local rollback writes after the %s wait', async stage => {
+  it.each(['archive', 'remove', 'worktree'])('fences local rollback writes after the %s wait', async stage => {
     const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
     const lifecycle = source.indexOf('  const orcaLifecycleService = createOrcaLifecycleService(');
     const start = source.indexOf('    rollbackCreatedWorker:', lifecycle);
@@ -255,7 +258,11 @@ describe('OrcaLifecycleService', () => {
       maker: { getSession: () => undefined },
       forgetKnownOrcaWorkerSession: vi.fn(),
       archiveSingleWorkerSession: (_id: string, beforeMutation?: () => Promise<void>) => afterWait('archive', beforeMutation),
-      removeWorker: vi.fn(async (_id: string, assertCurrent?: () => void) => { assertCurrent?.(); }),
+      removeWorker: vi.fn(async (_id: string, assertCurrent?: () => void) => {
+        await Promise.resolve();
+        if (stage === 'remove') lease.revoked = true;
+        assertCurrent?.();
+      }),
       worktreeManager: { getForSession: () => ({}) },
       discardWorkerWorktree: (_id: string, assertCurrent?: () => void) => afterWait('worktree', assertCurrent),
     };
@@ -267,6 +274,7 @@ describe('OrcaLifecycleService', () => {
     await expect(rollback({ workerId: 'worker-1', workerSessionId: 'worker-session-1' }, check)).rejects.toBe(error);
     expect(write.mock.calls).toEqual(stage === 'archive' ? [] : [['archive']]);
     expect(bindings.removeWorker).toHaveBeenCalledTimes(stage === 'archive' ? 0 : 1);
+    expect(bindings.forgetKnownOrcaWorkerSession).toHaveBeenCalledTimes(stage === 'worktree' ? 1 : 0);
   });
 
   it.each([false, true])('publishes a companion entry only after committing the team (failure=%s)', async failure => {
