@@ -13263,7 +13263,7 @@
       "hintWork": "{{appName}} resumes the session automatically when this finishes",
       "hintService": "Services keep running and don’t end on their own",
       "hintEnded": "{{appName}} has received this result",
-      "outputMissingRecord": "There is no task record available to read this command’s output.",
+      "outputMissingRecord": "The command record needed to read this output is unavailable.",
       "outputUnavailableTitle": "Output unavailable"
     },
     "resourceUsage": {
