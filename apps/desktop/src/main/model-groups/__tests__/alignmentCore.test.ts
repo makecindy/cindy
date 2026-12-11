@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignmentTargets, modelGroupFitsContext, MODEL_GROUP_ALIGNMENT_WINDOW_MS, planModelGroupAlignment, type AlignmentTask } from '../alignmentCore.js';
+import { alignmentTargets, modelGroupAlignmentFitsContext, modelGroupFitsContext, MODEL_GROUP_ALIGNMENT_WINDOW_MS, planModelGroupAlignment, type AlignmentTask } from '../alignmentCore.js';
 
 const now = MODEL_GROUP_ALIGNMENT_WINDOW_MS * 3;
 const sources = [{ key: 'a', weight: 1 }, { key: 'b', weight: 1 }];
@@ -7,6 +7,21 @@ const task = (id: string, overrides: Partial<AlignmentTask> = {}): AlignmentTask
   id, source: 'a', activeAt: now - 1, running: false, pending: false, cacheExpired: false,
   contextTokens: 20, targets: [{ source: 'b', key: 'b-pick', accountOnly: false }], blocked: [],
   ...overrides,
+});
+
+describe('alignment context windows', () => {
+  it.each([0, null, undefined, NaN, Infinity])('needs a known equal or larger window with unknown usage (%s)', usage => {
+    expect(modelGroupAlignmentFitsContext(usage, 128_000, 24_000)).toBe(false);
+    expect(modelGroupAlignmentFitsContext(usage, 128_000, 128_000)).toBe(true);
+    expect(modelGroupAlignmentFitsContext(usage, 128_000, 200_000)).toBe(true);
+    expect(modelGroupAlignmentFitsContext(usage, null, 200_000)).toBe(false);
+    expect(modelGroupAlignmentFitsContext(usage, 128_000, null)).toBe(false);
+  });
+
+  it('keeps the existing headroom rule with known usage', () => {
+    expect(modelGroupAlignmentFitsContext(20_000, 128_000, 24_000)).toBe(true);
+    expect(modelGroupAlignmentFitsContext(24_000, 128_000, 24_000)).toBe(false);
+  });
 });
 
 describe('model group distribution alignment', () => {

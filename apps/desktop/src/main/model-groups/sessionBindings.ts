@@ -353,6 +353,11 @@ export function clearModelGroupAlignments(routeId: string, id: string, sessionId
   return cleared.length;
 }
 
+export function cancelPendingModelGroupAlignment(sessionId: string): void {
+  const alignment = readModelGroupSessionBinding(sessionId, { repair: false })?.alignment;
+  if (alignment) clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId);
+}
+
 export function markModelGroupSessionTaskEffort(sessionId: string, effort?: string): boolean {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return false;

@@ -33,6 +33,18 @@ export function modelGroupFitsContext(contextTokens: number, window?: number | n
   return !(contextTokens > 0) || !window || window >= Math.ceil(contextTokens * 1.1);
 }
 
+export function modelGroupAlignmentFitsContext(
+  contextTokens: number | null | undefined,
+  currentWindow: number | null | undefined,
+  targetWindow: number | null | undefined,
+): boolean {
+  if (typeof contextTokens === 'number' && Number.isFinite(contextTokens) && contextTokens > 0) {
+    return modelGroupFitsContext(contextTokens, targetWindow);
+  }
+  return typeof currentWindow === 'number' && Number.isFinite(currentWindow) && currentWindow > 0
+    && typeof targetWindow === 'number' && Number.isFinite(targetWindow) && targetWindow >= currentWindow;
+}
+
 export function alignmentTargets(sources: readonly AlignmentSource[], total: number, strategy: 'weighted' | 'rotate'): number[] {
   const weights = sources.map(source => strategy === 'rotate' ? 1 : source.weight);
   const denominator = weights.reduce((sum, weight) => sum + weight, 0);

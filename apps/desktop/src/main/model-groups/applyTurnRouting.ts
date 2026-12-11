@@ -66,6 +66,7 @@ export interface RunModelGroupBeforeSendSessionRow {
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
+  contextWindow?: number | null;
   scheduledModelBaseline?: string | null;
   permissionMode?: string | null;
 }
@@ -251,6 +252,7 @@ export async function runModelGroupBeforeSend(
       sdkSessionId: row.sdkSessionId ?? null,
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
+      contextWindow: row.contextWindow ?? null,
     };
     const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
       ? {
