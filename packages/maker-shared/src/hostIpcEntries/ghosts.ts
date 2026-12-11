@@ -117,7 +117,7 @@ const PLUGIN_TASK_CONFIG_SCHEMA: HostIpcSchema = {
     model: { type: 'string', maxLength: 128, optional: true },
     effort: {
       type: 'string',
-      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
       optional: true,
     },
     fastMode: {

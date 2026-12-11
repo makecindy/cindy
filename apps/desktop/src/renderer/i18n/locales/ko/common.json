@@ -21529,7 +21529,8 @@
     "high": "높음",
     "xhigh": "초고",
     "max": "최고",
-    "ultra": "극한"
+    "ultra": "극한",
+    "persistent": "지속"
   },
   "scheduler": {
     "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",

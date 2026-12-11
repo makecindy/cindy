@@ -451,7 +451,7 @@ import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
 configureGhostSnapshotProcess(createSnapshotProcess);
 const VALID_EFFORTS: Record<string, true> = {
-  minimal: true, low: true, medium: true, high: true, xhigh: true, max: true, ultra: true,
+  minimal: true, low: true, medium: true, high: true, xhigh: true, max: true, ultra: true, persistent: true,
 };
 const VALID_PERMISSION_MODES: Record<string, true> = {
   ask: true, default: true, acceptEdits: true, plan: true, auto: true, bypassPermissions: true,

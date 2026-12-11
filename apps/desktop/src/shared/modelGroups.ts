@@ -539,6 +539,7 @@ const KNOWN_CATALOG_EFFORTS_MAP: Record<CatalogEffort, true> = {
   xhigh: true,
   max: true,
   ultra: true,
+  persistent: true,
 };
 const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(Object.keys(KNOWN_CATALOG_EFFORTS_MAP));
 const CUSTOM_MODEL_GROUP_EFFORTS: ReadonlySet<string> = new Set(MODEL_GROUP_EFFORTS);

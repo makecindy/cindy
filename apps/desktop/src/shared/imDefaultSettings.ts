@@ -2,7 +2,7 @@ export type ImDefaultBuiltinAgentKind = 'claude-code' | 'codex' | 'pi';
 export type ImDefaultAgentKind = ImDefaultBuiltinAgentKind | 'acp';
 export type ImDefaultPermissionMode =
   'ask' | 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions';
-export type ImDefaultEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type ImDefaultEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 export type ImDefaultSettingsChannel =
   'feishu' | 'slack' | 'discord' | 'wechat' | 'telegram' | 'dingtalk' | 'wecom' | 'imessage';
 
@@ -98,6 +98,7 @@ const EFFORTS = new Set<ImDefaultEffort>([
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ]);
 const PERMISSION_MODES = new Set<ImDefaultPermissionMode>([
   'ask',

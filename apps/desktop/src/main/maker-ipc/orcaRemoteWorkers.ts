@@ -56,7 +56,7 @@ import {
 
 const CAPS_PROBE_TIMEOUT_MS = 5_000;
 const RELEASE_RETRY_MS = 5 * 60_000;
-const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 const REMOTE_DIR_ERRORS = new Set([
   'REMOTE_WORKDIR_NOT_FOUND',
   'REMOTE_WORKDIR_NOT_DIRECTORY',

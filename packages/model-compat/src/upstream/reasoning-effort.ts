@@ -8,6 +8,7 @@ export const CODEX_REASONING_LEVELS: { effort: string; description: string }[] =
   { effort: "xhigh", description: "Extra high reasoning depth for complex problems" },
   { effort: "max", description: "Maximum reasoning depth for the hardest problems" },
   { effort: "ultra", description: "Maximum reasoning with automatic task delegation" },
+  { effort: "persistent", description: "Up to 24h persistent autonomous reasoning" },
 ];
 
 const CODEX_REASONING_ORDER = CODEX_REASONING_LEVELS.map(l => l.effort);
@@ -142,7 +143,7 @@ export function mapReasoningEffort(provider: OcxProviderConfig, modelId: string,
   if (!requested) return undefined;
   if (modelInList(provider.noReasoningModels, modelId)) return undefined;
 
-  const boundary = requested === "ultra" ? "max" : requested;
+  const boundary = requested === "ultra" || requested === "persistent" ? "max" : requested;
 
   const wireMap = reasoningEffortMapFor(provider, modelId);
   if (wireMap && Object.prototype.hasOwnProperty.call(wireMap, boundary)) {
@@ -154,7 +155,7 @@ export function mapReasoningEffort(provider: OcxProviderConfig, modelId: string,
   const codexEffort = supported !== undefined ? clampToSupportedCodexEffort(boundary, supported) : requestToCodexEffort(boundary);
   if (!codexEffort) return undefined;
 
-  const wire = codexEffort === "ultra" ? "max" : codexEffort;
+  const wire = codexEffort === "ultra" || codexEffort === "persistent" ? "max" : codexEffort;
   if (wireMap && Object.prototype.hasOwnProperty.call(wireMap, wire)) {
     const mapped = wireMap[wire];
     return mapped === REASONING_EFFORT_OMIT_SENTINEL ? undefined : mapped;

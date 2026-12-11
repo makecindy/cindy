@@ -42,7 +42,7 @@ export function matchEngineKind<T>(kind: EngineKind, handlers: Readonly<Record<E
 
 export type WorkspaceKind = 'project' | 'dialogue';
 
-export type Effort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type Effort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 export type PermissionMode =
   | 'ask'

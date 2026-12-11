@@ -50,7 +50,8 @@
       "high": "Tinggi",
       "xhigh": "Sangat tinggi",
       "max": "Maksimum",
-      "ultra": "Ultra"
+      "ultra": "Ultra",
+      "persistent": "Persisten"
     }
   },
   "contextWindowSwitch": {

@@ -26,7 +26,7 @@ export const IM_SETTINGS_DOMAINS = ['imGlobal', 'imFeishu', 'imSlack', 'imDiscor
 export type ImSettingsDomain = typeof IM_SETTINGS_DOMAINS[number];
 export function isImSettingsDomain(domain: string): domain is ImSettingsDomain { return IM_SETTINGS_DOMAINS.includes(domain as ImSettingsDomain); }
 const permission = z.enum(['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']);
-const imRoute = backend.extend({ modelId: z.union([z.literal(''), routeId]), providerId: routeId.nullable(), effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) }).refine(route => route.modelId !== '' || route.providerId === null, 'automatic routes have no fixed provider');
+const imRoute = backend.extend({ modelId: z.union([z.literal(''), routeId]), providerId: routeId.nullable(), effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']) }).refine(route => route.modelId !== '' || route.providerId === null, 'automatic routes have no fixed provider');
 const imSettings = z.strictObject({ agentKind: z.enum(['claude-code', 'codex', 'pi']), permissionMode: permission, claudeCode: imRoute, codex: imRoute, pi: imRoute, modelGroup: routeId.nullable().optional() });
 export const MODEL_PREFERENCE_DOMAINS = ['modelVisibility', 'modelEngines', 'modelFavorites', 'modelContext', 'modelAccess', 'providerNames', 'modelPrices'] as const;
 export type ModelPreferenceDomain = typeof MODEL_PREFERENCE_DOMAINS[number];
@@ -42,18 +42,18 @@ export function isModelSettingsDomain(domain: string): domain is ModelSettingsDo
 export const additionalSettingsSchemas = {
   imWorkspaceProviders: z.strictObject({ entries: z.array(z.strictObject({ workspaceId: routeId, providerId: routeId.max(128) })).max(256) }),
   workspaceTools: z.strictObject({ browser: bool, feishu_bot: bool, wechat: bool, slack: bool, ssh: bool, docs: bool, collab: bool }),
-  imWorkspaces: z.strictObject({ entries: z.array(z.strictObject({ workspaceId: routeId, harness: z.enum(['claude-code', 'codex', 'pi']).nullable(), modelId: routeId.max(128).nullable(), effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']).nullable(), permissionMode: permission.nullable() })).max(256) }),
+  imWorkspaces: z.strictObject({ entries: z.array(z.strictObject({ workspaceId: routeId, harness: z.enum(['claude-code', 'codex', 'pi']).nullable(), modelId: routeId.max(128).nullable(), effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']).nullable(), permissionMode: permission.nullable() })).max(256) }),
   wecomNotifications: z.strictObject({ enabled: bool }),
   officialHooks: z.strictObject({ lifecycleAnnouncement: bool, telegramDefaultWorkspace: routeId.nullable(), xDefaultWorkspace: routeId.nullable() }),
   telegramGroups: z.strictObject({ always: z.array(z.string().regex(/^-?\d+$/).max(64)).max(256) }),
-  pluginErrand: z.strictObject({ routes: z.array(z.strictObject({ ghostId: routeId, harness: z.enum(['claude-code', 'codex', 'pi']).nullable(), providerId: routeId.max(128).nullable(), modelId: routeId.max(128).nullable(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']).nullable(), fastMode: bool.nullable() })).max(128), permissions: z.array(z.strictObject({ ghostId: routeId, permissionMode: z.enum(['plan', 'acceptEdits', 'auto']) })).max(128), workspaces: z.array(z.strictObject({ ghostId: routeId, workspaceId: routeId })).max(128) }),
+  pluginErrand: z.strictObject({ routes: z.array(z.strictObject({ ghostId: routeId, harness: z.enum(['claude-code', 'codex', 'pi']).nullable(), providerId: routeId.max(128).nullable(), modelId: routeId.max(128).nullable(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']).nullable(), fastMode: bool.nullable() })).max(128), permissions: z.array(z.strictObject({ ghostId: routeId, permissionMode: z.enum(['plan', 'acceptEdits', 'auto']) })).max(128), workspaces: z.array(z.strictObject({ ghostId: routeId, workspaceId: routeId })).max(128) }),
   pluginCindy: z.strictObject({ imageGenerate: pluginPin, imageEdit: pluginPin, videoGenerate: pluginPin, videoEdit: pluginPin, textOneshot: pluginPin, embedText: pluginPin, inflightLimits: z.array(z.strictObject({ ghostId: routeId, limit: int(1, Number.MAX_SAFE_INTEGER) })).max(128) }),
   pluginSidebar: z.strictObject({ hidden: z.array(routeId).max(128) }),
   ...Object.fromEntries(IM_SETTINGS_DOMAINS.map(domain => [domain, imSettings])) as Record<ImSettingsDomain, typeof imSettings>,
   imFeishu: imSettings.extend({ groupPermissionMode: permission }).strict(),
   modelVisibility: z.strictObject({ entries: z.array(modelTarget.extend({ enabled: bool }).strict()).max(256) }),
   modelEngines: z.strictObject({ entries: z.array(modelTarget.strict()).max(256) }),
-  modelFavorites: z.strictObject({ entries: z.array(modelTarget.extend({ effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']).nullable(), fast: bool }).strict()).max(256) }),
+  modelFavorites: z.strictObject({ entries: z.array(modelTarget.extend({ effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']).nullable(), fast: bool }).strict()).max(256) }),
   modelContext: z.strictObject({ entries: z.array(modelTarget.extend({ limit: int(1000, 100_000_000) }).strict()).max(256) }),
   modelAccess: z.strictObject({ models: z.array(backend.strict()).max(256), providers: z.array(routeId).max(256) }),
   providerNames: z.strictObject({ entries: z.array(z.strictObject({ providerId: routeId, name: z.string().trim().min(1).max(128) })).max(256) }),
@@ -87,7 +87,7 @@ export const additionalSettingsSchemas = {
   subagentModel: z.strictObject({ claudeCode: backend.extend({ providerId: routeId.nullable() }).nullable(), codexSmartSubagentRouting: bool }),
   auxiliaryModel: z.strictObject({ models: z.array(z.string().min(1).max(768)).max(3) }),
   visionBridge: z.strictObject({ enabled: bool, primary: backend.nullable(), fallback: backend.nullable(), targetModels: z.array(routeId).max(256) }),
-  botModelChain: z.strictObject({ modelChain: z.array(z.strictObject({ harness: z.enum(['claude', 'codex', 'pi']), providerId: routeId.nullable(), model: routeId, effort: z.enum(['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']), fastMode: bool })).max(5) }),
+  botModelChain: z.strictObject({ modelChain: z.array(z.strictObject({ harness: z.enum(['claude', 'codex', 'pi']), providerId: routeId.nullable(), model: routeId, effort: z.enum(['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']), fastMode: bool })).max(5) }),
 } as const;
 export type AdditionalSettingsDomain = keyof typeof additionalSettingsSchemas;
 export const RETIRED_ADDITIONAL_SETTINGS_DOMAINS = ['contacts', 'contactsSync'] as const satisfies readonly AdditionalSettingsDomain[];

@@ -501,7 +501,7 @@ function isLoopbackEndpoint(value: string | undefined): boolean {
 
 function clampEffortForClaude(e: Effort): ClaudeSdkEffort {
   if (e === 'minimal') return 'low';
-  if (e === 'ultra') return 'max';
+  if (e === 'ultra' || e === 'persistent') return 'max';
   return e;
 }
 

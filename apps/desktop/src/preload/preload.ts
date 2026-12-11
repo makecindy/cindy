@@ -7859,7 +7859,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         role?: string;
         label?: string;
         model?: string;
-        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
         fast?: boolean | 'ultrafast';
         providerId?: string | null;
         workerPermissionMode?: 'auto' | 'bypassPermissions';

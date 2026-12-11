@@ -21529,7 +21529,8 @@
     "high": "深",
     "xhigh": "甚深",
     "max": "至深",
-    "ultra": "穷极"
+    "ultra": "穷极",
+    "persistent": "恒久"
   },
   "scheduler": {
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",

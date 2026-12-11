@@ -9,7 +9,7 @@ const id = z.string().uuid();
 const revision = z.string().min(1).max(128);
 // eslint-disable-next-line no-control-regex
 const routeId = z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f]+$/u);
-const effort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const effort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 const newTask = z.strictObject({ harness: z.enum(['claude-code', 'codex', 'pi']), providerId: routeId.nullable(), modelId: routeId.nullable(), effort: effort.nullable(), fast: z.boolean(), thinking: z.boolean(), worktree: z.boolean(), planMode: z.boolean() });
 const appearance = z.strictObject({ uiFamily: z.string().trim().max(256), codeFamily: z.string().trim().max(256), uiSize: z.number().int().min(12).max(24), codeSize: z.number().int().min(10).max(24), windowZoom: z.number().min(0.5).max(3).refine(v => Math.abs(v * 10 - Math.round(v * 10)) < 1e-8) });
 const database = z.strictObject({ thresholdGiB: z.number().min(1).max(1024), disabled: z.boolean() });
@@ -88,7 +88,7 @@ const additionalReady = z.strictObject({ ...readyBase, domain: additionalDomain,
   value: z.record(z.string(), settingsEditableValueSchema),
   defaults: z.record(z.string(), settingsEditableValueSchema),
   customizedKeys: z.array(z.string().max(64)).max(16),
-  choices: z.record(z.string(), z.array(z.strictObject({ value: settingsEditableValueSchema, label: z.string().min(1).max(512), efforts: z.array(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])).max(7).optional(), supportsFast: z.boolean().optional() })).max(SETTINGS_WEB_MAX_CHOICES)).optional(),
+  choices: z.record(z.string(), z.array(z.strictObject({ value: settingsEditableValueSchema, label: z.string().min(1).max(512), efforts: z.array(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])).max(8).optional(), supportsFast: z.boolean().optional() })).max(SETTINGS_WEB_MAX_CHOICES)).optional(),
 }).superRefine((value, ctx) => {
   const schema = additionalSettingsSchema(value.domain);
   if ((value.domain === 'workspaceTools') !== (value.workspaceId !== undefined && value.workspaceLabel !== undefined)

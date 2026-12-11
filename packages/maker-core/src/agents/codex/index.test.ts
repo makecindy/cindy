@@ -8,10 +8,14 @@ import { applyPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 
 import {
   CodexAgent,
+  CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS,
+  clampEffortForCodex,
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
+  resolveCodexUpstreamIdleTimeoutMs,
 } from './index.js';
+import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
@@ -38728,6 +38732,59 @@ describe('live review app-server transport', () => {
       expect(JSON.stringify(starts[3].input)).toContain('448');
     } finally {
       await agent.dispose();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gates Codex persistent effort on 0.177.0+ and extends idle timeout for persistent turns', async () => {
+    expect(supportsCodexPersistentEffort(undefined)).toBe(false);
+    expect(supportsCodexPersistentEffort('codex-rs/0.176.9')).toBe(false);
+    expect(supportsCodexPersistentEffort('codex-rs/0.177.0')).toBe(true);
+    expect(supportsCodexPersistentEffort('codex-rs/0.177.1')).toBe(true);
+
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: false })).toBe('ultra');
+
+    expect(resolveCodexUpstreamIdleTimeoutMs(undefined, 'persistent')).toBe(CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS);
+    expect(resolveCodexUpstreamIdleTimeoutMs(undefined, 'high')).toBe(30 * 60_000);
+    expect(resolveCodexUpstreamIdleTimeoutMs('5000', 'persistent')).toBe(5000);
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-persistent-effort-'));
+    const runTurn = async (userAgent: string): Promise<string | undefined> => {
+      MockCodexTransport.userAgent = userAgent;
+      const efforts: Array<string | undefined> = [];
+      MockCodexTransport.onCreate = (transport) => {
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+          const request = JSON.parse(line);
+          if (request.method !== Method.TurnStart) return write(line);
+          efforts.push(request.params.effort);
+          const { threadId } = request.params;
+          transport.emitMockLine({ id: request.id, result: { turn: { id: 'turn-persistent' } } });
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: 'turn-persistent', status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-persistent', status: 'completed' } } });
+        });
+      };
+      const agent = new CodexAgent(createDeps());
+      try {
+        const handle = await agent.startSession({
+          sessionId: `persistent-${userAgent}`,
+          workingDir: dir,
+          model: 'gpt-6.3-astra',
+          effort: 'persistent',
+        });
+        await handle.send({ type: 'user', content: 'Run deep audit' });
+        expect(efforts).toHaveLength(1);
+        return efforts[0];
+      } finally {
+        await agent.dispose();
+      }
+    };
+
+    try {
+      expect(await runTurn('codex-rs/0.177.1')).toBe('persistent');
+      expect(await runTurn('codex-rs/0.176.9')).toBe('ultra');
+    } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

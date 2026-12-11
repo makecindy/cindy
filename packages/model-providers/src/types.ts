@@ -5,7 +5,7 @@ import type { ModelRegistry } from "./modelAccessBean.js";
 export type AgentKind = "claude-code" | "codex" | "pi";
 
 export type Effort =
-  "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+  "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 export const PI_REASONING_EFFORTS = [
   "minimal",

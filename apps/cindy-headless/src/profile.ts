@@ -22,7 +22,7 @@ export interface HeadlessProfile {
     routeId?: string;
     contextLimit?: number;
     thinkingBudget?: number | string;
-    effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+    effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
     maxOutputTokens?: number;
   };
   endpoint?: string;
@@ -114,11 +114,11 @@ export function validateProfile(profile: unknown): HeadlessProfile {
   nonEmptyString(value.model.provider, 'model.provider');
   nonEmptyString(value.model.requestedId, 'model.requestedId');
   if (!value.supportedModelIds.includes(value.model.requestedId)) throw new Error(`model ${value.model.requestedId} is not supported by this profile`);
-  if (value.model.effort !== undefined && !['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value.model.effort)) throw new Error('model.effort must be minimal, low, medium, high, xhigh, max or ultra');
+  if (value.model.effort !== undefined && !['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(value.model.effort)) throw new Error('model.effort must be minimal, low, medium, high, xhigh, max, ultra or persistent');
   if (value.model.maxOutputTokens !== undefined && (!Number.isInteger(value.model.maxOutputTokens) || value.model.maxOutputTokens <= 0)) throw new Error('model.maxOutputTokens must be a positive integer');
   if (value.agentBackend === 'codex' && value.model.maxOutputTokens !== undefined) throw new Error('model.maxOutputTokens is not supported by the codex backend');
   if (value.agentBackend === 'pi' && (!Number.isInteger(value.model.contextLimit) || (value.model.contextLimit ?? 0) <= 0)) throw new Error('pi profiles require a positive model.contextLimit');
-  if (value.agentBackend === 'pi' && value.model.effort === 'ultra') throw new Error('ultra effort is not supported by the pi backend');
+  if (value.agentBackend === 'pi' && (value.model.effort === 'ultra' || value.model.effort === 'persistent')) throw new Error(`${value.model.effort} effort is not supported by the pi backend`);
   if (!['bypassPermissions', 'acceptEdits', 'default', 'ask', 'auto', 'plan'].includes(value.permissionMode ?? '')) throw new Error('unsupported permissionMode');
   if (value.agentBackend === 'claude-code' && value.permissionMode === 'auto') throw new Error('auto permissionMode is only supported by codex and pi');
   if (value.agentBackend === 'codex' && (value.permissionMode === 'acceptEdits' || value.permissionMode === 'default')) throw new Error(`${value.permissionMode} permissionMode is not supported by codex`);

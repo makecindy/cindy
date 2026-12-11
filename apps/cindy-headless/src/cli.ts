@@ -30,7 +30,7 @@ function providerApiFlag(): 'anthropic-messages' | 'openai-responses' | 'openai-
 function effortFlag(): HeadlessProfile['model']['effort'] | undefined {
   const value = flag('--effort');
   if (value === undefined) return undefined;
-  if (!['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value)) throw new Error('--effort is not supported');
+  if (!['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(value)) throw new Error('--effort is not supported');
   return value as HeadlessProfile['model']['effort'];
 }
 

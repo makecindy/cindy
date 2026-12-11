@@ -64,7 +64,7 @@ const fields: Record<typeof NATIVE_HOST_SETTINGS_DOMAINS[number], readonly strin
   databaseWarning: ['thresholdGiB', 'disabled'],
   appearance: ['uiFamily', 'codeFamily', 'uiSize', 'codeSize', 'windowZoom'],
 };
-const effortValues = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const effortValues = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 
 export function normalizeHostSettingsChange(raw: unknown): HostSettingsChange {
   if (!isRecord(raw) || !isHostSettingsDomain(raw.domain)) throw new Error('INVALID_SETTINGS_CHANGE');

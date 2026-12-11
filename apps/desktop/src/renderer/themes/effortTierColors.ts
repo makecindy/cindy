@@ -5,6 +5,7 @@ export const EFFORT_TIER_FALLBACK_COLOR = EFFORT_TIER_COLORS.medium;
 
 export function effortTierColor(effort: string | null | undefined): string {
   if (!effort) return EFFORT_TIER_FALLBACK_COLOR;
+  if (effort === 'persistent') return EFFORT_TIER_COLORS.ultra;
   return (
     (EFFORT_TIER_COLORS as Record<string, string>)[effort] ?? EFFORT_TIER_FALLBACK_COLOR
   );

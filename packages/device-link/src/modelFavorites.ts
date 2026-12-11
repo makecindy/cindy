@@ -108,7 +108,7 @@ export function parseRemoteModelFavorite(
     !text(p.modelId) ||
     !["cc", "codex", "pi"].includes(p.agent) ||
     (p.effort !== undefined &&
-      !["minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(
+      !["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].includes(
         p.effort,
       )) ||
     (p.fast !== undefined && p.fast !== true && p.fast !== "ultrafast")

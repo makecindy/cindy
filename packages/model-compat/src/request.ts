@@ -74,7 +74,7 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
       const wireMap = profileModelValue(profile.modelReasoningEffortMap, route.model) ?? profile.reasoningEffortMap;
       const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, originalEffort);
       const explicitOmission = originalEffort !== undefined && isPlainObject(wireMap)
-        && wireMap[originalEffort === 'ultra' ? 'max' : originalEffort] === REASONING_EFFORT_OMIT_SENTINEL;
+        && wireMap[originalEffort === 'ultra' || originalEffort === 'persistent' ? 'max' : originalEffort] === REASONING_EFFORT_OMIT_SENTINEL;
       const effort = omitWithTools ? undefined : options.reasoningEffortAlreadyMapped ? originalEffort
         : explicitOmission ? undefined : mapped ?? originalEffort;
       if (effort === undefined && originalEffort !== undefined) set('reasoning_effort', undefined);

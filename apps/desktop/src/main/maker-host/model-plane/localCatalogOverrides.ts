@@ -28,6 +28,7 @@ const VALID_EFFORTS: ReadonlySet<string> = new Set([
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ]);
 const OVERRIDE_STATUSES: ReadonlySet<string> = new Set(['active', 'preview', 'deprecated']);
 

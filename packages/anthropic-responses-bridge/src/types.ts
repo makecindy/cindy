@@ -101,7 +101,7 @@ export interface ResponsesRequest {
   include?: string[];
   prompt_cache_key?: string;
   max_output_tokens?: number;
-  reasoning?: { effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'; summary?: 'auto' | 'concise' | 'detailed' | 'none' };
+  reasoning?: { effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent'; summary?: 'auto' | 'concise' | 'detailed' | 'none' };
   service_tier?: string;
 }
 

@@ -50,7 +50,8 @@
       "high": "높음",
       "xhigh": "초고",
       "max": "최고",
-      "ultra": "극한"
+      "ultra": "극한",
+      "persistent": "지속"
     }
   },
   "contextWindowSwitch": {

@@ -21663,7 +21663,8 @@
     "high": "High",
     "xhigh": "Extra High",
     "max": "Maximum",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistent"
   },
   "scheduler": {
     "feishuConfirm": "Confirm sending future results to {{name}}",

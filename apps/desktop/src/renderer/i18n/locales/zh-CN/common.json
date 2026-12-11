@@ -21529,7 +21529,8 @@
     "high": "高",
     "xhigh": "超高",
     "max": "最高",
-    "ultra": "极致"
+    "ultra": "极致",
+    "persistent": "持久"
   },
   "scheduler": {
     "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
