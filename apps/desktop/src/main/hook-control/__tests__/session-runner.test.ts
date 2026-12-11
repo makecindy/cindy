@@ -628,6 +628,33 @@ describe('hook task model selection on next send', () => {
       providerId: 'remote-provider', agentDeviceId: 'share:owner' });
     expect(h.readRemoteRoute).toHaveBeenCalledWith({ agentDeviceId: 'share:owner', agentKind: 'codex', providerId: 'remote-provider', model: 'remote-model' });
   });
+  it('blocks the excluded credits provider only when resolving project defaults for a new IM task', async () => {
+    h.useActualDefaults = true;
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS, modelGroup: 'coding', agentKind: 'codex',
+      agents: { ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'local-codex', providerId: 'openai', effort: '' } },
+    });
+    const providers = [connectedProvider('openai', [catalogModel('local-codex')], 'codex')];
+    const bridge = {
+      resolve: vi.fn(),
+      prepare: vi.fn().mockResolvedValue({
+        token: 'fixture', unavailable: {
+          outcome: 'unavailable', groupName: 'Coding', trace: [],
+          creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
+        },
+      }),
+      attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      await expect(resolveSharedImProjectConfig('chat', log, providers, { newTask: true }))
+        .rejects.toThrow('hook session route unavailable:');
+      await expect(resolveSharedImProjectConfig('chat', log, providers))
+        .resolves.toMatchObject({ providerId: 'openai', model: 'local-codex' });
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
   it('creates an automatic remote workspace task and follows its resolved route', async () => {
     h.useActualDefaults = true;
     h.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);

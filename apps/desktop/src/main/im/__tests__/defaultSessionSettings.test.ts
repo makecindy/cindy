@@ -127,7 +127,11 @@ const customCodexModel = {
 };
 
 describe('resolveImSessionDefaults', () => {
-  it.each([false, true])('protects a new IM task from falling back to the excluded account (automatic=%s)', async automatic => {
+  it.each([
+    { automatic: false, providerId: 'openai' },
+    { automatic: true, providerId: null },
+    { automatic: false, providerId: null },
+  ])('protects new IM tasks from the excluded account (automatic=$automatic, provider=$providerId)', async ({ automatic, providerId }) => {
     mocks.listProviders.mockResolvedValue(automatic ? providers.filter(p => p.id === 'openai') : providers);
     mocks.readImDefaultSettings.mockReturnValue({
       ...IM_DEFAULT_SETTINGS,
@@ -135,7 +139,7 @@ describe('resolveImSessionDefaults', () => {
       modelGroup: 'fixture',
       agents: {
         ...IM_DEFAULT_SETTINGS.agents,
-        codex: { model: automatic ? '' : 'gpt-5.5', providerId: automatic ? null : 'openai', effort: 'high' },
+        codex: { model: automatic ? '' : 'gpt-5.5', providerId, effort: 'high' },
       },
     });
     const unavailable = {
@@ -151,7 +155,8 @@ describe('resolveImSessionDefaults', () => {
     try {
       await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
         .rejects.toThrow('no available chat model');
-      await expect(resolveImSessionDefaults(config, undefined, 'telegram')).resolves.toMatchObject({ providerId: 'openai' });
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram'))
+        .resolves.toMatchObject({ providerId: automatic ? 'openai' : providerId });
 
       mocks.listProviders.mockResolvedValue(providers);
       mocks.readImDefaultSettings.mockReturnValue({

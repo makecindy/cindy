@@ -39,6 +39,7 @@ import {
   visibleModelUnion,
 } from '@cindy/model-providers';
 
+import type { ImDefaultResolutionOptions } from '../im/shared/types.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
@@ -340,7 +341,7 @@ export function resolveSharedImProjectConfig(
   alias: string,
   log: { warn(msg: string): void },
   providerSnapshot?: ProviderView[],
-  options?: { dryRun?: boolean },
+  options?: ImDefaultResolutionOptions,
 ) {
   return resolveNewSessionConfig(ports, { agentKind: null, model: null, effort: null, permissionMode: null },
     log, 'slack', { alias, teamId: null }, providerSnapshot, true, options);
@@ -354,7 +355,7 @@ async function resolveNewSessionConfig(
   workspaceCtx?: HookWorkspaceCtx,
   providerSnapshot?: ProviderView[],
   sharedProject = false,
-  options?: { dryRun?: boolean; newTask?: true },
+  options?: ImDefaultResolutionOptions,
 ): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);

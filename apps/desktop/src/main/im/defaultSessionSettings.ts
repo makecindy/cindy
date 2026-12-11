@@ -35,7 +35,7 @@ import {
   projectImDefaultSettingsWithPorts,
   resolveImAutomaticDefaultsWithPorts,
 } from './defaultSettingsProjectionCore';
-import type { ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
+import type { ImDefaultResolutionOptions, ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
 import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 import { isImDefaultEffort } from '../../shared/imDefaultSettings.js';
@@ -141,7 +141,7 @@ export async function resolveImSessionDefaults(
   providerSnapshot?: ProviderView[] | null,
   channel?: ImDefaultSettingsChannel,
   routeOverride?: ImLaneRouteOverride | null,
-  options?: { dryRun?: boolean; newTask?: true },
+  options?: ImDefaultResolutionOptions,
 ): Promise<ResolvedImSessionDefaults> {
   const raw = applyImRouteOverride(readImDefaultSettings(channel), routeOverride);
   const groupBridge = raw.modelGroup ? getModelGroupStartBridge() : null;
@@ -273,8 +273,11 @@ export async function resolveImSessionDefaults(
     model.modelId,
     agentSettings.providerId,
   );
-  if (options?.newTask && isCreditsExcludedFallback(unavailableGroup, { providerId })) {
-    throw new Error(NO_AVAILABLE_CHAT_MODEL);
+  if (options?.newTask && unavailableGroup?.outcome === 'unavailable' && unavailableGroup.creditsExcludedSources) {
+    const effectiveProviderId = providerId ?? (providers && effectiveSourceIdForModel(providers, null, model.modelId, agentKind));
+    if (isCreditsExcludedFallback(unavailableGroup, { providerId: effectiveProviderId })) {
+      throw new Error(NO_AVAILABLE_CHAT_MODEL);
+    }
   }
   const effort = resolveEffort(
     agentKind,
