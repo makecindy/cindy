@@ -23,6 +23,7 @@ import {
   SHELL_DESKTOP_INPUT_DENIAL_REASON,
 } from '@cindy/maker-core';
 import type { SchedulerQueuedPromptRequest } from '../maker-ipc/register.js';
+import type { InboxExecutionTerminalOutcome } from '../localDb/taskInboxIngress.js';
 
 export const BACKGROUND_COMMAND_MAX_MS = 24 * 60 * 60 * 1000;
 export const BACKGROUND_COMMAND_MAX_CONCURRENT = 8;
@@ -142,8 +143,12 @@ type CommandExit = {
 };
 type ObservedExit = CommandExit & { outputCapped: boolean };
 type CompletedCommand = ObservedExit & { tail: string; treeUnconfirmed: boolean; hostKilled: boolean };
-type CommandReport = { text: string; persistedContent: string };
+type CommandReport = { text: string; persistedContent: string; terminalOutcome?: InboxExecutionTerminalOutcome };
 type CommandIdentity = { sessionId: string; runId: string; command: string };
+
+function isTerminalOutcome(value: unknown): value is InboxExecutionTerminalOutcome {
+  return value === 'completed' || value === 'failed' || value === 'timeout' || value === 'cancelled' || value === 'abnormal-exit';
+}
 
 export type BackgroundCommandStartResult =
   | {
@@ -162,6 +167,7 @@ export type BackgroundCommandStartResult =
 export type BackgroundCommandReportRequest = SchedulerQueuedPromptRequest & {
   onSnapshotPersisted?: () => void;
   commandPreview?: string;
+  terminalOutcome?: InboxExecutionTerminalOutcome;
 };
 
 export interface BackgroundCommandServiceDeps {
@@ -310,9 +316,18 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         ? `请以日志尾部判断成败：exit ${input.exit.code} 只说明进程怎么结束——0 也可能带着错误走完，非 0 也可能是预期结果。\n`
         : '') +
       `请根据结果继续推进任务；不需要用户决策时向用户简短汇报即可。`;
+    const observedExit = input.exit.code !== null || input.exit.signal !== null || input.exit.spawnError !== undefined;
+    const terminalOutcome: InboxExecutionTerminalOutcome | undefined = input.exit.hostTerminated || !observedExit
+      ? undefined
+      : input.exit.hostKilled ? 'cancelled'
+        : input.exit.timedOut ? 'timeout'
+          : input.exit.spawnError || input.logTruncated ? 'failed'
+            : input.exit.signal ? 'abnormal-exit'
+              : input.exit.code === 0 ? 'completed' : 'failed';
     return {
       text,
       persistedContent: `${title} · ${status}${releaseUnconfirmed ? ' · 资源释放未确认' : ''} · ${duration} · ${digest} · ${shortHead}`,
+      ...(terminalOutcome ? { terminalOutcome } : {}),
     };
   }
 
@@ -525,7 +540,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       logPath?: string;
       startedAt?: number;
       state?: string;
-      report?: { text?: string; persistedContent?: string };
+      report?: { text?: string; persistedContent?: string; terminalOutcome?: InboxExecutionTerminalOutcome };
     };
     try {
       meta = JSON.parse(await readFile(full, 'utf8'));
@@ -538,10 +553,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     if (meta.state === 'reported') return void unlink(full).catch(() => {});
     const durationMs = Math.max(0, now - (meta.startedAt ?? now));
     const preset:
-      | { text: string; persistedContent: string }
+      | CommandReport
       | undefined =
       meta.state === 'settled' && meta.report?.text && meta.report?.persistedContent
-        ? { text: meta.report.text, persistedContent: meta.report.persistedContent }
+        ? { text: meta.report.text, persistedContent: meta.report.persistedContent,
+            ...(isTerminalOutcome(meta.report.terminalOutcome) ? { terminalOutcome: meta.report.terminalOutcome } : {}) }
         : undefined;
     const observationReport = preset ?? interruptedReport(meta.runId, meta.command, meta.logPath, durationMs);
     const staging = `${full}.reconcile.tmp`;

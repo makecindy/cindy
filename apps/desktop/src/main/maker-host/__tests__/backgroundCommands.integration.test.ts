@@ -59,6 +59,7 @@ function firstReport(capture: ReturnType<typeof vi.fn>) {
     persistedContent: string;
     origin: { kind: string; scheduleId: string; scheduleName: string };
     inheritTargetPlanMode?: boolean;
+    terminalOutcome?: string;
   };
 }
 
@@ -77,6 +78,7 @@ it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   const report = firstReport(capture);
   expect(report.sessionId).toBe('sess-1');
+  expect(report.terminalOutcome).toBe('failed');
   expect(report.text).toContain('状态：exit 3');
   expect(report.text).toContain('gate-output-line');
   expect(report.text).toContain('完整日志：');
@@ -107,8 +109,10 @@ it('宿主中断遗言：flushTerminationReports 投「宿主中断」报告，�
     sessionId?: string;
     text?: string;
     persistedContent?: string;
+    terminalOutcome?: string;
   };
   expect(report.sessionId).toBe('sess-flush');
+  expect(report.terminalOutcome).toBeUndefined();
   expect(report.text).toContain('观察中断');
   expect(report.persistedContent).toContain('后台命令观察中断');
   await service.dispose();
@@ -247,12 +251,13 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
     await vi.waitFor(async () => {
       const settled = JSON.parse(await readFile(metaPath, 'utf8')) as {
         state?: string;
-        report?: { text?: string; persistedContent?: string };
+        report?: { text?: string; persistedContent?: string; terminalOutcome?: string };
       };
       expect(settled.state).toBe('settled');
       expect(settled.report?.text).toContain('exit 7');
       expect(settled.report?.text).toContain('ledger-tail-line');
       expect(settled.report?.persistedContent).toContain('后台命令完成');
+      expect(settled.report?.terminalOutcome).toBe('failed');
     }, { timeout: 10_000 });
   } finally {
     handoff.resolve();
@@ -274,6 +279,7 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
       report: {
         text: '〔后台命令完成〕崩溃窗口定格 失败（exit 7） 尾行 crash-tail-line',
         persistedContent: '崩溃窗口定格',
+        terminalOutcome: 'failed',
       },
     }),
     'utf8',
@@ -287,12 +293,14 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
     sessionId?: string;
     text?: string;
     persistedContent?: string;
+    terminalOutcome?: string;
   };
   expect(report.sessionId).toBe('sess-ledger');
   expect(report.text).toContain('崩溃窗口定格');
   expect(report.text).toContain('crash-tail-line');
   expect(report.text).not.toContain('观察中断');
   expect(report.persistedContent).toContain('崩溃窗口定格');
+  expect(report.terminalOutcome).toBe('failed');
   await vi.waitFor(() => expect(access(crashMeta)).rejects.toThrow(), { timeout: 5_000 });
   await revived.dispose();
 }, 20_000);

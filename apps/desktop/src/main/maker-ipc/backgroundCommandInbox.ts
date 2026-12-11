@@ -4,7 +4,7 @@ import type { BackgroundCommandPendingReport, BackgroundCommandReportRequest } f
 import type { SchedulerEnqueueResult, SchedulerQueuedPromptRequest } from './schedulerQueueBridge.js';
 
 const source = 'background-command';
-type Report = Pick<SchedulerQueuedPromptRequest, 'sessionId' | 'text' | 'persistedContent' | 'origin' | 'inheritTargetPlanMode'> & { commandPreview?: string };
+type Report = Pick<SchedulerQueuedPromptRequest, 'sessionId' | 'text' | 'persistedContent' | 'origin' | 'inheritTargetPlanMode'> & Pick<BackgroundCommandReportRequest, 'commandPreview' | 'terminalOutcome'>;
 type ReportWake = TaskEvent & { status: BackgroundCommandPendingReport };
 
 export function createBackgroundCommandInbox(options: {
@@ -105,9 +105,9 @@ export function createBackgroundCommandInbox(options: {
     async retain(req: BackgroundCommandReportRequest): Promise<SchedulerEnqueueResult> {
       check();
       req.assertDispatchCurrent?.();
-      const { sessionId, text, persistedContent, origin, inheritTargetPlanMode, commandPreview } = req;
+      const { sessionId, text, persistedContent, origin, inheritTargetPlanMode, commandPreview, terminalOutcome } = req;
       const row = await inbox.retain(source, origin.scheduleId, options.authority,
-        JSON.stringify({ sessionId, text, persistedContent, origin, inheritTargetPlanMode, commandPreview } satisfies Report));
+        JSON.stringify({ sessionId, text, persistedContent, origin, inheritTargetPlanMode, commandPreview, terminalOutcome } satisfies Report));
       check();
       req.onSnapshotPersisted?.();
       schedule(row);

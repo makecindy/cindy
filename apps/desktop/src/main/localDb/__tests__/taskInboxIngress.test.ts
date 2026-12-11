@@ -409,7 +409,7 @@ describe('persistent task inbox ingress', () => {
     const source = 'background-command', clientId = 'bgcmd:run';
     let paused = true;
     const enqueue = vi.fn(async (request: { clientId?: string; sessionId: string }) => {
-      expect(request).toMatchObject({ clientId, sessionId: 'task' });
+      expect(request).toMatchObject({ clientId, sessionId: 'task', terminalOutcome: 'completed' });
       if (paused) return { retry: true as const };
       db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?, ?, ?, ?, ?)').run('message', 'task', clientId, 'user', 1);
       return { clientId };
@@ -419,11 +419,12 @@ describe('persistent task inbox ingress', () => {
     try {
       db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
       const persisted = vi.fn();
-      const request = { sessionId: 'task', text: 'result', persistedContent: 'summary', origin: { kind: 'scheduler' as const, scheduleId: clientId, scheduleName: 'command' }, onAccepted: () => {}, onSnapshotPersisted: persisted };
+      const request = { sessionId: 'task', text: 'result', persistedContent: 'summary', terminalOutcome: 'completed' as const, origin: { kind: 'scheduler' as const, scheduleId: clientId, scheduleName: 'command' }, onAccepted: () => {}, onSnapshotPersisted: persisted };
       await adapter.retain(request);
       expect(persisted).toHaveBeenCalledOnce();
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
       expect(await getTaskInboxIngress().read(source, clientId)).toMatchObject({ phase: 'claimed' });
+      expect(JSON.parse((await getTaskInboxIngress().read(source, clientId))!.payload)).toMatchObject({ terminalOutcome: 'completed' });
       expect(adapter.status()).toEqual([expect.objectContaining({ runId: 'run', sessionId: 'task', state: 'retrying', attempts: 1 })]);
       adapter.close();
       paused = false;
