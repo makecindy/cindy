@@ -173,12 +173,18 @@ test('an existing account queue opens through its bound file identity, with no-f
   const open = t.mock.method(fs, 'openSync');
   if (boundOpen) {
     assert.deepEqual(await f.actions['desktop:remote-outbox:list'](), []);
-    await f.actions['desktop:remote-outbox:upsert'](pending);
+    const saved = await f.actions['desktop:remote-outbox:upsert'](pending);
+    assert.equal(saved.localSeq, 1);
+    assert.deepEqual(await f.actions['desktop:remote-outbox:list'](), [saved]);
     const flags = open.mock.calls.filter(c => path.basename(String(c.arguments[0])).startsWith(queueFile)).map(c => Number(c.arguments[1]));
-    assert.ok(flags.length >= 3);
-    if (fs.constants.O_NOFOLLOW) assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
-    const saved = JSON.parse(await readFile(file, 'utf8'));
-    assert.deepEqual(saved.records.map((record: { clientId: string }) => record.clientId), ['c']);
+    if (fs.constants.O_NOFOLLOW) {
+      assert.ok(flags.length >= 3);
+      assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
+    } else {
+      assert.deepEqual(flags, []);
+    }
+    const persisted = JSON.parse(await readFile(file, 'utf8'));
+    assert.deepEqual(persisted.records.map((record: { clientId: string }) => record.clientId), ['c']);
   } else {
     await assert.rejects(f.actions['desktop:remote-outbox:list'](), /No-follow outbox open unavailable/);
     await assert.rejects(f.actions['desktop:remote-outbox:upsert'](pending), /No-follow outbox open unavailable/);
