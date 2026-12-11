@@ -91,6 +91,7 @@ import {
 } from '../GlobalVoiceCall';
 import {
   getVoiceCallLevel,
+  getVoiceCallStatus,
   sendVoiceCallCommand,
   subscribeVoiceCallLevel,
   useVoiceCallSummary,
@@ -912,6 +913,30 @@ it('does not hit React error #185 during rapid non-level transcript bursts', asy
   expect(burstError).toBeNull();
 });
 
+const remoteStatus: VoiceCallStatus = {
+  open: true,
+  bot: { id: 'bot-a', name: 'Partner' },
+  sessionId: 'a',
+  callId: 'call-remote',
+  state: {
+    phase: 'listening',
+    transcript: '',
+    unsent: '',
+    level: 0.25,
+    error: null,
+    muted: false,
+    microphonePending: false,
+    microphoneError: false,
+    speakerFiltered: false,
+    exitCountdown: null,
+  },
+  loading: false,
+  blocked: false,
+  configurationError: false,
+  questionPending: false,
+  questionElsewhere: false,
+};
+
 it('updates secondary window meter levels without re-rendering RemoteVoiceCallSurface or resurrecting closed calls', async () => {
   let receive: (update: VoiceCallStatusUpdate) => void = () => {};
   let resolveBootstrap!: (value: VoiceCallStatus | null) => void;
@@ -935,32 +960,8 @@ it('updates secondary window meter levels without re-rendering RemoteVoiceCallSu
   );
   await act(async () => {});
 
-  const statusPayload = {
-    open: true,
-    bot: { id: 'bot-a', name: 'Partner' },
-    sessionId: 'a',
-    callId: 'call-remote',
-    state: {
-      phase: 'listening' as const,
-      transcript: '',
-      unsent: '',
-      level: 0.25,
-      error: null,
-      muted: false,
-      microphonePending: false,
-      microphoneError: false,
-      speakerFiltered: false,
-      exitCountdown: null,
-    },
-    loading: false,
-    blocked: false,
-    configurationError: false,
-    questionPending: false,
-    questionElsewhere: false,
-  };
-
   await act(async () => {
-    receive({ status: statusPayload });
+    receive({ status: remoteStatus });
   });
   await act(async () => {});
   const meterBars = Array.from(document.querySelectorAll<HTMLElement>('.companion-voice-meter > span'));
@@ -980,10 +981,54 @@ it('updates secondary window meter levels without re-rendering RemoteVoiceCallSu
     receive({ status: null });
   });
   await act(async () => {
-    resolveBootstrap(statusPayload);
+    resolveBootstrap(remoteStatus);
   });
   await act(async () => {});
   expect(document.querySelector('.companion-voice-toolbar')).toBeNull();
+});
+
+it.each([
+  { callId: remoteStatus.callId, liveLevel: 0.7, expectedLevel: 0.7 },
+  { callId: remoteStatus.callId, liveLevel: 0.25, expectedLevel: 0.25 },
+  { callId: 'replacement', liveLevel: 0.7, expectedLevel: 0.1 },
+])('reconciles resubscription bootstrap for call $callId with live level $liveLevel', async ({
+  callId,
+  liveLevel,
+  expectedLevel,
+}) => {
+  let receive: (update: VoiceCallStatusUpdate) => void = () => {};
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback;
+    return () => {};
+  };
+  const unsubscribeInitial = subscribeVoiceCallLevel(vi.fn());
+  receive({ status: remoteStatus });
+  unsubscribeInitial();
+
+  let resolveBootstrap!: (value: VoiceCallStatus) => void;
+  window.electronAPI.voiceConversation.callStatus = () =>
+    new Promise<VoiceCallStatus>((resolve) => {
+      resolveBootstrap = resolve;
+    });
+  const unsubscribe = subscribeVoiceCallLevel(vi.fn());
+  try {
+    receive({ level: liveLevel });
+    resolveBootstrap({
+      ...remoteStatus,
+      callId,
+      state: { ...remoteStatus.state, transcript: 'updated while unsubscribed', level: 0.1 },
+    });
+    await Promise.resolve();
+
+    expect(getVoiceCallStatus()).toMatchObject({
+      callId,
+      state: { transcript: 'updated while unsubscribed' },
+    });
+    expect(getVoiceCallLevel()).toBe(expectedLevel);
+  } finally {
+    receive({ status: null });
+    unsubscribe();
+  }
 });
 
 it('cleans up armed publisher level timers under StrictMode unmount and rejects stale callbacks after call replacement', async () => {

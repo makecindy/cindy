@@ -38,6 +38,7 @@ let status: VoiceCallStatus | null = null;
 let summary = CLOSED;
 let remoteLevel = 0;
 let statusRevision = 0;
+let levelRevision = 0;
 let remoteSubscriptionToken = 0;
 let removeRemote: (() => void) | null = null;
 let localCommands: ((command: VoiceCallCommand) => boolean) | null = null;
@@ -92,6 +93,7 @@ function applyRemote(update: VoiceCallStatusUpdate): void {
     return;
   }
   if (!status || !status.open) return;
+  ++levelRevision;
   if (Object.is(remoteLevel, update.level)) return;
   remoteLevel = update.level;
   notify(levelListeners);
@@ -101,12 +103,18 @@ function ensureRemoteSubscription(): void {
   if (removeRemote) return;
   const api = window.electronAPI?.voiceConversation;
   const token = ++remoteSubscriptionToken;
-  const revisionAtStart = statusRevision;
+  const statusAtStart = statusRevision;
+  const levelAtStart = levelRevision;
   removeRemote = api?.onCallStatus?.(applyRemote) ?? (() => {});
   void api?.callStatus?.().then(
     (current) => {
-      if (token !== remoteSubscriptionToken || statusRevision !== revisionAtStart) return;
-      if (current) setStatus(current);
+      if (!current || token !== remoteSubscriptionToken || statusRevision !== statusAtStart) return;
+      const keepLiveLevel =
+        levelRevision !== levelAtStart &&
+        current.open &&
+        current.callId !== null &&
+        current.callId === status?.callId;
+      setStatus(keepLiveLevel ? { ...current, state: { ...current.state, level: remoteLevel } } : current);
     },
     () => undefined,
   );
