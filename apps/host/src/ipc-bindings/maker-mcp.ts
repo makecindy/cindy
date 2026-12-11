@@ -135,9 +135,13 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   transport: 'required',
   url: 'required',
   headers: 'required',
+  available: 'optional',
+} as const;
+
+const CUSTOM_MCP_LIST_ENTRY_FIELDS_WITH_STDIO = {
+  ...CUSTOM_MCP_LIST_ENTRY_FIELDS,
   stdio: 'optional',
   readError: 'optional',
-  available: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntry>;
 
 const CUSTOM_MCP_STDIO_FIELDS = {
@@ -174,11 +178,10 @@ export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
   'maker:mcp:custom:list': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS,
-    'result.servers[].stdio': CUSTOM_MCP_STDIO_FIELDS,
   },
   'maker:mcp:custom:list:v2': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
-    'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS,
+    'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS_WITH_STDIO,
     'result.servers[].stdio': CUSTOM_MCP_STDIO_FIELDS,
   },
   'maker:mcp:custom:refresh': { result: OK_TRUE_FIELDS },
