@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  collectFontFamilies,
   familyHasUsableGlyphs,
+  isBlockedFontFamilyName,
   loadLocalFontFamilies,
   resetLocalFontFamiliesCache,
 } from '../localFonts';
@@ -124,5 +126,28 @@ describe('localFonts runtime guards', () => {
 
     expect(familyHasUsableGlyphs('Inter')).toBe(true);
     expect(familyHasUsableGlyphs('迷你简汉真广标')).toBe(false);
+  });
+
+  it('blocks platform emoji and symbol fonts including Segoe UI Emoji while keeping Segoe UI', () => {
+    for (const blocked of [
+      'Segoe UI Emoji',
+      '"Segoe UI Emoji"',
+      'Segoe UI Symbol',
+      'Apple Color Emoji',
+      'Apple Symbols',
+      'Noto Color Emoji',
+      'Noto Emoji',
+    ]) {
+      expect(isBlockedFontFamilyName(blocked)).toBe(true);
+    }
+    expect(isBlockedFontFamilyName('Segoe UI')).toBe(false);
+    expect(isBlockedFontFamilyName('Segoe UI Variable')).toBe(false);
+    expect(
+      collectFontFamilies([
+        { family: 'Segoe UI Emoji' },
+        { family: 'Segoe UI Symbol' },
+        { family: 'Segoe UI' },
+      ]),
+    ).toEqual(['Segoe UI']);
   });
 });

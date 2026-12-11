@@ -83,7 +83,7 @@ const PREFIX_CJK_FONT_ALIASES: ReadonlyArray<readonly [prefix: string, entry: Cj
 ];
 
 const BLOCKED_SYMBOL_FONT_RE =
-  /^(?:lastresort|wingdings(?:\s*[23])?|webdings|zapf dingbats|symbol|apple braille|apple color emoji|segoe color emoji|noto color emoji|twemoji mozilla|marlett|segoe mdl2 assets|segoe fluent icons|hololens mdl2 assets|bookshelf symbol(?:\s*\d+)?|ms reference specialty|ms outlook|mt extra)$/i;
+  /^(?:lastresort|wingdings(?:\s*[23])?|webdings|zapf dingbats|symbol|apple braille|apple symbols|apple color emoji|segoe ui emoji|segoe ui symbol|segoe color emoji|noto color emoji|noto emoji|twemoji mozilla|marlett|segoe mdl2 assets|segoe fluent icons|hololens mdl2 assets|bookshelf symbol(?:\s*\d+)?|ms reference specialty|ms outlook|mt extra)$/i;
 const BLOCKED_ORNAMENTS_RE = /\bornaments$/i;
 
 export function isBlockedFontFamilyName(value: string): boolean {
