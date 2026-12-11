@@ -82,6 +82,7 @@ async function readLocalSubscriptionQuota(
   if (ref?.kind !== 'openai' || ref.apiKey) return null;
   const pool = await readDefaultSubscriptionPoolView(view.id, { localView: true });
   if (!accountId && pool.accounts.length > 1) return null;
+  const soleAccount = pool.accounts.length === 1 || (!accountId && !pool.configured);
   const members = pool.accounts.filter(account => !accountId || account.id === accountId);
   const eligible = members.filter(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
   if (eligible.length === 0 && (pool.configured || accountId)) return { available: false, credits: false };
@@ -90,7 +91,10 @@ async function readLocalSubscriptionQuota(
     const snapshot = await readCodexAccountUsageSnapshot(view.id);
     if (!snapshot) return null;
     const usage = codexSource(view, snapshot, now, model);
-    return { credits: usage.creditsUnlimited || (usage.credits ?? 0) > 0, windows: modelGroupWindows(usage.windows) };
+    return {
+      credits: usage.creditsUnlimited || (usage.credits ?? 0) > 0, windows: modelGroupWindows(usage.windows),
+      ...(soleAccount ? { soleAccount: true } : {}),
+    };
   };
   if (eligible.length === 0) return readStandalone();
 
@@ -101,6 +105,7 @@ async function readLocalSubscriptionQuota(
     const fact = !account.apiKey && !account.usage && account.id === ref.ownAccount ? await readStandalone() : null;
     const quota = fact ?? {
       windows,
+      ...(soleAccount ? { soleAccount: true as const } : {}),
       credits: !account.apiKey && (credits?.unlimited === true
         || (credits?.hasCredits === true && (!Number.isFinite(balance) || balance > 0))),
     };

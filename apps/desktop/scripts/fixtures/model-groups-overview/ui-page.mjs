@@ -77,14 +77,35 @@ export default {
         }), 'the entire balance must fit inside the account node');
         assert.doesNotMatch(await spent.getAttribute('aria-label'), /\d{2}:\d{2}/);
         assert.equal(await spent.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '1');
+        if (disabled && ui.case === 'credits-disabled-narrow') {
+          const email = spent.getByText('week@example.com', { exact: true });
+          assert.deepEqual(await email.evaluate(el => {
+            const { textOverflow, whiteSpace } = getComputedStyle(el);
+            return { textOverflow, whiteSpace, isTruncated: el.scrollWidth > el.clientWidth };
+          }), { textOverflow: 'ellipsis', whiteSpace: 'nowrap', isTruncated: true });
+        }
         await ui.capture('subscription-map');
         await spent.hover();
         const tooltip = page.locator('[data-smart-routing-quota-tooltip]:visible');
         await tooltip.getByTestId('quota-hover-card').first().waitFor();
         if (ui.role !== 'before') {
-          const hint = tooltip.getByText(await ui.t('modelGroups.overview.balance.creditsDisabledHint'), { exact: true });
-          if (disabled) await hint.first().waitFor();
-          else assert.equal(await hint.count(), 0);
+          const hintText = await ui.t('modelGroups.overview.balance.creditsDisabledHint');
+          const hint = tooltip.getByText(hintText, { exact: true });
+          if (disabled) {
+            const card = tooltip.getByTestId('quota-hover-card').first();
+            const note = card.getByText(hintText, { exact: true });
+            await note.waitFor();
+            const balance = await ui.t('todaySpend.codex.creditsLine', {
+              credits: new Intl.NumberFormat(ui.locale, { maximumFractionDigits: 2 }).format(33804.31),
+            });
+            const previousLine = await note.evaluate(el => ({
+              text: el.previousElementSibling?.textContent,
+              above: el.previousElementSibling?.getBoundingClientRect().bottom <= el.getBoundingClientRect().top,
+            }));
+            assert.deepEqual(previousLine, { text: balance, above: true });
+          } else {
+            assert.equal(await hint.count(), 0);
+          }
         }
         await ui.capture('subscription-tip');
         if (ui.data.creditsDisabled) return;

@@ -187,7 +187,7 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, active, off, re
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn('flex min-w-0 items-center gap-2', creditsDisabled && 'flex-wrap gap-y-0')}>
-          <span className={cn('min-w-0 flex-1', creditsDisabled ? 'basis-16 break-words' : 'truncate')}>{node.name}</span>
+          <span className={cn('min-w-0 flex-1 truncate', creditsDisabled && 'basis-16')}>{node.name}</span>
           {left != null ? (
             <span data-model-group-node-left data-model-group-node-credits={backup ? '' : undefined}
               className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]',
@@ -241,21 +241,16 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, active, off, re
         className="pointer-events-none max-w-none break-normal border-0 bg-transparent p-0 text-inherit shadow-none"
       >
         {status && <div className="rounded-lg bg-[var(--surface-elevated)] px-3 py-1 text-13 text-[var(--text-primary)]">{status}</div>}
-        {creditsDisabledHint && (
-          <div className="max-w-[min(20rem,calc(100vw-1.5rem))] rounded-lg bg-[var(--surface-elevated)] px-3 py-1 text-13 text-[var(--text-primary)]">
-            {creditsDisabledHint}
-          </div>
-        )}
         {node.usageCard.windows.length >= TIP_ROWS_FROM ? (
           <div
             data-model-group-tip-rows
             className="w-max min-w-[300px] max-w-[min(460px,calc(100vw-24px))] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] pt-1.5"
             style={{ boxShadow: 'var(--shadow-menu)' }}
           >
-            <QuotaHoverCard variant="embedded" account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
+            <QuotaHoverCard variant="embedded" account={node.usageCard} pool={node.poolSummary} detailNote={creditsDisabledHint} nowMs={nowMs} />
           </div>
         ) : (
-          <QuotaHoverCard account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
+          <QuotaHoverCard account={node.usageCard} pool={node.poolSummary} detailNote={creditsDisabledHint} nowMs={nowMs} />
         )}
       </Tooltip.Content>
     </Tooltip.Root>

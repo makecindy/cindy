@@ -180,7 +180,9 @@ function realWhy<T extends { why: ModelGroupTraceWhy }>(entry: WithPickWhy<T>): 
 
 export function modelGroupResolveResultForRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
   const trace = result.trace.map(legacyWhy);
-  return result.outcome === 'routed' ? { ...legacyWhy(result), trace } : { ...result, trace };
+  if (result.outcome === 'routed') return { ...legacyWhy(result), trace };
+  const { creditsExcludedSources: _creditsExcludedSources, ...remoteResult } = result;
+  return { ...remoteResult, trace };
 }
 
 export function modelGroupResolveResultFromRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
@@ -429,7 +431,22 @@ export type ModelGroupResolveResult = {
       trace: ModelGroupTraceEntry[];
       exceptions?: ModelGroupAppliedException[];
     }
-  | { outcome: 'missing' | 'unavailable'; groupName: string; trace: ModelGroupTraceEntry[] });
+  | {
+      outcome: 'missing' | 'unavailable';
+      groupName: string;
+      trace: ModelGroupTraceEntry[];
+      creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
+    });
+
+export function isCreditsExcludedFallback(
+  result: ModelGroupResolveResult | null | undefined,
+  fallback: { providerId: string | null; accountId?: string },
+): boolean {
+  return result?.outcome === 'unavailable' && result.creditsExcludedSources?.some(source =>
+    source.providerId === fallback.providerId && (fallback.accountId !== undefined
+      ? source.accountId === fallback.accountId || (source.accountId === undefined && source.soleAccount === true)
+      : source.soleAccount === true)) === true;
+}
 
 export interface ModelGroupSwitchOffer {
   groupName: string;

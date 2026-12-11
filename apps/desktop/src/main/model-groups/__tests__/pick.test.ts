@@ -5,6 +5,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import {
   DEFAULT_MODEL_GROUP_EFFORT,
   expandMergedSources,
+  isCreditsExcludedFallback,
   modelGroupAutoSwitchFor,
   modelGroupAutoSwitchOn,
   modelGroupCandidateEffort,
@@ -1471,6 +1472,45 @@ describe('subscription accounts that can go on with credits', () => {
     const result = pickModelGroupCandidate(route, [spent(1)], { now: NOW });
     expect(result.index).toBeNull();
     expect(result.trace).toMatchObject([{ state: 'skipped', why: 'limited', limitedUntilMs: NOW + HOUR }]);
+  });
+
+  it('only identifies credits exclusions when they left no pick', () => {
+    const candidates = [
+      { ...acct('spent'), allowCredits: undefined },
+      { ...acct('off'), allowCredits: undefined, off: true },
+      { ...acct('unavailable'), allowCredits: undefined },
+    ];
+    const facts = [spent(1), spent(2), { ...spent(3), available: false }];
+    expect(pickModelGroupCandidate(creditRoute('order', candidates), facts, { now: NOW }).creditsExcludedIndices).toEqual([0]);
+    expect(pickModelGroupCandidate(creditRoute('order', candidates), [fact([week(100, 1)]), ...facts.slice(1)], { now: NOW }).creditsExcludedIndices).toBeUndefined();
+  });
+
+  it.each([undefined, 'spent'] as const)('identifies the local account excluded from recovery (account %s)', async accountId => {
+    const local = { agentKind: 'codex', providerId: 'openai', model: 'gpt', accountId } as const;
+    const route = creditRoute('order', [local]);
+    const view = {
+      id: 'openai', name: 'OpenAI', source: 'builtin', connected: true,
+      agents: ['codex'], routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
+    } as unknown as ProviderView;
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }), views: async () => [view],
+      agents: () => ['codex'], harnessInstalled: async () => true,
+      localAccount: () => ({ available: true, label: 'Example', credits: true }),
+      localSubscriptionQuota: () => ({ credits: true, soleAccount: true, windows: [week(100, 1)] }),
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+    });
+    const result = await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(result).toMatchObject({
+      outcome: 'unavailable', creditsExcludedSources: [{ providerId: 'openai', ...(accountId ? { accountId } : {}), soleAccount: true }],
+    });
+    expect(isCreditsExcludedFallback(result, { providerId: 'openai' })).toBe(true);
+    if (accountId) {
+      expect(isCreditsExcludedFallback(result, { providerId: 'openai', accountId })).toBe(true);
+      expect(isCreditsExcludedFallback(result, { providerId: 'openai', accountId: 'other' })).toBe(false);
+    }
+    expect(isCreditsExcludedFallback(result, { providerId: 'different' })).toBe(false);
+    expect(modelGroupResolveResultForRemote(result)).not.toHaveProperty('creditsExcludedSources');
   });
 
   it('keeps a pay-as-you-go key set as fallback ahead of credits', () => {

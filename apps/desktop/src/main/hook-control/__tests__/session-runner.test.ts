@@ -5160,6 +5160,67 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     expect(h.createSessionRow).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('blocks a new hook fallback to the sole excluded account (createOnly=%s)', async createOnly => {
+    h.useActualDefaults = true;
+    h.isWorkspacePrefsMigrated.mockReturnValue(false);
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS, modelGroup: 'coding', agentKind: 'codex',
+      agents: { ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'local-codex', providerId: 'openai', effort: '' } },
+    });
+    h.listProviders.mockResolvedValue([connectedProvider('openai', [catalogModel('local-codex')], 'codex')]);
+    const bridge = {
+      resolve: vi.fn(),
+      prepare: vi.fn().mockResolvedValue({
+        token: 'fixture', unavailable: {
+          outcome: 'unavailable', groupName: 'Coding', trace: [],
+          creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
+        },
+      }),
+      attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      await expect(createMakerHookSessionRunner({ log }).run(baseReq({
+        createOnly, source: { im: 'telegram' },
+      }))).rejects.toThrow('hook session route unavailable:');
+      expect(bridge.prepare).toHaveBeenCalled();
+      expect(h.createSessionRow).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).not.toHaveBeenCalled();
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
+  it('keeps the hook fallback to a different provider when credits are excluded', async () => {
+    h.useActualDefaults = true;
+    h.isWorkspacePrefsMigrated.mockReturnValue(false);
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS, modelGroup: 'coding', agentKind: 'codex',
+      agents: { ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'other-codex', providerId: 'different', effort: '' } },
+    });
+    h.listProviders.mockResolvedValue([connectedProvider('different', [catalogModel('other-codex')], 'codex')]);
+    const bridge = {
+      resolve: vi.fn(),
+      prepare: vi.fn().mockResolvedValue({
+        token: 'fixture', unavailable: {
+          outcome: 'unavailable', groupName: 'Coding', trace: [],
+          creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
+        },
+      }),
+      attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+        createOnly: true, source: { im: 'telegram' },
+      }));
+      expect(result.status).toBe('ok');
+      expect(h.setSessionProviderIdInDb).toHaveBeenCalledWith('sess-new', 'different');
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
   it('narrows unsupported local permissionMode and rejects unsupported remote permissionMode when routed via modelGroup', async () => {
     h.isWorkspacePrefsMigrated.mockReturnValue(false);
     h.readImDefaultSettings.mockReturnValue({

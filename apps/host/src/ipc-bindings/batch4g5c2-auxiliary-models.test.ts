@@ -517,6 +517,7 @@ test('Host smart routing always reads subscription quota and uses credits fallba
       assert.equal(fallback.trace.find(entry => entry.state === 'picked')?.limitedUntilMs, primary.resetsAt * 1000);
     } else {
       assert.equal(fallback.trace.find(entry => entry.providerId === 'openai')?.why, 'limited');
+      assert.deepEqual(fallback.creditsExcludedSources, [{ providerId: 'openai', soleAccount: true }]);
     }
   }
 });
