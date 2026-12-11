@@ -339,6 +339,15 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     result: GHOST_SETUP_STATUS_SCHEMA,
   },
   {
+    channel: 'ghosts:task-archive-status', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer', params: [{ type: 'string', nonBlank: true, maxLength: 128 }],
+    result: { type: 'object', properties: {
+      status: { type: 'string', enum: ['disabled', 'waiting', 'ready'] },
+      optedOut: { type: 'boolean', optional: true }, hasUnmergedPr: { type: 'boolean', optional: true },
+      humanRevision: { type: 'string', optional: true },
+    } },
+  },
+  {
     channel: 'ghosts:ui-prompts',
     contractVersion: 1,
     audience: ['local'],

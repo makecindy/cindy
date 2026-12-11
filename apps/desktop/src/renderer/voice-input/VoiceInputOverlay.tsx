@@ -69,6 +69,7 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
+import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
   buildBaseVoiceInputRefinementContext,
@@ -280,6 +281,7 @@ export function VoiceInputOverlay() {
   const doneWaitersRef = useRef(new Set<() => void>());
   const startReadyRef = useRef<StartReadyState | null>(null);
   const ownedRunIdRef = useRef<string | null>(null);
+  const pendingStartRunRef = useRef<PendingVoiceInputRun | null>(null);
   const transcriptScrollRef = useRef<HTMLDivElement>(null);
   const cancelRequestedRef = useRef(false);
   const suppressedStartErrorAttemptsRef = useRef(new Set<number>());
@@ -554,18 +556,6 @@ export function VoiceInputOverlay() {
     window.electronAPI.voiceInput.appendAudio(chunk);
   }, []);
 
-
-  const cancelStartedRun = useCallback((startPromise: Promise<StartVoiceInputResult>) => {
-    void startPromise
-      .then((result) => {
-        if (!result.ok) return undefined;
-        return window.electronAPI.voiceInput.cancel({ runId: result.runId });
-      })
-      .catch((error) => {
-        log.warn('cancel pending global voice input start failed:', error instanceof Error ? error.message : String(error));
-      });
-  }, []);
-
   const muteSystemAudioForRecording = useCallback((feedback: Promise<void>, recordingId: string) => {
     if (!supportsSystemAudioMute()) return Promise.resolve();
     const pending = audioMutePromisesRef.current.get(recordingId);
@@ -724,12 +714,22 @@ export function VoiceInputOverlay() {
     resolveDoneWaiters();
 
     const runId = ownedRunIdRef.current ?? runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     const recordingId = recordingIdRef.current;
     recordingIdRef.current = null;
     runIdRef.current = null;
     ownedRunIdRef.current = null;
-    void window.electronAPI.voiceInput.cancel(runId ? { runId } : undefined)
-      .catch(() => log.warn('global voice input cancel failed after local cancellation'));
+    if (runId) {
+      void window.electronAPI.voiceInput.cancel({ runId })
+        .catch(() => log.warn('global voice input cancel failed after local cancellation'));
+    } else if (pendingRun) {
+      void pendingRun.cancel()
+        .catch(() => log.warn('global voice input cancel failed after local cancellation'));
+    } else {
+      void window.electronAPI.voiceInput.cancel(undefined)
+        .catch(() => log.warn('global voice input cancel failed after local cancellation'));
+    }
     void stopEngine()
       .catch(() => log.warn('global voice input device shutdown failed'))
       .then(() => restoreSystemAudioForRecording(recordingId));
@@ -751,14 +751,20 @@ export function VoiceInputOverlay() {
     log.warn('global microphone capture interrupted:', message);
     const attemptId = startAttemptIdRef.current;
     const recordingId = recordingIdRef.current;
-    const runId = runIdRef.current;
+    const runId = ownedRunIdRef.current ?? runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     runIdRef.current = null;
     ownedRunIdRef.current = null;
     setError(message);
     setVoiceState('error');
     resolveDoneWaiters();
     try {
-      const cancellation = window.electronAPI.voiceInput.cancel(runId ? { runId } : undefined);
+      const cancellation = runId
+        ? window.electronAPI.voiceInput.cancel({ runId })
+        : pendingRun
+          ? pendingRun.cancel()
+          : window.electronAPI.voiceInput.cancel(undefined);
       await Promise.all([stopEngine(), cancellation]);
     } catch {
       log.warn('global voice input cleanup failed after capture interruption');
@@ -882,6 +888,7 @@ export function VoiceInputOverlay() {
     terminalOutcomeRef.current = 'success';
     runIdRef.current = null;
     ownedRunIdRef.current = null;
+    pendingStartRunRef.current = null;
 
     setVoiceState('listening');
 
@@ -1007,21 +1014,31 @@ export function VoiceInputOverlay() {
         ok: false,
         error: startError instanceof Error ? startError.message : String(startError),
       }));
+    const pendingRun = trackPendingVoiceInputRun(startResultPromise, (runId) =>
+      window.electronAPI.voiceInput.cancel({ runId }),
+    );
+    pendingStartRunRef.current = pendingRun;
+    const cancelPendingRun = () => {
+      if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
+      return pendingRun.cancel();
+    };
 
     const captureStart = await capturePromise;
     if (!isActiveStartAttempt(attemptId)) {
       resolveStartReadyState(attemptId, { ok: false, error: 'Voice input start was cancelled.' });
-      void startResultPromise.then((result) => {
-        if (result.ok) void window.electronAPI.voiceInput.cancel({ runId: result.runId });
+      void cancelPendingRun().catch((error) => {
+        log.warn('cancel pending global voice input start failed:', error instanceof Error ? error.message : String(error));
       });
       return;
     }
     if (!captureStart.ok) {
       if (captureStart.cancelled) {
-        log.debug('global microphone start cancelled by power release');
+        log.debug('global microphone start cancelled');
         resolveStartReadyState(attemptId, { ok: false, error: captureStart.error });
         startAttemptIdRef.current += 1;
-        cancelStartedRun(startResultPromise);
+        void cancelPendingRun().catch((error) => {
+          log.warn('cancel pending global voice input start failed:', error instanceof Error ? error.message : String(error));
+        });
         suppressedStartErrorAttemptsRef.current.delete(attemptId);
         await restoreSystemAudioForRecording(recordingId);
         if (startAttemptIdRef.current !== attemptId + 1) return;
@@ -1031,7 +1048,9 @@ export function VoiceInputOverlay() {
       log.warn('global microphone start failed:', captureStart.error);
       resolveStartReadyState(attemptId, { ok: false, error: captureStart.error });
       startAttemptIdRef.current += 1;
-      cancelStartedRun(startResultPromise);
+      void cancelPendingRun().catch((error) => {
+        log.warn('cancel pending global voice input start failed:', error instanceof Error ? error.message : String(error));
+      });
       suppressedStartErrorAttemptsRef.current.delete(attemptId);
       await restoreSystemAudioForRecording(recordingId);
       if (startAttemptIdRef.current !== attemptId + 1) return;
@@ -1050,7 +1069,9 @@ export function VoiceInputOverlay() {
 
     if (!isActiveStartAttempt(attemptId)) {
       resolveStartReadyState(attemptId, { ok: false, error: 'Voice input start was cancelled.' });
-      cancelStartedRun(startResultPromise);
+      void cancelPendingRun().catch((error) => {
+        log.warn('cancel pending global voice input start failed:', error instanceof Error ? error.message : String(error));
+      });
       await stopEngine();
       await restoreSystemAudioForRecording(recordingId);
       return;
@@ -1059,17 +1080,22 @@ export function VoiceInputOverlay() {
     const result = await startResultPromise;
     if (!isActiveStartAttempt(attemptId)) {
       resolveStartReadyState(attemptId, { ok: false, error: result.ok ? 'Voice input start was cancelled.' : result.error });
-      if (result.ok) await window.electronAPI.voiceInput.cancel({ runId: result.runId });
+      await cancelPendingRun().catch((error) => {
+        log.warn('cancel pending global voice input start failed:', error instanceof Error ? error.message : String(error));
+      });
       suppressedStartErrorAttemptsRef.current.delete(attemptId);
       return;
     }
     if (!result.ok) {
+      if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
       await showStartFailure(result.error, result.authErrorReason);
       resolveStartReadyState(attemptId, result);
       suppressedStartErrorAttemptsRef.current.delete(attemptId);
       return;
     }
 
+    pendingRun.claim();
+    if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
     runIdRef.current = result.runId;
     ownedRunIdRef.current = result.runId;
     suppressedStartErrorAttemptsRef.current.delete(attemptId);
@@ -1078,7 +1104,6 @@ export function VoiceInputOverlay() {
   }, [
     appendAudioChunk,
     buildRefinementContext,
-    cancelStartedRun,
     clearErrorCloseTimer,
     clearSpeakerFiltered,
     closeOverlay,
@@ -1320,7 +1345,13 @@ export function VoiceInputOverlay() {
     startAttemptIdRef.current += 1;
     runIdRef.current = null;
     if (!runId) {
-      await window.electronAPI.voiceInput.cancel();
+      const pendingRun = pendingStartRunRef.current;
+      pendingStartRunRef.current = null;
+      if (pendingRun) {
+        await pendingRun.cancel();
+      } else {
+        await window.electronAPI.voiceInput.cancel();
+      }
       if (!isCurrentStop()) return;
       commitUsageStats();
     } else {
@@ -1753,7 +1784,15 @@ export function VoiceInputOverlay() {
       commitUsageStats();
       void stopEngine();
       void restoreSystemAudioForRecording();
-      void window.electronAPI.voiceInput.cancel(runIdRef.current ? { runId: runIdRef.current } : undefined);
+      const pendingRun = pendingStartRunRef.current;
+      pendingStartRunRef.current = null;
+      if (runIdRef.current) {
+        void window.electronAPI.voiceInput.cancel({ runId: runIdRef.current });
+      } else if (pendingRun) {
+        void pendingRun.cancel();
+      } else {
+        void window.electronAPI.voiceInput.cancel(undefined);
+      }
     };
   }, [clearRetainedFailedAudio, commitUsageStats, resolveDoneWaiters, restoreSystemAudioForRecording, stopEngine]);
 

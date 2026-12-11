@@ -79,6 +79,18 @@ describe('remote decisions request', () => {
     expect(parseRemoteAgentCaps({ ...caps, decisions: true }).decisions).toBe(true);
     expect(parseRemoteAgentCaps({ ...caps, decisions: 'true' }).decisions).toBeUndefined();
   });
+
+  it('preserves the optional native request flag with 400 questions and bounded image material', () => {
+    const questions = Object.fromEntries(Array.from({ length: 400 }, (_, index) => [`q${index}`, { type: 'noul', instructions: 'Check' }]));
+    const state = [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(100_000) } }];
+    expect(parseRemoteAgentRequest({ ...start, executionMode: 'native', questions, state }))
+      .toEqual({ ...start, executionMode: 'native', questions, state });
+    expect(() => parseRemoteAgentRequest({ ...start, questions })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, executionMode: 'native', questions: { ...questions, extra: start.questions.q } }))
+      .toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, executionMode: 'native', state: '图'.repeat(300_000) }))
+      .toThrow('REMOTE_AGENT_INVALID');
+  });
 });
 
 it('preserves optional direct-switch generations and accepts legacy requests', () => {

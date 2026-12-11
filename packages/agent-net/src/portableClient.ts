@@ -76,6 +76,11 @@ export interface PortableClientOptions {
   verifyDelegation?(root: string, delegation: unknown): delegation is Delegation;
   createWebSocket(url: string, headers: Record<string, string>): BinarySocket;
   fetch?: typeof fetch;
+  directUpload?: (
+    target: DirectMediaRequest,
+    body: Uint8Array,
+    options: { timeoutMs: number; signal?: AbortSignal },
+  ) => Promise<{ status: number }>;
   ownerPinnedHttp?: boolean;
   delegation?: Delegation;
   mediaRoute?: DirectMediaRouteState;
@@ -88,6 +93,13 @@ export interface PortableClientOptions {
 }
 
 const STORAGE_UNREACHABLE = Symbol('storage unreachable');
+
+function fetchBody(body: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (body.buffer instanceof ArrayBuffer && body.byteOffset === 0 && body.byteLength === body.buffer.byteLength) {
+    return body as Uint8Array<ArrayBuffer>;
+  }
+  return new Uint8Array(body);
+}
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
 const DIRECT_READ_HEADER_TIMEOUT_MS = 6_000;
 const DIRECT_READ_BODY_IDLE_TIMEOUT_MS = 60_000;
@@ -294,7 +306,7 @@ export class PortableAgentNetClient implements SocketClient {
     try {
       const response = await (this.options.fetch ?? fetch)(this.base + path, { method, headers: { authorization,
         ...(body ? { 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': this.options.sha256(body) } : {}),
-        ...(range ? { range } : {}), ...extraHeaders }, ...(body ? { body: new Uint8Array(body) } : {}), redirect: 'error', signal: controller.signal });
+        ...(range ? { range } : {}), ...extraHeaders }, ...(body ? { body: fetchBody(body) } : {}), redirect: 'error', signal: controller.signal });
       this.options.assertCurrent();
       if (!response.ok) {
         const errorBody: unknown = await response.json().catch(() => undefined);
@@ -361,6 +373,22 @@ export class PortableAgentNetClient implements SocketClient {
   ): Promise<DirectUploadAttempt> {
     this.options.assertCurrent();
     const startedAt = this.nowMs();
+    if (this.options.directUpload) {
+      let result: { status: number };
+      try {
+        result = await this.options.directUpload(target, body, { timeoutMs, signal });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        this.options.assertCurrent();
+        return { ok: false, unreachable: true, retryable: true };
+      }
+      this.options.assertCurrent();
+      if (result.status >= 200 && result.status < 300) {
+        return { ok: true, elapsedMs: Math.max(0, this.nowMs() - startedAt) };
+      }
+      const rejected = new PortableAgentNetClientError(result.status, 'MEDIA_STORAGE_REJECTED');
+      return { ok: false, rejected, unreachable: false, retryable: isRetryableDirectStatus(result.status) };
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const abort = () => controller.abort();
@@ -371,7 +399,7 @@ export class PortableAgentNetClient implements SocketClient {
         response = await (this.options.fetch ?? fetch)(target.url, {
           method: target.method,
           headers: target.headers,
-          body: new Uint8Array(body),
+          body: fetchBody(body),
           redirect: 'error',
           signal: controller.signal,
         });

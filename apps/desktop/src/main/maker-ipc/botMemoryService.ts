@@ -252,12 +252,16 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       }
       scheduleRefresh(owner);
     },
-    async list(botId: string, rawQuery?: unknown): Promise<BotMemorySummary[]> {
-      const { store } = await storeOf(botId);
+    async list(botId: string, rawQuery?: unknown, options?: { includeCoreMemory: boolean }): Promise<BotMemorySummary[]> {
+      const { store, owner } = await storeOf(botId);
       const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
       try {
         if (!query) {
-          return (await store.list()).flatMap((record) => toSummary(record) ?? []).sort(byNewest);
+          const entries = (await store.list()).flatMap((record) => toSummary(record) ?? []);
+          const core = options?.includeCoreMemory && owner.scopeKey ? await store.readCoreMemory() : null;
+          const coreSummary = core ? toSummary(core) : null;
+          if (coreSummary) entries.push(coreSummary);
+          return entries.sort(byNewest);
         }
         const hits = await store.search(query, { limit: SEARCH_LIMIT, excludeTypes: ['digest'] });
         const entries: BotMemorySummary[] = [];

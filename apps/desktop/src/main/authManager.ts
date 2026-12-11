@@ -24,7 +24,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { machineIdSync } from 'node-machine-id';
-import { writeDeviceLinkSetting } from './device-link/settings-store.desktop';
+import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
 import {
   cloudGuestAuthorization,
   cloudGuestFailureReason,
@@ -5021,8 +5021,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
             await client.logout(pair.accessToken);
             throw new Error('Cloud guest owner changed');
           }
-          await writeDeviceLinkSetting('remoteControlEnabled', true);
-          await writeDeviceLinkSetting('remoteDesktopEnabled', true);
+          initializeCloudDeviceLinkDefaults(app.getPath('userData'));
           await completeLogin(pair, epoch);
           await markCloudGuestSaved(guest, store);
           confirmCloudGuestWhenOnline(

@@ -44,13 +44,16 @@ import {
   type ModelGroupCandidateFactsOptions,
   type ModelGroupInnerQuota,
 } from './pick.js';
-import { modelGroupRouteFor } from './routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import type { ModelGroupStatefulPick, ModelGroupStatefulPickInput } from './turnRouting.js';
 
 export interface ModelGroupLocalAccountFact {
   available: boolean;
   label: string;
   running?: number;
   payAsYouGo?: boolean;
+  credits?: boolean;
+  soleAccount?: true;
 }
 
 export interface LocalPluginEngineProbeResult {
@@ -72,6 +75,13 @@ export interface ModelGroupPoolQuotaFact {
   windows: readonly ModelGroupTraceQuota[] | null;
   inner?: ModelGroupInnerQuota | null;
   payAsYouGo?: boolean;
+}
+
+export interface ModelGroupLocalSubscriptionQuota {
+  credits: boolean;
+  soleAccount?: true;
+  windows?: readonly ModelGroupTraceQuota[];
+  available?: boolean;
 }
 
 export interface ModelGroupResolverDeps {
@@ -113,6 +123,13 @@ export interface ModelGroupResolverDeps {
     options?: { mode?: 'cached' | 'budget' | 'wait' },
   ): boolean | LocalPluginEngineProbeResult | Promise<boolean | LocalPluginEngineProbeResult>;
   localCandidateAvailable?(view: ProviderView, agent: AgentKind, model: string): boolean;
+  localSubscriptionQuota?(
+    view: ProviderView,
+    accountId: string | undefined,
+    now: number,
+    quota: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
+    model: string,
+  ): ModelGroupLocalSubscriptionQuota | null | Promise<ModelGroupLocalSubscriptionQuota | null>;
   innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupCandidate['agentKind'] }): Promise<ModelGroupInnerQuota | null>;
   locations?(): Promise<{ locations: readonly { agentDeviceId: string }[] }>;
   remoteViews?(agentDeviceId: string): Promise<{ views: ProviderView[]; stale: boolean }>;
@@ -232,6 +249,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     routeId: string;
     rowKey: string;
     weightStep?: { step: RouteWeightStep; signature: string };
+    countsUsage?: false;
   }
   const pending = new Map<string, {
     scope: string; at: number; selection: ModelGroupResolveRequest['selection']; result: ModelGroupResolveResult;
@@ -259,11 +277,11 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     if (!item || item.scope !== deps.scope() || deps.now() - item.at > 60 * 60_000) return false;
     deps.recordDecision?.(item.selection, item.result);
     if (item.result.outcome === 'routed' && item.pick) {
-      const { routeId, rowKey, weightStep } = item.pick;
+      const { routeId, rowKey, weightStep, countsUsage } = item.pick;
       const key = `${item.scope}\u0000${routeId}`;
       const sourceKey = modelGroupCandidateKey(item.result.route);
       lastPicked.set(key, { sourceKey, rowKey });
-      deps.onCommitPick?.(item.result.route);
+      if (countsUsage !== false) deps.onCommitPick?.(item.result.route);
       if (weightStep) {
         const config = deps.config();
         const routeNow = config.routes.find((route) => route.id === routeId);
@@ -537,7 +555,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         : useSshCodex
           ? !!sshCodex && isPluginModelPickerRouteAvailable(exact, sshCodex, ['codex'])
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
-      const available = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
+      const structurallyAvailable = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
       const baseSourceName = view?.name ?? candidate.providerId;
       const sourceName = accountFact?.label
         ? formatProviderAccountLabel(view ?? { id: candidate.providerId, name: baseSourceName }, accountFact.label)
@@ -552,7 +570,11 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const sourceRunning = candidate.accountId
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
-      const effectiveWindows = poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null);
+      const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
+        ? await deps.localSubscriptionQuota?.(view, candidate.accountId, now, quota, candidate.model)
+        : null;
+      const available = structurallyAvailable && subscriptionQuota?.available !== false;
+      const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
       return {
         available,
         ...(() => {
@@ -574,6 +596,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
+        ...(!payAsYouGo && !agentDeviceId && !sshHostId
+          && (subscriptionQuota?.credits === true || accountFact?.credits === true)
+          ? { credits: true as const }
+          : {}),
+        ...(subscriptionQuota?.soleAccount || (accountFact?.soleAccount && (view?.subscriptionAccountKeys?.length ?? 0) < 2)
+          ? { soleSubscriptionAccount: true as const }
+          : {}),
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
         ...(needsPrice
           ? { price: agentDeviceId ? remoteListedPrice(view, model) : listedPrice(view, agent, model, pricing) }
@@ -747,7 +776,20 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       ...(picked.image ? [{ type: picked.image === 'applied' ? 'image' as const : 'imageFallback' as const }] : []),
     ];
     if (scope !== deps.scope()) return { outcome: 'unavailable', groupName, trace: [] };
-    if (picked.index === null) return prepare(request, scope, { outcome: 'unavailable', groupName, trace: picked.trace });
+    if (picked.index === null) {
+      const creditsExcludedSources = picked.creditsExcludedIndices?.map(index => {
+        const { providerId, accountId } = route.candidates[index];
+        return {
+          providerId,
+          ...(accountId ? { accountId } : {}),
+          ...(facts[index].soleSubscriptionAccount ? { soleAccount: true as const } : {}),
+        };
+      });
+      return prepare(request, scope, {
+        outcome: 'unavailable', groupName, trace: picked.trace,
+        ...(creditsExcludedSources ? { creditsExcludedSources } : {}),
+      });
+    }
     const candidate = route.candidates[picked.index];
     const entry = picked.trace[picked.index];
     const chosen = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model };
@@ -769,6 +811,52 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       rowKey: modelGroupCandidateRowKey(candidate),
       weightStep: picked.weightStep && signature !== undefined ? { step: picked.weightStep, signature } : undefined,
     });
+  }
+
+  async function pickWithRouteState(input: ModelGroupStatefulPickInput): Promise<ModelGroupStatefulPick> {
+    const scope = deps.scope();
+    const { route, facts, selection, groupName } = input;
+    const usageProfile = usesStrategy(route, 'expiring') && deps.usageProfile
+      ? await Promise.resolve(deps.usageProfile()).catch(() => null)
+      : null;
+    const key = `${scope}\u0000${route.id}`;
+    const last = lastPicked.get(key);
+    const signature = route.strategy === 'weighted' ? weightSignature(route) : undefined;
+    const pick = pickModelGroupCandidate(route, facts, {
+      now: deps.now(),
+      lastPickedKey: last?.sourceKey,
+      lastPickedRowKey: last?.rowKey,
+      needsImage: input.needsImage,
+      weightCounters: signature === undefined ? undefined : countersFor(key, signature),
+      usageProfile,
+    });
+    if (pick.index === null || scope !== deps.scope()) return { pick };
+    const candidate = route.candidates[pick.index];
+    const entry = pick.trace[pick.index];
+    const { effort, fastMode } = facts[pick.index];
+    const exceptions: ModelGroupAppliedException[] = [
+      ...input.via,
+      ...(pick.image ? [{ type: pick.image === 'applied' ? 'image' as const : 'imageFallback' as const }] : []),
+    ];
+    const prepared = prepare({ selection }, scope, {
+      outcome: 'routed', groupName,
+      route: {
+        agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model,
+        ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}),
+        ...(candidate.accountId ? { accountId: candidate.accountId } : {}),
+        ...(effort ? { effort } : {}),
+        ...(fastMode ? { fastMode } : {}),
+      },
+      modelName: entry.modelName, sourceName: entry.sourceName,
+      why: entry.why, quota: entry.quota, trace: pick.trace,
+      ...(exceptions.length > 0 ? { exceptions } : {}),
+    }, {
+      routeId: route.id,
+      rowKey: modelGroupCandidateRowKey(candidate),
+      weightStep: pick.weightStep && signature !== undefined ? { step: pick.weightStep, signature } : undefined,
+      countsUsage: false,
+    });
+    return { pick, ...(prepared.decisionId ? { decisionId: prepared.decisionId } : {}) };
   }
 
   async function candidateFacts(
@@ -809,5 +897,5 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     weightCounters.clear();
   }
 
-  return { resolve, commit, candidateFacts, dispose };
+  return { resolve, commit, candidateFacts, pickWithRouteState, dispose };
 }
