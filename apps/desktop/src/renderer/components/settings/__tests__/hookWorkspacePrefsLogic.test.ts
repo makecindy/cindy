@@ -1,8 +1,3 @@
-/**
- * hookWorkspacePrefsLogic 单测: 换 agent / 换 model 的联动 patch 与
- * slack-hook-server bot.ts 的 /model 卡校准语义对齐(两渠道同一份数据)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -40,7 +35,7 @@ describe('resolveEffectiveRow — 过期存量值归一化(与派发侧 defaults
       capsFor,
     );
     expect(row.agentKind.id).toBe('claude-code');
-    expect(row.agentKind.isDefault).toBe(true); // 视为跟随默认,分段控件保持可用
+    expect(row.agentKind.isDefault).toBe(true);
   });
 
   it('显式 effort 不被生效模型支持 → 落 defaultEffort 链,不裸透传', () => {
@@ -49,7 +44,6 @@ describe('resolveEffectiveRow — 过期存量值归一化(与派发侧 defaults
       IM_DEFAULTS,
       capsFor,
     );
-    // CLAUDE_CAPS 的 opus 不支持 ultra → 草稿 'high' 支持 → 显示 high(= 派发实际用的)
     expect(row.effort.id).toBe('high');
   });
 
@@ -69,7 +63,6 @@ describe('resolveEffectivePermissionMode', () => {
     expect(resolveEffectivePermissionMode('ask', CODEX_CAPS)).toBe('ask');
   });
 
-  // 核心安全断言:不支持时只能更严, 绝不能更宽。
   it('显式档不被当前 agent 支持 → 回落该 agent 最严档, 不是 bypassPermissions', () => {
     expect(resolveEffectivePermissionMode('acceptEdits', CODEX_CAPS)).toBe('ask');
     expect(resolveEffectivePermissionMode('acceptEdits', CODEX_CAPS)).not.toBe(
@@ -116,7 +109,7 @@ describe('resolveEffectiveRow(当前生效默认值解析, 对齐 main defaults.
     agentKind: 'claude-code',
     agents: {
       'claude-code': { model: 'claude-opus-4-8', effort: 'xhigh' },
-      codex: { model: 'gpt-5.5', effort: 'ultra' }, // ultra 非法档, 应回落模型默认
+      codex: { model: 'gpt-5.5', effort: 'ultra' },
     },
   };
   const capsFor = (k: string) => (k === 'claude-code' ? CLAUDE_CAPS : k === 'codex' ? CODEX_CAPS : null);
@@ -126,7 +119,6 @@ describe('resolveEffectiveRow(当前生效默认值解析, 对齐 main defaults.
     const eff = resolveEffectiveRow(NULLS, IM, capsFor);
     expect(eff.agentKind).toEqual({ id: 'claude-code', isDefault: true, defaultId: 'claude-code' });
     expect(eff.model).toEqual({ id: 'claude-opus-4-8', isDefault: true, defaultId: 'claude-opus-4-8' });
-    // claude-opus-4-8 支持 xhigh? CLAUDE_CAPS efforts ['low','high'] -> 草稿 xhigh 非法, 回落 defaultEffort high
     expect(eff.effort).toEqual({ id: 'high', isDefault: true, defaultId: 'high' });
     expect(eff.permissionMode).toEqual({
       id: 'bypassPermissions',
@@ -145,7 +137,7 @@ describe('resolveEffectiveRow(当前生效默认值解析, 对齐 main defaults.
   it('草稿模型不在能力清单: 默认回落清单第一个', () => {
     const im = { ...IM, agents: { ...IM.agents, 'claude-code': { model: 'gone-model', effort: 'low' } } };
     const eff = resolveEffectiveRow(NULLS, im, capsFor);
-    expect(eff.model.id).toBe('claude-opus-4-8'); // CLAUDE_CAPS 第一个
+    expect(eff.model.id).toBe('claude-opus-4-8');
   });
 
   it('显式模型不支持调档: effort 生效值与默认均为 null(无)', () => {
@@ -163,7 +155,6 @@ describe('resolveEffectiveRow(当前生效默认值解析, 对齐 main defaults.
     expect(eff.agentKind).toMatchObject({ id: 'codex', isDefault: false });
     expect(eff.effort).toMatchObject({ id: 'low', isDefault: false });
     expect(eff.permissionMode).toMatchObject({ id: 'ask', isDefault: false });
-    // imDefaults null: 默认 agent 退化 claude-code, 默认模型退化清单第一个
     const eff2 = resolveEffectiveRow({ agentKind: null, model: null, effort: null, permissionMode: null }, null, capsFor);
     expect(eff2.agentKind.defaultId).toBe('claude-code');
     expect(eff2.model.defaultId).toBe('claude-opus-4-8');

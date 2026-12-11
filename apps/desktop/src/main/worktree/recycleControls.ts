@@ -19,6 +19,7 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
   if (reason === 'unmerged-conflict') return 'conflict';
   if (reason === 'submodule-unsupported') return 'submodule';
   if (reason === 'git-metadata-missing') return 'missing';
+  if (reason === 'git-locked') return 'locked';
   if (['ENOSPC', 'EACCES', 'EPERM'].includes(reason)) return 'storage';
   if (['directory-replaced', 'legacy-identity-unprovable', 'unmanaged-path', 'redirected-worktree-parent', 'legacy-quarantine-needs-review'].includes(reason)) return 'identity';
   return 'failed';
@@ -47,7 +48,6 @@ async function listWorktreeRecycleStatusInner(): Promise<WorktreeRecycleStatus[]
   return statuses;
 }
 
-/** Changes scheduling only. Actual recycling still revalidates live references and recovery evidence. */
 async function controlWorktreeRecycleInner(value: unknown): Promise<void> {
   const input = value as Partial<WorktreeRecycleAction> | null;
   if (!input || typeof input.id !== 'string' || !/^[a-f0-9]{64}$/.test(input.id)

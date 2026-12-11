@@ -6,9 +6,6 @@ vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent
 import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
 import { __resetGhostCardActionsForTest, dispatchGhostCardAction } from '../ghostCardActions';
 
-// Production entries: MessageStream calls ensureRemoteCard for a remote task's card results, and
-// every card click goes through dispatchGhostCardAction. A remote card must be read from and acted
-// on through its own computer, never this one; an older host must be asked only once.
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const route = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'm', effort: 'low', fastMode: false };
 
@@ -50,7 +47,6 @@ describe('remote plugin cards', () => {
     expect(api.ghosts.getRemoteCard).toHaveBeenCalledWith('host', 'session', 'call');
     expect(getGhostCardEntry('call')).toMatchObject({ status: 'ready', html: '<p>call</p>', remote: { deviceId: 'host', sessionId: 'session', revision: 'rev-call' } });
 
-    // A click's result card and a changed card are read again; other computers' notices are ignored.
     const notice = (deviceId: string, callId: string) => push({ deviceId, channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
       payload: { collectionId: 'plugin-results', resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['session', callId]) }] } });
     notice('host', 'call::spk1');
@@ -59,7 +55,6 @@ describe('remote plugin cards', () => {
     expect(api.ghosts.getRemoteCard).toHaveBeenCalledTimes(2);
     expect(getGhostCardEntry('call::spk1')).toMatchObject({ status: 'ready', remote: { deviceId: 'host' } });
 
-    // A card read before it was stored there keeps the tool row, then appears with its notice.
     api.ghosts.getRemoteCard.mockResolvedValueOnce({ card: null, failed: true } as never);
     ensureRemoteCard('host', 'session', 'late');
     await flush();
@@ -78,8 +73,6 @@ describe('remote plugin cards', () => {
     expect(getGhostCardEntry('b')).toEqual({ status: 'missing' });
   });
 
-  // Unit: one hidden remote card plus 512 local historical cards crosses the cache budget.
-  // If the next refresh fails, the prior body and its remote action owner must survive.
   it('preserves an offline remote card and its action owner under cache pressure', async () => {
     const { api } = stubApi();
     const release = retainRemoteCardSession('host', 'remote-task');
@@ -99,9 +92,6 @@ describe('remote plugin cards', () => {
     expect(api.ghosts.dispatchCardAction).not.toHaveBeenCalled();
   });
 
-  // Regression #10734, unit: public store + actual change notification.
-  // Existing coverage completed every read before a notice; minimal failing timing is a notice
-  // during the first in-flight read. Leaving both task/preview views must stop shared-link IO.
   it('coalesces notices during reads and stops IO after the last view leaves', async () => {
     const { api, push } = stubApi();
     const releaseTask = retainRemoteCardSession('host', 'session');
@@ -131,8 +121,6 @@ describe('remote plugin cards', () => {
     expect(api.ghosts.getRemoteCard).toHaveBeenCalledTimes(4);
   });
 
-  // #11099 review: default lookups reuse misses (including permanent null); explicit user
-  // retry must re-read immediately. Prior tests only exercised recovery via host notices. Unit.
   it.each([true, false])('explicit retry bypasses a cached miss (failed=%s)', async (failed) => {
     const { api } = stubApi();
     api.ghosts.getRemoteCard.mockResolvedValueOnce({ card: null, ...(failed ? { failed: true } : {}) } as never);
@@ -151,9 +139,6 @@ describe('remote plugin cards', () => {
     ensureRemoteCard('host', 'session', 'call');
     await flush();
 
-    // GhostCardModelSelect runs in the card host's own coordinate frame via `deviceId`, so
-    // host-local choices (no agentDeviceId), peer choices relative to the host, and modelGroup
-    // ids are forwarded verbatim without controller-frame rewriting.
     expect(await dispatchGhostCardAction('call', 'pick', { modelSelection: { ...route, modelGroup: 'src:auto:openai:m' } })).toEqual({ ok: true });
     expect(await dispatchGhostCardAction('call', 'pick', { modelSelection: { ...route, agentDeviceId: 'peer-b' } })).toEqual({ ok: true });
     const actions = api.deviceLink.invoke.mock.calls.filter(([, channel, args]) =>
@@ -162,11 +147,9 @@ describe('remote plugin cards', () => {
       ['host', { revision: 'rev-call', pageId: 'page-1', modelSelection: { ...route, modelGroup: 'src:auto:openai:m' } }],
       ['host', { revision: 'rev-call', pageId: 'page-1', modelSelection: { ...route, agentDeviceId: 'peer-b' } }],
     ]);
-    // One interaction page serves both clicks; nothing went to this computer's own plugins.
     expect(api.deviceLink.invoke.mock.calls.filter(([, , args]) => (args[0] as { actionId: string }).actionId === 'open-interaction')).toHaveLength(1);
     expect(api.ghosts.dispatchCardAction).not.toHaveBeenCalled();
 
-    // A refused click shows the host's current card and opens a fresh page next time.
     api.deviceLink.invoke.mockRejectedValueOnce(new Error('INVALID_PARAMS'));
     expect(await dispatchGhostCardAction('call', 'merge')).toEqual({ ok: false });
     expect(api.ghosts.getRemoteCard).toHaveBeenCalledTimes(2);
@@ -174,8 +157,6 @@ describe('remote plugin cards', () => {
     expect(api.deviceLink.invoke.mock.calls.filter(([, , args]) => (args[0] as { actionId: string }).actionId === 'open-interaction')).toHaveLength(2);
   });
 
-  // Remote mail cards: a file uploaded from this computer reaches the task's computer only as the
-  // transfer reference a phone sends; a local card never takes one (it uses the native picker there).
   it('sends a remote mail attachment as an uploaded reference only', async () => {
     const { api } = stubApi();
     ensureRemoteCard('host', 'session', 'mail');

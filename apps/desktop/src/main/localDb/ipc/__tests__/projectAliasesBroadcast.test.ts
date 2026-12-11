@@ -1,10 +1,4 @@
 vi.mock('../../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects' }));
-/**
- * Test value: real snapshot/mutation handlers expose only host-owned names and scoped invalidations.
- * Regression: project renames never reached device-link; existing SQLite tests did not exercise
- * IPC authorization or broadcasts. Minimal input is one local/SSH alias plus a device override,
- * or an owner change during the awaited read/write. Unit tier with injected DB/renderer boundaries.
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -32,9 +26,9 @@ vi.mock('../../../projectInfoCore.js', () => ({
   updateProjectInfo: vi.fn(),
   readProjectIconImage: vi.fn(),
 }));
+vi.mock('../../../mainConfirmation.js', () => ({ confirmInWindow: h.sheet }));
 vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [h.trusted, h.untrusted], fromWebContents: () => h.trusted },
-  dialog: { showMessageBox: h.sheet },
   ipcMain: { handle: h.handle },
 }));
 vi.mock('../../client/current', () => ({
@@ -75,8 +69,6 @@ describe('project alias remote snapshot and owner boundary', () => {
     h.tx.mockResolvedValue(null);
   });
 
-  // PR #11126: the IPC adapter, not request data, supplies core authorization.
-  // Unit handler regression; existing snapshot tests did not exercise mutation admission.
   it('binds local writes to the actual sender and only trusts authenticated remote dispatch', async () => {
     registerProjectAliasesIpc();
     const handler = h.handle.mock.calls.find(
@@ -92,13 +84,13 @@ describe('project alias remote snapshot and owner boundary', () => {
     });
     const authorization = vi.mocked(writeCore).mock.lastCall![1];
     if (authorization?.kind !== 'renderer') throw new Error('missing renderer confirmation');
-    h.sheet.mockResolvedValueOnce({ response: 0 });
+    h.sheet.mockResolvedValueOnce(false);
     await expect(authorization.check({
       kind: 'repository', url: 'https://gitlab.com/team/demo.git', directory: '/Projects/demo-2',
     })).rejects.toThrow('MUTATION_CANCELLED');
     expect(h.sheet).toHaveBeenCalledWith(h.trusted, expect.objectContaining({
-      cancelId: 0, defaultId: 0, detail: expect.stringMatching(/gitlab\.com\/team\/demo\.git[\s\S]*\/Projects\/demo-2/),
-    }));
+      detail: expect.stringMatching(/gitlab\.com\/team\/demo\.git[\s\S]*\/Projects\/demo-2/),
+    }), undefined);
     h.remoteInvoke = true;
     await handler({}, input);
     expect(writeCore).toHaveBeenLastCalledWith(input, { kind: 'host' });
@@ -130,7 +122,7 @@ describe('project alias remote snapshot and owner boundary', () => {
       ],
       icons: {},
       settingsSupported: true,
-      settingsVersion: 10,
+      settingsVersion: 11,
       creationRoot: '/Projects',
       directories: {},
       platform: process.platform,
@@ -139,7 +131,7 @@ describe('project alias remote snapshot and owner boundary', () => {
     h.mutedProjects = ['local:C:/Repo'];
     expect(await readHostProjectAliasesSnapshot()).toMatchObject({
       mutedProjects: ['local:C:/Repo'],
-      settingsVersion: 10,
+      settingsVersion: 11,
     });
   });
 
@@ -196,8 +188,6 @@ describe('project alias remote snapshot and owner boundary', () => {
   });
 });
 
-// Unit: a split Host must call back into the original Main window before importing;
-// a stale request cannot reopen the sheet or consume another form's picker selection.
 it('checks delegated consent in the original window only while its request is open', async () => {
   let id = '';
   const signal = new AbortController().signal;
@@ -213,7 +203,7 @@ it('checks delegated consent in the original window only while its request is op
     } }, signal)).rejects.toThrow('AUTHORIZATION_REQUIRED');
     return checkForwardedProjectWrite(id, check, signal);
   } };
-  h.sheet.mockResolvedValueOnce({ response: 1 });
+  h.sheet.mockResolvedValueOnce(true);
   const event = { sender: { id: 42 } } as import('electron').IpcMainInvokeEvent;
   await expect(forwardProjectWrite(client, event, input)).resolves.toBe(true);
   await expect(checkForwardedProjectWrite(id, check, signal)).rejects.toThrow('PERMISSION_DENIED');

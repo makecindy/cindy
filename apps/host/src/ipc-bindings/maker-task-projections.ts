@@ -20,6 +20,7 @@ export interface MakerTaskProjectionsDeps {
     readonly commitProvisional: ReturnType<typeof createHostProvisionalSessionCommit>;
     readonly runAutoTitle: ReturnType<typeof createHostAutoTitle>['runAutoTitle'];
     readonly isTurnRunning: (id: string) => boolean;
+    readonly isTurnContinuationPending: (id: string) => boolean;
     readonly isLiveTurnRunning: (id: string) => boolean | undefined;
     readonly capturePiSkillPreparation: (id: string) => () => void;
     readonly preparePiSkillRuntime: (id: string, dir: string, options: {
@@ -77,8 +78,6 @@ export function makerTaskProjectionsIpcBindings({ taskProjections: deps }: Maker
         throwIpcError('INVALID_PARAMS', 'createOpts required');
       }
       const request = input as Record<string, unknown>;
-      // Match the Host's existing Device Link capability. Typical speculative
-      // requests fall back to the normal cold start on send.
       if (request.purpose !== 'pi-skill-dispatch') return { accepted: false };
       if (typeof request.workingDir !== 'string' || !request.workingDir) {
         throwIpcError('INVALID_PARAMS', 'workingDir required');
@@ -102,7 +101,9 @@ export function makerTaskProjectionsIpcBindings({ taskProjections: deps }: Maker
     },
     'maker:session:turn-active': ([sessionId]): TurnActivity => {
       const id = sessionId as string;
-      return { inTurn: deps.isTurnRunning(id) || deps.isLiveTurnRunning(id) === true };
+      return {
+        inTurn: deps.isTurnRunning(id) || deps.isTurnContinuationPending(id) || deps.isLiveTurnRunning(id) === true,
+      };
     },
   };
 }

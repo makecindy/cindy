@@ -183,7 +183,6 @@ describe('UsageTaskTable navigation', () => {
   it('opens local tasks and reachable remote tasks, and leaves unreachable remote tasks inert', async () => {
     state.remoteSessions = [
       { id: 'remote-ok', deviceLinkDeviceId: 'laptop', deviceLinkConnectionStatus: 'connected' },
-      // 断线后保留的快照、以及另一台电脑上的同名任务都不可点击。
       {
         id: 'remote-offline',
         deviceLinkDeviceId: 'laptop',

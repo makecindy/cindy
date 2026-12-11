@@ -1,10 +1,3 @@
-/**
- * Turn a cloud companion avatar into something a local profile can store.
- *
- * A download that will never succeed must not keep the take-over demoted: other
- * devices would keep opening a task this computer cannot run. A failure that may
- * still succeed leaves the copy demoted for the next automatic attempt.
- */
 import { BOT_AVATAR_MAX_BYTES, portableBotAvatarOrFallback } from '../../shared/botAvatarValue.js';
 import { fetchPublicImageBytes } from '../im/publicImageFetch.js';
 import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarBytes.js';
@@ -16,7 +9,6 @@ export type RestoredCloudAvatar = { portable: string; fallback?: boolean } | { i
 
 const TRANSIENT_FETCH = /^(fetch failed|network error|terminated)$/;
 
-/** Undici hides connect failures under `cause`, and happy-eyeballs lists one error per address family. */
 function walkDownloadErrors(error: unknown, visit: (error: unknown) => boolean, depth = 0): boolean {
   if (depth > 4 || !(error instanceof Error)) return false;
   if (visit(error) || walkDownloadErrors(error.cause, visit, depth + 1)) return true;
@@ -31,11 +23,8 @@ function transportMaySucceedLater(error: Error): boolean {
   return typeof code === 'string' && /^(ECONN|ENET|EAI_|ETIMEDOUT|EHOST|EPIPE|UND_ERR_)/.test(code);
 }
 
-/** Network, timeout and temporary server failures can still yield the image. A refused or invalid file cannot. */
 export function avatarDownloadMaySucceedLater(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true;
-  // The guarded download reports HTTP status only on the top error. A 404 must not become
-  // retryable because a nested connect error happens to carry a status-like field.
   if (isUnreachable(error)) return true;
   if (error instanceof Error) {
     const status = Number(/^remote image request failed: HTTP (\d+)$/.exec(error.message)?.[1]);

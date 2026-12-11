@@ -23,12 +23,6 @@ const FAKE_IP_POLICY = {
 const lookupAddresses = (addresses: Array<{ address: string; family: 4 | 6 }>): LookupFn =>
   (async () => addresses) as unknown as LookupFn;
 
-/**
- * These assert the REAL vendored SSRF decision logic (not our thin fetch shell)
- * still blocks the dangerous targets. If a future sync weakens these, the test
- * fails — which is exactly the regression guard we want around the security
- * teeth.
- */
 describe('vendored SSRF decision primitives', () => {
   it('blocks cloud metadata IP', () => {
     expect(isBlockedHostnameOrIp('169.254.169.254')).toBe(true);
@@ -79,9 +73,6 @@ describe('vendored SSRF decision primitives', () => {
   );
 });
 
-// #9208, unit: the existing policy fixture also allows ULA, which wallpaper must not.
-// Resolve real DNS policy with the narrow benchmark-only opt-in; default and adjacent
-// ranges must stay blocked. These tests also prevent policy reuse ignoring the new bit.
 describe("benchmark-only wallpaper policy", () => {
   const policy = {
     allowRfc2544BenchmarkRange: true,
@@ -190,8 +181,6 @@ describe('fetchWithSsrFGuard thin shell', () => {
   });
 
   it('blocks cloud-metadata host via the vendored policy gate (default policy)', async () => {
-    // Rejection comes from resolvePinnedHostnameWithPolicy (SsrFBlockedError),
-    // not a separate pre-check.
     await expect(
       fetchWithSsrFGuard({ url: 'http://169.254.169.254/latest/meta-data/' }),
     ).rejects.toThrow(/blocked/i);
@@ -232,6 +221,30 @@ describe('fetchWithSsrFGuard thin shell', () => {
     ).rejects.toThrow('authorization expired');
 
     expect(events).toEqual(['dns', 'dispatcher', 'revalidate']);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the dispatch gate after the beforeDispatch await, so a boundary queued there refuses the hop', async () => {
+    const events: string[] = [];
+    const close = vi.fn(async () => undefined);
+    let admitted = true;
+    await expect(
+      fetchSingleHopWithSsrFGuard({
+        url: 'https://public.example/data',
+        lookupFn: lookupAddresses([{ address: '93.184.216.34', family: 4 }]),
+        dispatcherFactory: () => ({ close }) as never,
+        beforeDispatch: () => {
+          events.push('revalidate');
+          queueMicrotask(() => { events.push('boundary'); admitted = false; });
+        },
+        dispatchGate: () => {
+          events.push('gate');
+          if (!admitted) throw new Error('admission lost');
+        },
+      }),
+    ).rejects.toThrow('admission lost');
+
+    expect(events).toEqual(['revalidate', 'boundary', 'gate']);
     expect(close).toHaveBeenCalledTimes(1);
   });
 
@@ -319,9 +332,6 @@ describe('fetchWithSsrFGuard thin shell', () => {
   });
 
   it('does NOT block an allowlisted loopback host (regression: CDP control plane)', async () => {
-    // With the host in allowedHostnames, the policy gate must pass it. We use a
-    // port nothing listens on, so the only acceptable failure is a CONNECTION
-    // error — never an SSRF block. This guards the bug the smoke test caught.
     await expect(
       fetchWithSsrFGuard({
         url: 'http://127.0.0.1:59999/',
@@ -333,11 +343,6 @@ describe('fetchWithSsrFGuard thin shell', () => {
 });
 
 describe('one-off hostname grants under a strict allowlist', () => {
-  // Regression: a per-start proxyAllowedHostnames lands in `hostnameAllowlist`,
-  // but the CDP endpoint's own exemption used to write only `allowedHostnames`.
-  // The loopback endpoint was therefore blocked by the very allowlist meant for
-  // page navigation, and EVERY proxied navigation failed with
-  // "browser endpoint blocked by policy". Found by end-to-end run, not units.
   it('grants the loopback CDP endpoint through both policy fields', () => {
     const granted = withAllowedHostname(
       { hostnameAllowlist: ['example.com'] },
@@ -345,15 +350,10 @@ describe('one-off hostname grants under a strict allowlist', () => {
     );
     expect(granted.allowedHostnames).toContain('127.0.0.1');
     expect(granted.hostnameAllowlist).toContain('127.0.0.1');
-    // The caller's own allowlist entries must survive the grant.
     expect(granted.hostnameAllowlist).toContain('example.com');
   });
 
   it('does not invent an allowlist when the policy has none', () => {
-    // An absent/empty allowlist means "no allowlist", not "allow only this
-    // host" — inventing one here would silently narrow an unrestricted policy
-    // to a single host. Absent stays absent; empty stays empty (which
-    // matchesHostnameAllowlist also treats as unrestricted).
     expect(withAllowedHostname({}, '127.0.0.1').hostnameAllowlist).toBeUndefined();
     expect(
       withAllowedHostname({ hostnameAllowlist: [] }, '127.0.0.1').hostnameAllowlist,

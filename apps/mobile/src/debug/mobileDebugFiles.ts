@@ -43,7 +43,6 @@ export function pruneMobileDebugFiles(): void {
   retainedFiles();
 }
 
-/** Batch append, bounded rotation. No disk access at import time; caller serializes flush/clear/export. */
 export function appendMobileDebugFile(batch: string): void {
   const files = retainedFiles();
   if (!batch) return;
@@ -57,7 +56,6 @@ export function appendMobileDebugFile(batch: string): void {
       file = new File(dir, `mobile-debug-${Date.now()}-${sequence++}.ndjson`);
     } while (file.exists);
     file.create();
-    // Enforce the total cap before appending another file.
     if (files.length >= DEBUG_FILE_COUNT) files[0].delete();
   }
   file.writeSync(batch, { append: true });
@@ -70,7 +68,6 @@ export function clearMobileDebugFiles(): void {
     if (file instanceof File && FILE_NAME.test(file.name)) file.delete();
 }
 
-/** Copy bounded chunks, not the whole journal into JS memory. Export is the detailed local log. */
 export function copyMobileDebugFiles(destination: File): void {
   destination.create();
   for (const file of retainedFiles()) {
@@ -86,8 +83,6 @@ export function copyMobileDebugFiles(destination: File): void {
 }
 
 const DIAGNOSTIC_CHUNK_BYTES = 32 * 1024;
-// The existing serializer caps records at 16,000 UTF-16 characters. Even a
-// worst-case UTF-8 representation fits here; a damaged oversized line is dropped.
 const MAX_RECORD_BYTES = 64 * 1024;
 
 function createdAt(file: File): number {
@@ -98,9 +93,6 @@ function assertNotCancelled(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error("diagnostic compression cancelled");
 }
 
-/** Compress only retained, complete sanitized records. The estimate counts
- * the same gzip bytes without storing them; upload streams them to its file.
- * A macrotask between reads lets touch/render work run, even for 8 MiB of logs. */
 export async function compressMobileDebugRange(
   since: number,
   until: number,
@@ -117,8 +109,6 @@ export async function compressMobileDebugRange(
   };
   const push = async (bytes: Uint8Array, final = false) => {
     if (!deflate.push(bytes, final)) throw new Error("diagnostic compression failed");
-    // Only one input block's output is retained. Upload writes these chunks
-    // asynchronously before reading/compressing the next block.
     for (const chunk of output) {
       assertNotCancelled(options.signal);
       await options.onChunk?.(chunk);
@@ -133,8 +123,6 @@ export async function compressMobileDebugRange(
   const decoder = new TextDecoder();
   for (let index = 0; index < files.length; index++) {
     const next = files[index + 1];
-    // Rotation closes the previous file. If its successor was already created
-    // before the requested window, the entire previous file is outside it.
     if (next && createdAt(next) < since) continue;
     assertNotCancelled(options.signal);
     const handle = files[index].open();
@@ -161,14 +149,13 @@ export async function compressMobileDebugRange(
                 selected.set(combined.subarray(start, end + 1), used);
                 used += end + 1 - start;
               }
-            } catch { /* Ignore incomplete or corrupt records. */ }
+            } catch { }
           }
           droppingOversizedLine = false;
           start = end + 1;
         }
         const rest = combined.subarray(start);
         if (rest.byteLength > MAX_RECORD_BYTES) droppingOversizedLine = true;
-        // Never retain unbounded data from a corrupt line without a newline.
         tail = droppingOversizedLine ? new Uint8Array(0) : rest.slice();
         if (used) await push(selected.subarray(0, used));
         await yieldToUi();
@@ -187,7 +174,6 @@ function uploadDirectory(): Directory {
   return new Directory(Paths.cache, "cindy-phone-diagnostics");
 }
 
-/** Cold-start cleanup is restricted to temporary archives owned by this feature. */
 export function clearInterruptedDiagnosticUploads(): void {
   const dir = uploadDirectory();
   if (!dir.exists) return;

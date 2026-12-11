@@ -155,7 +155,6 @@ class Keyring:
         require(self.get(username) == token)
 
     def restore(self, username, old, expected):
-        # Never clobber a different concurrent writer's value while recovering.
         require(self.get(username) == expected)
         if old is not None:
             self.set(username, old)
@@ -180,8 +179,6 @@ def commit(target, baseline, keyring, username, token, old_active, yaml):
     value = yaml.safe_dump(hosts, sort_keys=False).encode()
     require(not re.search(rb"(?im)^\s*oauth_token\s*:|gh[pousr]_|github_pat_", value))
     changed = []
-    # A short local commit holds the Host owner lease. Defer TERM until it either
-    # commits or rolls back; there is no network exchange in this critical section.
     old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
     try:
         for user, previous in ((username, old_named), ("", old_active)):
@@ -193,7 +190,6 @@ def commit(target, baseline, keyring, username, token, old_active, yaml):
         atomic_write(target, "hosts.yml", value)
         require(keyring.get("") == token and keyring.get(username) == token)
     except BaseException:
-        # rename may have succeeded even when the following directory fsync fails.
         current = target / "hosts.yml"
         if current.is_file() and not current.is_symlink() and current.read_bytes() == value:
             if "hosts.yml" in baseline:
@@ -211,12 +207,9 @@ def commit(target, baseline, keyring, username, token, old_active, yaml):
 def main():
     require(sys.argv[1:] == ["--device-login-v1"] and os.getuid() == 10001)
     os.umask(0o077)
-    # Host death stops this helper; it never becomes an orphaned login poller.
     parent = os.getppid()
     require(ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0) == 0 and os.getppid() == parent and parent != 1)
     def cancelled(*_):
-        # selectors retries InterruptedError (PEP 475); use a distinct exception
-        # so TERM/parent death really unwinds the polling loop and reaps children.
         raise RuntimeError("GITHUB_AUTH_CANCELLED")
     signal.signal(signal.SIGTERM, cancelled)
     signal.signal(signal.SIGINT, cancelled)
@@ -232,7 +225,6 @@ def main():
     target = config_parent / "gh"
     baseline = metadata(target, missing=True)
     old_active = keyring.get("")
-    # One login per OS identity, also across multiple Host processes.
     lock_fd = os.open("/dev/shm/cindy-github-device-login-10001.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     lock_stat = os.fstat(lock_fd)
     require(lock_stat.st_uid == os.getuid() and lock_stat.st_nlink == 1 and not lock_stat.st_mode & 0o077)
@@ -352,6 +344,5 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException:
-        # Never print exception text, CLI output, tokens, usernames or device codes.
         emit("failed")
         sys.exit(1)

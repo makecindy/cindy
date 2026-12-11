@@ -1,6 +1,5 @@
 import { Method, type ThreadTurnsListParams, type ThreadTurnsListResponse } from './app-server/protocol.js';
 
-/** Resolve a timestamp-backed turn boundary without mutating a paginated thread. */
 export async function resolveForkTurnAnchor(
   request: (method: string, params: ThreadTurnsListParams) => Promise<ThreadTurnsListResponse>,
   threadId: string,
@@ -15,8 +14,6 @@ export async function resolveForkTurnAnchor(
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
   const seenTurns = new Set<string>();
-  // Bound both response size and a broken daemon's pagination loop. No items,
-  // reasoning, or tool output are needed to select a native turn boundary.
   for (let page = 0; page < 100; page += 1) {
     const response = await request(Method.ThreadTurnsList, {
       threadId, ...(cursor ? { cursor } : {}),
@@ -33,8 +30,6 @@ export async function resolveForkTurnAnchor(
         throw new Error('Codex fork native turn timestamp is unavailable');
       }
       const eventSecond = Math.floor(forkAtTimestampMs / 1000);
-      // Native timestamps have second precision. Do not guess ordering when
-      // another turn could have started later in the same second as the event.
       if (turn.startedAt === eventSecond) {
         throw new Error('Codex fork event overlaps an ambiguous native turn boundary');
       }

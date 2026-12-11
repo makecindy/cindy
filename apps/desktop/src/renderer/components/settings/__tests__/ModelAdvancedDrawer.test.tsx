@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
@@ -83,8 +83,6 @@ vi.mock('../ModelPriceOverrideDialog', async (importOriginal) => {
   };
 });
 import type { ModelImageInputCatalogModel } from '../../../../shared/modelImageInputOverride';
-// Radix 滑杆在 jsdom 里量不到轨道，手势语义另有 ui/slider 自己的用例；这里换成
-// 一个可控的 range 输入，直接驱动“预览 / 提交”两条通道。
 vi.mock('@/components/ui/slider', () => ({
   Slider: ({ value, min, max, step, onValueChange, onValueCommit, onValueCancel, onPointerCancel, ...rest }: {
     value?: number[];
@@ -97,7 +95,6 @@ vi.mock('@/components/ui/slider', () => ({
     onPointerCancel?: (event: unknown) => void;
     'aria-label'?: string;
   }) => {
-    // 受控 input 在 jsdom 里不回写未变化的 DOM value，断言直接读收到的 value prop。
     mocks.sliderValue = value?.[0] ?? min ?? null;
     return (
     <input
@@ -108,13 +105,10 @@ vi.mock('@/components/ui/slider', () => ({
       max={max}
       step={step}
       onPointerDown={(event) => {
-        // 共享 Slider 记下按下时的值，取消时回放它。
         mocks.pressValue = value?.[0] ?? min ?? null;
       }}
       onPointerCancel={(event) => {
         onPointerCancel?.(event);
-        // 共享 Slider 的取消语义：先报告取消，再回放按下前的值。
-        // 回放值不等于落盘值（真实场景：按下 90、别的窗口存了 70）。
         const restored = [mocks.pressValue ?? value?.[0] ?? min ?? 0];
         onValueCancel?.(restored);
         onValueChange?.(restored);
@@ -175,7 +169,6 @@ function draw(primary: ModelImageInputCatalogModel = model, bridgeDefault = prim
   return render(drawer(primary, bridgeDefault));
 }
 const AGENT_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' } as const;
-// Single-value fields are shared Selects; a disabled first row may describe the current state.
 const enabledOptions = () => screen.getAllByRole('option').filter(option => option.getAttribute('aria-disabled') !== 'true');
 afterEach(cleanup);
 beforeEach(() => {
@@ -193,21 +186,17 @@ beforeEach(() => {
   mocks.imageMixed = false;
   mocks.imageError = false;
   vi.mocked(getProviderModelEffort).mockReset();
-  // Radix 的滑杆用 ResizeObserver 量轨道，jsdom 没有。
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
     unobserve() {}
     disconnect() {}
   });
-  // jsdom 没有指针捕获，手势取消路径（共享 Slider 的 cancel）要用到。
   Element.prototype.setPointerCapture ??= () => {};
   Element.prototype.releasePointerCapture ??= () => {};
   Element.prototype.hasPointerCapture ??= () => false;
 });
 
 describe('model advanced editor', () => {
-  // Regression: the details editor must save the Codex-only Ultra intent,
-  // adapting other engines instead of reducing the whole row to their maximum.
   it.each(['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6-astra'])('saves Ultra from the %s details panel', (id) => {
     const metadata = resolveModelMetadata(BUNDLED_CATALOG.modelRegistry, 'openai', id, undefined, undefined, 'codex');
     const primary = { ...model, id, efforts: metadata.efforts!, defaultEffort: 'medium' as const };
@@ -217,9 +206,6 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', `chatgpt/${id}`, 'max');
   });
 
-  // The compaction row only writes on release: a preview must not write, a release
-  // must collapse a keyboard burst into one write, and the shown ratio must always
-  // follow the saved policy.
   it('commits the compaction ratio once per release and follows the saved policy', async () => {
     mocks.compactionEnabled = true;
     vi.useFakeTimers();
@@ -233,14 +219,10 @@ describe('model advanced editor', () => {
       expect(ratio().value).toBe('89');
       expect(mocks.setCompaction).not.toHaveBeenCalled();
 
-      // Saved policy moves on (write landed, model switched, external edit): the
-      // preview must not survive it.
       mocks.compaction = { pct: 70, isCustomized: true };
       view.rerender(drawer());
       expect(ratio().value).toBe('70');
 
-      // A release writes right away (drag latency); a burst inside the window
-      // collapses into one trailing write of the last value.
       fireEvent.change(ratio(), { target: { value: '80' } });
       fireEvent.blur(ratio());
       expect(mocks.setCompaction).toHaveBeenCalledTimes(1);
@@ -263,8 +245,6 @@ describe('model advanced editor', () => {
     }
   });
 
-  // The trailing burst write must survive the first write's confirmation: the
-  // policy moving to 89 is our own write landing, not a reason to drop 87.
   it('keeps the trailing burst write alive across the first write confirmation', async () => {
     mocks.compactionEnabled = true;
     vi.useFakeTimers();
@@ -287,7 +267,6 @@ describe('model advanced editor', () => {
       fireEvent.change(ratio(), { target: { value: '87' } });
       fireEvent.blur(ratio());
 
-      // The first write confirms (policy moves to 89) before the trailing timer.
       await act(async () => {
         releaseFirst();
         await vi.advanceTimersByTimeAsync(0);
@@ -307,9 +286,6 @@ describe('model advanced editor', () => {
     }
   });
 
-  // A trailing write binds to the account generation at commit time; an account
-  // switch while it waits must retire it instead of writing the old value into
-  // the new account.
   it('retires the trailing burst write when the account generation moved on', async () => {
     mocks.compactionEnabled = true;
     vi.useFakeTimers();
@@ -332,9 +308,6 @@ describe('model advanced editor', () => {
     }
   });
 
-  // The shared Slider reports a canceled gesture explicitly (a consumer cannot
-  // tell a cancel replay from a normal move to the same value). The preview
-  // must follow the saved policy, even when the drag passed the start value.
   it('drops the drag preview on cancel even when the drag passed the start value', () => {
     mocks.compactionEnabled = true;
     const view = render(drawer());
@@ -347,17 +320,13 @@ describe('model advanced editor', () => {
     expect(mocks.sliderValue).toBe(80);
     expect(mocks.setCompaction).not.toHaveBeenCalled();
 
-    // Another window saves 70 while the drag is in the air.
     mocks.compaction = { pct: 70, isCustomized: true };
     view.rerender(drawer());
 
-    // Cancel: the shared Slider reports it and replays the press-time value.
     fireEvent.pointerCancel(ratio(), { pointerId: 1 });
     expect(mocks.sliderValue).toBe(70);
     expect(mocks.setCompaction).not.toHaveBeenCalled();
 
-    // Keyboard after the cancel must not be mistaken for another replay:
-    // End-to-95 and back to 90 must both show immediately.
     fireEvent.change(ratio(), { target: { value: '95' } });
     expect(mocks.sliderValue).toBe(95);
     fireEvent.change(ratio(), { target: { value: '90' } });
@@ -577,8 +546,6 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  // #7258: selecting another API first must not leave a generated route that
-  // survives refresh and blocks Pi's Messages /v1 endpoint correction.
   it.each([
     ['openai-chat', 'Responses', 'openai-responses'],
     ['anthropic-messages', 'Responses', 'openai-responses'],
@@ -601,8 +568,6 @@ describe('model advanced editor', () => {
         pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
       fireEvent.keyDown(screen.getByRole('combobox', { name: 'Pi · settings.providers.custom.fields.wireProtocol' }), { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('option', { name: firstLabel }));
-      // The Select reports changes only: choosing the inherited runtime protocol is a no-op,
-      // so start that case from the explicit copy an earlier selection saved.
       const inherited = firstApi === wireProtocol;
       if (inherited) expect(update).not.toHaveBeenCalled();
       else await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
@@ -626,8 +591,6 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  // V6 selection is a user intent, not a copy of today's resolved route/limits. Presets hide the
-  // menu, but a choice saved before keeps its way back to automatic.
   it.each(['auto', 'moonshot-kimi-code-openai-responses'])('lets a saved Kimi interface choice change to %s without locking catalog defaults', async (interfaceId) => {
     const update = vi.fn(async (...args: unknown[]) => {
       void args;
@@ -650,7 +613,6 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  // Regression: catalog fallback is not a Kimi Code entitlement, even for the same upstream model ID.
   it('does not display metered model specs or prices for a Kimi Code connection', () => {
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
     const endpoint = preset.runtimes.codex!;
@@ -669,7 +631,6 @@ describe('model advanced editor', () => {
     expect(mocks.priceProps.mock.lastCall?.[0].manualPriceOnly('codex')).toBe(true);
   });
 
-  // Same name/ID on two actual routes: only the plan must reject catalog fallback.
   it.each([
     'aliyun-bailian-coding', 'aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn',
     'zhipu-coding-plan-cn', 'zai-coding-plan-global', 'xiaomi-mimo-token-plan-cn',
@@ -697,7 +658,6 @@ describe('model advanced editor', () => {
     expect(screen.getByText('987,654')).toBeTruthy();
   });
 
-  // The same Messages URL accepts both products. Require the selected plan preset.
   it.each([
     ['zhipu-glm-cn', true],
     ['zhipu-coding-plan-cn', false],
@@ -786,7 +746,6 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  // Older explicit choices stored only api/route; presets must still offer the way back to automatic.
   it('lets a legacy api/route-only preset choice return to automatic', async () => {
     const update = vi.fn(async (...args: unknown[]) => {
       void args;
@@ -907,7 +866,6 @@ describe('model advanced editor', () => {
   });
 
 
-  // Unit #15359: an unrelated interface failure on a relay must not receive the official search explanation.
   it('uses the model route to explain the OpenAI search restriction', () => {
     const search = { ...model, id: 'gpt-5-search-api', mode: 'web_search', interfaceUnavailable: true };
     const source = { ...provider, routing: { codex: { upstream: 'https://api.openai.com/v1' } } } as ProviderView;
@@ -1105,7 +1063,6 @@ describe('model advanced editor', () => {
     expect(
       screen.getByText('newChat.modelSelector.unified.recommended').parentElement?.textContent,
     ).toContain('Pi');
-    // The gateway serves each engine's own interface; that is not Cindy's local conversion.
     for (const agent of agents) {
       expect(screen.getByRole('switch', { name: `Gemini · ${AGENT_NAMES[agent]}` }).hasAttribute('data-compatibility')).toBe(false);
     }
@@ -1223,7 +1180,6 @@ describe('model advanced editor', () => {
     fireEvent.blur(input);
     expect(mocks.setLimit).toHaveBeenLastCalledWith(700_000);
 
-    // Reflect the committed hook result, including reopening with an existing override.
     mocks.limit = 700_000;
     rerender(drawer(unverified));
     expect((input as HTMLInputElement).value).toBe('700000');
@@ -1288,6 +1244,25 @@ describe('model advanced editor', () => {
     expect(screen.getByText('settings.providers.models.advanced.contextMixed')).toBeTruthy();
   });
 
+  it('shows the matching budget and Fast declaration for each relay engine', () => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    const row = { id: model.id, name: model.name, avail: agents, byAgent: {
+      codex: { ...model, contextWindowOverride: 525_000, supportsFastMode: true },
+      'claude-code': { ...model, supportsFastMode: false },
+      pi: { ...model, contextWindowOverride: 750_000 },
+    } };
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={row} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    for (const value of ['525K', '272K', '750K']) expect(screen.getByTitle(value)).toBeTruthy();
+    const fast = screen.getByText('Fast', { exact: true }).parentElement!;
+    for (const [agent, label] of [['Codex', 'supported'], ['Claude Code', 'unsupported'], ['Pi', 'undeclared']]) {
+      expect(within(fast).getByText(agent).textContent).toContain(`settings.providers.models.advanced.${label}`);
+    }
+  });
+
   it('allows an intentional override above the maximum and rejects invalid input', () => {
     draw();
     const input = screen.getByRole('textbox', {
@@ -1334,8 +1309,6 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'low');
   });
 
-  // The default option removes the override; it must remain selectable even when
-  // an older explicit override already equals the current catalog value.
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {
     mocks.imageValue = !catalogDefault;
     draw({ ...model, supportsImageInput: !catalogDefault, imageInputDefault: { supportsImageInput: catalogDefault } });
@@ -1377,7 +1350,6 @@ describe('model advanced editor', () => {
         'settings.providers.models.advanced.unsupported',
       ]);
       fireEvent.click(items[supported ? 0 : 1]);
-      // Re-choosing the saved explicit value is a no-op for a Select.
       if (override !== supported) expect(mocks.imageSet).toHaveBeenLastCalledWith(supported);
     }
     expect(mocks.imageSet).not.toHaveBeenCalledWith(null);
@@ -1386,7 +1358,6 @@ describe('model advanced editor', () => {
   it('clears an older explicit override that already matches the catalog default', async () => {
     mocks.imageValue = true;
     draw({ ...model, supportsImageInput: true, imageInputDefault: { supportsImageInput: true } });
-    // The older explicit value shows as the current row, so the default stays selectable.
     expect(screen.getByRole('combobox', { name: 'settings.providers.models.advanced.imageInput' }).textContent).toBe('settings.providers.models.advanced.supported');
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.models.advanced.imageInput' }), { key: 'ArrowDown' });
     const item = await screen.findByRole('option', { name: 'settings.providers.models.advanced.imageInputDefault settings.providers.models.advanced.supported' });
@@ -1483,8 +1454,6 @@ it('keeps enterprise reference prices read-only in the model drawer', () => {
   expect(screen.queryByRole('button', { name: 'settings.providers.models.priceOverride.menu' })).toBeNull();
 });
 
-// Component contract (unit): the real drawer names the charge, independently of its token unit.
-// Existing cases only name directions; one image quote and mixed/uncategorized variants cover fallback.
 it.each([
   { components: ['image'], label: 'newChat.modelSelector.displayPricing.roles.image.output', prefixes: [] },
   { components: ['image', 'image'], label: 'newChat.modelSelector.displayPricing.roles.image.output', prefixes: [] },
@@ -1509,8 +1478,6 @@ it.each([
   }
 });
 
-// Unit contract: drawer summary must show translated roles while retaining supplier conditions below.
-// Previous drawer tests had no displayPricing; one input quote previously showed only the English table.
 it.each([{ hasSummary: true, withNotes: true }, { hasSummary: true, withNotes: false }, { hasSummary: false, withNotes: false }])('keeps supplementary items when they do not match the summary: %j', ({ hasSummary, withNotes }) => {
   const quote = { price: 0.02, unit: 'image', quantity: 1 };
   const summary = { input: [quote, { price: 140, unit: 'character', quantity: 1000000 }],
@@ -1540,7 +1507,6 @@ it.each([{ hasSummary: true, withNotes: true }, { hasSummary: true, withNotes: f
   expect(output.compareDocumentPosition(screen.getByText('Supplier-specific charge')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-// Unit: a plain speech table used to repeat the primary quote; notes must still keep the table visible.
 it.each([false, true])('omits only a fully redundant supplementary table (notes=%s)', withNotes => {
   const quote = { price: 140, unit: 'character', quantity: 1000000 };
   draw({ ...model, currency: 'CNY', displayPricing: {
@@ -1552,10 +1518,6 @@ it.each([false, true])('omits only a fully redundant supplementary table (notes=
   expect(screen.queryByText('Provider billing condition') !== null).toBe(withNotes);
 });
 
-// Unit regression: the real drawer hid the discount row for displayPricing models.
-// Existing summary tests checked discounted amounts but not the separate discount row.
-// Minimal failure: one video quote with costDiscount=0.4 and no token price presentation.
-// Discount-order regression: the row must follow summary quotes and precede supplementary items.
 it.each([
   { costDiscount: 0.4, pricing: 'summary', expected: '↓40%' },
   { costDiscount: 0.4, pricing: 'table', expected: '↓40%' },
@@ -1583,8 +1545,6 @@ it.each([
   } else expect(label).toBeNull();
 });
 
-// Unit regression found during review: ordinary Gateway chat projections carry effective cost,
-// not costDiscount. Direct-field cases above cannot cover the existing inferred-discount path.
 it('retains the chat discount inferred from standard and effective prices', () => {
   const primary = { ...model, cost: { input: 1.2, output: 6 } };
   render(<ModelAdvancedDrawer
@@ -1601,16 +1561,12 @@ it('retains the chat discount inferred from standard and effective prices', () =
   expect(outputRow.nextElementSibling).toBe(screen.getByText('settings.providers.models.advanced.discount').parentElement);
 });
 
-// Unit: real editor commits normalized tokens, preserving precision and rejecting fractional tokens.
 it.each([['1000000', 1_000_000], ['1M', 1_000_000], ['1.5m', 1_500_000], ['100万', 1_000_000], ['100萬', 1_000_000], ['262144', 262_144], ['1.000001M', 1_000_001], ['262.144K', 262_144]])('accepts context %s as %s tokens', (value, tokens) => {
   draw();
   const input = screen.getByRole('textbox');
   fireEvent.change(input, { target: { value } }); fireEvent.blur(input);
   expect(mocks.setLimit).toHaveBeenLastCalledWith(tokens);
 });
-// Review #7836: the bare-number rejection does not exercise unit precision.
-// Unit tier: the real editor must show invalid input and never persist fractional tokens.
-// Use the local-runtime 1K floor so the 1.0001K case cannot pass on the 100K guard alone.
 it.each(['1.0001K', '1.0000001M', '1.00001万'])('rejects context %s that converts to fractional tokens', (value) => {
   render(drawer(model, model.defaultEffort, model.efforts, { ...provider, id: 'ollama', source: 'user' }));
   const input = screen.getByRole('textbox');
@@ -1650,11 +1606,9 @@ it.each([true, false].flatMap(supported => [false, true].map(mixed => ({ support
   expect(mocks.imageSet).not.toHaveBeenCalledWith(null);
 });
 
-// A saved override and an inherited value can agree despite different provenance.
 it.each([true, false].flatMap(supported => [false, true].map(firstOverridden => ({ supported, firstOverridden }))))(
   'shows effective capability $supported when mixed overrides agree (first overridden: $firstOverridden)', async ({ supported, firstOverridden }) => {
   mocks.imageMixed = true;
-  // The IPC returns the first stored override even when the target values differ.
   mocks.imageValue = firstOverridden ? supported : null;
   const primary = { ...model, supportsImageInput: supported, imageInputDefault: { supportsImageInput: firstOverridden ? !supported : supported } };
   const other = { ...model, id: 'chatgpt/gpt-6', supportsImageInput: supported, imageInputDefault: { supportsImageInput: firstOverridden ? supported : !supported } };
@@ -1668,7 +1622,6 @@ it.each([true, false].flatMap(supported => [false, true].map(firstOverridden => 
   const items = enabledOptions();
   expect(items).toHaveLength(2);
   expect(items.some(item => item.textContent?.includes('imageInputDefault'))).toBe(false);
-  // Differing provenance is the current (disabled) row, so the agreeing value can still unify it.
   const selected = items[supported ? 0 : 1];
   expect(selected.getAttribute('aria-selected')).toBe('false');
   fireEvent.click(selected);
@@ -1705,17 +1658,13 @@ it.each([true, false, undefined].flatMap(supported => [false, true].map(readFail
   }
   const defaultName = 'settings.providers.models.advanced.imageInputDefault settings.providers.models.advanced.' +
     (supported ? 'supported' : 'unsupported');
-  // Without an override the default choice is already selected; choosing it again is a no-op.
   expect(screen.getByRole('option', { name: defaultName }).getAttribute('aria-selected')).toBe('true');
   fireEvent.click(screen.getByRole('option', { name: 'settings.providers.models.advanced.' +
     (supported ? 'unsupported' : 'supported') }));
   expect(mocks.imageSet).toHaveBeenLastCalledWith(!supported);
 });
 
-// Unit regression: bridge names must not make identical inferred defaults look mixed.
-// Exercise the real drawer and its outgoing clear-override action for the union row.
 it('uses the union row identity to infer an undeclared bridge image default', async () => {
-  // An explicit override equal to the inferred default keeps the clear-override choice selectable.
   mocks.imageValue = true;
   const primary = { ...model, id: 'gpt-5.6-sol', modalities: undefined, supportsImageInput: undefined };
   draw(primary);
@@ -1728,8 +1677,6 @@ it('uses the union row identity to infer an undeclared bridge image default', as
   expect(mocks.imageSet).toHaveBeenCalledWith(null);
 });
 
-// UI entry regression: replace the old launcher while retaining the existing pricing body.
-// Dialog API/payload behavior is exercised by ModelPriceOverrideDialog.test.tsx (unit).
 it('replaces the API-price launcher with the existing form in inline mode', () => {
   draw();
   expect(screen.getByTestId('inline-pricing')).toBeTruthy();
@@ -1737,8 +1684,6 @@ it('replaces the API-price launcher with the existing form in inline mode', () =
   expect(screen.queryByRole('button', { name: 'settings.providers.models.priceOverride.menu' })).toBeNull();
 });
 
-// Real drawer + pricing form: Radix handles Escape in document capture before
-// the form's bubbling key handler, including when Shift+Tab reaches Reset.
 it('saves a dirty quote on Escape from Reset before allowing the drawer to close', async () => {
   mocks.realPricing = true;
   const user = userEvent.setup();
@@ -1785,9 +1730,6 @@ it('saves a dirty quote on Escape from Reset before allowing the drawer to close
   }
 });
 
-// Claude 1M models default to 400K working context while retaining 1M upstream capacity.
-// Model details must explain the 400K default and expose one-click presets (400K default / 700K / 1M)
-// where clicking the default preset clears the override instead of snapshotting 400_000.
 describe('Claude 400K default context hint and quick presets', () => {
   const anthropicProvider = {
     id: 'anthropic',

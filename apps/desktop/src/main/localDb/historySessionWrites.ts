@@ -1,25 +1,7 @@
 import type Database from 'better-sqlite3';
 
-/** Temp table read by the history view revision; see installHistorySessionWriteCounters. */
 export const HISTORY_SESSION_WRITES_TABLE = 'history_session_writes';
 
-/**
- * Per-session write counters for history view revisions, on this connection only.
- *
- * History pages used `total_changes()` as their "anything may have changed" signal. It counts
- * every write on the connection (other tasks, usage accounting, notifications), so an unchanged
- * history looked changed on every read: phones re-projected whole pages and re-fetched expanded
- * details, and the settled page cache missed whenever the app was busy. These TEMP triggers bump
- * one counter per session for any write to its messages or to its clear boundary
- * (`sessions.cleared_at`), all a history page reads; usage totals and `updated_at` on the session
- * row do not count. Writes from other connections still move `data_version`.
- *
- * TEMP objects are not stored in the database file: no migration, and older clients are
- * unaffected. Create them after the connection's `temp_store` pragma (#3841); the reader falls
- * back to the connection-wide counter when they are missing.
- *
- * Keep this function self-contained: the inline worker embeds its source.
- */
 export function installHistorySessionWriteCounters(db: Database.Database): void {
   const hasTable = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
   if (!hasTable('messages') || !hasTable('sessions')) return;

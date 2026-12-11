@@ -5,10 +5,6 @@ vi.mock('../latestAssistantTranscriptUuid.js', () => ({ findLatestAssistantTrans
 import { createUserMessageDurableWrite } from '../userMessageDurableWrite';
 import { createSharedReconnectFixture } from './helpers/sharedReconnectFixture';
 
-// The one entry that writes a turn's user row, shared by the desktop and the Node Host: a person's
-// message charges every auto-resume budget; an automatic input charges only the silent-stop one; an
-// auto-resume charges none and registers its pending outcome, released again if the write fails.
-// The row goes through the durable FIFO with the engine stamp and the transcript anchor.
 describe('user message durable write', () => {
   function fixture(createDbMessage = vi.fn(async () => ({ id: 'row' }))) {
     const calls: string[] = [];
@@ -48,8 +44,6 @@ describe('user message durable write', () => {
   it('resets consecutive failures without recharging episode budget for an automatic input', async () => {
     const f = fixture();
     await f.write('s1', { clientId: 'c2', role: 'user', content: 'run', agentMeta: { origin: { kind: 'scheduler' } } } as never);
-    // An automatic input is still a new turn: sources that failed earlier may take over again,
-    // and consecutive interrupted-turn failures reset without bypassing the sliding episode cap.
     expect(f.calls).toEqual(['turn', 'silent', 'interrupted-automatic']);
   });
 
@@ -64,9 +58,6 @@ describe('user message durable write', () => {
 describe('shared reconnect at the durable user write boundary', () => {
   const message = { clientId: 'new-input', role: 'user', content: 'continue' } as const;
 
-  // Unit, PR #12422: the write used to cancel the very send that owned it.
-  // The budget tests stubbed noteUserAction. Use the real writer and group
-  // service with two registrations for one task and one identified manual row.
   it('preserves only the reconnect registered by the manual write', async () => {
     const { write, service, createDbMessage } = createSharedReconnectFixture();
     const older = service.trackGuestStartRecovery('task');

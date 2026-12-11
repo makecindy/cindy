@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
 
 const accountAuth = vi.hoisted(() => {
-  // 凭证服务的统一失效出口在收口登出后自己通知 UI;替身按同一契约回调已注入的 handler。
   let onInvalidated: (providerId: string) => void = () => {};
   return {
     peekGrokAccessToken: vi.fn(() => 'token-a'),
@@ -36,7 +35,6 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-/** api.x.ai 实测拒绝 OAuth 凭证时的真实响应体(2026-07)。 */
 const REJECTED_BODY =
   '{"code":"unauthenticated:bad-credentials","error":"The OAuth2 access token could not be validated."}';
 
@@ -50,14 +48,12 @@ describe('xAI bridge auth invalidation', () => {
   });
 
   it('不把普通 4xx 当成凭证失效', () => {
-    // 不成形的 token 走 api.x.ai 另一条分支(400 invalid-argument),不是登录态问题。
     expect(
       detectXaiBridgeAuthInvalidationReason(
         400,
         '{"code":"invalid-argument","error":"Incorrect API key provided."}',
       ),
     ).toBeNull();
-    // 配额 / 地域 / 模型未授权类 403 不带凭证作废标记,不能据此删用户凭证。
     expect(
       detectXaiBridgeAuthInvalidationReason(403, '{"code":"permission-denied","error":"no access"}'),
     ).toBeNull();
@@ -87,8 +83,6 @@ describe('xAI bridge auth invalidation', () => {
       handleFailure({ status: 403, body: REJECTED_BODY, failedAccessToken: 'token-a' }),
     ).resolves.toBe('refreshed');
     expect(recover).toHaveBeenCalledOnce();
-    // 必须把被拒的 token 一并交给收口:等值检查到 recover 之间还有一次 await 边界,
-    // 收口要用它重新绑定,否则会拿期间新登录的凭证承担旧 token 的失败。
     expect(recover).toHaveBeenCalledWith('access_token_rejected', 'token-a');
   });
 
@@ -171,8 +165,6 @@ function observerCtx(overrides: Partial<ResponseObserverCtx> = {}): ResponseObse
     url: '/v1/responses',
     upstreamBase: 'https://api.x.ai/v1',
     status: 403,
-    // 客户端(codex 子进程)自带的 bearer 与实际路由注入的 xAI token 刻意不同 ——
-    // 收口必须关联后者,读错就永远 superseded。
     requestHeaders: { authorization: 'Bearer codex-subprocess-token' },
     outboundHeaders: { authorization: 'Bearer token-a' },
     responseHeaders: {},
@@ -222,8 +214,6 @@ describe('xAI codex-proxy auth invalidation observer', () => {
   });
 
   it('关联的是路由注入后的凭证,不是子进程自带的 bearer', () => {
-    // 回归:xAI token 由 provider-route 经 headerOverride 注入,只有 outboundHeaders 里才有。
-    // 早期版本读 requestHeaders,拿到 codex 自带 bearer → 等值比对永远不成立 → 收口静默失效。
     const handleFailure = vi.fn(async () => undefined);
     const observe = createXaiAuthInvalidationObserver(handleFailure);
 
@@ -243,7 +233,6 @@ describe('xAI codex-proxy auth invalidation observer', () => {
     });
 
     const sink = observe(observerCtx());
-    // 首个 chunk 就远超上限:必须只留下上限内的部分。
     sink!.onData?.(Buffer.alloc(64 * 1024, 0x61));
     sink!.onData?.(Buffer.alloc(8 * 1024, 0x62));
     sink!.onEnd?.();

@@ -35,8 +35,6 @@ describe('guest usage meter', () => {
       .toEqual([{ model: 'sonnet', turns: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 }]);
   });
 
-  // Native Claude bypasses the HTTP proxy: streaming usage must settle before a long turn ends.
-  // The SDK result may additionally include child-only usage; neither source may double-charge. Unit.
   it('reconciles live Claude model receipts with cumulative root and child totals', () => {
     const meter = createGuestUsageMeter('claude-code');
     const requestUsage = { epoch: 'native', models: [{ model: 'future-model', inputTokens: 100, outputTokens: 20 }] };
@@ -51,8 +49,6 @@ describe('guest usage meter', () => {
     expect(meter.observe(done(result), 'root').every(row => row.inputTokens === 0 && row.outputTokens === 0)).toBe(true);
   });
 
-  // The acp row is the contract with maker-core's acp `done.data.usage` (2026-11-23: plugin engine
-  // usage pages showed turns but no tokens). It fails if either side renames a field.
   it('reads Codex, Pi and plugin engine (acp) per-turn usage against the current model', () => {
     expect(createGuestUsageMeter('codex').observe(done({ usage: { promptTokens: 9, completionTokens: 4, cachedTokens: 3, cacheCreationTokens: 1 } }), 'gpt-5.5'))
       .toEqual([{ model: 'gpt-5.5', turns: 1, inputTokens: 9, outputTokens: 4, cacheReadTokens: 3, cacheCreateTokens: 1, sdkCostUsd: 0 }]);
@@ -62,8 +58,6 @@ describe('guest usage meter', () => {
       .toEqual([{ model: 'gemini', turns: 1, inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreateTokens: 2, sdkCostUsd: 0 }]);
   });
 
-  // Unit regression: the first resumed SDK total establishes a baseline. Live
-  // receipts covered by that total must not consume the following turn's delta.
   it('settles live receipts when a resumed Claude process establishes its baseline', () => {
     const meter = createGuestUsageMeter('claude-code');
     const requestUsage = { epoch: 'resumed', models: [{ model: 'model-a', inputTokens: 10, outputTokens: 5 }] };
@@ -74,7 +68,6 @@ describe('guest usage meter', () => {
     expect(next[0]).toMatchObject({ inputTokens: 10, outputTokens: 5 });
   });
 
-  // A long shared turn must settle model receipts before done, without charging retries twice.
   it.each(['codex', 'pi'])('meters %s request receipts by actual model across turns and runtime restarts', kind => {
     const meter = createGuestUsageMeter(kind);
     const snapshot = (epoch: string, outputTokens: number) => ({ type: 'status', data: { requestUsage: {

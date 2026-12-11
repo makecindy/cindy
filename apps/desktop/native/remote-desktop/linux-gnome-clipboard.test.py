@@ -132,7 +132,6 @@ class GnomeClipboardTests(unittest.TestCase):
         )
         self.assertNotIn("TARGETS", reply["formats"])
 
-        # File-backed copy must never leak local paths disguised as text/HTML.
         png = make_png(10, 10)
         session.on_owner_changed(
             {
@@ -205,7 +204,6 @@ class GnomeClipboardTests(unittest.TestCase):
     def test_writes_offer_serves_large_nonblocking_transfer_and_reads_back_without_deadlock(self):
         backend = FakeBackend()
         session = module.GnomeClipboardSession(backend)
-        # > 256 KiB payload exceeds OS pipe buffer, verifying non-blocking writes.
         big_png = make_png(100, 100, extra=b"\x01" * (300 * 1024))
         big_b64 = base64.b64encode(big_png).decode("ascii")
 
@@ -222,11 +220,9 @@ class GnomeClipboardTests(unittest.TestCase):
         self.assertIn("text/plain;charset=utf-8", backend.offered)
         self.assertIn("image/png", backend.offered)
 
-        # Read-back while we own selection returns owned content without self-pipe deadlock.
         read_back = session.handle_request({"id": 2, "op": "read"})
         self.assertEqual(read_back["content"], {"text": "hello", "png": big_b64})
 
-        # Another app pastes the 300 KiB PNG while we pump non-blocking writes.
         session.on_transfer("image/png", 7)
         read_fd = backend.write_pipes[7]
         received = bytearray()

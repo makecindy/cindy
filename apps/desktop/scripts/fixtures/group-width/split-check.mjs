@@ -22,7 +22,6 @@ export async function checkSplit(page, ui) {
   const panel = page.locator('.thread-panel');
   const handle = panel.getByRole('separator');
   await panel.locator('textarea').waitFor();
-  // A clean reading state as well as the intentionally large drafts below.
   const initialHandle = await handle.boundingBox();
   await page.mouse.move(initialHandle.x + 4, initialHandle.y + 100);
   await page.mouse.down();
@@ -94,7 +93,6 @@ export async function checkSplit(page, ui) {
   const after = await panel.evaluate(el => el.getBoundingClientRect().width);
   assert.ok(after >= before && after <= before + 17, 'keyboard resize stays bounded');
   await check('keyboard');
-  // Collapse and restore the real sidebar allocation while the chosen split stays mounted.
   const sidebar = page.locator('[data-ui-frame="sidebar"]');
   if (await sidebar.count()) {
     await sidebar.evaluate(el => { el.style.display = 'none'; });
@@ -106,7 +104,6 @@ export async function checkSplit(page, ui) {
   assert.equal(await main.locator('textarea').inputValue(), mainDraft);
   await ui.capture('closed');
 
-  // Reopen after replacing the fixture content, exercising real Markdown and file chips.
   await page.evaluate(async () => {
     const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');
     group.messages = group.messages.map((message, i) => ({ ...message, reactions: [],
@@ -145,7 +142,6 @@ export async function checkSplit(page, ui) {
     }), 'composer menu stays within the window');
     await page.keyboard.press('Escape');
   }
-  // Resize the existing window, not a disconnected sample column.
   await page.setViewportSize({ width: 800, height: 600 });
   await check('minimum-window');
   await page.setViewportSize(ui.viewport);

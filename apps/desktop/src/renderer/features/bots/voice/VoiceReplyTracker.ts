@@ -4,15 +4,12 @@ import { completeSpeechPrefix, streamingSpeechText } from '@/../shared/speechTex
 export type VoiceReply = { id: string; text: string; complete: boolean; invalidated?: true };
 export type VoiceTaskFailure = { clientId: string; reason: 'error' | 'cancelled' };
 
-/** Use the host's terminal state; idle alone can mean queued or retrying. */
 export function voiceTaskFailure(state: Pick<SessionChatState,
   'messages' | 'agentStatus' | 'isStreaming' | 'error' | 'inputRecovery'
   | 'usageLimitWait' | 'turnStoppedByUser' | 'lastStopWasSideTask'
 > & { networkRecoveryWait?: SessionChatState['networkRecoveryWait'] }): VoiceTaskFailure | null {
   if (state.agentStatus.isRunning || state.isStreaming || state.usageLimitWait
     || state.networkRecoveryWait || state.lastStopWasSideTask) return null;
-  // Failed input ownership comes from the canonical recovery projection, not
-  // the latest bubble (which may belong to a different queued input).
   if (state.error && state.inputRecovery?.kind === 'active-turn')
     return { clientId: state.inputRecovery.item.clientId, reason: 'error' };
   if (state.turnStoppedByUser) {
@@ -22,7 +19,6 @@ export function voiceTaskFailure(state: Pick<SessionChatState,
   return null;
 }
 
-/** Correlate one voice input with its final answer, emitting each stable prefix once. */
 export class VoiceReplyTracker {
   private waitingFor: string | null = null;
   private replyId: string | null = null;
@@ -42,7 +38,6 @@ export class VoiceReplyTracker {
     return this.waitingFor !== null;
   }
 
-  /** Main can defer a reply before any audio starts, e.g. for an outgoing hook. */
   deferUntilComplete(): void {
     this.replyId = null;
     this.emitted = '';
@@ -52,13 +47,12 @@ export class VoiceReplyTracker {
   take(messages: readonly ChatMessage[], sentencePlayback = false): VoiceReply | null {
     if (!this.waitingFor) return null;
     const index = messages.findIndex((message) => message.clientId === this.waitingFor);
-    if (index < 0) return null; // A queued input has not entered the task yet.
+    if (index < 0) return null;
     if (messages[index].blockedByGhost) {
       this.interrupt();
       return null;
     }
     const following = messages.slice(index + 1);
-    // Supersession applies even when the previous answer precedes the new input.
     if (following.some((message) => message.role === 'user')) {
       this.interrupt();
       return null;
@@ -83,8 +77,6 @@ export class VoiceReplyTracker {
       const text = sentencePlayback
         ? streamingSpeechText(message.content, complete)
         : speechText(message.content);
-      // Full-text reconciliation can replace a streamed prefix. Already spoken
-      // words cannot be undone; cancel this reply instead of reading it twice.
       if ((this.replyId && this.replyId !== message.clientId) || !text.startsWith(this.emitted)) {
         this.interrupt();
         return { id: message.clientId, text: '', complete: true, invalidated: true };
@@ -95,8 +87,6 @@ export class VoiceReplyTracker {
       this.replyId = message.clientId;
       this.emitted += next;
       if (complete) this.interrupt();
-      // Closing quotes or ellipses may arrive after the spoken sentence. Consume
-      // that suffix for reconciliation without paying for punctuation-only TTS.
       return {
         id: message.clientId,
         text: sentencePlayback && /^[\s\p{P}]*$/u.test(next) ? '' : next.trim(),
@@ -107,7 +97,6 @@ export class VoiceReplyTracker {
   }
 }
 
-/** Read prose, not code blocks, image URLs or Markdown punctuation. The visible reply is unchanged. */
 export function speechText(markdown: string): string {
   return markdown
     .replace(/```[^]*?```|~~~[^]*?~~~/g, '')

@@ -1,16 +1,4 @@
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
-/**
- * 伙伴设置 →「消息平台」: 这位伙伴自己的 IM 机器人。
- *
- * 用户在平台(Telegram BotFather / 飞书开放平台 / 企业微信 / 钉钉 / Discord)自己申请机器人,
- * 把凭证填在这里, 这个机器人就是这位伙伴: 本人私聊进伙伴主任务, 群 / 话题 / 外部用户私聊各一条隐藏专线,
- * 同一伙伴的所有渠道共享记忆(规则见 docs/product-rules/cindy-bots-runtime.md)。
- * 与 设置 → IM 机器人 里那份个人 bot 各用各的凭证; 添加时也可以把那份个人 bot 一次性移过来
- * (个人 bot 随之清空)。
- *
- * 伙伴在另一台电脑上时，同一页读写那台电脑的连接（经伙伴设置目标）：凭证只在保存它的电脑上输入和存放，
- * 远程页不新建连接（只能把那台电脑设置里已配好的个人 bot 移过来），微信扫码授权与 X 登录授权也在那台电脑上完成。
- */
 
 import { HookConnectionsSection } from '@/components/settings/HookConnectionsSection';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -129,7 +117,6 @@ const STATUS_TEXT: Record<StatusTone, string> = {
 
 export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const { t } = useBotTranslation();
-  // This computer's messaging stack, or the teammate's computer's through the settings target.
   const target = useBotSettingsTarget();
   const { im, wechat, x: remoteX } = target.channels;
   const { payload, loading, apply } = useBotImConnections(im, target);
@@ -155,7 +142,6 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
       ? t(view.service === 'lark' ? 'bots.channels.platform.lark' : 'bots.channels.platform.feishu')
       : t(`bots.channels.platform.${view.channel}`);
   const identityLabel = (view: BotImConnectionView) => {
-    // Telegram 显示 @用户名; Discord 显示 bot 标签; 其它渠道只露平台身份的脱敏片段。
     if (view.channel === 'telegram') {
       return view.identity.username ? `@${view.identity.username}` : (view.botContextId ?? '');
     }
@@ -319,10 +305,6 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   );
 }
 
-/**
- * 「设置 → IM 机器人」里交给这位伙伴的机器人(个人机器人的「谁来回复」, 官方机器人的「谁来回复」)。
- * 只读汇总: 改归属、换项目都在设置里, 这里一键过去。只看本机。
- */
 function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
   const { t } = useBotTranslation();
   const navigate = useNavigate();
@@ -343,7 +325,7 @@ function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
         for (const provider of ['telegram', 'feishu', 'discord'] as const) {
           if (hook[provider]?.companionBotId === bot.id) found.add(provider);
         }
-      } catch { /* 官方机器人不可用时只列个人机器人 */ }
+      } catch { }
       if (!cancelled) setApps([...found]);
     };
     void refresh();
@@ -372,10 +354,6 @@ function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
   );
 }
 
-/**
- * 一条 Telegram 连接的「群聊」小节: 机器人进过的群 + 每群参与模式(仅 @ / 全响应)。
- * 与 设置 → IM 机器人 的同名设置各管各的 bot; 乐观更新, 保存失败回读正本并提示。
- */
 function ConnectionGroups({ api, connectionId, botName, refreshVersion }: { api: BotImConnectionApi | null; connectionId: string; botName: string; refreshVersion: number }) {
   const { t } = useBotTranslation();
   const [groups, setGroups] = useState<BotImConnectionGroup[] | null>(null);
@@ -466,10 +444,6 @@ function ConnectionGroups({ api, connectionId, botName, refreshVersion }: { api:
   );
 }
 
-/**
- * 飞书 / Lark 连接的「只发结果」: 打开后干活过程只在 Cindy 里看, 答案作为新消息发到飞书,
- * 飞书会提醒; 关闭时过程卡原地更新成答案(飞书对原地更新不提醒)。
- */
 function ConnectionFeishuResultOnly({ api, view, onSaved }: {
   api: BotImConnectionApi | null;
   view: BotImConnectionView;
@@ -501,10 +475,6 @@ function ConnectionFeishuResultOnly({ api, view, onSaved }: {
   );
 }
 
-/**
- * 一条 Discord 连接的「服务器频道」小节：白名单按连接各一份，默认不开放；每个频道可单独允许成员，
- * 成员沿用这位伙伴的既有权限、工具与共享记忆。读写走连接设置（另一台电脑上的伙伴经远程操作）。
- */
 function ConnectionDiscordChannels({ api, connectionId, botName, deviceId }: {
   api: BotImConnectionApi; connectionId: string; botName: string; deviceId: string | null | undefined;
 }) {
@@ -519,7 +489,6 @@ function ConnectionDiscordChannels({ api, connectionId, botName, deviceId }: {
   );
 }
 
-/** 状态在后台会变(正在回复 → 空闲): 页面开着时隔一会儿重读一次, 窗口不可见时不读。 */
 const LANES_REFRESH_MS = 20_000;
 
 const LANE_KIND_KEY: Record<BotImConnectionLane['kind'], string> = {
@@ -529,11 +498,6 @@ const LANE_KIND_KEY: Record<BotImConnectionLane['kind'], string> = {
   'guest-dm': 'guestDm',
 };
 
-/**
- * 一条连接的「隐藏任务」小节: 本人私聊(伙伴主任务)、每个群 / 话题与其他人的私聊各一行,
- * 显示状态、最近活动和当前上下文里的消息数; 卡住时可以让某一条重新开始(同一条任务,
- * 记录保留, 下一条消息换干净的上下文)。点击记录打开原任务的普通界面, 不取消隐藏。
- */
 function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
   api: BotImConnectionApi | null; connectionId: string; botName: string; platform: string;
   deviceId?: string;
@@ -582,7 +546,6 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
     };
   }, [connectionId, reloadToken]);
 
-  // Match SessionItem's inline archive confirmation: 4s or an outside click dismisses it.
   useEffect(() => {
     if (!archivePendingId) return;
     if (!expanded) {
@@ -657,7 +620,6 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
       <div className="flex items-center justify-between text-12 font-medium text-[var(--text-primary)]">
         <span>{t('bots.channels.lanes.title', { platform })}</span>
         <ChromeIconButton
-          // -my-[5px]：28px 按钮抵消到 18px 文字行高，标题行不被撑高（DESIGN.md §5 破出抵消）。
           className="-my-[5px] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           aria-label={t(expanded ? 'bots.channels.lanes.collapse' : 'bots.channels.lanes.expand', { platform })}
           aria-expanded={expanded}
@@ -686,7 +648,6 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
       {(lanes ?? []).map((lane) => {
         const name = laneName(lane);
         const meta = [
-          // 同一个群的几个话题同名: 种类后跟话题 id 末几位区分。
           lane.kind === 'topic' && lane.threadId
             ? `${t('bots.channels.lanes.kind.topic')} ${lane.threadId.slice(-6)}`
             : t(`bots.channels.lanes.kind.${LANE_KIND_KEY[lane.kind]}`),
@@ -791,14 +752,12 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
 
 const PLATFORMS: ReadonlyArray<BotImChannel> = ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'imessage'];
 
-/** 个人 bot 给人看的身份: Telegram @用户名 / Discord 标签原样, 其它平台的 id 打码。 */
 function adoptableIdentity(item: BotImAdoptablePersonalBot): string | undefined {
   if (!item.identity) return undefined;
   if (item.channel === 'telegram' || item.channel === 'discord') return item.identity;
   return maskBotImContextId(item.identity);
 }
 
-/** 添加弹窗里「使用已设置的机器人 / 填写新的凭证」二选一的一行(与平台选项同一套样式)。 */
 function SourceOption({
   checked,
   disabled,
@@ -848,7 +807,6 @@ function BotChannelAddDialog({
 }: {
   bot: BotProfile;
   api: BotImConnectionApi | null;
-  /** Set for a teammate on another computer: credentials are typed and stored on that computer only. */
   remoteName?: string;
   editing?: { id: string; config: BotIMessageConfig };
   onApplied: (next: BotImConnectionListPayload) => void;
@@ -859,7 +817,6 @@ function BotChannelAddDialog({
   const [token, setToken] = useState('');
   const [ownerUserId, setOwnerUserId] = useState('');
   const [service, setService] = useState<BotImFeishuService>('feishu');
-  // 企业微信 / 钉钉 / Discord 各自的两格: 字段名跟平台的叫法走, 互不串用。
   const [wecomBotId, setWecomBotId] = useState('');
   const [wecomSecret, setWecomSecret] = useState('');
   const [wecomManual, setWecomManual] = useState(false);
@@ -872,7 +829,6 @@ function BotChannelAddDialog({
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const firstOptionRef = useRef<HTMLButtonElement>(null);
-  // 设置 → IM 机器人 里已配好的个人 bot: 这个平台有时默认「使用已设置的机器人」。
   const [adoptable, setAdoptable] = useState<BotImAdoptablePersonalBot[]>([]);
   const [source, setSource] = useState<'existing' | 'manual'>('existing');
   const existing = adoptable.find((item) => item.channel === channel) ?? null;
@@ -883,7 +839,6 @@ function BotChannelAddDialog({
 
   const apiRef = useRef(api);
   apiRef.current = api;
-  // t 只用于把主进程错误码翻成人话; 放 ref 里, 避免文案函数重建时作废在途授权。
   const translateRef = useRef(t);
   translateRef.current = t;
   const feishuTransport = useMemo<FeishuBotRegistrationTransport | undefined>(() => {
@@ -893,7 +848,6 @@ function BotChannelAddDialog({
       typeof api.feishuRegistrationCancel !== 'function' ||
       typeof api.onFeishuRegistrationStatus !== 'function'
     ) {
-      // 旧 preload / 不支持授权的目标不显示扫码入口。
       return undefined;
     }
     return {
@@ -901,7 +855,6 @@ function BotChannelAddDialog({
         try {
           return await api.feishuRegistrationBegin({ botId: bot.id, service: next });
         } catch (failure) {
-          // 伙伴删除 / 停用时 main 走标准 IPC 错误; 换成和手动添加一致的说明。
           const ipc = extractIpcError(failure);
           if (ipc?.code === 'NOT_FOUND' || (ipc?.message ?? '').includes('BOT_INACTIVE')) {
             throw new Error(
@@ -997,7 +950,6 @@ function BotChannelAddDialog({
         return { botId: bot.id, channel: 'telegram', token: trimmedToken, ownerUserId: trimmedOwner };
       }
       case 'feishu':
-        // 飞书改走扫码授权, 表单不会再提交凭证; 保留分支只为类型穷尽。
         return t('bots.channels.add.errors.invalidFeishu');
       case 'wecom': {
         const trimmedBotId = wecomBotId.trim();
@@ -1044,7 +996,6 @@ function BotChannelAddDialog({
       if (editing) {
         setError(t('bots.channels.edit.failed'));
       } else if (message.includes('PERSONAL_BOT_NOT_CONFIGURED')) {
-        // 个人 bot 在别处被清掉了: 刷新后这个平台回到填写凭证。
         refreshAdoptable();
         setError(t('bots.channels.add.errors.personalBotGone'));
       } else if (message.includes('TOKEN_IN_USE') || message.includes('APP_IN_USE')) {
@@ -1054,7 +1005,6 @@ function BotChannelAddDialog({
       } else if (message.includes('CONNECT_FAILED')) {
         const marker = 'CONNECT_FAILED: ';
         const reason = message.slice(message.indexOf(marker) + marker.length).trim();
-        // 只是超时: 表单内容原样保留, 再点一次即用原输入重试。
         setError(reason === BOT_IM_CONNECT_TIMEOUT_REASON
           ? t('bots.channels.add.errors.connectTimedOut')
           : t('bots.channels.add.errors.connectFailed', { reason: reason || '…' }));
@@ -1125,8 +1075,7 @@ function BotChannelAddDialog({
               })}
             </div> : null}
 
-            {/* 两字段 + 两行提示的高度；切换平台时对话框不随提示行数上下跳。 */}
-            <div className="mt-4 flex min-h-48 flex-col gap-3 overflow-y-auto">
+            <div className="-mx-1 -mb-1 mt-3 flex min-h-48 flex-col gap-3 overflow-x-hidden overflow-y-auto px-1 pb-1 pt-1">
               {existing ? (
                 <div
                   role="radiogroup"
@@ -1155,7 +1104,6 @@ function BotChannelAddDialog({
                   {t('bots.channels.add.source.moveNote', { name: bot.name })}
                 </p>
               ) : !credentialsHere ? (
-                // Tokens and secrets are typed where they are stored; they never travel to another computer.
                 <p className="px-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
                   {t('bots.remoteSettings.finishOnHost', { device: remoteName })}
                 </p>

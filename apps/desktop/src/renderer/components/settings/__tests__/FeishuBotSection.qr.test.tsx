@@ -131,7 +131,6 @@ describe('Feishu bot authorization', () => {
     expect(api.registrationBegin).toHaveBeenCalledWith('lark');
     view!.unmount();
     expect(api.registrationCancel).toHaveBeenCalledOnce();
-    // 只取消自己这一轮, 不能误杀另一窗口的新轮次。
     expect(api.registrationCancel).toHaveBeenCalledWith(7);
   });
 
@@ -152,7 +151,6 @@ describe('Feishu bot authorization', () => {
       fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.qr.begin' }));
     });
     view!.unmount();
-    // 还不知道自己那一轮: 不能发全局取消误杀另一个窗口的新授权。
     expect(api.registrationCancel).not.toHaveBeenCalled();
     await act(async () => {
       resolveBegin({
@@ -163,7 +161,6 @@ describe('Feishu bot authorization', () => {
         runId: 9,
       });
     });
-    // 迟到的响应带回了轮次: 定向取消这一轮, 不让 main 空转到过期。
     expect(api.registrationCancel).toHaveBeenCalledOnce();
     expect(api.registrationCancel).toHaveBeenCalledWith(9);
   });
@@ -263,8 +260,6 @@ describe('Feishu bot authorization', () => {
       vi.advanceTimersByTime(30_000);
     });
     expect(hook.result.current.phase).toBe('expired');
-    // 倒计时只收起二维码：用户可能刚好在最后一刻完成授权，发一次
-    // registrationCancel 会作废 main 侧那一轮，把已批准的凭证丢掉。
     expect(api.registrationCancel).not.toHaveBeenCalled();
   });
 
@@ -297,7 +292,6 @@ describe('Feishu bot authorization', () => {
       vi.advanceTimersByTime(30_000);
     });
     expect(hook.result.current.phase).toBe('expired');
-    // 轮询未返回时「重新授权」必须真的发起新一轮：作废旧轮次后再 begin。
     api.registrationBegin.mockResolvedValueOnce({
       ok: true,
       verificationUrl: 'https://open.feishu.cn/page/cli?user_code=RETRY',
@@ -339,8 +333,6 @@ describe('Feishu bot authorization', () => {
     act(() => {
       retry = hook.result.current.beginRegistration();
     });
-    // 等待作废旧轮次期间用户切到 Lark: 这次重试必须作废，不能再用
-    // 捕获的 feishu 服务发一轮 begin。
     hook.rerender({ service: 'lark' });
     const beginCallsBefore = api.registrationBegin.mock.calls.length;
     await act(async () => {
@@ -381,7 +373,6 @@ describe('Feishu bot authorization', () => {
     expect(hook.result.current.phase).toBe('qr');
     expect(hook.result.current.userCode).toBe('NEW');
     await act(async () => {
-      // 第一轮的收尾结果: 轮次已过期，不能当成当前轮的结果。
       emit({ status: 'success', runId: 7, verdict: 'connected' });
       resolveFirst({
         ok: true,
@@ -406,12 +397,10 @@ describe('Feishu bot authorization', () => {
     });
     expect(screen.getByAltText('settings.feishuBot.qr.qrAlt')).toBeTruthy();
     act(() => {
-      // 另一个窗口开始了新授权: main 用 runId 作废这一轮。
       emit({ status: 'cancelled', runId: 7 });
     });
     expect(screen.queryByAltText('settings.feishuBot.qr.qrAlt')).toBeNull();
     expect(screen.getByRole('button', { name: 'settings.feishuBot.qr.retry' })).toBeTruthy();
-    // 收口只清本地状态, 不能再发全局取消打断替代轮次。
     expect(api.registrationCancel).not.toHaveBeenCalled();
   });
 
@@ -455,7 +444,6 @@ describe('Feishu bot authorization', () => {
     act(() => {
       emit({ status: 'error', runId: 7, error: 'CREDENTIAL_SAVE_FAILED' });
     });
-    // 主进程只回错误码, 界面必须说清凭证没保存成功, 并保留重试入口。
     expect(screen.getByRole('alert').textContent).toBe('logic.errors.credentialSaveFailed');
     expect(screen.getByRole('button', { name: 'settings.feishuBot.qr.retry' })).toBeTruthy();
   });

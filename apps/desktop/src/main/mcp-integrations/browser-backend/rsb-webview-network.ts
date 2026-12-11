@@ -108,11 +108,6 @@ function debuggerFor(wc: WebContents): ElectronDebugger {
   return candidate;
 }
 
-/**
- * Keeps a bounded request history for each live RSB guest. The monitor owns a
- * debugger attachment only when it created one and releases that attachment
- * when the guest or backend is disposed.
- */
 export class RsbWebviewNetwork {
   private readonly states = new Map<WebContents, MonitorState>();
   private disposed = false;
@@ -372,13 +367,11 @@ export class RsbWebviewNetwork {
         removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
       }).removeListener?.('destroyed', state.destroyedHandler);
     } catch {
-      // The guest may already be destroyed.
     }
     if (state.ownedAttachment) {
       try {
         if (state.debugger.isAttached()) state.debugger.detach();
       } catch {
-        // Detach is best effort during teardown.
       }
     }
   }

@@ -4,7 +4,6 @@ import {treeIdentity} from './runtime-store.mjs';
 
 export function interfaceDigest(directory) {
   const root = path.join(directory, 'apps/desktop/.vite');
-  // Never attest a symlink to mutable bytes outside the candidate.
   function inspect(dir) {
     if (!fs.lstatSync(dir).isDirectory()) throw Error('Expected a physical interface directory');
     for (const entry of fs.readdirSync(dir, {withFileTypes:true})) {

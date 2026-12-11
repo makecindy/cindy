@@ -158,9 +158,6 @@ describe('scanCustomizationSources', () => {
     expect(result.items.map((item) => item.absolutePath)).not.toContain(linkedSkill);
   });
 
-  // Unit regression (maker:list-agent-skills scan perf): async scan supports includeFiles:false
-  // for palette reads and immediately reflects SKILL.md edits, additions, and deletions despite
-  // the stat-validated frontmatter cache.
   it('reflects SKILL.md edits, additions, and deletions immediately in scanCustomizationSourcesAsync', async () => {
     const root = tempRoot();
     const sourceDir = path.join(root, 'skills');
@@ -176,7 +173,6 @@ describe('scanCustomizationSources', () => {
     const fullScan = await scanCustomizationSourcesAsync([source], null, { includeFiles: true });
     expect(fullScan.items[0]?.files?.map((f) => f.name)).toEqual(['SKILL.md', 'extra.txt']);
 
-    // Edit description -> stat stamp changes -> immediate refresh.
     fs.writeFileSync(path.join(alphaDir, 'SKILL.md'), '---\nname: alpha\ndescription: updated alpha\n---\n\nbody\n');
     writeSkill(sourceDir, 'beta', 'beta');
     const afterEdit = await scanCustomizationSourcesAsync([source], null, { includeFiles: false });
@@ -185,7 +181,6 @@ describe('scanCustomizationSources', () => {
       ['beta', 'beta description'],
     ]);
 
-    // Delete alpha -> immediately removed.
     fs.rmSync(alphaDir, { recursive: true, force: true });
     const afterDelete = await scanCustomizationSourcesAsync([source], null, { includeFiles: false });
     expect(afterDelete.items.map((i) => i.name)).toEqual(['beta']);

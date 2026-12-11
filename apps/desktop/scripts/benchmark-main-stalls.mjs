@@ -1,8 +1,3 @@
-/** Synthetic filesystem benchmark, separate from unit tests.
- * Run from the repository root: node apps/desktop/scripts/benchmark-main-stalls.mjs [baseline-ref]
- * Bundles the actual baseline/current production modules without changing the
- * checkout. Host-only services are stubbed; fixture data never uses a real home.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -117,7 +112,6 @@ try {
   const prepared = await modules.after.prepareBuiltInSkills(skillOptions);
   assert.equal(prepared.projectionSafe, true, prepared.warnings.join('\n'));
   const rows = [];
-  // Alternate order; setup/build/warmup are excluded from timings.
   for (const label of ['before', 'after']) {
     const m = modules[label];
     await (m.readCodexThreadStorageForArchiveAsync ?? m.readCodexThreadStorageForArchive)(targetId);

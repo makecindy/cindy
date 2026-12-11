@@ -5,14 +5,14 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import type { BotMemoryDeleteInput, BotMemoryUpdateInput } from '../../../shared/botMemory';
-import { botProfileModelSelectionChanged, type BotModelRoute } from '../../../shared/botModelChain';
+import { botProfileModelSelectionChanged } from '../../../shared/botModelChain';
 import type { ConversationSearchResponse } from '../../../shared/conversationSearch';
 import type { BotSkillSummary } from '../../../shared/botSkill';
 import type { BotSettingsOp } from '../../../shared/botRemoteSettings';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { extractIpcError } from '../../utils/ipcError';
 import { normalizeDbProfile, type BotProfile, type BotProfileUpdatePatch } from './botStore';
-import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
+import type { BotCapabilityEntry, BotCapabilityKind, BotModelDefaults, BotSettingsTarget } from './botSettingsTarget';
 import { invokeBotSettings, splitProfilePatch } from './remoteBotSettingsClient';
 import { useRemoteBots } from './useRemoteBots';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
@@ -21,27 +21,55 @@ export interface RemoteBotSettingsInput {
   deviceId: string;
   deviceName: string;
   botId: string;
-  /** Operations the teammate's computer implements (`caps`). */
   ops: ReadonlySet<BotSettingsOp>;
   online(): boolean;
 }
 
-/** One teammate's profile as read from its computer; writes mirror the local store's optimistic rules. */
 export function createRemoteProfileStore(deviceId: string, botId: string, acceptsModelSelection = false) {
   let profile: BotProfile | null = null;
   const listeners = new Set<() => void>();
   let writeGeneration = 0;
   let readGeneration = 0;
   let writing = 0;
+  let deferredRefresh: PromiseWithResolvers<BotProfile | undefined> | undefined;
+  let drainingRefresh = false;
   const emit = () => listeners.forEach((listener) => listener());
   const adopt = (raw: unknown): BotProfile => {
     const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
     if (!next) throw createIpcError('INTERNAL', 'Invalid buddy profile');
-    // Re-reads that change nothing keep the same object so the pages do not reconcile for nothing.
     if (profile && JSON.stringify(profile) === JSON.stringify(next)) return profile;
     profile = next;
     emit();
     return next;
+  };
+  const isCurrentRead = (read: number, writes: number) =>
+    read === readGeneration && writing === 0 && writes === writeGeneration;
+  const readProfile = async (read: number, writes: number) => {
+    const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
+    if (isCurrentRead(read, writes)) return adopt(raw);
+  };
+  const drainRefresh = async () => {
+    if (drainingRefresh) return;
+    drainingRefresh = true;
+    try {
+      while (deferredRefresh && writing === 0) {
+        const pending = deferredRefresh;
+        const read = readGeneration;
+        const writes = writeGeneration;
+        try {
+          const refreshed = await readProfile(read, writes);
+          if (!isCurrentRead(read, writes)) continue;
+          deferredRefresh = undefined;
+          pending.resolve(refreshed);
+        } catch (error) {
+          if (!isCurrentRead(read, writes)) continue;
+          deferredRefresh = undefined;
+          pending.reject(error);
+        }
+      }
+    } finally {
+      drainingRefresh = false;
+    }
   };
   return {
     get: () => profile,
@@ -49,13 +77,13 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async refresh() {
-      const generation = ++readGeneration;
-      const writes = writeGeneration;
-      const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
-      // A write that started or finished meanwhile carries newer state than this read.
-      if (generation !== readGeneration || writing > 0 || writes !== writeGeneration) return;
-      adopt(raw);
+    refresh() {
+      const read = ++readGeneration;
+      if (writing > 0 || deferredRefresh) {
+        deferredRefresh ??= Promise.withResolvers<BotProfile | undefined>();
+        return deferredRefresh.promise;
+      }
+      return readProfile(read, writeGeneration);
     },
     async load() {
       const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
@@ -79,8 +107,6 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
         ...(profilePatch.avatar !== undefined ? { expectedAvatar: before.avatar } : {}),
       };
       if (Array.isArray(profilePatch.capabilities?.modelChain)) {
-        // The chain carries every execution location. Its scalar mirror is
-        // host-derived; older settings hosts reject that newer top-level field.
         const { agentDeviceId: _locationMirror, ...capabilities } = profilePatch.capabilities;
         body.capabilities = capabilities;
       }
@@ -88,7 +114,6 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
       try {
         let raw: unknown;
         for (const part of splitProfilePatch(body)) {
-          // Accept once, before any long-text fragments advance the profile version.
           raw = acceptSelection && saved === 0
             ? await invokeBotSettings(deviceId, 'profile.acceptModelSelection', botId,
                 { patch: part, expectedVersion: before.currentVersion })
@@ -97,7 +122,6 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
         }
         const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
         if (!next) throw createIpcError('INTERNAL', 'Invalid buddy profile');
-        // A newer write on this profile is closer to what the person wants now.
         if (generation === writeGeneration) {
           profile = next;
           emit();
@@ -105,8 +129,6 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
         return next;
       } catch (error) {
         if (generation === writeGeneration) {
-          // A large patch goes in several requests: when an earlier one is already saved on the
-          // computer, `before` is no longer what it holds, so the page starts again from what it has.
           let reread: unknown = null;
           if (saved > 0 || extractIpcError(error)?.code === 'PRECONDITION_FAILED')
             reread = await invokeBotSettings(deviceId, 'profile.get', botId).catch(() => null);
@@ -119,9 +141,9 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
         throw error;
       } finally {
         writing -= 1;
+        if (writing === 0 && deferredRefresh) void drainRefresh();
       }
     },
-    /** Result of a host-side change (avatar, retry, lifecycle) that returns the new profile. */
     adopt,
   };
 }
@@ -129,7 +151,6 @@ export type RemoteProfileStore = ReturnType<typeof createRemoteProfileStore>;
 
 const BASELINE_TOOLSETS = ['memory', 'xdt_helper', 'scheduler', 'lsp'];
 
-/** Connection and account states have no push to a controller; read them while a page is open and visible. */
 const CHANNEL_POLL_MS = 5_000;
 function pollWhileVisible<T>(read: () => Promise<T>, listener: (value: T) => void): () => void {
   let stopped = false;
@@ -143,7 +164,6 @@ function pollWhileVisible<T>(read: () => Promise<T>, listener: (value: T) => voi
       last = key;
       listener(value);
     } catch {
-      /* A failed read keeps what the page shows; the next tick tries again. */
     }
   };
   void tick();
@@ -155,10 +175,8 @@ function pollWhileVisible<T>(read: () => Promise<T>, listener: (value: T) => voi
 }
 const hostOnly = () => Promise.reject(createIpcError('PRECONDITION_FAILED', 'This is done on the buddy’s computer'));
 
-/** Pages the host can serve, from the operations it implements. */
 export function remoteBotSettingsPages(ops: ReadonlySet<BotSettingsOp>): Set<string> {
   const has = (...needed: BotSettingsOp[]) => needed.every((op) => ops.has(op));
-  // Wallpaper is a client-local preference on this computer, available for every buddy.
   const pages = new Set<string>(['wallpaper']);
   if (has('profile.get', 'profile.update')) {
     pages.add('profile');
@@ -174,38 +192,35 @@ export function remoteBotSettingsPages(ops: ReadonlySet<BotSettingsOp>): Set<str
   return pages;
 }
 
-/**
- * The settings pages for a teammate on another computer. Reads and writes go to that computer through
- * `management:settings`; the pages themselves are the local components.
- */
 export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
   const { deviceId, botId } = input;
   const profiles = createRemoteProfileStore(deviceId, botId, input.ops.has('profile.acceptModelSelection'));
   const call = <T>(op: BotSettingsOp, args?: Record<string, unknown>) => invokeBotSettings<T>(deviceId, op, botId, args);
 
-  let defaultChain: BotModelRoute[] = [];
-  const chainListeners = new Set<() => void>();
-  let chainKey = '[]';
-  const loadDefaultChain = async () => {
+  let defaults: BotModelDefaults = { modelChain: [] };
+  const defaultsListeners = new Set<() => void>();
+  let defaultsKey = JSON.stringify(defaults);
+  let defaultsRead = 0;
+  const loadModelDefaults = async () => {
     if (!input.ops.has('models.default')) return;
-    const { modelChain } = await invokeBotSettings<{ modelChain: BotModelRoute[] }>(deviceId, 'models.default', null);
-    const key = JSON.stringify(modelChain);
-    if (key === chainKey) return;
-    chainKey = key;
-    defaultChain = modelChain;
-    chainListeners.forEach((listener) => listener());
+    const read = ++defaultsRead;
+    const next = await invokeBotSettings<BotModelDefaults>(deviceId, 'models.default', null);
+    if (read !== defaultsRead) return;
+    const key = JSON.stringify(next);
+    if (key === defaultsKey) return;
+    defaultsKey = key;
+    defaults = next;
+    defaultsListeners.forEach((listener) => listener());
   };
 
   const call2 = <T>(op: BotSettingsOp, args?: Record<string, unknown>) => invokeBotSettings<T>(deviceId, op, botId,
     op.startsWith('channels.im.') ? { ...args, supportedChannels: [...BOT_IM_CHANNELS] } : args);
   const im: BotSettingsTarget['channels']['im'] = {
     list: () => call2('channels.im.list'),
-    // Tokens and secrets are typed where they are stored; a remote page never takes or sends them.
     add: hostOnly,
     remove: (payload) => call2('channels.im.remove', { id: payload.id }),
     listGroups: (payload) => call2('channels.im.listGroups', { id: payload.id }),
     setGroupActivation: (payload) => call2('channels.im.setGroupActivation', { ...payload }),
-    // 旧电脑不认这两个操作时不提供，页面上整个小节不显示。
     ...(input.ops.has('channels.im.listDiscordChannels') && input.ops.has('channels.im.setDiscordChannelAccess')
       ? {
           listDiscordChannels: (payload: { id: string }) => call2<BotImDiscordChannelsPayload>('channels.im.listDiscordChannels', { id: payload.id }),
@@ -217,7 +232,6 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
     resetLane: (payload) => call2('channels.im.resetLane', { ...payload }),
     listAdoptable: () => invokeBotSettings(deviceId, 'channels.im.listAdoptable', null),
     adopt: (payload) => call2('channels.im.adopt', { channel: payload.channel }),
-    // 扫码授权必须在那台电脑上完成, 远程页不发起。
     feishuRegistrationBegin: hostOnly,
     feishuRegistrationCancel: hostOnly,
     onFeishuRegistrationStatus: () => {
@@ -235,7 +249,6 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
   const wechat: BotSettingsTarget['channels']['wechat'] = {
     getState: async () => (await readWechat()).state,
     getChannelSettings: async () => (await readWechat()).channelSettings,
-    // Authorizing opens a browser on the computer that runs WeChat, and the folder chooser is its own.
     authorize: hostOnly,
     chooseWorkingDirectory: hostOnly,
     resetWorkingDirectory: hostOnly,
@@ -271,7 +284,6 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
     profile: {
       update: (_id, patch) => profiles.update(patch),
       async chooseAvatar(_id, avatarImageBase64) {
-        // The native chooser reads files of the computer it runs on; here the picker hands over bytes.
         if (avatarImageBase64 === undefined) return null;
         const raw = await call('profile.chooseAvatar', { avatarImageBase64: await toRemoteAvatar(avatarImageBase64) });
         return profiles.adopt(raw);
@@ -296,13 +308,13 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
         return result;
       },
     },
-    useDefaultModelChain() {
+    useModelDefaults() {
       useEffect(() => {
-        void loadDefaultChain().catch(() => undefined);
+        void loadModelDefaults().catch(() => undefined);
       }, []);
       return useSyncExternalStore(
-        (listener) => (chainListeners.add(listener), () => void chainListeners.delete(listener)),
-        () => defaultChain,
+        (listener) => (defaultsListeners.add(listener), () => void defaultsListeners.delete(listener)),
+        () => defaults,
       );
     },
     useHiddenVendors() {
@@ -328,7 +340,6 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
         await invokeBotSettings(deviceId, 'memory.delete', id, rest);
       },
     },
-    // Older computers lack these operations: learned Skills stay listed but cannot be opened or changed.
     skills: input.ops.has('skills.read') ? {
       core: () => invokeBotSettings(deviceId, 'skills.core', botId),
       read: (id, slug) => invokeBotSettings(deviceId, 'skills.read', id, { slug }),
@@ -385,10 +396,9 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
   return {
     target,
     profiles,
-    /** The teammate's computer reported a change: re-read what the open pages show. */
     changed() {
       void profiles.refresh().catch(() => undefined);
-      if (chainListeners.size) void loadDefaultChain().catch(() => undefined);
+      if (defaultsListeners.size) void loadModelDefaults().catch(() => undefined);
       catalogWatchers.forEach((refresh) => refresh());
     },
   };

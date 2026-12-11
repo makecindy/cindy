@@ -66,10 +66,6 @@ async function focusPoppedOutTopicTab(
   });
 }
 
-/**
- * Opens or focuses a group topic tab inside the group's RightSidebar bucket.
- * If that topic tab is already popped out in its own window, focuses that window instead.
- */
 export async function openGroupThreadTab(opts: {
   groupId: string;
   rootId: string;
@@ -169,7 +165,6 @@ export async function openGroupThreadTab(opts: {
   return tab.id;
 }
 
-/** Opens or focuses the singleton topic-index tab for a group chat. */
 export async function openGroupThreadListTab(opts: {
   groupId: string;
   filter?: BotGroupThreadFilter;
@@ -257,7 +252,6 @@ export async function openGroupThreadListTab(opts: {
   return tab.id;
 }
 
-/** Toggles the group's topic-index tab in the RightSidebar (closes if already active & visible). */
 export async function toggleGroupThreadListTab(
   groupId: string,
   sidebarCollapsed: boolean,
@@ -291,10 +285,6 @@ export async function toggleGroupThreadListTab(
   await openGroupThreadListTab({ groupId });
 }
 
-/**
- * Opens or focuses a companion private-chat topic tab inside the companion's RightSidebar bucket.
- * If already popped out in an independent window, focuses that window instead.
- */
 export async function openDmThreadTab(opts: {
   botId: string;
   rootSessionId: string;

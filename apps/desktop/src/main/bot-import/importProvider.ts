@@ -10,7 +10,6 @@ import { CompanionImportError } from './types.js';
 import { companionImportToolArgs } from './importProviderSchema.js';
 import type { CompanionImportSelection } from '@cindy/maker-shared/companion-import';
 
-/** Commands and the GUI share the same selection, durable receipt and takeover transaction. */
 export function createCompanionImportProvider(): McpProvider {
   return { name: 'companion_import', toClaudeSdkConfig(context) {
     const server = new McpServer({ name: 'companion_import', version: '1.0.0' });
@@ -23,12 +22,9 @@ export function createCompanionImportProvider(): McpProvider {
         const db = getDbClient().drizzle;
         const [task] = await db.select({ source: sessions.source, status: sessions.status, remoteHostId: sessions.remoteHostId }).from(sessions).where(eq(sessions.id, session.sessionId)).limit(1);
         const [shared] = await db.select({ id: sharedTaskEvents.id }).from(sharedTaskEvents).where(eq(sharedTaskEvents.sessionId, session.sessionId)).limit(1);
-        // Local account migration is an owner operation. Guest/IM/SSH tasks cannot
-        // use an ambient desktop login to discover or import this computer's credentials.
         if (!task || !['desktop', 'bot'].includes(task.source ?? '') || task.status !== 'active' || task.remoteHostId || shared || isAppSessionBoundaryPending() || owner !== activeOwnerScopeKey()) throw new CompanionImportError('IMPORT_CALLER_UNAVAILABLE');
         const result = input.operation === 'sources' ? await listCompanionImportSources(controller)
           : input.operation === 'preview' && input.sourceId ? await previewCompanionImport(input.sourceId, controller)
-            // Length-2 arrays are re-checked as [first, last] pairs by validateImportSelection.
             : input.operation === 'start' && input.selection ? await startCompanionImport(input.selection as CompanionImportSelection, controller)
               : input.operation === 'status' && input.requestId ? await getCompanionImportResult(input.requestId) : undefined;
         if (result === undefined && input.operation !== 'status') throw new CompanionImportError('INVALID_REQUEST');

@@ -23,7 +23,6 @@ const mocks = vi.hoisted(() => {
     deviceSupportsRevealIgnoredDirs: vi.fn(
       async (): Promise<boolean | null> => true,
     ),
-    /** 重连代次:测试里改这个值 + rerender 就能驱动重探。 */
     reconnectEpoch: { current: 0 },
     onFileTreeEventFor: vi.fn(
       (_deviceId: string | null | undefined, cb: (event: FileTreeEvent) => void) => {
@@ -53,7 +52,6 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn: vi.fn() }),
 }));
 
-// jsdom 里没有 window.electronAPI,真实 hook 会去订阅 presence —— 用可变代次替身。
 vi.mock('@/features/device-link/useDeviceLinkReconnectEpoch', () => ({
   useDeviceLinkReconnectEpoch: () => mocks.reconnectEpoch.current,
 }));
@@ -79,12 +77,9 @@ describe('useFileTree refresh scheduling', () => {
     vi.clearAllMocks();
     mocks.eventCallbacks.length = 0;
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
-    // clearAllMocks 不重置实现：用例自设的 loadExpandedSet 行为要在每个用例前复位。
     mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
   });
 
-  // PR #11392: two tabs can browse the same tree. Collapse must keep their listings
-  // available without rescanning every previously opened directory (unit, real shared store).
   it('collapses the shared tree while retaining only directories used by open panes', async () => {
     const workdir = '/shared-directory-panes';
     const root = ['docs', 'src', 'other'].map(name => ({
@@ -112,8 +107,6 @@ describe('useFileTree refresh scheduling', () => {
     src.unmount();
   });
 
-  // PR #11392, unit: releasing a hidden consumer must not stop a visible
-  // sibling. The final release must also cancel any queued trailing read.
   it('lets only visible tabs own a shared remote directory read', async () => {
     const pending = deferred<readonly DirEntry[]>();
     mocks.listDir.mockImplementationOnce(() => pending.promise).mockResolvedValue([]);
@@ -137,8 +130,6 @@ describe('useFileTree refresh scheduling', () => {
     second.unmount();
   });
 
-  // #11392, unit: two retained tabs swap in the same React commit while the root
-  // is loading. Sequential mounts miss the outgoing cleanup disposing the incoming reader.
   it('hands a pending directory read to the next visible tab in the same commit', async () => {
     const pending = deferred<readonly DirEntry[]>();
     const fresh: DirEntry[] = [{ name: 'new.md', relPath: 'new.md', type: 'file', size: 1, mtimeMs: 2 }];
@@ -166,8 +157,6 @@ describe('useFileTree refresh scheduling', () => {
     view.unmount();
   });
 
-  // #11392, unit: the old content cache survived the last directory watcher.
-  // No event is delivered for edits made after the last watcher stops.
   it('revalidates text and sibling cache entries after a gap in workdir watching', async () => {
     const workdir = '/watch-gap';
     let version = 'old';
@@ -197,8 +186,6 @@ describe('useFileTree refresh scheduling', () => {
     view.unmount();
   });
 
-  // #11392, unit: a renamed ancestor or a missing-path read must invalidate the
-  // visible directory, including previously cached nested entries.
   it.each(['parent event', 'missing path'])('drops stale directory listings after a %s', async (signal) => {
     const workdir = '/directory-removal-' + signal;
     const folder: DirEntry = { name: 'docs', relPath: 'docs', type: 'directory', size: 0, mtimeMs: 1 };
@@ -223,8 +210,6 @@ describe('useFileTree refresh scheduling', () => {
     view.unmount();
   });
 
-  // PR #11392: a cached child can finish refreshing after its root failed. Only
-  // a successful root read should clear the error. Existing tests use the opposite order.
   it('keeps a root error after a child succeeds and reloads both on retry', async () => {
     const folder: DirEntry = { name: 'docs', relPath: 'docs', type: 'directory', size: 0, mtimeMs: 1 };
     const file: DirEntry = { name: 'readme.md', relPath: 'docs/readme.md', type: 'file', size: 1, mtimeMs: 1 };
@@ -250,10 +235,6 @@ describe('useFileTree refresh scheduling', () => {
     view.unmount();
   });
 
-  // #8422: restored folders previously started all directory IPCs at once.
-  // Unit through the real hook: bounded outstanding reads, complete final tree,
-  // and no queued reads after leaving. Existing tests restore only a few folders.
-  // Assert the eight-read budget and single-slot refill, not merely < all 13 reads.
   it.each([false, true])('bounds restored reads and cancels pending restore on unmount=%s', async (leave) => {
     const folders: DirEntry[] = Array.from({ length: 12 }, (_, i) => ({
       name: `pkg${i}`, relPath: `pkg${i}`, type: 'directory', size: 0, mtimeMs: 1,
@@ -296,10 +277,6 @@ describe('useFileTree refresh scheduling', () => {
     }
   });
 
-  // Focus recovery calls the public refresh while remote reads are outstanding.
-  // Unit gap: queued restores must not start twice, while reads begun before
-  // focus still need fresh data. Nine folders leave one queued after root settles.
-  // Once a slot is free, the root retry must precede that untouched backlog.
   it.each([false, true])('shares the restore budget with focus refresh and unmount=%s', async (leave) => {
     const folders: DirEntry[] = Array.from({ length: 9 }, (_, i) => ({
       name: `pkg${i}`, relPath: `pkg${i}`, type: 'directory', size: 0, mtimeMs: 1,
@@ -407,9 +384,6 @@ describe('useFileTree refresh scheduling', () => {
     view.unmount();
   });
 
-  // #10863: a native watcher reports the physical target, leaving an expanded
-  // alias stale. Unit tier through the real hook, with POSIX wire paths and a
-  // synthetic event batch; verify visible content and no unrelated IPC reads.
   it('refreshes cached aliases on target changes and retargets without scanning unrelated folders', async () => {
     const root: DirEntry[] = [
       { name: 'alias', relPath: 'alias', type: 'directory', size: 0, mtimeMs: 1, symlinkTarget: 'documents' },
@@ -450,8 +424,6 @@ describe('useFileTree refresh scheduling', () => {
     }
   });
 
-  // #10882 review; unit through production hooks. Existing alias tests only
-  // change target contents, never the link identity with identical entry names.
   it.each(['watcher', 'manual refresh', 'root event after collapse'])('replaces alias mappings and descendant content after retarget via %s', async (source) => {
     const workdir = '/alias-retarget';
     const collapsed = source === 'root event after collapse';
@@ -497,8 +469,6 @@ describe('useFileTree refresh scheduling', () => {
     }
   });
 
-  // Same retarget bug, distinct race: a pre-retarget read completing late must
-  // not overwrite the fresh preview or reinsert its old bytes into the LRU.
   it('discards a stale initial read after an ancestor changes target', async () => {
     const workdir = '/alias-retarget-race';
     mocks.listDir.mockResolvedValue([]);
@@ -524,8 +494,6 @@ describe('useFileTree refresh scheduling', () => {
     } finally { view.unmount(); }
   });
 
-  // #11392, unit: a watch event supersedes the new file's first read while the
-  // previous video's replacement is still downloading, including on a return visit.
   it('reads the selected file independently of a previous video transfer', async () => {
     const workdir = '/remote-file-handoff';
     const video = 'clip.mp4';
@@ -582,8 +550,6 @@ describe('useFileTree refresh scheduling', () => {
     }
   });
 
-  // #10882 review follow-up: superseding an initial binary/error read used to
-  // discard both results without reaching the normal stat/error terminal state.
   it.each(['BINARY_FILE', 'READ_FAILED'])('finishes initial %s loading after a directory event', async (code) => {
     const workdir = `/alias-initial-${code}`;
     const initial = deferred<unknown>();
@@ -602,9 +568,6 @@ describe('useFileTree refresh scheduling', () => {
     } finally { view.unmount(); }
   });
 
-  // Same #10863 event chain: tree refresh alone cannot invalidate preview LRU.
-  // Unit through both real hooks; target-path changes must refresh the current
-  // alias and evict a previously opened alias while another file is selected.
   it('refreshes alias previews and invalidates alias content cached while another file is open', async () => {
     const workdir = '/alias-content-events';
     mocks.listDir.mockResolvedValue([
@@ -639,17 +602,12 @@ describe('useFileTree refresh scheduling', () => {
   });
 });
 
-/**
- * 「显示被忽略的目录」开关:作为 store key 的一部分,不同取值必须拿到各自
- * 的 store 与 listDir / watch 参数,不能互相污染。
- */
 describe('useFileTree showIgnoredDirs option', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.eventCallbacks.length = 0;
     mocks.listDir.mockResolvedValue([]);
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir });
-    // clearAllMocks 不重置实现：用例自设的 loadExpandedSet 行为要在每个用例前复位。
     mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
   });
 
@@ -675,7 +633,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     );
     await waitFor(() => expect(hidden.result.current.initialLoading).toBe(false));
     await waitFor(() => expect(revealed.result.current.initialLoading).toBe(false));
-    // 两个 store 各自拉了一次根目录。
     expect(mocks.listDir).toHaveBeenCalledTimes(2);
     expect(
       mocks.listDir.mock.calls.map((c) => c[0].showIgnoredDirs),
@@ -684,10 +641,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     revealed.unmount();
   });
 
-  /**
-   * 展开态持久化同样按开关分片:否则放行态展开过 node_modules / Library 后切回
-   * 隐藏态,init 会把它们当"已展开"并行 listDir(评审 P2)。
-   */
   it('expanded 持久化按开关分片读取', async () => {
     const hidden = renderHook(() => useFileTree({ workdir: '/workdir-scope' }));
     await waitFor(() => expect(hidden.result.current.initialLoading).toBe(false));
@@ -706,12 +659,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     revealed.unmount();
   });
 
-  /**
-   * 切开关会换一份 store。新 store 若从空快照 + initialLoading 起步，FileTreeView
-   * 会把整树替换成空白占位（本地 <300ms 连 spinner 都没有），视觉上闪一下；
-   * 「刷新」按钮原地 refetch 所以不闪。新 store 必须继承兄弟 store 的整棵可见树，
-   * 等新 matcher 的数据回来再整体替换（不是只借根列表，见下一条）。
-   */
   it('切开关继承整棵可见树，不回到 initialLoading 空白', async () => {
     const hiddenEntries: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -720,7 +667,6 @@ describe('useFileTree showIgnoredDirs option', () => {
       { name: 'node_modules', relPath: 'node_modules', type: 'directory', size: 0, mtimeMs: 1 },
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
     ];
-    // 切开关后钩住新 matcher 的 listDir：验证“数据还没回来”的那一帧。
     const pending = deferred<readonly DirEntry[]>();
     mocks.listDir.mockImplementation((args: { showIgnoredDirs?: boolean }) =>
       args.showIgnoredDirs ? pending.promise : Promise.resolve(hiddenEntries),
@@ -737,7 +683,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     await act(async () => {
       view.rerender({ reveal: true });
     });
-    // 新 matcher 的数据尚未回来：这一帧就该有 seed 的旧树且不在 loading。
     expect(view.result.current.initialLoading).toBe(false);
     expect(view.result.current.entries.get('')).toEqual(hiddenEntries);
 
@@ -750,16 +695,10 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 关开关的首帧就要滤掉内置忽略目录:慢通道下不能等新 matcher 的数据回来,
-   * 否则「开关关了却还看得见 node_modules」会持续数秒。子树缓存与展开集合不
-   * 动(父行不在根列表里 → 整棵子树同帧不可达,与「一次性消失」一致)。
-   */
   it('关开关首帧就滤掉被忽略目录,不等新数据', async () => {
     const revealedRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
       { name: 'node_modules', relPath: 'node_modules', type: 'directory', size: 0, mtimeMs: 1 },
-      // 大小写变体：matcher 的 ignorecase 默认让 BUILD 与 build 同义，首帧也该滤掉。
       { name: 'BUILD', relPath: 'BUILD', type: 'directory', size: 0, mtimeMs: 1 },
       { name: 'README.md', relPath: 'README.md', type: 'file', size: 10, mtimeMs: 1 },
     ];
@@ -779,20 +718,11 @@ describe('useFileTree showIgnoredDirs option', () => {
       view.rerender({ reveal: false });
     });
 
-    // 数据还没回来,但被忽略目录已不在根列表;其余行照旧。
     expect(view.result.current.entries.get('')?.map((e) => e.name)).toEqual(['src', 'README.md']);
 
     view.unmount();
   });
 
-  /**
-   * 关开关的消失动作必须是一次性的：过渡期（hidden 数据还没回来）树保持不动
-   * —— 展开态与子树缓存都还在 —— 而不是先丢子行再丢父行（那是「从最子级逐级
-   * 折叠」）；被忽略的一级目录行由首帧过滤直接拿掉（见上一条），剩下的部分等
-   * root 数据回来整体替换，并把借来的 reveal-only 展开位剪掉：hidden 树下
-   * node_modules 已不在 root 列表里，留着会随下次操作写进 hidden scope 的
-   * localStorage，下次启动白发一批 listDir。
-   */
   it('关开关整树保持到数据回来，再一次性替换并剪掉 reveal-only 展开位', async () => {
     const revealedRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -822,7 +752,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     });
     expect(view.result.current.expanded.has('node_modules')).toBe(true);
 
-    // 过渡期：挂住 hidden 侧的 root listDir，模拟慢通道。
     const pendingRoot = deferred<readonly DirEntry[]>();
     mocks.listDir.mockImplementation((args: { showIgnoredDirs?: boolean }) => {
       if (args.showIgnoredDirs) return Promise.resolve(revealedRoot);
@@ -834,15 +763,10 @@ describe('useFileTree showIgnoredDirs option', () => {
       view.rerender({ reveal: false });
     });
 
-    // 数据还没回来：被忽略行已由首帧过滤拿掉，它的整棵缓存与展开位也一起剪掉
-    // （缓存留着会被 refresh() 按 entries key 重扫；展开位留着会被过渡窗口里的
-    // 操作写进本 scope 的 localStorage）；树的其余部分保持不动 —— 不重新挂载、
-    // 不逐级折叠。
     expect(view.result.current.initialLoading).toBe(false);
     expect(view.result.current.entries.get('')?.map((e) => e.name)).toEqual(['src']);
     expect(view.result.current.entries.has('node_modules')).toBe(false);
     expect(view.result.current.expanded.has('node_modules')).toBe(false);
-    // 过渡期不 warm 借来的子树 —— 不给被忽略路径白发 listDir。
     const hiddenCalls = mocks.listDir.mock.calls.filter((c) => c[0].showIgnoredDirs === false);
     expect(hiddenCalls.map((c) => c[0].relPath)).toEqual(['']);
 
@@ -851,17 +775,11 @@ describe('useFileTree showIgnoredDirs option', () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(view.result.current.entries.get('')).toEqual(hiddenRoot));
-    // 整体替换完成：借来的 reveal-only 展开位被剪掉。
     expect(view.result.current.expanded.has('node_modules')).toBe(false);
 
     view.unmount();
   });
 
-  /**
-   * 评审 P1（PR #4398 轮七）：创建 store 时借的是另一半 scope 的过渡快照，而剪枝
-   * 会**同步回写本 scope 的 localStorage** —— 剪之前必须先读本 scope 自己的持久
-   * 记录并豁免它，否则切回隐藏态时用户原有（本 scope）的展开位会被一起抹掉。
-   */
   it('切回隐藏态时保留本 scope 已持久化的展开位', async () => {
     const revealedRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -872,7 +790,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     mocks.listDir.mockImplementation((args: { showIgnoredDirs?: boolean }) =>
       Promise.resolve(args.showIgnoredDirs ? revealedRoot : hiddenRoot),
     );
-    // 上一次会话里 hidden scope 自己存过展开位：docs。
     mocks.loadExpandedSet.mockImplementation(
       (_workdir: string, opts?: { showIgnoredDirs?: boolean }) =>
         opts?.showIgnoredDirs ? new Set<string>() : new Set(['docs']),
@@ -893,7 +810,6 @@ describe('useFileTree showIgnoredDirs option', () => {
       view.rerender({ reveal: false });
     });
 
-    // 剪枝回写必须保留本 scope 既有的 'docs'，同时仍然剪掉借来的 node_modules。
     const hiddenWrites = mocks.saveExpandedSet.mock.calls
       .filter((call) => (call[2] as { showIgnoredDirs?: boolean } | undefined)?.showIgnoredDirs === false)
       .map((call) => call[1] as Set<string>);
@@ -902,19 +818,12 @@ describe('useFileTree showIgnoredDirs option', () => {
     expect(lastWrite.has('docs')).toBe(true);
     expect(lastWrite.has('node_modules')).toBe(false);
 
-    // 内存里也保留：切回后 docs 仍是展开态。
     expect(view.result.current.expanded.has('docs')).toBe(true);
     expect(view.result.current.expanded.has('node_modules')).toBe(false);
 
     view.unmount();
   });
 
-  /**
-   * 评审 P1（PR #4398 轮七）的另一半：反向切到放行态时，seed 是**隐藏态**的树
-   * （本来就看不到被忽略目录），不能拿它判断放行态自己的展开位不可达 —— `keep`
-   * 必须豁免本 scope 的持久记录，否则用户在放行态展开的 node_modules 会在切回时
-   * 被剪掉。
-   */
   it('切到放行态时保留本 scope 已持久化的展开位（借来的隐藏树判不了它）', async () => {
     const hiddenRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -926,7 +835,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     mocks.listDir.mockImplementation((args: { showIgnoredDirs?: boolean }) =>
       Promise.resolve(args.showIgnoredDirs ? revealedRoot : hiddenRoot),
     );
-    // 放行态 scope 上次会话存过 node_modules 展开位。
     mocks.loadExpandedSet.mockImplementation(
       (_workdir: string, opts?: { showIgnoredDirs?: boolean }) =>
         opts?.showIgnoredDirs ? new Set(['node_modules']) : new Set<string>(),
@@ -943,8 +851,6 @@ describe('useFileTree showIgnoredDirs option', () => {
       view.rerender({ reveal: true });
     });
 
-    // 借来的隐藏树里没有 node_modules，不能因此把放行态自己的展开位剪掉：
-    // 要么没回写，要么回写里必须带着它。
     const revealWrites = mocks.saveExpandedSet.mock.calls
       .filter((call) => (call[2] as { showIgnoredDirs?: boolean } | undefined)?.showIgnoredDirs === true)
       .map((call) => call[1] as Set<string>);
@@ -954,12 +860,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 评审（切开关丢失展开记录）：seed 窗口内 root 先回、子目录列表还是兄弟 scope
-   * 借来的（借来的 `packages` 列表没有 node_modules）。此时收尾剪枝不得用借来的
-   * 列表否定本 scope 自己持久化的 `packages/node_modules` 展开位 —— 否则它被剪掉
-   * 并覆盖 localStorage，之后子目录响应只更新列表、不会恢复展开位。
-   */
   it('seed 窗口 root 先回、子目录还是借来的列表时，保留本 scope 自己的展开位', async () => {
     const hiddenRoot: readonly DirEntry[] = [
       { name: 'packages', relPath: 'packages', type: 'directory', size: 0, mtimeMs: 1 },
@@ -975,12 +875,10 @@ describe('useFileTree showIgnoredDirs option', () => {
         mtimeMs: 2,
       },
     ];
-    // 放行态 scope 上次会话存过 packages/node_modules 展开位。
     mocks.loadExpandedSet.mockImplementation(
       (_workdir: string, opts?: { showIgnoredDirs?: boolean }) =>
         opts?.showIgnoredDirs ? new Set(['packages/node_modules']) : new Set<string>(),
     );
-    // 挂住放行态的首次 root listDir（模拟 root 先于子目录数据就绪的窗口）。
     const pendingRevealRoot = deferred<readonly DirEntry[]>();
     let revealRootCalls = 0;
     mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
@@ -1006,18 +904,14 @@ describe('useFileTree showIgnoredDirs option', () => {
     await act(async () => {
       view.rerender({ reveal: true });
     });
-    // seed 窗口内：创建时 creation prune 已用 keep 保住本 scope 的展开位。
     expect(view.result.current.expanded.has('packages/node_modules')).toBe(true);
 
-    // root 这才返回（此时 entries 里的 packages 列表仍是借来的空列表）。
     await act(async () => {
       pendingRevealRoot.resolve(revealedRoot);
       await Promise.resolve();
     });
     await waitFor(() => expect(view.result.current.entries.get('')).toEqual(revealedRoot));
 
-    // 借来的 packages 列表缺 node_modules ≠ 本 scope 的展开位过期：不得剪掉、
-    // 不得覆盖持久记录。
     expect(view.result.current.expanded.has('packages/node_modules')).toBe(true);
     const revealWrites = mocks.saveExpandedSet.mock.calls
       .filter(
@@ -1025,8 +919,6 @@ describe('useFileTree showIgnoredDirs option', () => {
           (call[2] as { showIgnoredDirs?: boolean } | undefined)?.showIgnoredDirs === true,
       )
       .map((call) => call[1] as Set<string>);
-    // 修好后的行为：借来的列表没有可剪的东西 → prune 早退、可能零回写；
-    // 旧代码会剪掉并回写一份不含它的记录 —— 两种情况下这条都必须成立。
     expect(revealWrites.every((set) => set.has('packages/node_modules'))).toBe(true);
 
     view.unmount();
@@ -1051,9 +943,8 @@ describe('useFileTree showIgnoredDirs option', () => {
       (_workdir: string, opts?: { showIgnoredDirs?: boolean }) =>
         opts?.showIgnoredDirs
           ? new Set(['packages', 'packages/node_modules'])
-          : new Set(['packages']), // 隐藏态缓存过 packages：借给放行态的空列表得留在 entries
+          : new Set(['packages']),
     );
-    // packages 的真实列表一直挂着不回：seed 借来的空列表始终留在 entries 里。
     mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
       if (!args.showIgnoredDirs) {
         return Promise.resolve((args.relPath ?? '') === '' ? hiddenRoot : hiddenPackages);
@@ -1072,11 +963,8 @@ describe('useFileTree showIgnoredDirs option', () => {
       view.rerender({ reveal: true });
     });
     await waitFor(() => expect(view.result.current.entries.get('')).toEqual(revealedRoot));
-    // 首次 root 成功已把 seeded 清掉（seeded 窗口结束）。
     expect(view.result.current.expanded.has('packages/node_modules')).toBe(true);
 
-    // watch 事件触发第二次 root 刷新：此时 entries 里的 packages 列表仍是借来的
-    // 空列表，不得当剪枝证据剪掉 packages/node_modules 并覆盖持久记录（评审 P2）。
     const emitEvent = mocks.eventCallbacks[mocks.eventCallbacks.length - 1];
     await act(async () => {
       emitEvent({ workdir: '/workdir-second-prune', relPath: 'other.md' });
@@ -1103,7 +991,7 @@ describe('useFileTree showIgnoredDirs option', () => {
     const hiddenRoot: readonly DirEntry[] = [
       { name: 'packages', relPath: 'packages', type: 'directory', size: 0, mtimeMs: 1 },
     ];
-    const hiddenPackages: readonly DirEntry[] = []; // 隐藏视图：node_modules 被滤掉
+    const hiddenPackages: readonly DirEntry[] = [];
     const revealedRoot = hiddenRoot;
     const revealedPackages: readonly DirEntry[] = [
       {
@@ -1125,7 +1013,7 @@ describe('useFileTree showIgnoredDirs option', () => {
       if (args.showIgnoredDirs) {
         if ((args.relPath ?? '') === '') return Promise.resolve(revealedRoot);
         if (args.relPath === 'packages') return Promise.resolve(revealedPackages);
-        return revealNodeModules.promise; // node_modules 的列表挂在半路
+        return revealNodeModules.promise;
       }
       if ((args.relPath ?? '') === '') return Promise.resolve(hiddenRoot);
       return Promise.resolve(hiddenPackages);
@@ -1138,8 +1026,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     );
     await waitFor(() => expect(view.result.current.entries.get('packages')).toEqual(revealedPackages));
 
-    // 关开关：node_modules 是被忽略目录，隐藏视图里不可达 —— 借来的（已过滤）
-    // packages 列表是权威证据，展开位要剪掉，也不能再为它补拉扫描（复审 P1）。
     await act(async () => {
       view.rerender({ reveal: false });
     });
@@ -1151,7 +1037,6 @@ describe('useFileTree showIgnoredDirs option', () => {
       ),
     ).toBe(false);
 
-    // 收尾：放掉挂着的放行态请求。
     await act(async () => {
       revealNodeModules.resolve(hiddenPackages);
       await Promise.resolve();
@@ -1167,7 +1052,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     const hiddenSrc: readonly DirEntry[] = [
       { name: 'a.ts', relPath: 'src/a.ts', type: 'file', size: 1, mtimeMs: 2 },
     ];
-    // 放行态 scope 持久化过 src 展开位；src 的列表请求挂在半路（切开关前未回）。
     mocks.loadExpandedSet.mockImplementation(
       (_workdir: string, opts?: { showIgnoredDirs?: boolean }) =>
         opts?.showIgnoredDirs ? new Set(['src']) : new Set<string>(),
@@ -1188,15 +1072,12 @@ describe('useFileTree showIgnoredDirs option', () => {
         useFileTree({ workdir: '/workdir-missing-cache', showIgnoredDirs: reveal }),
       { initialProps: { reveal: true } },
     );
-    // root 落地即可（src 的列表还挂在半路，所以 initialLoading 还不会落定）。
     await waitFor(() => expect(view.result.current.entries.get('')).toEqual(revealedRoot));
-    expect(view.result.current.entries.has('src')).toBe(false); // 列表还在半路
+    expect(view.result.current.entries.has('src')).toBe(false);
 
-    // 关开关：隐藏态 store 种子继承 src 展开位但没有它的缓存。
     await act(async () => {
       view.rerender({ reveal: false });
     });
-    // 补拉：缺缓存的继承目录要发一次隐藏态 listDir（评审 P1）。
     await waitFor(() =>
       expect(mocks.listDir).toHaveBeenCalledWith(
         expect.objectContaining({ relPath: 'src', showIgnoredDirs: false }),
@@ -1209,7 +1090,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     await waitFor(() => expect(view.result.current.entries.get('src')).toEqual(hiddenSrc));
     expect(view.result.current.expanded.has('src')).toBe(true);
 
-    // 收尾：把挂着的放行态 src 请求放掉，避免悬挂 promise 噪音。
     await act(async () => {
       revealSrcPending.resolve(hiddenSrc);
       await Promise.resolve();
@@ -1217,12 +1097,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 评审 P1：被忽略目录嵌在已展开的普通目录下时（`packages/foo/node_modules`），
-   * 只滤根列表的实现会把它一直留在展开的父目录下 —— 而且 prune 拿过期的 reveal
-   * 子列表判可达性，会把它保留到手动刷新。逐列表过滤后：首帧就不渲染它，prune 也
-   * 按新判据把它从展开集合里剪掉，同时不重拉任何目录。
-   */
   it('关开关首帧滤掉展开父目录下的嵌套被忽略目录,prune 不再把它当可达', async () => {
     const dir = (name: string, relPath: string): DirEntry => ({
       name,
@@ -1262,11 +1136,9 @@ describe('useFileTree showIgnoredDirs option', () => {
       view.rerender({ reveal: false });
     });
 
-    // 首帧：两层列表里的 node_modules 行都不再渲染。
     expect(view.result.current.entries.get('packages')?.map((e) => e.name)).toEqual(['foo']);
     expect(view.result.current.entries.get('packages/foo')?.map((e) => e.name)).toEqual(['src']);
 
-    // root 数据回来后：prune 按过滤后的父列表判可达性，剪掉折叠位。
     await act(async () => {
       pendingRoot.resolve(revealedRoot);
       await Promise.resolve();
@@ -1278,11 +1150,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 评审 P2：反方向（hidden → reveal）不能只靠过滤 —— hidden 态的数据**缺**了被
-   * 忽略目录，不重拉的话开了开关也看不到 node_modules / build，一直到手动刷新。
-   * 所以继承来的展开父目录要按新 matcher 重拉一遍。
-   */
   it('开开关时重拉继承的展开父目录,让嵌套被忽略目录显示出来', async () => {
     const dir = (name: string, relPath: string): DirEntry => ({
       name,
@@ -1322,7 +1189,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     await waitFor(() =>
       expect(view.result.current.entries.get('packages')).toEqual(revealedChild),
     );
-    // 重拉的确实是那个继承来的展开父目录。
     expect(mocks.listDir).toHaveBeenCalledWith(
       expect.objectContaining({ relPath: 'packages', showIgnoredDirs: true }),
     );
@@ -1330,11 +1196,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 评审 P1：只过滤行、不丢缓存会让隐藏态的下一次 refresh() 重扫它们 —— refresh
-   * 按 entries 的 key 逐个 listDir，node_modules 子树可能有数百个 key（SSH /
-   * device-link 上就是数百条 RPC）。
-   */
   it('关开关丢弃被移除目录的缓存子树,refresh 不再重扫它们', async () => {
     const dir = (name: string, relPath: string): DirEntry => ({
       name,
@@ -1374,11 +1235,9 @@ describe('useFileTree showIgnoredDirs option', () => {
       view.rerender({ reveal: false });
     });
 
-    // 整棵缓存都丢，不只是父列表里那一行。
     expect(view.result.current.entries.has('node_modules')).toBe(false);
     expect(view.result.current.entries.has('node_modules/pkg')).toBe(false);
 
-    // 刷新只会扫仍然可达的 key。
     mocks.listDir.mockClear();
     await act(async () => {
       await view.result.current.refresh();
@@ -1392,11 +1251,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 评审 P2（延续）：进入隐藏态时就把继承的 reveal-only 展开位剪掉，所以过渡窗口
-   * 里的任何操作写下的集合都是干净的 —— 不再依赖「root 回来时回写」兜底（根请求
-   * 失败时那条路径根本不执行）。
-   */
   it('过渡窗口操作目录也不会把 reveal-only 展开位写进隐藏 scope', async () => {
     const revealedRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -1412,7 +1266,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     const pendingRoot = deferred<readonly DirEntry[]>();
     mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
       if (!args.showIgnoredDirs) {
-        // 隐藏态的 root 故意挂起（慢通道），src 立刻返回避免测试悬空。
         return args.relPath === 'src' ? Promise.resolve([]) : pendingRoot.promise;
       }
       if (args.relPath === 'node_modules') return Promise.resolve(revealedChild);
@@ -1430,20 +1283,16 @@ describe('useFileTree showIgnoredDirs option', () => {
     });
     await waitFor(() => expect(view.result.current.expanded.has('node_modules')).toBe(true));
 
-    // 切到隐藏态：root 挂起，处于过渡窗口；创建时就已剪掉继承来的展开位。
     await act(async () => {
       view.rerender({ reveal: false });
     });
     expect(view.result.current.expanded.has('node_modules')).toBe(false);
 
-    // 过渡窗口里操作普通目录 —— 写进隐藏 scope 的集合必须是干净的（旧实现会把
-    // 继承来的 node_modules 一并写进去，之后只能靠 root 回来时的回写兜底）。
     mocks.saveExpandedSet.mockClear();
     await act(async () => {
       view.result.current.toggleFolder('src');
     });
 
-    // root 数据回来也不该改变这个结论。
     await act(async () => {
       pendingRoot.resolve(hiddenRoot);
       await Promise.resolve();
@@ -1460,11 +1309,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 评审 P2：根请求**失败**时剪枝那条路径根本不会执行（它挂在 fetch 成功分支上），
-   * 而继承来的 reveal-only 展开位仍会随用户操作写进本 scope 的 localStorage。
-   * 所以创建 store 时就要按（可能已过滤的）继承树剪一次。
-   */
   it('创建隐藏 store 时即剪掉继承的 reveal-only 展开位(根请求失败也不残留)', async () => {
     const revealedRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -1474,7 +1318,6 @@ describe('useFileTree showIgnoredDirs option', () => {
       { name: 'pkg', relPath: 'node_modules/pkg', type: 'directory', size: 0, mtimeMs: 1 },
     ];
 
-    // 隐藏态的 listDir 全部失败（模拟根请求失败：剪枝没有第二次机会）。
     mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
       if (!args.showIgnoredDirs) return Promise.reject(new Error('boom'));
       if (args.relPath === 'node_modules') return Promise.resolve(revealedChild);
@@ -1498,7 +1341,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     });
     await waitFor(() => expect(view.result.current.loadError).toBe('load-failed'));
 
-    // 即使根请求失败：隐藏 scope 已经写入了剪枝后的集合，且不含 node_modules。
     const persistedHidden = mocks.saveExpandedSet.mock.calls
       .filter((c) => c[2]?.showIgnoredDirs === false)
       .map((c) => c[1] as Set<string>)
@@ -1511,8 +1353,6 @@ describe('useFileTree showIgnoredDirs option', () => {
   });
 
   it('根请求失败后 refresh 仍会重新请求根目录', async () => {
-    // 根失败会清空 entries（含根键）；只遍历现有键的 refresh 就永远不会重试根，
-    // 连接恢复后点「重试 / 刷新」也没用。
     let failRoot = true;
     mocks.listDir.mockImplementation((args: { relPath?: string }) => {
       if (failRoot && (args.relPath ?? '') === '') return Promise.reject(new Error('boom'));
@@ -1534,17 +1374,12 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 评审 P2：切开关后新 matcher 的根请求失败时，seed 借来的树**不代表当前视图**
-   * —— 留着它会让「开关已按下 + 树还是隐藏态旧数据」在 UI 上看起来像加载成功
-   * （错误占位只在 entries 为空时显示）。失败要可见、可重试。
-   */
   it('切开关后根请求失败:清掉借来的旧树让错误可见', async () => {
     const hiddenRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
     ];
     mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
-      if (args.showIgnoredDirs) return Promise.reject(new Error('boom')); // reveal 侧全失败
+      if (args.showIgnoredDirs) return Promise.reject(new Error('boom'));
       if (args.relPath) return Promise.resolve([]);
       return Promise.resolve(hiddenRoot);
     });
@@ -1556,22 +1391,15 @@ describe('useFileTree showIgnoredDirs option', () => {
     );
     await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
 
-    // 切到 reveal：先借隐藏态的树（首帧仍有旧数据），随后根请求失败。
     await act(async () => {
       view.rerender({ reveal: true });
     });
     await waitFor(() => expect(view.result.current.loadError).toBe('load-failed'));
-    // 借来的旧树被清掉 → 走错误占位，而不是把旧数据当新视图。
     expect(view.result.current.entries.size).toBe(0);
     expect(view.result.current.initialLoading).toBe(false);
     view.unmount();
   });
 
-  /**
-   * 评审 P1：切开关后根请求**成功**落地就该结束「借来的树」标记 —— 否则之后任何
-   * 一次根刷新失败（SSH / device-link 瞬时中断）都会把已属于本 scope 的树当成
-   * 借来的清掉，丢掉最后一次成功的树。
-   */
   it('切开关成功落地后再失败:保留已属于本 scope 的树', async () => {
     const hiddenRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -1598,13 +1426,11 @@ describe('useFileTree showIgnoredDirs option', () => {
     );
     await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
 
-    // 切 reveal：根请求成功 → 「借来的树」标记到此结束。
     await act(async () => {
       view.rerender({ reveal: true });
     });
     await waitFor(() => expect(view.result.current.entries.get('')).toHaveLength(2));
 
-    // 之后的根刷新失败：entries 已属于本 scope，应保留而不是清空。
     failRevealRoot = true;
     await act(async () => {
       await view.result.current.refresh();
@@ -1613,13 +1439,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     expect(view.result.current.entries.get('')).toHaveLength(2);
     view.unmount();
   });
-  /**
-   * 评审 P1（#6990）：切开关后已展开的 src 请求先成功、根请求随后失败 —— 清空
-   * entries 会把刚取得的子目录一并清掉而 expanded 保留；refresh 若只遍历现有
-   * 键，src 永远不再被请求，重试后目录「已展开但空」。refresh 必须把缺缓存的
-   * 展开目录一并补拉（反证：去掉 expanded 目标此用例必红）。root / src 都用
-   * 手动 defer 钉死时序；root 只有 seed 那次 defer，refresh 的 root 立即拒。
-   */
   it('根失败清空 entries 后，refresh 补拉缺缓存的展开目录', async () => {
     const hiddenRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -1656,7 +1475,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     );
     await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
 
-    // 隐藏态展开 src（进本 scope 持久化），再切 reveal：seed 继承 src 展开。
     await act(async () => {
       view.result.current.toggleFolder('src');
     });
@@ -1664,23 +1482,18 @@ describe('useFileTree showIgnoredDirs option', () => {
     await act(async () => {
       view.rerender({ reveal: true });
     });
-    // src 先成功落地。
     await act(async () => {
       expect(revealSrcResolvers.length).toBeGreaterThan(0);
       revealSrcResolvers[0]([srcFiles[0]]);
     });
     await waitFor(() => expect(view.result.current.entries.get('src')).toHaveLength(1));
 
-    // 根请求**随后**失败：清空 entries（含刚取得的 src），loadError 可见。
     await act(async () => {
       rejectRevealRoot(new Error('boom'));
     });
     await waitFor(() => expect(view.result.current.loadError).toBe('load-failed'));
     expect(view.result.current.entries.size).toBe(0);
 
-    // 重试：refresh 必须把缺缓存的展开目录（src）一并补拉 —— 没有这一步，
-    // src 会一直「已展开但空」。refresh 发起后 root 立即拒、src 落在手动
-    // defer 上：先发起，再放行 src，最后等结果。
     let refreshSettled = false;
     await act(async () => {
       void view.result.current.refresh().then(() => {
@@ -1695,11 +1508,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 上面那条 P1 的另一半：根响应与借来的树**结构一致**时走 entriesStructurallyEqual
-   * 的提前 return，同样必须结束「借来的树」标记。漏掉这条分支，store 会长久停在
-   * seeded=true —— 之后一次瞬时失败仍然会把用户最后一次成功的树清掉。
-   */
   it('根结构与 seed 一致（走等价短路）也同样结束「借来的树」', async () => {
     const sameRoot: readonly DirEntry[] = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
@@ -1718,7 +1526,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     );
     await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
 
-    // 切 reveal：新 store 借隐藏态的树（同结构），根响应走结构化等价短路。
     await act(async () => {
       view.rerender({ reveal: true });
     });
@@ -1733,11 +1540,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     view.unmount();
   });
 
-  /**
-   * 兄弟 store 还在首次 listDir 上（慢通道）时不能冒充「已加载」：没有可显示内容
-   * 就保持 initialLoading，否则 FileTreeView 会把空 rows 渲染成「此文件夹为空」
-   * 而不是延迟 loading 态。
-   */
   it('兄弟 store 还没有首帧数据时保持 initialLoading', async () => {
     const pendingReveal = deferred<readonly DirEntry[]>();
     const pendingHidden = deferred<readonly DirEntry[]>();
@@ -1755,7 +1557,6 @@ describe('useFileTree showIgnoredDirs option', () => {
     await act(async () => {
       view.rerender({ reveal: false });
     });
-    // 兄弟 store 存在但没有可显示内容 → hidden 侧必须继续 loading。
     expect(view.result.current.initialLoading).toBe(true);
 
     await act(async () => {
@@ -1770,11 +1571,6 @@ describe('useFileTree showIgnoredDirs option', () => {
   });
 });
 
-/**
- * device-link 能力探测:老被控端的 listDir 会静默忽略 showIgnoredDirs ——
- * 开关看起来按下去了、树里什么也不变。探到不支持就按隐藏态建 store,并把结论
- * expose 给标题行(禁用 + 说明原因)。
- */
 describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1802,7 +1598,6 @@ describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
         expect.objectContaining({ showIgnoredDirs: false }),
       ),
     );
-    // 探测返回前可能已用偏好值乐观拉过一次;落定之后不能再发无效字段。
     const calls = mocks.listDir.mock.calls;
     expect(calls.length).toBeGreaterThan(0);
     expect(calls[calls.length - 1][0].showIgnoredDirs).toBe(false);
@@ -1830,11 +1625,6 @@ describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
     view.unmount();
   });
 
-  /**
-   * 瞬态失败(隧道不可达 / 重连中)不能被当成「对方版本过旧」:那会把开关错误地
-   * 禁用并显示升级提示，而连接恢复后也不会自愈。保持「未知」(不禁用) + 由
-   * 重连代次驱动重探。
-   */
   it('瞬态失败保持未知并在重连后重探', async () => {
     mocks.reconnectEpoch.current = 0;
     mocks.deviceSupportsRevealIgnoredDirs.mockImplementation(async () => null);
@@ -1843,20 +1633,16 @@ describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
     );
     await waitFor(() => expect(mocks.deviceSupportsRevealIgnoredDirs).toHaveBeenCalledTimes(1));
     expect(view.result.current.showIgnoredDirsSupported).toBe(null);
-    // 未知 = 不禁用：树仍按用户偏好(开)建 store。
     await waitFor(() =>
       expect(mocks.listDir).toHaveBeenCalledWith(
         expect.objectContaining({ showIgnoredDirs: true }),
       ),
     );
 
-    // 连接恢复 → 重连代次自增 → 重新探测并落定。
     mocks.deviceSupportsRevealIgnoredDirs.mockImplementation(async () => true);
     mocks.reconnectEpoch.current = 1;
     view.rerender();
     await waitFor(() => expect(view.result.current.showIgnoredDirsSupported).toBe(true));
-    // 重连代次驱动的「重问」;缓存是否命中由 transport 自己按全局 reconnect 流记账
-    // (不依赖 hook 生命周期,见 fileBrowserTransport 的进程级重连代次)。
     expect(mocks.deviceSupportsRevealIgnoredDirs).toHaveBeenCalledTimes(2);
     view.unmount();
   });
@@ -1874,7 +1660,6 @@ describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
     await waitFor(() => expect(mocks.deviceSupportsRevealIgnoredDirs).toHaveBeenCalledTimes(2));
     expect(view.result.current.showIgnoredDirsSupported).toBe(false);
 
-    // 旧端升级后重连 → 结论改成支持。
     mocks.deviceSupportsRevealIgnoredDirs.mockImplementation(async () => true);
     mocks.reconnectEpoch.current = 2;
     view.rerender();

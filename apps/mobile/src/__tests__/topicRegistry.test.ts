@@ -82,11 +82,9 @@ describe('DeviceLinkTopicRegistry', () => {
   it('keeps a shared topic until the last owner releases it', () => {
     const registry = new DeviceLinkTopicRegistry();
 
-    // Device list and a session screen both hold `sessions`; the session screen also holds session:s1.
     registry.trackSubscribe('device-list', 'dev-1', ['sessions']);
     registry.trackSubscribe('session:s1', 'dev-1', ['sessions', 'session:s1']);
 
-    // Session screen unmounts: session:s1's last owner left, but `sessions` is still held by the list.
     expect(registry.untrackSubscribe('session:s1', 'dev-1', ['sessions', 'session:s1'])).toEqual([
       'session:s1',
     ]);
@@ -94,7 +92,6 @@ describe('DeviceLinkTopicRegistry', () => {
       { deviceId: 'dev-1', openLink: false, topics: ['sessions'] },
     ]);
 
-    // Device list unmounts: now `sessions`'s last owner is gone too.
     expect(registry.untrackSubscribe('device-list', 'dev-1', ['sessions'])).toEqual(['sessions']);
     expect(registry.snapshot()).toEqual([]);
   });
@@ -129,12 +126,10 @@ describe('DeviceLinkTopicRegistry', () => {
   it('treats repeated subscribes from the same owner as idempotent (no over-count leak)', () => {
     const registry = new DeviceLinkTopicRegistry();
 
-    // The session screen resubscribes many times across resync/retry, but cleanup unsubscribes once.
     for (let i = 0; i < 5; i += 1) {
       registry.trackSubscribe('session:s1', 'dev-1', ['sessions', 'session:s1']);
     }
 
-    // A single unsubscribe by that owner releases both topics — the count never accumulated.
     expect(registry.untrackSubscribe('session:s1', 'dev-1', ['sessions', 'session:s1']).sort()).toEqual([
       'session:s1',
       'sessions',
@@ -147,7 +142,6 @@ describe('DeviceLinkTopicRegistry', () => {
     registry.trackSubscribe('device-list', 'dev-1', ['sessions']);
     registry.trackSubscribe('session:s1', 'dev-1', ['sessions', 'session:s1']);
 
-    // Omitting topics releases every topic this owner holds; `sessions` survives via device-list.
     expect(registry.untrackSubscribe('session:s1', 'dev-1')).toEqual(['session:s1']);
     expect(registry.snapshot()).toEqual([
       { deviceId: 'dev-1', openLink: false, topics: ['sessions'] },
@@ -159,8 +153,8 @@ describe('DeviceLinkTopicRegistry', () => {
     registry.trackSubscribe('device-list', 'dev-1', ['sessions']);
     registry.trackSubscribe('automations:dev-1', 'dev-1', ['sessions']);
 
-    expect(registry.untrackSubscribe('automations:dev-1', 'dev-1', ['sessions'])).toEqual([]); // device-list still holds it
-    expect(registry.untrackSubscribe('device-list', 'dev-1', ['session:never'])).toEqual([]); // never tracked
+    expect(registry.untrackSubscribe('automations:dev-1', 'dev-1', ['sessions'])).toEqual([]);
+    expect(registry.untrackSubscribe('device-list', 'dev-1', ['session:never'])).toEqual([]);
     expect(registry.snapshot()).toEqual([
       { deviceId: 'dev-1', openLink: false, topics: ['sessions'] },
     ]);

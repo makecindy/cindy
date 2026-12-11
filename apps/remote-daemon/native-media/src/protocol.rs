@@ -102,9 +102,7 @@ impl VideoSettings {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum VideoSourceConfig {
-    /// External frames pushed via `frame-h264` or `frame-jpeg` commands.
     External,
-    /// Built-in deterministic animated source for automated Chromium WebRTC E2E verification.
     Synthetic {
         #[serde(default = "default_width")]
         width: u32,
@@ -113,13 +111,11 @@ pub enum VideoSourceConfig {
         #[serde(default = "default_fps")]
         fps: u32,
     },
-    /// Spawn a native capture helper emitting framed Annex-B H.264 on stdout (`[u32 len][u8 flags][nal...]`).
     H264Command {
         executable: String,
         #[serde(default)]
         args: Vec<String>,
     },
-    /// Native Windows physical monitor capture (PerMonitorV2 GDI + cursor + stationary-frame skip).
     #[serde(rename_all = "camelCase")]
     WindowsDisplay {
         x: i32,
@@ -283,8 +279,6 @@ pub enum HostEvent {
     },
 }
 
-/// Mirror `packages/device-link/src/remoteDesktopIce.ts`: filter link-local host
-/// candidates (169.254.0.0/16, fe80::/10) that waste ICE check slots.
 pub fn is_link_local_host_candidate(candidate: &str) -> bool {
     let parts: Vec<&str> = candidate.trim().split_whitespace().collect();
     if parts.len() < 8

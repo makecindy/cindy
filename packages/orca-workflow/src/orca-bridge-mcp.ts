@@ -40,11 +40,6 @@ export interface OrcaPersistedSession {
   fastMode?: boolean | 'ultrafast';
   sdkSessionId?: string;
   title?: string;
-  /**
-   * SSH 远端 session 的 host id。rehydrate (ensureSessionFromMeta) 必须把它
-   * 带回 createSession — 缺失时远端 lead 会以远端 workingDir 在本机重建
-   * (workdir check 失败或建出错误的本地 session)。
-   */
   remoteHostId?: string | null;
 }
 
@@ -122,7 +117,7 @@ export interface OrcaWorkerVendorOptions extends Record<string, unknown> {
 }
 
 export interface OrcaBridgeMcpDeps {
-  /** Host-owned routing for execution-device Workers; null means a local caller. */
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   forwardRemoteWorkerTool?: (
     ctx: McpProviderContext,
     tool: string,
@@ -136,47 +131,19 @@ export interface OrcaBridgeMcpDeps {
   ) => Promise<void>;
   wireSession: (session: Session) => void;
   hydrateSessionRoute?: (sessionId: string, providerId: string | null) => void | Promise<void>;
-  /**
-   * 远端 session 重建前的 preflight (SSH 重连 / agent install / 远端 MCP
-   * 注入), 与宿主 IPC create/send 路径的 remote ensure 同语义。bridge
-   * rehydrate (ensureSessionFromMeta) 直调 core createSession 不经 IPC 层,
-   * 必须由宿主注入本回调补齐 — 缺失时 app 重启后 worker 回报会在 SSH 未
-   * 重连 / agent 未安装 / 远端无协同 MCP 的状态下重建 lead
-   * (review: PR #778 codex-connector R17 P1)。仅远端 capable 的宿主注入,
-   * 缺省 no-op。
-   */
   ensureRemoteSessionStart?: (params: {
     sessionId: string;
     agentKind: AgentKind;
     remoteHostId: string;
     workingDir: string;
   }) => Promise<void | {
-    /**
-     * 宿主 preflight 归一化后的 per-session Maker Memory 开关 (全局设置
-     * backfill + stale-bridge 钳制, 与 IPC create/send 路径同一套 mutate)。
-     * rehydrate 的 createSession 必须用它 — 缺省 (老宿主 / no-op) 按 false
-     * 保守处理, 不得在未归一化的情况下注入记忆 (review R6 P2)。
-     */
     makerMemoryEnabled?: boolean;
   }>;
   orcaTeamStore?: OrcaTeamStore;
-  /**
-   * Capture before dispatch; finish once on acceptance or failure, never at queued drain.
-   * The receipt says whether the report reached the Lead now (direct or same-turn steer) or
-   * waits in its queue under `queuedMessageId`, where the Worker may still withdraw it.
-   */
   captureLocalWorkerReport?: (
     sessionId: string,
   ) => (accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>;
-  /**
-   * Worker-scoped view and control of the Worker's own reports still waiting in its Lead's
-   * queue. The bridge passes the attested Worker link; callers never choose a session id.
-   */
   workerReportQueue?: OrcaWorkerReportQueueBridge;
-  /**
-   * Worker-scoped read-only transcript access. The bridge resolves the owning Lead from the
-   * attested Worker link; callers never choose an arbitrary session id.
-   */
   readLeadHistory?: (params: {
     leadSessionId: string;
     fromMs: number | null;
@@ -184,6 +151,11 @@ export interface OrcaBridgeMcpDeps {
     cursor: OrcaLeadHistoryCursor | null;
     order: 'asc' | 'desc';
   }) => Promise<OrcaLeadHistoryPage>;
+  readLeadReport?: (params: {
+    leadSessionId: string;
+    reportId: string;
+    offset: number;
+  }) => Promise<Record<string, unknown> | null>;
   dispatchInterAgentMessage?: (params: {
     targetSessionId: string;
     rawContent: string;
@@ -191,12 +163,11 @@ export interface OrcaBridgeMcpDeps {
     senderLabel: string;
     workerId?: string;
     reportClientId?: string;
-    /** Explicit visible message clientId on the sending task (e.g. remote Worker active input). */
     senderMessageClientId?: string;
-    /** 仅 send_to_lead 显式选择时传入;缺省(含 auto-bridge 自动补报)等价 'queue'。 */
     delivery?: OrcaMessageDelivery;
-    /** 仅 send_to_lead 显式选择时传入;true = 静默轮次，不发通知/不亮未读绿点/不放进待处理。 */
     silent?: boolean;
+    reportSummary?: string;
+    reportOutcome?: 'done' | 'failed' | 'blocked';
     onAccepted?: () => void | Promise<void>;
     onAcceptedRollback?: () => void | Promise<void>;
     meta: {
@@ -208,7 +179,6 @@ export interface OrcaBridgeMcpDeps {
     mode: 'dispatched' | 'queued' | 'steered';
     clientId: string;
     dispatchOutcome?: unknown;
-    /** 请求 steer 但消息进了队列时的原因;空闲直发不带。 */
     steerFallbackReason?: OrcaSteerFallbackReason;
   } | {
     ok: false;
@@ -217,26 +187,21 @@ export interface OrcaBridgeMcpDeps {
   }>;
 }
 
-/** 协同消息投递方式:queue = 普通直发/排队(缺省),steer = 尝试插进对方当前 turn。 */
 export type OrcaMessageDelivery = 'queue' | 'steer';
 
-/** 一份被接收的回报是当场送达 Lead,还是进了 Lead 的队列(可再撤回)。 */
 export interface OrcaWorkerReportReceipt {
   delivered: boolean;
   queuedMessageId?: string;
 }
 
-/** 经 resolveWorkerLink 核实的 Worker 身份。 */
 export interface OrcaWorkerReportQueueIdentity {
   workerId: string;
   workerSessionId: string;
   leadSessionId: string;
 }
 
-/** Worker 自己发给 Lead、仍在 Lead 队列里等待的一条回报。 */
 export interface OrcaWorkerQueuedReport {
   queuedMessageId: string;
-  /** Lead 整个等待队列里的下标(0 = 下一条)。 */
   position: number;
   content: string;
   consuming: boolean;
@@ -246,7 +211,6 @@ export interface OrcaWorkerReportQueueStatus {
   leadIsWorking: boolean;
   willQueue: boolean;
   queuePaused: boolean;
-  /** Lead 队列里全部等待中的消息数;其他发送方的条目只计数,不给正文。 */
   queuedCount: number;
   reports: OrcaWorkerQueuedReport[];
 }
@@ -258,7 +222,6 @@ type OrcaWorkerReportQueueFailure = {
   status?: OrcaWorkerReportQueueStatus;
 };
 
-/** 宿主实现见 apps/desktop 的 orcaWorkerReportQueue.ts;只开放 Worker 自己发的条目。 */
 export interface OrcaWorkerReportQueueBridge {
   list(identity: OrcaWorkerReportQueueIdentity): Promise<OrcaWorkerReportQueueStatus>;
   update(
@@ -275,7 +238,6 @@ export interface OrcaWorkerReportQueueBridge {
   >;
 }
 
-/** 请求 steer 但未插成、消息进入队列时的原因。 */
 export type OrcaSteerFallbackReason = 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' | 'STEER_UNCERTAIN';
 
 function text(data: unknown, isError = false) {
@@ -299,7 +261,6 @@ type HostOrcaDispatch = {
   hostDispatched: true;
   queued: boolean;
   steered: boolean;
-  /** Queue id of the message when it queued; the Worker manages it by this id. */
   clientId: string;
   steerFallbackReason?: OrcaSteerFallbackReason;
 };
@@ -325,7 +286,6 @@ interface SanitizedOrcaSendError {
 }
 
 const ORCA_SEND_OWNER = 'orca-workflow';
-/** Tools that change what the Lead reads; nested agents report to the Worker instead. */
 const ROOT_ONLY_WORKER_TOOLS: ReadonlySet<string> = new Set([
   'send_to_lead',
   'update_queued_report',
@@ -345,7 +305,6 @@ export const SEND_TO_LEAD_TOOL_DESCRIPTION = [
   'If the Lead is blocked waiting on this report, delivery=steer delivers it into the Lead\'s current turn; otherwise keep the default.',
 ].join(' ');
 
-// 这四段说明会进入每个 Codex / Pi 任务的工具列表(bridge 对它们全局可见),保持简短。
 export const GET_LEAD_QUEUE_STATUS_TOOL_DESCRIPTION = [
   'Pass your worker_id.',
   'Read-only: whether the Lead is busy, and your own reports still waiting in its queue (position = index in the whole queue).',
@@ -395,11 +354,6 @@ function projectReportQueueStatus(status: OrcaWorkerReportQueueStatus) {
   };
 }
 
-/**
- * 排队回执:这条回报的编号与位置,以及 Worker 此前发出、Lead 还没读到的其他回报(只给开头一行)。
- * Worker 据此判断新旧回报是补充、替代还是无关,而不是再发一条「请忽略前面几条」。
- * 读队列失败不影响已经成立的投递,只是回执里没有这部分信息。
- */
 async function describeQueuedReport(
   deps: OrcaBridgeMcpDeps,
   link: OrcaWorkerLink,
@@ -432,7 +386,6 @@ async function describeQueuedReport(
   }
 }
 
-/** 部分兼容层把数组参数折成标量、多套一层或包成 {item};与 Lead 侧合并工具同口径自愈。 */
 function coerceStringArrayArg(value: unknown): unknown {
   let candidate = value;
   if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
@@ -628,10 +581,6 @@ async function dispatchOrcaToolMessage(input: {
   }
 }
 
-// 导出: main 进程的 worker initial_task 派活路径需要复用同一份 lead→worker
-// 消息格式 (持久化用 formatOrcaCommunicationMessage, 真正 send 到 worker
-// session 用 formatAgentMessage), 才能保证 MCP 工具 + 手动 toggle 两条入口的
-// 派活效果完全一致。
 export function formatOrcaCommunicationMessage(
   orcaSource: 'lead' | 'worker',
   content: string,
@@ -639,13 +588,6 @@ export function formatOrcaCommunicationMessage(
   return JSON.stringify({ orcaSource, content });
 }
 
-/**
- * lead 来源的 workerId 是收件 worker(写进 Bridge note 供其调工具);
- * worker 来源的 workerId / workerRole 是发件 worker,写进前缀让 lead 分清是谁的回报:
- * `[From Orca Worker <role> (worker_id: <id>)]`。role 来自建 worker 时的入参,
- * 按不可信展示文本处理(单行、限长、去掉方括号以免提前闭合前缀);两者都缺时
- * 才退回 `[From Orca Worker]`。
- */
 export function formatAgentMessage(
   source: 'lead' | 'worker',
   content: string,
@@ -663,8 +605,6 @@ export function formatAgentMessage(
 }
 
 function formatOrcaWorkerLabel(workerId: string | undefined, workerRole: string | undefined): string {
-  // 与其它来源名字同一规则(promptSafeSourceName):方括号/圆括号转全角,角色名既闭合不了
-  // 前缀,也冒充不了 `(worker_id: …)`。
   const role = promptSafeSourceName(workerRole);
   const id = workerId?.replace(/[\s()[\]「」]+/g, '').slice(0, 128);
   const parts = ['From Orca Worker'];
@@ -680,8 +620,6 @@ function captureSessionOutput(
   entry.lastEventAt = Date.now();
   if (ev.type === 'status') {
     const isRunning = (ev.data as { isRunning?: unknown } | null)?.isRunning;
-    // send_to_lead 之外也能从 UI 等入口开启新 turn。仅在上一轮已终止且收到前台
-    // running 状态时清空；后台压缩等状态不属于新的产品 turn。
     if (
       ev.turnScope !== 'background'
       && isRunning === true
@@ -705,8 +643,6 @@ function captureSessionOutput(
     if (typeof result === 'string' && result.length > 0) {
       entry.finalText = result;
     }
-    // Agent 为保留最终 result / usage，可能在 terminal error 后继续发 done。
-    // error 是更强的终态，不能被这条尾随 done 覆盖成成功。
     if (isProductTurnDoneEvent(ev) && entry.status !== 'error') entry.status = 'done';
     return;
   }
@@ -741,9 +677,6 @@ async function ensureSessionFromMeta(
   await deps.hydrateSessionRoute?.(meta.sessionId, meta.providerId ?? null);
   const active = maker.getSession(meta.sessionId);
   if (active) return active;
-  // 远端 lead 重建前必须跑宿主 remote preflight (SSH 重连 / agent install /
-  // 远端 MCP 注入):bridge 直调 core createSession 不经 maker-ipc, 跳过这步
-  // 会让 app 重启后的首次 worker 回报 host-not-ready 或远端无协同 MCP。
   let remoteMakerMemoryEnabled = false;
   if (meta.remoteHostId) {
     const preflight = await deps.ensureRemoteSessionStart?.({
@@ -752,11 +685,6 @@ async function ensureSessionFromMeta(
       remoteHostId: meta.remoteHostId,
       workingDir: meta.workingDir,
     });
-    // SSH remote 的 Maker Memory 与 IPC create/send 路径同语义:开关由
-    // preflight 归一化 (全局设置 backfill + stale-bridge 钳制) 后回传;
-    // 老宿主 / 未注入 preflight 时保守按 false — 不得在未归一化的情况下
-    // 注入 (review R6 P2:此前这里硬编码 false, 把远端 rehydrate 会话的
-    // 记忆永久关死, 与已放开的其余路径分叉)。
     remoteMakerMemoryEnabled = preflight?.makerMemoryEnabled === true;
   }
   const session = await maker.createSession({
@@ -764,8 +692,6 @@ async function ensureSessionFromMeta(
     agentKind: meta.agentKind,
     workingDir: meta.workingDir,
     model: meta.model,
-    // null 表示「清除显式来源，走 Cindy 默认路由」；不能塌缩成 undefined，后者会让
-    // Pi core 反查同名 BYOM provider。
     providerId: meta.providerId,
     effort: meta.effort,
     permissionMode: meta.permissionMode,
@@ -773,7 +699,6 @@ async function ensureSessionFromMeta(
     title: meta.title,
     ...(vendorOptions ? { vendorOptions } : {}),
     ...(meta.sdkSessionId ? { resumeSessionId: meta.sdkSessionId } : {}),
-    // 远端 lead 在同一台 SSH 主机上重建; 本地 lead 无这两个字段。
     ...(meta.remoteHostId
       ? { remoteHostId: meta.remoteHostId, makerMemoryEnabled: remoteMakerMemoryEnabled }
       : {}),
@@ -872,7 +797,6 @@ async function resolveWorkerLink(
   return { ok: true, link };
 }
 
-/** Attach to the actual runtime without starting one as a side effect of routing. */
 function captureLiveSession(registry: CapturedSessionRegistry, session: Session): CapturedSessionEntry {
   const existing = registry.get(session.id);
   if (existing?.session === session && existing.captureDispose) return existing;
@@ -903,7 +827,6 @@ function prepareLeadAcceptance(entry: CapturedSessionEntry): (() => void) & { ro
   return Object.assign(accept, { rollback: () => {
     if (entry.acceptanceOwner !== owner) return;
     delete entry.acceptanceOwner;
-    // Never overwrite a newer runtime, acceptance or any actual Agent output.
     if (entry.session !== session || entry.eventSeq !== eventSeq) return;
     entry.status = status;
     entry.finalText = finalText;
@@ -919,8 +842,6 @@ async function ensureCapturedSession(
 ): Promise<CapturedSessionEntry> {
   const existing = registry.get(meta.sessionId);
   if (existing?.session) {
-    // 缓存里的 session 引用可能已被 active-orca rehydrate 关闭并重建；这里检测
-    // stale 引用并重新订阅 live Session，避免 bridge 继续监听已关闭实例。
     const status = existing.session.getStatus();
     if (status !== 'closed' && status !== 'error') return existing;
     existing.captureDispose?.();
@@ -932,16 +853,10 @@ async function ensureCapturedSession(
 }
 
 
-// 契约锚点：归属校验与 auto-bridge settle 见 docs/dev-rules/orca-team-architecture.md「协同运行时行为契约」「坑点与不变量 #3」。
-// Codex/Pi MCP HTTP bridge 从全局 ctx 注册 server 名称，所以 worker bridge 必须
-// 对共享桥接可见。真正的执行边界在工具调用时 fail-closed：resolveWorkerLink 会读
-// 本次调用绑定的 session ctx，并校验它确实拥有解析出的 worker link。
 interface WorkerBridgeInvokeOptions {
   manageWorkerStatus?: boolean;
   reportClientId?: string;
-  /** Visible turn message clientId captured on the remote Worker for source-jump navigation. */
   senderMessageClientId?: string;
-  /** Host-only proof that dispatch returned a definite rejection, not an exception. */
   onReportRejected?: () => void;
 }
 
@@ -983,12 +898,13 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .boolean()
             .optional()
             .describe('Optional, default false. Set true for routine/background reports whose Lead turn should stay silent (no completion alert, sound, unread dot, list bump, or Task Inbox Pending promotion) unless the Lead explicitly calls notify_current_turn or fails.'),
+          summary: z.string().max(600).optional()
+            .describe('Optional 2-3 line conclusion. Reports over 1000 chars reach the Lead model as a notice with this summary; it reads the full text by report_id only when needed.'),
+          outcome: z.enum(['done', 'failed', 'blocked']).optional(),
         },
-        async ({ message, worker_id, delivery, silent }) => {
+        async ({ message, worker_id, delivery, silent, summary, outcome }) => {
           const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
           if (!authorization.ok) return text(authorization.error, true);
-          // The host owns delivery and persistence. Resolving a recipient must
-          // not bootstrap its remote Agent before the report can be retained.
           if (deps.dispatchInterAgentMessage) {
             const resolved = await resolveWorkerLink(deps, ctx, worker_id);
             if (!resolved.ok) { options.onReportRejected?.(); return text(resolved.error, true); }
@@ -1015,6 +931,8 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 ...(options.senderMessageClientId ? { senderMessageClientId: options.senderMessageClientId } : {}),
                 ...(delivery ? { delivery } : {}),
                 ...(silent === true ? { silent: true } : {}),
+                ...(summary ? { reportSummary: summary } : {}),
+                ...(outcome ? { reportOutcome: outcome } : {}),
                 onAccepted: () => { bindLiveLead(); markAccepted?.(); },
                 onAcceptedRollback: () => { markAccepted?.rollback(); },
                 meta: { source: 'mcp-tool', context: makeOrcaSendContext(
@@ -1025,7 +943,6 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               if (!result.ok) {
                 const outcome = result.dispatchOutcome;
                 if (outcome && typeof outcome === 'object' && 'code' in outcome && outcome.code === 'DELIVERY_UNKNOWN') {
-                  // This is sufficient to stop automatic retry, but not a delivered receipt.
                   accepted = true;
                   return text({ error: 'The Lead report may have arrived. Check Lead history before sending again.',
                     code: 'DELIVERY_UNKNOWN', worker_id: link.workerId, lead_session_id: link.leadSessionId }, true);
@@ -1069,19 +986,14 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           const previousFinalText = liveEntry.finalText;
           const previousLastEventAt = liveEntry.lastEventAt;
           const markLeadDispatchAccepted = prepareLeadAcceptance(liveEntry);
-          // Reporting settles the obligation, not the turn. The Host retains its captured
-          // identity until the product terminal; execution-device settlement stays separate.
           const finishReport = options.manageWorkerStatus !== false
             ? deps.captureLocalWorkerReport?.(link.workerSessionId)
             : undefined;
           let reportAccepted = false;
-          // Queued reports settle the obligation too, but have not reached the Lead yet.
           let reportReceipt: OrcaWorkerReportReceipt = { delivered: false };
           try {
             const dispatchError = await dispatchOrcaToolMessage({
               session: liveEntry.session,
-              // 宿主派发路径(dispatchInterAgentMessage)会按 workerId 反查 role 再包前缀;
-              // 这里是无宿主派发时的直发兜底,link 上没有 role,只带 worker_id。
               message: { type: 'user', content: formatAgentMessage('worker', message, link.workerId) },
               deps,
               rawContent: message,
@@ -1105,7 +1017,6 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               },
               getLogState: () => ({
                 workerStatus: liveEntry.status,
-                // 自动回报 pending 由 Host 管理；保留既有诊断字段。
                 autoBridgePending: false,
               }),
               onAccepted: markLeadDispatchAccepted,
@@ -1114,7 +1025,6 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               },
             });
             if (isHostOrcaDispatch(dispatchError)) {
-              // Host acceptance includes direct, queued and same-turn steered delivery.
               reportAccepted = true;
               reportReceipt = dispatchError.queued
                 ? { delivered: false, queuedMessageId: dispatchError.clientId }
@@ -1165,9 +1075,12 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
 
       register(
         'read_lead_history',
-        'Read user/assistant transcript rows from your owning Lead without waking or modifying the Lead. Use only when an [Orca UI Assignment] depends on Lead context. You MUST pass your worker_id.',
+        'Read user/assistant transcript rows from your owning Lead without waking or modifying the Lead. Use only when an [Orca UI Assignment] depends on Lead context, or pass report_id to read one teammate report the Lead cited. You MUST pass your worker_id.',
         {
           worker_id: z.string().min(1).describe('Required. Your assigned worker_id.'),
+          report_id: z.string().trim().min(1).max(256).optional()
+            .describe('Read only this report (full text, paged by offset) instead of transcript rows.'),
+          offset: z.number().int().nonnegative().optional().describe('With report_id: next_offset from the previous page.'),
           from_ms: z
             .number()
             .int()
@@ -1186,9 +1099,23 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .optional()
             .describe('next_cursor from the previous page.'),
         },
-        async ({ worker_id, from_ms, limit, cursor, order }) => {
+        async ({ worker_id, report_id, offset, from_ms, limit, cursor, order }) => {
           const resolved = await resolveWorkerLink(deps, ctx, worker_id);
           if (!resolved.ok) return text(resolved.error, true);
+          const trimmedReportId = report_id?.trim() ?? '';
+          if (trimmedReportId) {
+            if (!deps.readLeadReport) return text({ error: 'report reading unavailable' }, true);
+            try {
+              const page = await deps.readLeadReport({
+                leadSessionId: resolved.link.leadSessionId, reportId: trimmedReportId, offset: offset ?? 0,
+              });
+              return page
+                ? text({ worker_id: resolved.link.workerId, ...page })
+                : text({ error: 'report not found in your Lead', report_id: trimmedReportId }, true);
+            } catch {
+              return text({ error: 'report read failed', report_id: trimmedReportId }, true);
+            }
+          }
           if (!deps.readLeadHistory) {
             return text({ error: 'lead history unavailable' }, true);
           }
@@ -1281,11 +1208,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
         },
       );
 
-      // Worker 管理自己排在 Lead 队列里的回报。四个工具都只认 resolveWorkerLink 核实出的
-      // Worker 身份;宿主侧再按消息的发送方会话把关,其他发送方的条目既不可见也不可改。
       async function resolveReportQueue(workerId: string, opts: { mutates?: boolean } = {}) {
-        // 改写、撤回、合并会改变 Lead 读到的内容,与 send_to_lead 同样只允许 Worker 本体调用;
-        // 子代理的发现要先回到 Worker,不能绕过去直接改 Worker 的回报。
         if (opts.mutates) {
           const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
           if (!authorization.ok) return { ok: false as const, error: authorization.error };
@@ -1401,27 +1324,55 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     options: WorkerBridgeInvokeOptions = {},
   ) => {
     defineTools(ctx, (name, description, shape, handler) => {
-      register(name, description, shape, async (args) => {
+      const route: typeof handler = async args => {
         const runtime = resolveRuntimeMcpContext(ctx);
         if (ROOT_ONLY_WORKER_TOOLS.has(name)) {
           const authorization = authorizeSendToLeadCaller(runtime);
           if (!authorization.ok) { options.onReportRejected?.(); return text(authorization.error, true); }
         }
         const forwarded = await deps.forwardRemoteWorkerTool?.(runtime, name, args);
-        return forwarded ?? handler(args);
-      });
+        if (forwarded) {
+          const requestedReportId = typeof (args as Record<string, unknown>).report_id === 'string'
+            ? ((args as Record<string, unknown>).report_id as string).trim()
+            : '';
+          if (
+            name === 'read_lead_history'
+            && requestedReportId.length > 0
+            && !forwarded.isError
+          ) {
+            const payloadText = forwarded.content[0]?.text;
+            let parsed: Record<string, unknown> | null = null;
+            try {
+              const value = typeof payloadText === 'string' ? JSON.parse(payloadText) : null;
+              if (value && typeof value === 'object' && !Array.isArray(value)) {
+                parsed = value as Record<string, unknown>;
+              }
+            } catch {
+              parsed = null;
+            }
+            if (!parsed || typeof parsed.report_id !== 'string' || typeof parsed.text !== 'string') {
+              return text({
+                error: 'Lead does not support reading a report by report_id yet; call read_lead_history without report_id to page through Lead history instead.',
+                code: 'REPORT_READ_UNSUPPORTED',
+                report_id: requestedReportId,
+              }, true);
+            }
+          }
+          return forwarded;
+        }
+        return handler(args);
+      };
+      register(name, description, shape, args => deps.withInputAttempt ? deps.withInputAttempt(() => route(args)) : route(args));
     }, options);
   };
   const enabled = (ctx: McpProviderContext) =>
     ctx.vendorOptions?.orcaRole === 'worker'
     || ctx.vendorOptions?.orcaRemoteWorker === true
     || ctx.agentKind === 'codex'
-    // Claude also has this accessor on ordinary per-session contexts; it is not a role.
     || (ctx.agentKind === 'pi' && typeof ctx.getSessionContext === 'function');
 
   return {
     name: 'orca_worker_bridge',
-    /** Rebind a restored report only at the real Lead acceptance boundary. */
     prepareLeadReportAcceptance(sessionId: string) {
       const session = deps.getMaker().getSession(sessionId);
       if (!session) return undefined;
@@ -1433,13 +1384,10 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
       if (!enabled(ctx)) return null;
       const server = new McpServer({ name: 'orca_worker_bridge', version: '0.1.0' });
       registerRoutedTools(ctx, (name, description, shape, handler) => {
-        // MCP validates the shape before calling this handler; direct Host invocation below
-        // validates explicitly. Erase only the SDK's generic zod-v3/v4 compatibility wrapper.
         server.tool<z.ZodRawShape>(name, description, shape, async args => handler(args as z.output<z.ZodObject<typeof shape>>));
       });
       return { type: 'sdk' as const, name: 'orca_worker_bridge', instance: server };
     },
-    /** Same handlers and schemas as MCP, after the Host attests a remote Worker link. */
     async invokeTool(
       ctx: McpProviderContext, tool: string, args: Record<string, unknown>,
       options: WorkerBridgeInvokeOptions = {},

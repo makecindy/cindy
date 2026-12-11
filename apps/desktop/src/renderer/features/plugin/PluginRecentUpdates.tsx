@@ -10,7 +10,6 @@ import './plugin-detail-layout.css';
 
 type ReleaseNote = Omit<PluginMarketUpdate, 'publishedAt'> & { publishedAt?: string };
 
-/** Keep the natural line count independent of the current disclosure limit. */
 export function usePluginTextLines(text: string) {
   const ref = useRef<HTMLParagraphElement>(null);
   const [lines, setLines] = useState(0);

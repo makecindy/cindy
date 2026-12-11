@@ -13,15 +13,14 @@ import {
   REORDER_DRAG_HOLD_MS,
 } from '@/session/dragOrHoldOptions';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
+import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
 
-// Exercise the production child renderer without importing the entire native
-// navigation stack. Anchor math is covered separately; native measurement needs
-// an on-device scroll check.
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node)
-  && node.name?.text === 'AutomationGroupChildren')!;
-const compiled = ts.transpileModule(declaration.getText(source), {
+const homeFunctions = (names: readonly string[]) => source.statements.filter((node): node is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(node) && node.name !== undefined && names.includes(node.name.text));
+const automationPreviewSource = homeFunctions(['resolveHomeAutomationPreview']).map(node => node.getText(source)).join('\n');
+const compiled = ts.transpileModule([automationPreviewSource, ...homeFunctions(['AutomationGroupChildren']).map(node => node.getText(source))].join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
@@ -34,10 +33,6 @@ type RecordedPanConfig = {
   minDistance?: number;
 };
 
-// Mirrors RNGH RNPanHandler.m (iOS) pre-long-press evaluation order:
-// shouldFailUnderCustomCriteria (dist² > 100) runs before shouldActivateUnderCustomCriteria,
-// where activeOffsetY and minDistSq = max(100, minDistance²) are OR-ed without checking
-// whether the activateAfterLongPress timer has fired.
 function evaluatePanMoveBeforeLongPress(
   config: RecordedPanConfig,
   dx: number,
@@ -87,10 +82,6 @@ function extractGestureInitializer(functionName: string, variableName: string): 
   return gesture.initializer.getText(source);
 }
 
-// Unit regression for #7083 and direct-drag reorder bug:
-// - The native drag worklet must transfer only its small payload, not the project's task tree.
-// - Both project and pinned-task drag gestures must require the full long press and never
-//   activate immediately on direct vertical drags (including the 8–10pt RNGH boundary).
 it('keeps task data out of the project drag worklet and requires long press before project/pinned drag activates', () => {
   const require = createRequire(import.meta.url);
   const { transformSync } = require('@babel/core');
@@ -131,8 +122,6 @@ it('keeps task data out of the project drag worklet and requires long press befo
   const pinnedStart = vi.fn(), pinnedMove = vi.fn(), pinnedFinish = vi.fn();
   buildPinned('session-1', pinnedStart, vi.fn(), pinnedMove, pinnedFinish);
 
-  // Serializable conversion enumerates captured objects, including their
-  // nested fields. A single sentinel task collection catches the old transfer.
   const visited = new Set<object>();
   function inspect(value: unknown) {
     if (!value || typeof value !== 'object' || visited.has(value)) return;
@@ -144,12 +133,10 @@ it('keeps task data out of the project drag worklet and requires long press befo
   expect(() => Object.values(projectPan.callbacks).forEach(callback => inspect(callback.__closure))).not.toThrow();
 
   for (const [label, config] of [['project', projectPan.config], ['pinned', pinnedPan.config]] as const) {
-    // Direct vertical drag / list scroll without long-pressing must never activate drag.
     expect(evaluatePanMoveBeforeLongPress(config, 0, 8.5), `${label} dy=8.5`).toBe('possible');
     expect(evaluatePanMoveBeforeLongPress(config, 0, -9), `${label} dy=-9`).toBe('possible');
     expect(evaluatePanMoveBeforeLongPress(config, 0, 10), `${label} dy=10`).toBe('possible');
     expect(evaluatePanMoveBeforeLongPress(config, 0, 15), `${label} dy=15`).toBe('fail');
-    // Direct horizontal swipe must fail out to Swipeable rather than activating drag.
     expect(evaluatePanMoveBeforeLongPress(config, 12, 0), `${label} dx=12`).toBe('fail');
     expect(evaluatePanMoveBeforeLongPress(config, -12, 0), `${label} dx=-12`).toBe('fail');
     expect(config.activateAfterLongPress, label).toBe(REORDER_DRAG_HOLD_MS);
@@ -174,7 +161,7 @@ it('keeps task data out of the project drag worklet and requires long press befo
   expect(pinnedFinish).toHaveBeenCalledOnce();
 });
 
-function renderChildren(count: number, anchor: number, old = false) {
+function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}) {
   const now = Date.now();
   const items = Array.from({ length: count }, (_, i) => toRemoteSessionListItem({
     id: `s${i}`, title: `Run ${i}`, status: 'active', agentKind: 'codex', model: 'model', workingDir: '/repo',
@@ -187,6 +174,7 @@ function renderChildren(count: number, anchor: number, old = false) {
     require: () => jsxRuntime,
     useHomeStyles: () => ({}), useTheme: () => ({ colors: {} }),
     useTranslation: () => ({ t: () => '' }), useRemoteHomeStatusVersion: () => 0,
+    useHomeActiveSelection: () => activeSelection,
     getRemoteSessionPreviewCollapse, PROJECT_PREVIEW_LIMIT: 5,
     remoteSessionStore: { isSessionRunning: () => false },
     useContext: () => ({ scrollY: { value: 0 }, viewportHeight: 800 }), HomeListViewportContext: {},
@@ -197,10 +185,11 @@ function renderChildren(count: number, anchor: number, old = false) {
     PROJECT_CHILD_WINDOW_THRESHOLD: 20, PROJECT_CHILD_WINDOW_OVERSCAN: 4, PROJECT_CHILD_WINDOW_SIZE: 15,
     Reanimated: { View: 'animated-view' }, View: 'view', HomeProjectWindowAnchorTracker: 'tracker',
     HomeSessionRow: 'row', SwipeableSessionRow: 'swipe', Fragment,
-    Pressable: 'button', Text: 'text', ChevronRight: 'chevron', iconSize: {}, iconStroke: {},
+    HomeReadingRow: 'button', Pressable: 'button', Text: 'text', ChevronRight: 'chevron', iconSize: {}, iconStroke: {},
   };
   const render = new Function(...Object.keys(dependencies), `${compiled}; return AutomationGroupChildren;`)(...Object.values(dependencies));
-  const tree = render({ group: { key: 'group', items, sessionCount: count }, testID: 'fixture',
+  const group = { key: 'group', items, sessionCount: count };
+  const tree = render({ group, testID: 'fixture',
     onOpenSession, onOpenGroup: () => {}, inBlock: true, swipe: { registry: {}, onArchive: vi.fn() } });
   const elements: ReactElement<Record<string, any>>[] = [];
   function visit(node: ReactNode) {
@@ -211,7 +200,7 @@ function renderChildren(count: number, anchor: number, old = false) {
     });
   }
   visit(tree);
-  return { elements, onOpenSession };
+  return { elements, group, onOpenSession };
 }
 
 it('bounds 200 recent runs before layout, while scrolling, and when reversing to the beginning', () => {
@@ -234,9 +223,6 @@ it('bounds 200 recent runs before layout, while scrolling, and when reversing to
   }
 });
 
-// PR #6298 review: retained expanded groups must not multiply initial native
-// mounts (23 groups x 23 rows). Unit tier, actual production child renderer;
-// earlier coverage allowed every unmeasured group to mount a full window.
 it('does not eagerly mount runs for multiple unmeasured expanded groups', () => {
   const rows = Array.from({ length: 23 }, () => renderChildren(23, -1).elements)
     .flat().filter(node => node.type === 'row');
@@ -248,6 +234,42 @@ it('preserves small previews and the view-all action for old runs', () => {
   const { elements } = renderChildren(200, -1, true);
   expect(elements.filter(node => node.type === 'row')).toHaveLength(5);
   expect(elements.filter(node => node.type === 'button')).toHaveLength(1);
+});
+
+it('keeps only the selected old run in the iPad sidebar preview without reordering other runs', () => {
+  const rows = (selection: HomeActiveSelection, count = 8) => renderChildren(count, -1, true, selection).elements;
+  const ids = (elements: ReturnType<typeof rows>) => elements.filter(node => node.type === 'row').map(node => node.props.item.session.id);
+  const firstRuns = ['s0', 's1', 's2', 's3', 's4'];
+  const sidebar = { highlightSidebarSelection: true };
+  const selectedOldRun = rows({ ...sidebar, sessionId: 's6' });
+  expect(ids(selectedOldRun)).toEqual([...firstRuns, 's6']);
+  expect(selectedOldRun.filter(node => node.type === 'button')).toHaveLength(1);
+  expect(ids(rows({ sessionId: 's6' }))).toEqual(firstRuns);
+  expect(ids(rows({ ...sidebar, sessionId: 's2' }))).toEqual(firstRuns);
+  expect(ids(rows({ ...sidebar, sessionId: 'unrelated' }))).toEqual(firstRuns);
+  const lastHiddenRun = rows({ ...sidebar, sessionId: 's5' }, 6);
+  expect(ids(lastHiddenRun)).toEqual([...firstRuns, 's5']);
+  expect(lastHiddenRun.some(node => node.type === 'button')).toBe(false);
+});
+
+it.each([6, 8])('keeps outer list spacer height equal to the rendered rows for an expanded group of %i old runs', (count) => {
+  const sidebar = { highlightSidebarSelection: true, sessionId: 's5' };
+  const { group, elements } = renderChildren(count, -1, true, sidebar);
+  const rowHeight = 60;
+  const viewAllHeight = 54;
+  const estimateSource = [automationPreviewSource, ...homeFunctions(['estimateHomeProjectChildHeight']).map(node => node.getText(source))].join('\n');
+  const estimateCode = ts.transpileModule(estimateSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const estimateHeight = new Function('estimateHomeSessionRowHeight', 'getRemoteSessionPreviewCollapse',
+    'PROJECT_PREVIEW_LIMIT', 'remoteSessionStore', 'HOME_AUTOMATION_VIEW_ALL_ROW_HEIGHT',
+    `${estimateCode}\nreturn estimateHomeProjectChildHeight;`)(
+    () => rowHeight, getRemoteSessionPreviewCollapse, 5, { isSessionRunning: () => false }, viewAllHeight,
+  );
+  const height = estimateHeight({ automationGroup: group }, new Set([group.key]), false, false, sidebar.sessionId);
+  const expectedHeight = rowHeight * (1 + elements.filter(node => node.type === 'row').length)
+    + viewAllHeight * elements.filter(node => node.type === 'button').length;
+  const offsets = buildHomeProjectChildOffsets([height, ...Array.from({ length: 30 }, () => rowHeight)]);
+  expect(resolveHomeProjectChildWindow({ anchor: 4, childOffsets: offsets, overscan: 3, windowSize: 15 }).leadingSpacerHeight)
+    .toBe(expectedHeight);
 });
 
 it('connects native layout and scroll measurements through the real tracker to rendered rows', () => {
@@ -280,6 +302,7 @@ it('connects native layout and scroll measurements through the real tracker to r
     exports: {}, require: () => jsxRuntime,
     useHomeStyles: () => ({}), useTheme: () => ({ colors: {} }),
     useTranslation: () => ({ t: () => '' }), useRemoteHomeStatusVersion: () => 0,
+    useHomeActiveSelection: () => ({}),
     getRemoteSessionPreviewCollapse, PROJECT_PREVIEW_LIMIT: 5,
     remoteSessionStore: { isSessionRunning: () => false },
     useContext, HomeListViewportContext: Viewport, useState,
@@ -296,7 +319,6 @@ it('connects native layout and scroll measurements through the real tracker to r
       <button data-row={item.session.id} onClick={() => onOpenSession(item)}>{item.title}</button>,
     Fragment,
   };
-  // Both production functions execute; only the native measurement/worklet bridge is simulated.
   const Group = new Function(...Object.keys(dependencies), `${compiled}\n${trackerCode}\nreturn AutomationGroupChildren;`)(...Object.values(dependencies));
   const now = Date.now();
   const items = Array.from({ length: 200 }, (_, i) => toRemoteSessionListItem({
@@ -323,7 +345,7 @@ it('connects native layout and scroll measurements through the real tracker to r
     act(() => onLayout());
     frame(2400, 0);
     expect(rows()).toHaveLength(0);
-    frame(1200, 1200); // Preload one viewport before actually becoming visible.
+    frame(1200, 1200);
     expect(rows()).toHaveLength(23);
     expect(rows()[0].dataset.row).toBe('s0');
     frame(200, 2200);
@@ -332,17 +354,15 @@ it('connects native layout and scroll measurements through the real tracker to r
     expect(rows()[0].dataset.row).toBe('s96');
     act(() => rows()[0].click());
     expect(open).toHaveBeenLastCalledWith(items[96]);
-    frame(null, 6500); // A transient native measurement failure must not blank the list.
+    frame(null, 6500);
     expect(rows()[0].dataset.row).toBe('s96');
     frame(-11800, 12000);
     expect(rows().at(-1)?.dataset.row).toBe('s199');
     frame(-12000, 12200);
-    // Leaving the viewport must not discard the last bounded window: a
-    // reverse scroll can reveal it before the JS update is delivered.
     expect(rows().at(-1)?.dataset.row).toBe('s199');
-    frame(-13000, 13200); // Far outside the preload band: release nested rows.
+    frame(-13000, 13200);
     expect(rows()).toHaveLength(0);
-    frame(-12400, 12600); // Preload the tail before it re-enters on reversal.
+    frame(-12400, 12600);
     expect(rows().at(-1)?.dataset.row).toBe('s199');
     frame(-11800, 12000);
     expect(rows().at(-1)?.dataset.row).toBe('s199');

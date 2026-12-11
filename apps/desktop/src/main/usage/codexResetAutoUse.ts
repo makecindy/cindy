@@ -18,7 +18,6 @@ export function parseCodexResetAutoUse(raw: unknown): CodexResetAutoUseSettings 
     expiring: v.expiring, expiryMinutes: v.expiryMinutes };
 }
 
-/** Only the ordinary Codex weekly bucket triggers low quota; a different model's bucket cannot spend a card. */
 export function shouldAutoUseCodexReset(snapshot: MobileCodexRateLimitsResult, now: number): boolean {
   const settings = snapshot.autoUse?.settings;
   if (!settings?.enabled || !snapshot.resetOffer || snapshot.resetOffer.retryOnly
@@ -59,7 +58,6 @@ export interface CodexResetAutoUseFailureInfo {
   backoffMs: number;
 }
 
-/** Map an error to a fixed, privacy-safe category without leaking raw error messages or credentials. */
 export function classifyCodexResetAutoUseError(error: unknown): CodexResetAutoUseErrorCategory {
   if (error && typeof error === 'object') {
     const record = error as { name?: unknown; reason?: unknown; code?: unknown; message?: unknown };
@@ -102,11 +100,9 @@ export function classifyCodexResetAutoUseError(error: unknown): CodexResetAutoUs
 export interface CodexResetAutoUseDeps {
   scope(): string;
   read(providerId: string): Promise<MobileCodexRateLimitsResult>;
-  /** A synchronous final check immediately before the upstream request. */
   authorized(providerId: string, snapshot: MobileCodexRateLimitsResult): boolean;
   consume(providerId: string, key: string, authorized: () => boolean): Promise<MobileCodexRateLimitResetResult>;
   record(providerId: string, snapshot: MobileCodexRateLimitsResult, at: number): Promise<void>;
-  /** Wait for the web quota used by Pi/Claude Code before checking existing waits. */
   refreshWeb(providerId: string, options?: { redeemed?: boolean }): Promise<void>;
   restored(providerId: string, snapshot: MobileCodexRateLimitsResult): Promise<void>;
   now(): number;
@@ -122,10 +118,6 @@ export type CodexAutoUseAccountChangeAction =
   | { kind: 'reset-provider'; providerId: string; check: true }
   | { kind: 'reset-owner'; check: false };
 
-/**
- * Scope subscription pool change notifications so a single account's reset refresh never clears
- * failure backoff for unrelated providers, and routine `usage`/`load` events are ignored.
- */
 export function resolveCodexAutoUseAccountChangeAction(
   provider: string,
   resetAccountId: string | undefined,
@@ -142,7 +134,6 @@ export function resolveCodexAutoUseAccountChangeAction(
   return { kind: 'ignore' };
 }
 
-/** Routine subscription pool `usage`/`load` events must not clear failure backoff for another failing provider. */
 export function shouldResetCodexAutoUseBackoffForAccountChange(
   provider: string,
   resetAccountId?: string,
@@ -151,19 +142,15 @@ export function shouldResetCodexAutoUseBackoffForAccountChange(
   return resolveCodexAutoUseAccountChangeAction(provider, resetAccountId, change, id => id).kind !== 'ignore';
 }
 
-/** One in-flight check per owner/account. Consumption itself shares the manual reset service's lock and key. */
 export class CodexResetAutoUse {
   private readonly pending = new Map<string, Promise<void>>();
   private readonly attempts = new Map<string, string>();
-  /** Normal healthy check cooldown (30s); never cleared by resetFailureBackoff. */
   private readonly cooldown = new Map<string, number>();
-  /** Exponential failure backoff deadline (1m..15m); tracked separately from healthy cooldown. */
   private readonly failureBackoffUntil = new Map<string, number>();
   private readonly consecutiveFailures = new Map<string, number>();
   private readonly backoffGeneration = new Map<string, number>();
   constructor(private readonly deps: CodexResetAutoUseDeps) {}
 
-  /** Clear failure backoff for the current owner (optionally one provider) without disturbing healthy cooldowns. */
   resetFailureBackoff(providerId?: string): void {
     const scopePrefix = `${this.deps.scope()}:`;
     const keys = providerId !== undefined
@@ -191,7 +178,6 @@ export class CodexResetAutoUse {
     if (existing) return existing;
     const generation = this.backoffGeneration.get(key) ?? 0;
     let stage: CodexResetAutoUseFailureStage = 'read';
-    // Reading also broadcasts usage. Deferring the read installs the in-flight guard before that callback.
     const run = Promise.resolve().then(async () => {
       const now = this.deps.now();
       if (Math.max(this.cooldown.get(key) ?? 0, this.failureBackoffUntil.get(key) ?? 0) > now) return;
@@ -217,7 +203,6 @@ export class CodexResetAutoUse {
           return;
         }
         if (result.outcome === 'reset' || result.outcome === 'alreadyRedeemed') {
-          // Persistence failure cannot turn a completed redemption into a second attempt.
           try {
             await this.deps.record(providerId, snapshot, this.deps.now());
           } catch (error) {
@@ -239,7 +224,6 @@ export class CodexResetAutoUse {
           }
         }
       } else {
-        // Another device/manual action may have restored quota. Resume only existing eligible waits.
         stage = 'refresh';
         await this.deps.refreshWeb(providerId, { redeemed: false });
         stage = 'restored';
@@ -248,8 +232,6 @@ export class CodexResetAutoUse {
       this.consecutiveFailures.delete(key);
       this.failureBackoffUntil.delete(key);
     }).catch((error) => {
-      // Failed checks are governed by failureBackoffUntil (or immediately retryable after a backoff reset),
-      // never by the healthy NORMAL_COOLDOWN_MS window.
       this.cooldown.delete(key);
       let failures = 0;
       let backoffMs = 0;

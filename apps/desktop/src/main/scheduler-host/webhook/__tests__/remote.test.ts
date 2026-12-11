@@ -9,14 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { scheduleWebhookPreset, type Schedule, type Scheduler, type ScheduleWebhookSource } from '@cindy/maker-scheduler';
 import { WebSocketServer, type WebSocket } from 'ws';
 
-// 测试价值
-// - 生产入口与可观察结果：ScheduleWebhookHost 经真实 HTTP 与 WebSocket 连到合同相同的假服务器；
-//   断言它发出的请求、ack 时机和任务收到的事件。
-// - 规则依据：docs/product-rules/schedule-webhook-trigger.md 的账号要求，cindy-server docs/webhook-server.md。
-// - 现有覆盖缺口：host.test.ts 只覆盖开发版的本机入口，服务器通道是新代码。
-// - 最小失败输入：未登录、落盘失败、token 到期、账号封停、地址数超限、重发批次。
-// - tier：unit，只用回环地址和临时目录。
-
 const dirs = vi.hoisted(() => ({ root: '' }));
 
 vi.mock('electron', () => ({
@@ -57,13 +49,11 @@ interface FakeEndpoint {
   events: string[];
   format: unknown;
   hasSecret: boolean;
-  /** 只在假服务器里记录，用来断言客户端提交了什么。 */
   secret?: string;
   status: 'active' | 'suspended';
   lastReceivedAt: string | null;
 }
 
-/** 与 webhook-server 合同相同的最小实现。 */
 class FakeServer {
   github: { available: boolean; login: string; endpointId: string; repositories: string[]; unavailable?: string[];
     installUrl?: string; userAuthorization?: boolean; prSubscriptions?: boolean; dailyQuotaExempt?: boolean; automationSubscriptions?: boolean; deliveryHealthy?: boolean } | null = null;
@@ -84,6 +74,8 @@ class FakeServer {
   endpointLimit = Infinity;
   suspended = false;
   unavailable = false;
+  rateLimit: { retryAfter?: string; route?: string } | null = null;
+  githubSubscriptionUnavailable = false;
   rejectDeletes = false;
   rejectUpsert = false;
   dropNextUpsertResponse = false;
@@ -98,6 +90,9 @@ class FakeServer {
       this.upgrades += 1;
       if (this.rejectUpgrades > 0 || req.headers.authorization !== `Bearer ${this.validToken}`) {
         this.rejectUpgrades = Math.max(this.rejectUpgrades - 1, 0);
+        socket.once('error', (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ECONNRESET') throw error;
+        });
         socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         return;
       }
@@ -135,6 +130,11 @@ class FakeServer {
       };
       if (req.headers.authorization !== `Bearer ${this.validToken}`) return reply(401, { error: { code: 'UNAUTHORIZED' } });
       if (this.unavailable) return reply(503);
+      if (this.rateLimit && (!this.rateLimit.route || this.rateLimit.route === route)) {
+        res.writeHead(429, { 'content-type': 'application/json',
+          ...(this.rateLimit.retryAfter ? { 'retry-after': this.rateLimit.retryAfter } : {}) });
+        return res.end(JSON.stringify({ error: { code: 'RATE_LIMITED' } }));
+      }
       if (this.suspended) return reply(403, { error: { code: 'WEBHOOK_ACCOUNT_SUSPENDED' } });
       const upsert = route.match(/^PUT \/api\/v1\/endpoints\/by-schedule\/(.+)$/);
       const secret = route.match(/^PUT \/api\/v1\/endpoints\/(.+)\/secret$/);
@@ -173,6 +173,7 @@ class FakeServer {
       }
       if (this.github && route === 'PUT /api/v1/github/repositories') {
         this.githubSubscriptionBodies.push(body());
+        if (this.githubSubscriptionUnavailable) return reply(503);
         const requested = body().repositories as string[];
         const accepted = requested.filter(repo => !this.githubAllowedRepositories || this.githubAllowedRepositories.includes(repo));
         this.github.repositories = accepted;
@@ -236,8 +237,6 @@ class FakeServer {
 
 const event = (deliveryId: string, name = 'pull_request') => ({ deliveryId, event: name, receivedAt: 1 });
 
-// Unit: late reads and queued mutations must remain bound to the original account.
-// This race is not exercised by the ordinary connected-server lifecycle tests.
 it('换账号后拒绝迟到清单和未发送的旧释放操作', async () => {
   let finish!: (response: Response) => void;
   const request = vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; }));
@@ -304,8 +303,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     fs.rmSync(dirs.root, { recursive: true, force: true });
   });
 
-  // Real HTTP/WS and durable Host queue: repository selection, event filtering, dedup,
-  // task invocation and pause use the same path as ordinary automatic tasks.
   it('runs a selected repository automation from App events without creating a task Webhook address', async () => {
     server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [],
       prSubscriptions: true, dailyQuotaExempt: true, automationSubscriptions: true };
@@ -342,8 +339,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     } finally { await host.stop(); vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
-  // PR #9378: a transient status failure cannot ACK an automation event
-  // that was never persisted. Real Host + HTTP/WS + disk queue, unit tier.
   it('retries App automation batches after a transient status failure without ACKing lost events', async () => {
     server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], automationSubscriptions: true };
     const task = schedule('app-retry', ['issue_comment.created'], { preset: 'github-app', repositories: ['example/project'] });
@@ -365,8 +360,114 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(host.status(task)?.received).toBe(1);
   });
 
-  // Overflow has no repository/event provenance. It must not wake scripts or
-  // agents outside their selected filters; known matching details still persist.
+  it('runs every App automation matched by one GitHub event with a single endpoint reload', async () => {
+    server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], automationSubscriptions: true };
+    const tasks = ['suite-a', 'suite-b', 'suite-c'].map(id =>
+      schedule(id, ['check_suite.completed'], { preset: 'github-app', repositories: ['example/project'] }));
+    await start(tasks);
+    await vi.waitFor(() => expect(tasks.every(task => host.status(task)?.connected)).toBe(true));
+    const reloads = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      server.push({ batchId: 'suite', endpointId: 'whk-github', scheduleId: '__github_pr_watch__', omitted: 0,
+        events: [{ deliveryId: 'suite-1', event: 'check_suite', action: 'completed', repository: 'example/project', receivedAt: Date.now() }] });
+      await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'suite' }));
+      expect(tasks.map(task => host.status(task)?.received)).toEqual([1, 1, 1]);
+      vi.setSystemTime(Date.now() + 120_000);
+      const before = reloads();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(3));
+      expect(reloads() - before).toBe(1);
+      await host.refreshStatus();
+      expect(reloads() - before).toBe(1);
+    } finally { await host.stop(); vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it('reports an expired manual address only for a known endpoint until reconciliation succeeds', async () => {
+    const task = schedule('manual', [], { preset: 'github' });
+    const fresh = schedule('new', [], { preset: 'github' });
+    const suspended = schedule('suspended', [], { preset: 'github' });
+    const released = schedule('released', [], { preset: 'github' });
+    server.accountManagement = true;
+    server.releases.set(released.id, 'release-1');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      await start([task, suspended, released]);
+      await vi.waitFor(() => expect(host.status(task)?.connected).toBe(true));
+      await host.refreshStatus();
+      const url = server.endpoints.get(task.id)!.url;
+      server.endpoints.get(suspended.id)!.status = 'suspended';
+      await vi.advanceTimersByTimeAsync(60_000);
+      await host.refreshStatus();
+      expect(host.status(suspended)?.problem).toBe('suspended');
+      await vi.advanceTimersByTimeAsync(60_000);
+      const firstFailure = Date.now();
+      server.rateLimit = { retryAfter: '120' };
+      await host.refreshStatus();
+      const requests = server.requests.length;
+      scheduler.schedules.push(fresh);
+      scheduler.emit('changed');
+      await vi.advanceTimersByTimeAsync(119_999);
+      await host.refreshStatus();
+      expect(server.requests).toHaveLength(requests);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(server.requests).toHaveLength(requests + 1));
+      await vi.advanceTimersByTimeAsync(firstFailure + 599_999 - Date.now());
+      expect(host.status(task)?.url).toBe(url);
+      expect(host.status(task)?.problem).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(host.status(task)?.url).toBeUndefined();
+      expect(host.status(task)?.problem).toBe('failed');
+      expect(host.status(fresh)?.problem).toBeUndefined();
+      expect(host.status(suspended)?.problem).toBe('suspended');
+      expect(host.status(released)?.problem).toBe('released');
+      server.rateLimit = null;
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      await vi.waitFor(() => expect(host.status(task)?.url).toBe(url));
+      expect(host.status(task)?.problem).toBeUndefined();
+    } finally { await host.stop(); vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it('keeps App automations deliverable through a rate-limited refresh, honors Retry-After, then reports a lasting failure', async () => {
+    server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], automationSubscriptions: true };
+    const task = schedule('app-limited', ['issue_comment.created'], { preset: 'github-app', repositories: ['example/project'] });
+    await start([task]);
+    await vi.waitFor(() => expect(host.status(task)?.connected).toBe(true));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      batchWarning.mockClear();
+      server.rateLimit = { retryAfter: '120' };
+      const before = server.requests.length;
+      server.sockets.at(-1)!.send(JSON.stringify({ type: 'endpoints-changed' }));
+      await vi.waitFor(() => expect(batchWarning).toHaveBeenCalledWith('[schedule-webhook] sync failed',
+        expect.objectContaining({ error: expect.stringContaining('429 RATE_LIMITED') })));
+      expect(server.requests.length - before).toBe(1);
+      expect(host.status(task)).toMatchObject({ connected: true });
+      expect(host.status(task)?.problem).toBeUndefined();
+
+      for (let index = 0; index < 4; index += 1) server.sockets.at(-1)!.send(JSON.stringify({ type: 'endpoints-changed' }));
+      await host.refreshStatus();
+      server.push({ batchId: 'limited', endpointId: 'whk-github', scheduleId: '__github_pr_watch__', omitted: 0,
+        events: [{ deliveryId: 'limited-comment', event: 'issue_comment', action: 'created', repository: 'example/project', receivedAt: Date.now() }] });
+      await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'limited' }));
+      expect(host.status(task)?.received).toBe(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(server.requests.length - before).toBe(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(server.requests.length - before).toBe(2));
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(host.status(task)).toMatchObject({ connected: false, problem: 'failed' });
+
+      server.rateLimit = null;
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      await vi.waitFor(() => expect(host.status(task)?.connected).toBe(true));
+      expect(host.status(task)?.problem).toBeUndefined();
+    } finally { await host.stop(); vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
   it('does not widen App task filters for shared overflow metadata', async () => {
     server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], automationSubscriptions: true };
     const release = schedule('release', ['release.published'], { preset: 'github-app', repositories: ['example/project'] });
@@ -382,9 +483,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(host.status(matching)?.received).toBe(1);
   });
 
-  // PR #8470: disabling while disconnected, then enabling with a new trigger
-  // identity must revoke the previous URL/key even across a process restart.
-  // Existing lifecycle tests only disabled while the server was reachable.
   it.each(['signed-out', 'offline'])('replaces the old address after %s disable/re-enable and restart', async (mode) => {
     const original = schedule('s1');
     await start([original]);
@@ -411,8 +509,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(server.requests.filter((r) => r === 'DELETE /api/v1/endpoints/whk-s1-r')).toHaveLength(1);
   });
 
-  // Unit: a successful server mutation with a lost reply must still be revoked
-  // after the next local identity change; normal offline tests never create it.
   it('remembers an address created by a PUT whose response was lost', async () => {
     server.dropNextUpsertResponse = true;
     await start([schedule('s1')]);
@@ -428,15 +524,11 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(host.status(enabled)?.url).not.toBe(oldUrl);
   });
 
-  // Unit: failed revocation must not expose the old connection or accept its
-  // queued events. Once recovered, only batches for the replacement can queue.
   it('withholds the old connection until revocation succeeds and ignores its late batches', async () => {
     const original = schedule('s1');
     await start([original]);
     await host.setSecret(original);
     await vi.waitFor(() => expect(host.status(original)?.connected).toBe(true));
-    // Welcome starts an asynchronous reconcile; connected alone is not a ready
-    // baseline for the revocation scenario below.
     await host.refreshStatus();
     server.push({ batchId: 'before-disable', endpointId: 'whk-s1', scheduleId: 's1', events: [event('before-disable')], omitted: 0 });
     await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'before-disable' }));
@@ -476,8 +568,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(fs.existsSync(path.join(dirs.root, 'schedule-webhooks', 'secrets'))).toBe(false);
   });
 
-  // Account release is authoritative even while the local schedule stays enabled.
-  // A normal reconnect must not recreate it; only explicit restore receives a new URL.
   it('账号释放后刷新清单并阻止重建，明确重新连接才生成新地址', async () => {
     server.accountManagement = true;
     await start([schedule('s1')]);
@@ -540,7 +630,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
   it('清掉服务器上已不存在任务的地址；筛选没变时不重复写入', async () => {
     const stored = { url: 'u', format: GITHUB_FORMAT, hasSecret: true, status: 'active' as const, lastReceivedAt: null };
     server.endpoints.set('gone', { ...stored, id: 'whk-gone', scheduleId: 'gone', events: [] });
-    // 服务器返回的键顺序与本机预设不同，也不应判为有变化。
     server.endpoints.set('s1', { ...stored, id: 'whk-s1', scheduleId: 's1', events: ['a', 'b'], format: { fields: GITHUB_FORMAT.fields, ping: GITHUB_FORMAT.ping, signature: GITHUB_FORMAT.signature, version: 1 } });
     await start([schedule('s1', ['b', 'a'])]);
     await vi.waitFor(() => expect(server.endpoints.has('gone')).toBe(false));
@@ -656,8 +745,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     await vi.waitFor(() => expect(host.status(schedule('s1'))?.connected).toBe(true));
     server.sockets[0]?.close(4409, 'replaced');
     await vi.waitFor(() => expect(host.status(schedule('s1'))?.connected).toBe(false));
-    // PR #8470: the old test only waited; normal status/scheduler refreshes
-    // must also leave the replacement connection alone (real HTTP/WS fixture).
     await host.refreshStatus();
     scheduler.emit('changed');
     await host.refreshStatus();
@@ -729,7 +816,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
     expect(server.endpoints.has('s2')).toBe(false);
   });
 
-  // 服务器版本落后于客户端时，它拒绝的是格式本身：这不是暂时性的，不能显示成“暂时不可用”。
   it('服务器不认发送方格式时不显示成暂时不可用', async () => {
     server.rejectUpsert = true;
     await start([schedule('s1', ['push'])]);
@@ -746,8 +832,6 @@ describe('ScheduleWebhookHost 服务器通道', () => {
   });
 });
 
-// New protocol outcome: managed GitHub events reach only active PR follow-up gates,
-// through the production remote receiver; stale account deliveries cannot cross owners.
 it('returns the completed GitHub snapshot even when another refresh is queued', async () => {
   const server = new FakeServer();
   server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [] };
@@ -756,13 +840,11 @@ it('returns the completed GitHub snapshot even when another refresh is queued', 
     refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
   try {
     await remote.sync([]);
-    // Opening settings and regaining focus can ask for the same state together.
     const results = await Promise.allSettled([remote.githubStatus(), remote.githubStatus()]);
     for (const result of results) {
       expect(result.status).toBe('fulfilled');
       if (result.status === 'fulfilled') expect(result.value.login).toBe('example-user');
     }
-    // A genuine failed refresh must still reject instead of claiming stale success.
     server.unavailable = true;
     await expect(remote.githubStatus()).rejects.toThrow('GITHUB_CONNECTION_UNAVAILABLE');
     server.unavailable = false;
@@ -770,10 +852,6 @@ it('returns the completed GitHub snapshot even when another refresh is queued', 
   } finally { remote.stop(); await server.close(); }
 });
 
-// server-channel-review「失败、重试与恢复」：服务器持续 5xx 时，旧实现每 60 秒重试一次，任务
-// 每次变化（运行结束、下次触发时间更新）还会立刻再请求，一台机器 6 小时 659 次失败请求。
-// 最小失败输入：同步失败后连发 5 次任务变化 → 旧实现 5 次 GET /endpoints，现在 0 次；
-// 重试间隔 60 秒 → 约 120 秒；恢复后清零。生产入口：ScheduleWebhookRemote.sync/refresh + 假服务器。
 it('backs off failed endpoint syncs instead of retrying on every task change', async () => {
   const server = new FakeServer();
   const baseUrl = await server.listen();
@@ -792,14 +870,12 @@ it('backs off failed endpoint syncs instead of retrying on every task change', a
 
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => expect(listCalls()).toBe(2));
-    // Second failure: 120s with up to 20% jitter, so nothing within the first 90s.
     await vi.advanceTimersByTimeAsync(90_000);
     expect(listCalls()).toBe(2);
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => expect(listCalls()).toBe(3));
     expect(warn).toHaveBeenLastCalledWith('[schedule-webhook] sync failed', expect.objectContaining({ failures: 3 }));
 
-    // Explicit refreshes (opening the status panel, server notices) still try immediately.
     server.unavailable = false;
     await remote.refresh();
     expect(listCalls()).toBe(4);
@@ -808,8 +884,6 @@ it('backs off failed endpoint syncs instead of retrying on every task change', a
     expect(server.endpoints.has('after-recovery')).toBe(true);
     await vi.advanceTimersByTimeAsync(300_000);
     expect(listCalls()).toBe(4);
-    // Recovery must cancel the old 4-minute timer: a fresh failure retries
-    // after the first backoff interval, not the previous timer's remainder.
     server.unavailable = true;
     await remote.refresh();
     expect(listCalls()).toBe(5);
@@ -818,10 +892,190 @@ it('backs off failed endpoint syncs instead of retrying on every task change', a
   } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
 });
 
-// Regression value (server-channel-review: retry paths must not multiply): the existing
-// task-change test misses WebSocket pings. With a live socket and failed HTTP sync,
-// each ping used to issue another GET /endpoints. This unit test exercises the
-// production sync/ping path against the loopback fake server and counts requests.
+it('coalesces per-run and status refreshes into one reload and reuses a fresh snapshot', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const reloads = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    await remote.sync([schedule('s1')]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    await vi.waitFor(() => expect(reloads()).toBe(2));
+    await remote.refresh();
+    expect(reloads()).toBe(3);
+    await Promise.all([remote.refresh({ passive: true }), remote.refresh({ passive: true }), remote.refreshIfStale()]);
+    expect(reloads()).toBe(3);
+    clock.mockReturnValue(now + 61_000);
+    const first = remote.refresh({ passive: true });
+    await vi.waitFor(() => expect(reloads()).toBe(4));
+    await Promise.all([first, remote.refresh({ passive: true }), remote.refreshIfStale()]);
+    expect(reloads()).toBe(4);
+    await Promise.all([remote.refresh(), remote.refresh(), remote.refresh({ passive: true })]);
+    expect(reloads()).toBe(5);
+    expect(remote.canDeliver('s1')).toBe(true);
+  } finally { clock.mockRestore(); remote.stop(); await server.close(); }
+});
+
+it('honors a rate limit discovered after a follow-up refresh has already been queued', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  let finish!: (response: Response) => void;
+  const limitedResponse = new Promise<Response>(resolve => { finish = resolve; });
+  const request = vi.fn(fetch);
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch: request, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    await remote.sync([]);
+    request.mockClear();
+    request.mockReturnValueOnce(limitedResponse);
+    const first = remote.refresh();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    const queued = remote.refresh();
+    finish(new Response(null, { status: 429, headers: { 'retry-after': '120' } }));
+    await Promise.all([first, queued]);
+    expect(request).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(request).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(server.requests.filter(route => route === 'GET /api/v1/endpoints')).toHaveLength(2));
+  } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+});
+
+it('stops the endpoint sync on a rate-limited upsert and retries the pending writes after Retry-After', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    const limitedRoute = 'PUT /api/v1/endpoints/by-schedule/first';
+    server.rateLimit = { retryAfter: '120', route: limitedRoute };
+    await remote.sync([schedule('first'), schedule('second')]);
+    expect(server.requests.at(-1)).toBe(limitedRoute);
+    expect(server.endpoints.size).toBe(0);
+    const requests = server.requests.length;
+    server.rateLimit = null;
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(server.requests).toHaveLength(requests);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect([...server.endpoints.keys()]).toEqual(['first', 'second']));
+  } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+});
+
+it.each(['PUT', 'DELETE'])('keeps the delivery grace period expired until endpoint %s succeeds', async method => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const existing = schedule('existing');
+  const changing = schedule('changing');
+  const writing = vi.fn();
+  let writeResponse: Promise<Response> | undefined;
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch: (input, init) => {
+      if (writeResponse && init?.method === method) {
+        writing();
+        return writeResponse;
+      }
+      return fetch(input, init);
+    }, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  let finishWrite!: (response: Response) => void;
+  try {
+    await remote.sync(method === 'PUT' ? [existing] : [existing, changing]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    await remote.refresh();
+    writeResponse = Promise.resolve(new Response(null, { status: 503 }));
+    await remote.sync(method === 'PUT' ? [existing, changing] : [existing]);
+    expect(remote.canDeliver(existing.id)).toBe(true);
+    clock.mockReturnValue(now + 5 * 60_000);
+    await remote.refresh();
+    expect(remote.canDeliver(existing.id)).toBe(true);
+    clock.mockReturnValue(now + 10 * 60_000);
+    expect(remote.canDeliver(existing.id)).toBe(false);
+    writing.mockClear();
+    writeResponse = new Promise(resolve => { finishWrite = resolve; });
+    const refresh = remote.refresh();
+    await vi.waitFor(() => expect(writing).toHaveBeenCalledOnce());
+    expect(remote.canDeliver(existing.id)).toBe(false);
+    finishWrite(new Response(null, { status: 503 }));
+    await refresh;
+    expect(remote.canDeliver(existing.id)).toBe(false);
+    writeResponse = undefined;
+    await remote.refresh();
+    expect(remote.canDeliver(existing.id)).toBe(true);
+    expect(server.endpoints.has(changing.id)).toBe(method === 'PUT');
+  } finally {
+    finishWrite?.(new Response(null, { status: 503 }));
+    clock.mockRestore();
+    remote.stop();
+    await server.close();
+  }
+});
+
+it('expires the delivery grace period across repeated failed GitHub subscription writes', async () => {
+  const server = new FakeServer();
+  server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], automationSubscriptions: true };
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const existing = schedule('existing', ['push'], { preset: 'github-app', repositories: ['example/project'] });
+  const added = schedule('added', ['push'], { preset: 'github-app', repositories: ['example/other'] });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    await remote.sync([existing]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    await remote.refresh();
+    expect(remote.canDeliverGithub(existing.id)).toBe(true);
+    server.githubSubscriptionUnavailable = true;
+    await remote.sync([existing, added]);
+    expect(remote.canDeliverGithub(existing.id)).toBe(true);
+    clock.mockReturnValue(now + 5 * 60_000);
+    await remote.refresh();
+    expect(remote.canDeliverGithub(existing.id)).toBe(true);
+    clock.mockReturnValue(now + 10 * 60_000);
+    await remote.refresh();
+    expect(remote.canDeliverGithub(existing.id)).toBe(false);
+    server.githubSubscriptionUnavailable = false;
+    await remote.refresh();
+    expect(remote.canDeliverGithub(existing.id)).toBe(true);
+    expect(remote.canDeliverGithub(added.id)).toBe(true);
+  } finally { clock.mockRestore(); remote.stop(); await server.close(); }
+});
+
+it('backs off repeated GitHub sync failures instead of retrying every minute', async () => {
+  const server = new FakeServer();
+  server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [] };
+  const baseUrl = await server.listen();
+  const warn = vi.fn();
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: { warn }, onBatch: async () => {} });
+  const githubReads = () => server.requests.filter(route => route === 'GET /api/v1/github').length;
+  const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    server.githubUnavailable = true;
+    await remote.sync([]);
+    expect(githubReads()).toBe(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(githubReads()).toBe(2));
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(githubReads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(githubReads()).toBe(3));
+    expect(warn).toHaveBeenLastCalledWith('[schedule-webhook] GitHub sync failed', expect.objectContaining({ failures: 3 }));
+    server.githubUnavailable = false;
+    await vi.advanceTimersByTimeAsync(240_000);
+    await vi.waitFor(() => expect(githubReads()).toBe(4));
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(githubReads()).toBe(4);
+  } finally { random.mockRestore(); remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+});
+
 it('does not let GitHub health pings bypass failed endpoint sync backoff', async () => {
   const server = new FakeServer();
   server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [] };
@@ -846,7 +1100,7 @@ it('does not let GitHub health pings bypass failed endpoint sync backoff', async
     const firstPong = new Promise<void>(resolve => server.sockets.at(-1)!.once('pong', () => resolve()));
     server.sockets.at(-1)!.ping();
     await firstPong;
-    await remote.sync([follow]); // waits for any health read queued by the ping
+    await remote.sync([follow]);
     expect(listCalls()).toBe(beforeFailure + 1);
     clock.mockReturnValue(now + 1_061_000);
     const secondPong = new Promise<void>(resolve => server.sockets.at(-1)!.once('pong', () => resolve()));
@@ -919,8 +1173,6 @@ it('routes managed GitHub events to matching active follow-ups and acknowledges 
   } finally { complete(); remote.stop(); await server.close(); }
 });
 
-// Production routing/ACK entry, real loopback WS with a fake server. Missing CI
-// numbers used to fan out to every PR; omitted batches used to be silently ACKed.
 it('matches CI by current commit, without matching unrelated or ambiguous unknown commits', () => {
   const urls = [12, 13, 14].map(n => `https://github.com/example/project/pull/${n}`);
   const heads = { [urls[0]!]: 'a'.repeat(40), [urls[1]!]: 'b'.repeat(40), [urls[2]!]: 'a'.repeat(40) };
@@ -1010,7 +1262,7 @@ it('keeps the App connection visible when baseline reads fail, and excludes unav
     server.sockets.at(-1)!.ping();
     await vi.waitFor(() => expect(remote.githubEventsHealthy(url)).toBe(true));
     clock.mockReturnValue(time + 220_003);
-    expect(remote.githubEventsHealthy(url)).toBe(false); // A stale status cannot hide a failed drain.
+    expect(remote.githubEventsHealthy(url)).toBe(false);
     server.sockets.at(-1)!.ping();
     await vi.waitFor(() => expect(remote.githubEventsHealthy(url)).toBe(true));
     expect(server.requests.filter(route => route === 'PUT /api/v1/github/repositories')).toHaveLength(registrations);
@@ -1020,8 +1272,6 @@ it('keeps the App connection visible when baseline reads fail, and excludes unav
   } finally { clock.mockRestore(); remote.stop(); await server.close(); }
 });
 
-// Real HTTP wire: narrowing/changing PRs in the same repository must reach the
-// server; legacy servers must receive the original body and keep quota behavior.
 it('negotiates precise PR subscriptions and separates custom Webhook quota from built-in GitHub delivery', async () => {
   const onQuotaExhausted = vi.fn();
   const server = new FakeServer();
@@ -1054,8 +1304,6 @@ it('negotiates precise PR subscriptions and separates custom Webhook quota from 
   } finally { remote.stop(); await server.close(); }
 });
 
-// Native callback uses a real ephemeral loopback listener; only the authenticated
-// server requests are substituted. No OAuth credential is needed by this regression.
 it('returns OAuth through the initiating Desktop once, with a matching private verifier', async () => {
   let input!: { state: string; codeChallenge: string; redirectUri: string };
   const onConnected = vi.fn();
@@ -1094,9 +1342,6 @@ it('rejects the legacy unbound OAuth flow before opening the browser and closes 
   expect(complete).not.toHaveBeenCalled();
 });
 
-// A slow GitHub API must not hold the ordinary Webhook ACK lane or account controls.
-// Unit HTTP boundary: repeated UI/task refreshes must read status without rewriting
-// an unchanged subscription; changing the watched PR must still register once.
 it('keeps the acknowledged subscription across refresh and connection checks', async () => {
   const server = new FakeServer();
   server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], prSubscriptions: true };
@@ -1115,7 +1360,6 @@ it('keeps the acknowledged subscription across refresh and connection checks', a
     await remote.refresh();
     expect(server.githubSubscriptionBodies).toHaveLength(count);
     const requestsAfterExplicitRefresh = server.requests.length;
-    // Schedule run completions that only advance timing fields must not re-query /api/v1/github.
     await remote.sync([{ ...follow(1), lastFiredAt: 100, lastFinishedAt: 120, nextFireAt: 420 } as Schedule]);
     expect(server.requests).toHaveLength(requestsAfterExplicitRefresh);
     await remote.sync([follow(2)]);
@@ -1123,12 +1367,6 @@ it('keeps the acknowledged subscription across refresh and connection checks', a
   } finally { remote.stop(); await server.close(); }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：ScheduleWebhookRemote.sync 在远端请求尚未完成时本地订阅发生变化（含 A->B 与已同步 A 下的 B->A 回退），未落地的指纹绝不会被标为已同步，最终服务器订阅与最新本地集合一致。
-// - 规则依据：docs/dev-rules/server-channel-review.md —— 单飞对账必须绑定发起时的不可变快照，禁止把在途期间新产生的本地订阅变更静默吞掉。
-// - 现有覆盖缺口：既有测试仅串行 await remote.sync(...)，未覆盖 PUT /api/v1/github/repositories 在途期间并发修改 followed PRs。
-// - 最小失败输入：卡住在途 PUT /api/v1/github/repositories 时连续调用 remote.sync([follow(1), follow(2)]) 及回退到 [follow(1)]。
-// - tier：unit（回环 HTTP/WS 假服务器）。
 it('never marks an unsynced subscription fingerprint as synced when local PRs change mid-flight', async () => {
   const server = new FakeServer();
   server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], prSubscriptions: true };
@@ -1168,7 +1406,6 @@ it('never marks an unsynced subscription fingerprint as synced when local PRs ch
     preRunHook: { command: `node gate.mjs https://github.com/example/project/pull/${number}` },
   }) as Schedule;
   try {
-    // Case 1: [1] is in flight when local state expands to [1, 2] -> server MUST converge to [1, 2].
     holdPut = true;
     const firstSync = remote.sync([follow(1)]);
     await vi.waitFor(() => expect(putEntered).toBe(true));
@@ -1180,8 +1417,6 @@ it('never marks an unsynced subscription fingerprint as synced when local PRs ch
       { repository: 'example/project', number: 2 },
     ]);
 
-    // Case 2 (ABA): [1, 2] is already synced; [1] starts in flight, then local state reverts to [1, 2]
-    // before [1] finishes -> pendingReconciles prevents short-circuiting on stale localSyncKey=[1, 2].
     putGate = resetGate();
     holdPut = true;
     const shrinkSync = remote.sync([follow(1)]);
@@ -1200,8 +1435,6 @@ it('never marks an unsynced subscription fingerprint as synced when local PRs ch
   }
 });
 
-// Installing the App changes permissions without changing the followed PRs.
-// Only the explicit browser round trip may bypass subscription deduplication.
 it.each(['installation', 'oauth', 'retry', 'early-installation', 'early-oauth'])('rechecks repositories after installation (%s) without repeated background writes', async (outcome) => {
   const server = new FakeServer();
   const installUrl = 'https://github.com/apps/example-app/installations/new';
@@ -1219,21 +1452,16 @@ it.each(['installation', 'oauth', 'retry', 'early-installation', 'early-oauth'])
     if (outcome.endsWith('oauth')) {
       await remote.connectGithub();
       const { redirectUri, state } = server.githubConnect!;
-      // Only the ephemeral port comes from the captured request. Keep the test
-      // request on loopback even if a broken callback advertises another host.
       const port = Number(new URL(redirectUri).port);
       const callback = await fetch(`http://127.0.0.1:${port}/github/callback?state=${encodeURIComponent(state)}&code=synthetic`, { redirect: 'manual' });
       expect(callback.headers.get('location')).toBe(installUrl);
     } else {
       await expect(remote.installGithub()).resolves.toBe(installUrl);
     }
-    // Regular task refreshes while the browser is open must not consume the pending recheck.
     await remote.refresh();
     let registrations = outcome.endsWith('oauth') ? 2 : 1;
     expect(server.githubSubscriptionBodies).toHaveLength(registrations);
     if (outcome.startsWith('early-')) {
-      // PR #10508: a successful status read is not installation completion.
-      // The user returns once before granting access, then returns after granting it.
       await expect(remote.githubStatus()).resolves.toMatchObject({ repositories: [], unavailable: ['example/project'] });
       registrations++;
       expect(server.githubSubscriptionBodies).toHaveLength(registrations);
@@ -1291,7 +1519,6 @@ it('keeps ordinary Webhooks and connection status usable while a GitHub batch is
   } finally { release(); remote.stop(); await server.close(); }
 });
 
-// New credentials are delivered only to main and must be persisted before reporting success.
 it.each([false, true])('persists an App user grant before redirecting the browser (storage failure: %s)', async fails => {
   let input!: { state: string; codeChallenge: string; redirectUri: string };
   const grant = { userId: '12', login: 'example', accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh',
@@ -1330,7 +1557,6 @@ it.each([false, true])('negotiates App user authorization without changing the o
     await remote.sync([]);
     await remote.connectGithub();
     const { redirectUri, state } = server.githubConnect!;
-    // Only the ephemeral port comes from the captured request; the test request stays on loopback.
     const port = Number(new URL(redirectUri).port);
     const callback = await fetch(`http://127.0.0.1:${port}/github/callback?state=${encodeURIComponent(state)}&code=synthetic`, { redirect: 'manual' });
     expect(callback.status).toBe(303);
@@ -1340,15 +1566,6 @@ it.each([false, true])('negotiates App user authorization without changing the o
   } finally { remote.stop(); await server.close(); }
 });
 
-// 测试价值：
-// - 防退化点：webhook-server 连续发出 omitted>0 批次时，每次都全量重刷所有覆盖 PR，曾在 35 分钟内制造
-//   16 轮全量扫表放大 GitHub 限流风暴。
-// - 触发条件：在真实 loopback WebSocket 上连续推送 3 批 omitted>0（含窗口内匹配单个 PR 的评论事件与无关仓库事件），
-//   以及冷却窗口过期后的下一批 omitted>0。
-// - 生产入口与可观察结果：ScheduleWebhookRemote.onFrame -> onGithubPrs 与 ACK 帧，断言首批执行一次全量 overflow，
-//   冷却期内只刷新批次显式命中的 PR（reason='event'）且无关批次 0 次全量扫表，窗口结束后恢复全量 overflow。
-// - 依赖策略：仅用同文件 FakeServer 与 Date.now spy，不等待真实 5 分钟时钟。
-// - 对应规则或根因：docs/dev-rules/server-channel-review.md（突发与持续通知下的合并/节流）。
 it('coalesces repeated GitHub overflow bursts within cooldown while still refreshing matched events', async () => {
   const server = new FakeServer();
   server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [] };
@@ -1376,7 +1593,6 @@ it('coalesces repeated GitHub overflow bursts within cooldown while still refres
     await vi.waitFor(() => expect(remote.githubEventsHealthy(urls[0]!)).toBe(true));
     onGithubPrs.mockClear();
 
-    // 1. First overflow runs full sweep across all covered PRs and ACKs.
     server.push({
       batchId: 'ov-1', endpointId: 'whk-github', scheduleId: '__github_pr_watch__', omitted: 30,
       events: [{ deliveryId: 'd-1', event: 'check_run', repository: 'example/project', headSha: heads[urls[0]!]!, receivedAt: 1 }],
@@ -1386,7 +1602,6 @@ it('coalesces repeated GitHub overflow bursts within cooldown while still refres
     expect(onGithubPrs.mock.calls[0]?.[0]).toEqual(urls);
     expect(onGithubPrs.mock.calls[0]?.[2]).toEqual({ reason: 'overflow', notify: urls });
 
-    // 2. Second overflow 30s later carries an explicit review comment on #12: only #12 refreshes as 'event'.
     now += 30_000;
     server.push({
       batchId: 'ov-2', endpointId: 'whk-github', scheduleId: '__github_pr_watch__', omitted: 25,
@@ -1397,7 +1612,6 @@ it('coalesces repeated GitHub overflow bursts within cooldown while still refres
     expect(onGithubPrs.mock.calls[1]?.[0]).toEqual([urls[0]]);
     expect(onGithubPrs.mock.calls[1]?.[2]).toEqual({ reason: 'event', notify: [urls[0]], reviews: [urls[0]] });
 
-    // 3. Third overflow 60s later has only unrelated repository events: 0 immediate PR refreshes, still ACKed.
     now += 30_000;
     server.push({
       batchId: 'ov-3', endpointId: 'whk-github', scheduleId: '__github_pr_watch__', omitted: 40,
@@ -1406,7 +1620,6 @@ it('coalesces repeated GitHub overflow bursts within cooldown while still refres
     await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'ov-3' }));
     expect(onGithubPrs).toHaveBeenCalledTimes(2);
 
-    // 4. After cooldown expires (>5m since ov-1), next overflow runs a full sweep again.
     now += 5 * 60_000;
     server.push({
       batchId: 'ov-4', endpointId: 'whk-github', scheduleId: '__github_pr_watch__', omitted: 12,
@@ -1423,17 +1636,6 @@ it('coalesces repeated GitHub overflow bursts within cooldown while still refres
   }
 });
 
-// 测试价值：
-// - 防退化点：冷却期内遗漏批次已 ACK，若尾部补查绑定旧的 githubSynced，则在定时器触发前增删跟进 PR
-//   会让 isCurrent() 返回 false 并静默丢弃对既有 PR 的遗漏补查。
-// - 触发条件：首个 overflow 成功后，在冷却结束前收到第二个 omitted>0 批次，并在推进定时器前
-//   通过 remote.sync() 增删跟进 PR 改变 githubSynced。
-// - 生产入口与可观察结果：ScheduleWebhookRemote.onFrame + sync -> 尾部定时器触发 onGithubPrs，
-//   断言使用最新订阅覆盖全部 PR 执行一次 reason='overflow' 补查；账号/连接变化或 pause/stop 时取消。
-// - 依赖策略：真实 loopback FakeServer + Date.now spy；尾部 setTimeout 使用 fake timers，
-//   直接等待 WebSocket ACK，避免 vi.waitFor 自动推进时钟，或真实 HTTP 与 80ms 定时器竞速。
-// - 对应规则或根因：PR #13282 Greptile P1（订阅变化不丢弃已 ACK 的尾部补查，同时保留账号/连接边界）。
-//   PR #14612 的 Windows CI 在订阅同步后的 0 次断言前已执行补查，导致预期 0 次、实际 1 次。
 it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] as const)('handles a deferred trailing GitHub overflow sweep across subscription and lifecycle changes (%s)', async change => {
   const server = new FakeServer();
   server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], prSubscriptions: true };
@@ -1466,7 +1668,6 @@ it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] 
     await vi.waitFor(() => expect(remote.githubEventsHealthy(initialUrls[0]!)).toBe(true), { interval: 5 });
     onGithubPrs.mockClear();
 
-    // 1. First overflow completes and arms the 5-minute cooldown at `now`.
     server.push({
       batchId: 'sub-ov-1', endpointId: 'whk-github', scheduleId: '__github_pr_watch__', omitted: 20,
       events: [],
@@ -1475,7 +1676,6 @@ it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] 
     expect(onGithubPrs).toHaveBeenCalledTimes(1);
     onGithubPrs.mockClear();
 
-    // 2. Second overflow arrives 80ms before cooldown ends: ACKed and schedules one trailing sweep.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     now += 5 * 60_000 - 80;
     const acknowledged = once(server.sockets.at(-1)!, 'message');
@@ -1486,7 +1686,6 @@ it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] 
     const [ack] = await acknowledged;
     expect(JSON.parse(String(ack))).toEqual({ type: 'ack', batchId: 'sub-ov-2' });
 
-    // 3. Settle the subscription or lifecycle change while the trailing timer is held.
     const putsBefore = repoPuts();
     if (change === 'pause' || change === 'stop') remote[change]();
     else if (change === 'connection') {
@@ -1503,7 +1702,6 @@ it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] 
     }
     expect(onGithubPrs.mock.calls.filter(([, , refresh]) => refresh.reason === 'overflow')).toHaveLength(0);
 
-    // 4. At the deadline use the latest subscriptions, or stay cancelled after a lifecycle change.
     now += 79;
     await vi.advanceTimersByTimeAsync(79);
     expect(onGithubPrs.mock.calls.filter(([, , refresh]) => refresh.reason === 'overflow')).toHaveLength(0);
@@ -1520,6 +1718,55 @@ it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] 
     remote.stop();
     vi.useRealTimers();
     clock.mockRestore();
+    await server.close();
+  }
+});
+
+it('notifies onChanged when reconnect GitHub PR verification makes delivery healthy', async () => {
+  const server = new FakeServer();
+  server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [] };
+  const baseUrl = await server.listen();
+  const prUrl = 'https://github.com/example/project/pull/99';
+  const verifyGate = Promise.withResolvers<void>();
+  const verifyStarted = Promise.withResolvers<void>();
+  const healthyObservations: boolean[] = [];
+  let remote!: ScheduleWebhookRemote;
+  remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch,
+    socketOptions: async () => ({}),
+    logger: {},
+    onBatch: async () => {},
+    onGithubPrs: async () => {
+      verifyStarted.resolve();
+      await verifyGate.promise;
+    },
+    onChanged: () => {
+      healthyObservations.push(remote.githubEventsHealthy(prUrl));
+    },
+  });
+  const follow = {
+    id: 'follow-99',
+    name: 'Follow PR #99',
+    status: 'active',
+    recurring: true,
+    manual: false,
+    preRunHook: { command: `node gate.mjs ${prUrl}` },
+  } as Schedule;
+  try {
+    await remote.sync([follow]);
+    await verifyStarted.promise;
+    expect(remote.githubEventsHealthy(prUrl)).toBe(false);
+    healthyObservations.length = 0;
+
+    verifyGate.resolve();
+    await vi.waitFor(() => expect(healthyObservations).toContain(true), { interval: 5 });
+    expect(remote.githubEventsHealthy(prUrl)).toBe(true);
+  } finally {
+    verifyGate.resolve();
+    remote.stop();
     await server.close();
   }
 });

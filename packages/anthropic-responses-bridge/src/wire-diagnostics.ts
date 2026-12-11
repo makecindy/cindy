@@ -43,9 +43,7 @@ interface ToolUseSummary {
 }
 
 interface WireDiagnosticMeta {
-  /** compat-proxy reqId; available on the local-handler context and shared across the wire. */
   requestId: number;
-  /** bridge-local sequence, useful when reading logs from a handler without the proxy. */
   bridgeReqId: number;
   wireModel: string;
   realModel: string;
@@ -148,8 +146,6 @@ function summarizeJsonObject(
     };
   }
 
-  // No schema means no field names are safe to emit: the model controls every
-  // key in the payload, so fail closed and retain only aggregate evidence.
   return {
     extraKeyCount: keys.length,
     ...(keys.length > 0 ? { extraKeysSha256: hashJson(keys) } : {}),
@@ -271,11 +267,6 @@ function callKey(record: { name?: string; callIdSha256?: string; idSha256?: stri
   return `${record.name ?? '(missing)'}:${record.callIdSha256 ?? record.idSha256 ?? ''}`;
 }
 
-/**
- * Opt-in, xAI/Grok-only wire probe. It deliberately logs shape and hashes rather than
- * arguments: the probe is useful for attribution without turning the agent log into a
- * second copy of prompts, paths, file contents, or credentials.
- */
 export class WireDiagnosticsSession {
   private readonly requiredByTool = new Map<string, { required: string[]; propertyKeys: string[] }>();
   private readonly upstream = new Map<number, UpstreamCallState>();

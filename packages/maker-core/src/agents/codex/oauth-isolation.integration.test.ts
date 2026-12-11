@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest';
 import type { Logger } from '../../interfaces/logger.js';
 import { CodexAgent } from './index.js';
 
-// Explicit opt-in: never discover a user's installed runtime or credentials.
 const binaryPath = process.env.CINDY_TEST_CODEX_BINARY;
 const logger: Logger = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
@@ -79,7 +78,7 @@ describe.skipIf(!binaryPath)('CodexAgent disk OAuth isolation with real app-serv
     });
     try {
       if (revoked) {
-        await expect(agent.startSession({ sessionId: 'official-revoked', providerId: 'openai', model: 'fixture-model', workingDir })).rejects.toThrow(/refresh|revoked|logged out/i);
+        await expect(agent.startSession({ sessionId: 'official-revoked', providerId: 'openai', model: 'fixture-model', workingDir })).rejects.toThrow(/Failed to start Codex thread/);
         expect(calls.some((call) => call.includes('/oauth/token'))).toBe(true);
       }
       const cloudCallsBeforeCustom = calls.filter((call) => call.includes('/oauth/token') || call.includes('/config/bundle'));

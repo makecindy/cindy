@@ -1,11 +1,3 @@
-/**
- * Owner-scoped, non-secret settings for the personal WeChat channel.
- *
- * A working directory can only enter this store after the user selected it in
- * a native directory picker. Missing/inaccessible saved directories fall back
- * to the channel-managed directory instead of breaking inbound messages.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -20,7 +12,6 @@ const SETTINGS_VERSION = 1;
 export interface WechatChannelSettings {
   version: typeof SETTINGS_VERSION;
   workingDir: string | null;
-  /** Absent means the original independent personal WeChat routing. */
   companionBotId?: string;
 }
 

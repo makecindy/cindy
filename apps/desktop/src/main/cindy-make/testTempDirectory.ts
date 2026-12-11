@@ -3,7 +3,6 @@ import path from 'node:path';
 import { lstat, mkdtemp, realpath } from 'node:fs/promises';
 import originalFs from 'original-fs';
 
-/** Owns disposable launch files only; the stable test profile is never a cleanup target. */
 export async function createMakeTestTempDirectory(tempRoot = os.tmpdir()) {
   const root = await realpath(tempRoot);
   const directory = await mkdtemp(path.join(root, 'cindy-make-test-'));
@@ -18,7 +17,6 @@ export async function createMakeTestTempDirectory(tempRoot = os.tmpdir()) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
         throw error;
       }
-      // Reject a replaced directory or junction instead of following it into user data.
       if (
         !current.isDirectory() ||
         current.isSymbolicLink() ||

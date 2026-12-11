@@ -1,15 +1,3 @@
-/**
- * patchMessageAgentMeta.test.ts
- * ---------------------------------------------------------------------------
- * agent_meta 的 read-merge-write 补丁(per-turn 费用挂载用)。命门是 merge 语义:
- * 整列覆盖会丢 uuid / model 等 rewind / fork 锚点字段,这里逐条覆盖:
- *   - 已有 meta 的字段在 patch 后保留,patch 字段合并进去;
- *   - agent_meta 为 null / 损坏 JSON → 以 {} 为底,patch 字段仍写入;
- *   - 行不存在 → 返回 false 且不发 UPDATE(调用方据此跳过广播)。
- *
- * drizzle 链 mock 方式对齐 fork.test.ts(thenable chain + selectQueue)。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { mockSend } = vi.hoisted(() => ({ mockSend: vi.fn() }));
@@ -39,7 +27,6 @@ vi.mock('../embedders/chat-history-embedder', () => ({
   onMessageCreated: vi.fn(async () => undefined),
 }));
 
-// fake drizzle:select 链按 selectQueue 顺序吐行;update 链捕获 set 的 payload。
 type SelectChain = Record<string, unknown> & {
   then: (resolve: (v: unknown) => unknown) => Promise<unknown>;
 };

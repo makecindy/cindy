@@ -17,8 +17,6 @@ const cancel = vi.fn(async () => undefined);
 let finalTranscript = '完整回答';
 let idleBeforeStop = false;
 
-// Stateful stand-in for the dictation hook: starting flips the card into the
-// busy state, which is what disables question navigation.
 vi.mock('../components/new-chat/useAskUserDictation', () => ({
   useAskUserDictation: (target: { setText: (text: string) => void }) => {
     const [state, setState] = useState<'idle' | 'listening'>('idle');
@@ -77,9 +75,6 @@ function renderAsk(questions: PendingAskUser['questions']) {
 }
 
 describe('AskUserQuestion voice entry', () => {
-  // Unit: real answer field/gesture; previous card tests covered only mic
-  // clicks. Holding must share composer semantics without hijacking selection.
-  // PR #7438: native selected-text drags can omit subsequent pointer events.
   it('records on hold, stops on release, and leaves ordinary drag selection alone', async () => {
     vi.useFakeTimers();
     const previous = window.electronAPI;
@@ -90,7 +85,6 @@ describe('AskUserQuestion voice entry', () => {
     onTestFinished(() => { window.electronAPI = previous; });
     const { view, onAnswer } = renderAsk([{ question: '回答？' }]);
     const input = view.getByRole('textbox');
-    // 2026-10-30: before the microphone is authorized a hold is an ordinary press.
     fireEvent.pointerDown(input, { button: 0, pointerId: 9 });
     await act(async () => { await vi.advanceTimersByTimeAsync(650); });
     expect(start).not.toHaveBeenCalled();
@@ -118,10 +112,6 @@ describe('AskUserQuestion voice entry', () => {
     expect(start).toHaveBeenCalledOnce();
   });
 
-  // #8232, unit: real card listener, with a foreground document and a busy
-  // dictation session. Existing Escape coverage had no covered-card case.
-  // #9056 separates the preview card from its rendered-Markdown search host;
-  // source mode removes only the latter and must still preserve dictation.
   it('preserves answer dictation while a Markdown preview owns Escape', async () => {
     const { view, onAnswer } = renderAsk([{ question: '回答？' }]);
     const input = view.getByRole('textbox');
@@ -177,7 +167,6 @@ describe('AskUserQuestion voice entry', () => {
 
     const voice = view.getByTestId('ask-user-voice');
     const badge = view.getByTestId('ask-user-custom-badge');
-    // Same row, badge last: it ends at the row's right padding like the option badges.
     expect(badge.parentElement).toBe(voice.parentElement);
     expect(badge.parentElement!.lastElementChild).toBe(badge);
     expect(voice.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -206,7 +195,6 @@ describe('AskUserQuestion voice entry', () => {
 
     const voice = view.getByTestId('ask-user-voice');
     const cluster = voice.parentElement!;
-    // Both actions remain within the full-width input frame.
     expect(within(cluster).getByRole('button', { name: '发送答复' }).tagName).toBe('BUTTON');
     expect(view.getByTestId('interaction-answer-composer').contains(cluster)).toBe(true);
     expect(within(cluster).getByRole('button', { name: '发送答复' }).textContent).toBe('');
@@ -272,18 +260,14 @@ describe('AskUserQuestion voice entry', () => {
     } as unknown as typeof window.electronAPI;
     try {
       renderAsk([{ question: '选哪个？', options: [{ label: '甲' }, { label: '乙' }] }]);
-      // Fake performance starts at zero; pass the initial 250ms shortcut guard.
       await act(async () => { await vi.advanceTimersByTimeAsync(300); });
       await act(async () => { trigger?.({ id: 'press-1', phase: 'start' }); });
       expect(start).toHaveBeenCalledOnce();
 
-      // Short press: held past the 250ms dedupe window, still released quickly.
-      // The release must not cancel the recording this same press started.
       await act(async () => { await vi.advanceTimersByTimeAsync(300); });
       await act(async () => { trigger?.({ id: 'press-1', phase: 'tap' }); });
       expect(stop).not.toHaveBeenCalled();
 
-      // A new press while listening stops it.
       await act(async () => { await vi.advanceTimersByTimeAsync(300); });
       await act(async () => { trigger?.({ id: 'press-2', phase: 'start' }); });
       expect(stop).toHaveBeenCalledOnce();
@@ -307,7 +291,6 @@ describe('AskUserQuestion voice entry', () => {
     } as unknown as typeof window.electronAPI;
     try {
       renderAsk([{ question: '选哪个？', options: [{ label: '甲' }, { label: '乙' }] }]);
-      // Plain modifier combos arrive without a phase; they must still start.
       await act(async () => { trigger?.({ id: 'combo-1' }); });
       await waitFor(() => expect(start).toHaveBeenCalledOnce());
     } finally {
@@ -331,12 +314,10 @@ describe('AskUserQuestion voice entry', () => {
     } as unknown as typeof window.electronAPI;
     try {
       renderAsk([{ question: '选哪个？', options: [{ label: '甲' }, { label: '乙' }] }]);
-      // Fake performance starts at zero; pass the initial 250ms shortcut guard.
       await act(async () => { await vi.advanceTimersByTimeAsync(300); });
       await act(async () => { trigger?.({ id: 'hold-1', phase: 'start' }); });
       expect(start).toHaveBeenCalledOnce();
       await act(async () => { await vi.advanceTimersByTimeAsync(300); });
-      // Held press released: `end` must stop, unlike the `tap` of a quick press.
       await act(async () => { trigger?.({ id: 'hold-1', phase: 'end' }); });
       expect(stop).toHaveBeenCalledOnce();
     } finally {
@@ -353,13 +334,9 @@ describe('AskUserQuestion voice entry', () => {
     fireEvent.click(view.getByTestId('ask-user-voice'));
     await waitFor(() => expect(start).toHaveBeenCalledOnce());
 
-    // Switching questions mid-dictation would write the rest into another answer.
     expect((view.getByText('跳过').closest('button') as HTMLButtonElement).disabled).toBe(true);
   });
 
-  // #6785: the old card disabled submit until the user stopped the mic.
-  // Unit: real card actions must wait for the final transcript, submit once,
-  // and leave failures editable. Existing cases only tested the voice entry.
   it.each(['click', 'enter', 'custom'] as const)('stops and submits the final answer once via %s', async (action) => {
     let finish!: (ok: boolean) => void;
     stop.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
@@ -461,7 +438,6 @@ describe('voice shortcut ownership across cards', () => {
     window.electronAPI = previousApi;
   });
 
-  // The preload fans one trigger out to every subscriber in the window.
   const press = (payload: ShortcutPayload) => act(async () => {
     for (const listener of [...listeners]) listener(payload);
   });
@@ -541,8 +517,6 @@ describe('voice shortcut ownership across cards', () => {
       ...previous,
       voiceInput: { ...previous.voiceInput, getDataSnapshot: () => ({ settings: { shortcut: { code: 'F9', key: 'F9', modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false } } } }) },
     } as unknown as typeof window.electronAPI;
-    // Registered before the cards mount, like a composer in an earlier pane:
-    // it runs first and prevents the default for every matching press.
     const siblingComposer = (event: Event) => event.preventDefault();
     window.addEventListener('keydown', siblingComposer, true);
     try {
@@ -565,7 +539,6 @@ describe('voice shortcut ownership across cards', () => {
     await press({ id: 'p1', phase: 'start' });
 
     expect(start).not.toHaveBeenCalled();
-    // Unclaimed, the main process falls back to the global voice overlay.
     expect(claimed).toEqual([]);
   });
 
@@ -579,7 +552,6 @@ describe('voice shortcut ownership across cards', () => {
   });
 
   it('never gives the press to a card whose host view is hidden', async () => {
-    // Pane 1 is newest but sits in a collapsed panel; its box still exists.
     const { voiceIn } = renderPanes(['expanded', 'expanded'], undefined, 1);
     await press({ id: 'p1', phase: 'start' });
 
@@ -603,7 +575,6 @@ describe('voice shortcut ownership across cards', () => {
   it('stops a minimized card that is recording, and never starts one', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const { voiceIn, rerender } = renderPanes(['expanded']);
-    // Fake performance starts at zero; pass the initial 250ms shortcut guard.
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     fireEvent.click(voiceIn(0));
     expect(start).toHaveBeenCalledOnce();
@@ -643,7 +614,6 @@ describe('companion voice mode integration', () => {
   }
 
   describe('ordinary question voice choices', () => {
-    // The two independently implemented voice entries must not capture together.
     it('yields the microphone to conversation mode and restores standalone dictation when it closes', async () => {
       const f = setup();
       expect(f.view.queryByTestId('ask-user-voice')).toBeNull();
@@ -662,7 +632,6 @@ describe('companion voice mode integration', () => {
         const f = setup();
         f.say(text);
         expect(f.props.onAnswer).toHaveBeenCalledExactlyOnceWith('question-1', { 'Choose a plan': '简洁' });
-        // No receipt yet: keep the original question and draft retryable.
         expect(f.view.getByText('Choose a plan')).toBeTruthy();
         expect(f.props.onDraftChange.mock.lastCall?.[0]?.answers).toEqual({ 'Choose a plan': '简洁' });
       },
@@ -674,8 +643,6 @@ describe('companion voice mode integration', () => {
       expect(f.props.onAnswer).toHaveBeenCalledWith('question-1', { 'Choose a plan': '简洁' });
     });
 
-    // P3-3: ordinals cannot catch spoken display aliases leaking into multi-select drafts or receipts.
-    // Real prompt voice bridge, two raw choices and a confirmation; tier: unit.
     it('selects spoken display and raw labels and confirms the exact offered values', () => {
       const first = '简洁（推荐）';
       const second = '详细 (Recommended)';
@@ -776,13 +743,6 @@ describe('companion voice mode integration', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:真实 AskUserQuestionPrompt 听写态叠加真实 ImageLightbox；
-  //   首次 Escape 关闭图片并保留听写，图片卸载后再次 Escape 取消听写。
-  // - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 应关闭图片而非取消语音输入。
-  // - 现有覆盖缺口:AskUserQuestionPrompt 此前仅对文本预览(getTextPreviewHost)让位，未覆盖图片预览。
-  // - 最小失败输入:提问卡开启语音输入 + 挂载 ImageLightbox → 两次 Escape。
-  // - tier:unit (jsdom)。
   it('closes an open ImageLightbox on Escape before cancelling question dictation', async () => {
     vi.useFakeTimers();
     try {

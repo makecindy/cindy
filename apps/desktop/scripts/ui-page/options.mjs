@@ -6,7 +6,6 @@ const localeSource = readFileSync(
   fileURLToPath(new URL('../../src/shared/locale.ts', import.meta.url)),
   'utf8',
 );
-/** The product's own locale list; the runner never keeps a second copy. */
 export const LOCALES = [
   ...localeSource.match(/SUPPORTED_LOCALES\s*=\s*\[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g),
 ].map((match) => match[1]);
@@ -60,7 +59,6 @@ export function parseOptions(argv) {
     if (!match) throw new Error(`Unknown argument: ${arg}`);
     const [, name, inline] = match;
     if (name === 'changed') {
-      // `--changed` alone compares with the upstream merge-base; `--changed=<ref>` picks a ref.
       options.changed = inline ?? true;
       continue;
     }
@@ -69,7 +67,6 @@ export function parseOptions(argv) {
       inline === undefined &&
       (!argv[i + 1] || argv[i + 1].startsWith('--'))
     ) {
-      // `--compare` alone renders the branch's merge-base as "before".
       raw.compare = true;
       continue;
     }
@@ -87,7 +84,6 @@ export function parseOptions(argv) {
   options.cases = raw.case ?? 'default';
   options.themes = list(raw.theme ?? 'light', THEMES, 'theme');
   options.locales = list(raw.locale ?? 'zh-CN', LOCALES, 'locale');
-  // Same platform as the machine taking the screenshots unless one is simulated explicitly.
   const host = PLATFORMS.includes(process.platform) ? process.platform : 'linux';
   options.platform = list(raw.platform ?? host, PLATFORMS, 'platform')[0];
   if (raw.viewport && (raw.width || raw.height))
@@ -97,7 +93,6 @@ export function parseOptions(argv) {
     : raw.width || raw.height
       ? viewports(`${raw.width ?? 1040}x${raw.height ?? 760}`)
       : undefined;
-  // Electron is the default: same Chromium build as Cindy, no browser install, fastest locally.
   options.engine = raw.engine ?? 'electron';
   if (!['chromium', 'electron'].includes(options.engine))
     throw new Error('--engine: chromium | electron');
@@ -115,20 +110,16 @@ export function parseOptions(argv) {
     throw new Error(
       '--preview runs one explicit page; it cannot be combined with --changed/--compare',
     );
-  // Checks always render with reduced motion so captures are stable; only a person watching a
-  // preview window may turn the page's real motion back on.
   if (options.motion && options.mode !== 'preview')
     throw new Error('--motion only applies to ui:preview; checks always render with reduced motion');
   return options;
 }
 
-/** Expand the requested matrix for one page definition. */
 export function variantsFor(definition, options) {
   const names = Object.keys(definition.cases);
   const cases =
     options.cases === 'all' ? names : options.cases.split(',').map((name) => name.trim());
   for (const name of cases) {
-    // Ad-hoc entries declare their cases in mountPage(); the page itself rejects unknown names.
     if (definition.adhoc) definition.cases[name] ??= { about: name };
     if (!definition.cases[name])
       throw new Error(`--case for ${definition.name}: ${names.join(' | ')} | all`);

@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LoginItemState } from '../../shared/loginItem';
 import { extractIpcError } from '@/utils/ipcError';
 
-/** Reads native state on mount/focus; serializes edits and discards stale reads. */
 export function useLoginItemSetting() {
   const [state, setState] = useState<LoginItemState | null>(null);
   const [busy, setBusy] = useState(true);
@@ -12,7 +11,6 @@ export function useLoginItemSetting() {
   const generation = useRef(0);
   const saving = useRef(false);
   const platform = window.electronAPI?.platform;
-  // Managed cloud instances are started by their own supervisor.
   const supported =
     platform === 'win32' ||
     platform === 'darwin' ||
@@ -61,8 +59,6 @@ export function useLoginItemSetting() {
       const next = await window.electronAPI.windowBehavior.setLoginItem(enabled);
       if (mounted.current && generation.current === current) setState(next);
     } catch (err) {
-      // Native writes may have partially applied. Re-read instead of presenting
-      // an optimistic value or blindly rolling back the system setting.
       const next = await window.electronAPI.windowBehavior.getLoginItem().catch(() => null);
       if (mounted.current && generation.current === current) {
         setState(next);

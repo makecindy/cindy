@@ -11,6 +11,8 @@ const nativeLayout = vi.hoisted(() => new WeakMap<Element, (height: number) => v
 const scrollViewProps = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const platform = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
 const glass = vi.hoisted(() => ({ available: false }));
+const keyboardListeners = vi.hoisted(() => new Map<string, Set<(event?: unknown) => void>>());
+const attachTextInputHandle = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 vi.mock('@/session/ComposerFrame', async () => {
   const actual = await vi.importActual<typeof import('@/session/ComposerFrame')>('@/session/ComposerFrame');
   return { ...actual, get nativeComposerFrameAvailable() { return glass.available; } };
@@ -36,14 +38,38 @@ vi.mock('react-native', async () => {
   }) => React.createElement('div', { 'data-testid': testID, onClick: onPress,
     'data-accessible': accessible === undefined ? undefined : String(accessible), 'data-a11y': importantForAccessibility,
     'data-focusable': focusable === undefined ? undefined : String(focusable) }, children);
-  return { View, ScrollView, Pressable, Platform: { get OS() { return platform.OS; } },
+  const Keyboard = {
+    addListener(event: string, listener: (payload?: unknown) => void) {
+      let set = keyboardListeners.get(event);
+      if (!set) {
+        set = new Set();
+        keyboardListeners.set(event, set);
+      }
+      set.add(listener);
+      return { remove: () => { set?.delete(listener); } };
+    },
+  };
+  return { View, ScrollView, Pressable, Keyboard, Platform: { get OS() { return platform.OS; } },
     StyleSheet: { hairlineWidth: 1, absoluteFill: {}, flatten }, Animated: {}, Easing: {} };
 });
 const textInputProps = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock('@/components/AppText', async () => {
   const React = await import('react');
   return {
-    TextInput: (props: Record<string, unknown>) => { textInputProps.current = props; return React.createElement('i', { 'data-native-input': '' }); },
+    TextInput: React.forwardRef((props: Record<string, unknown>, ref: React.ForwardedRef<unknown>) => {
+      textInputProps.current = props;
+      React.useEffect(() => {
+        if (!attachTextInputHandle.current) return undefined;
+        const handle = attachTextInputHandle.current;
+        if (typeof ref === 'function') ref(handle);
+        else if (ref) (ref as { current: unknown }).current = handle;
+        return () => {
+          if (typeof ref === 'function') ref(null);
+          else if (ref) (ref as { current: unknown }).current = null;
+        };
+      }, [ref]);
+      return React.createElement('i', { 'data-native-input': '' });
+    }),
     Text: ({ children, testID, numberOfLines, style }: { children?: ReactNode; testID?: string; numberOfLines?: number; style?: unknown }) =>
       React.createElement('span', { 'data-testid': testID, 'data-lines': numberOfLines,
         'data-bg': (Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) as { backgroundColor?: string }).backgroundColor ?? 'none' }, children),
@@ -101,8 +127,6 @@ it('keeps send/voice/grabber outside the scrolling body and retains the editor a
   } finally { act(() => root.unmount()); }
 });
 
-// PR #6291: removing the last attachment left its measured height behind. The
-// existing viewport test covers tree placement, not measurements during a drag.
 it("releases attachment height after deletion and remeasures before the next drag", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -184,7 +208,6 @@ it('keeps typed text visible when the card body overflows and reports a hidden t
     expect(scrollToEnd).toHaveBeenCalledTimes(2);
     expect(scrollToEnd).toHaveBeenLastCalledWith({ animated: false });
     expect(onTrayHeight).not.toHaveBeenCalled();
-    // 托盘量到非零高度时必须原样上报，页面据此缩小文字区上限。
     const measured = container.querySelector('[data-testid="tray"]')!.parentElement!;
     act(() => nativeLayout.get(measured)!(72));
     expect(onTrayHeight).toHaveBeenLastCalledWith(72);
@@ -195,12 +218,6 @@ it('keeps typed text visible when the card body overflows and reports a hidden t
   } finally { act(() => root.unmount()); }
 });
 
-// Unit regression: text longer than the collapsed pill showed its last line with the line above cut in half.
-// Render the real row. Collapsed, the preview reads from the start on one line. On the row's own opaque surface
-// it carries that surface, covering everything the native input draws (glyphs, emoji, spell-check marks), and the
-// native input gets no hiding style at all; only with a transparent glass row (iOS) are the native glyphs hidden
-// with transparent text. Opened, the preview is gone and the input is untouched. View opacity is never used:
-// Android's alpha 0 marks the node invisible to TalkBack, iOS below 0.01 stops taps.
 it.each([
   ['android', false],
   ['ios', false],
@@ -223,9 +240,6 @@ it.each([
     const preview = container.querySelector('[data-testid="input.collapsedPreview"]');
     expect(preview?.textContent).toBe(text);
     expect(preview?.getAttribute('data-lines')).toBe('1');
-    // Android draws the native input and the cover into one never-flattened offscreen layer, so the frame's
-    // anti-aliased clip blends a single opaque image and no native pixel shows on the capsule's curved edge.
-    // iOS keeps its children directly in the frame.
     const layer = os === 'android' ? preview?.parentElement as HTMLElement | null : null;
     if (os === 'android') {
       expect(layer?.getAttribute('data-collapsable')).toBe('false');
@@ -234,8 +248,6 @@ it.each([
     } else {
       expect(container.querySelector('[data-hw-layer]')).toBeNull();
     }
-    // Under the opaque cover the frame clips to a capsule, clear of the pill's ends and border; a glass frame
-    // (no cover) is left unclipped.
     const frameStyle = ((layer ?? preview)?.parentElement as HTMLElement | null)?.style;
     expect(frameStyle?.overflow).toBe(withGlass ? '' : 'hidden');
     expect(frameStyle?.borderRadius === '').toBe(withGlass);
@@ -245,12 +257,10 @@ it.each([
     } else {
       expect(previewStyle()).toBe(darkColors.chatCodeSurface);
       expect(inputStyle().color).toBe(darkColors.textPrimary);
-      // A caller's own row surface is the one the preview carries.
       render(false, { backgroundColor: darkColors.surfaceElevated });
       expect(previewStyle()).toBe(darkColors.surfaceElevated);
     }
     expect(inputStyle().opacity).toBeUndefined();
-    // The native input stays the tappable, focusable element and the screen reader's node.
     expect(textInputProps.current.editable).not.toBe(false);
     expect(textInputProps.current.pointerEvents).toBeUndefined();
     expect(textInputProps.current.importantForAccessibility).toBeUndefined();
@@ -258,11 +268,9 @@ it.each([
     render(true);
     expect(container.querySelector('[data-testid="input.collapsedPreview"]')).toBeNull();
     if (layer) {
-      // Opened: the layer is off, and the native input never changed parents.
       expect(container.contains(layer) && layer.getAttribute('data-hw-layer')).toBe('false');
       expect(layer.contains(container.querySelector('[data-native-input]'))).toBe(true);
     }
-    // The native input is the same element throughout: never remounted by the preview or the layer.
     expect(container.querySelector('[data-native-input]')).toBe(nativeInput);
     expect(inputStyle().color).toBe(darkColors.textPrimary);
     expect(inputStyle().opacity).toBeUndefined();
@@ -273,10 +281,6 @@ it.each([
   }
 });
 
-// Unit regression (review of #13301): over the preview the hidden native input still took the tap, so the
-// cursor landed at an unseen spot in the last line. The first tap must only open and focus the input,
-// keeping its selection, and the layer must stay invisible to screen readers. Short or empty text and an
-// opened composer keep tapping the input directly; the iOS pill entry still wins where it exists.
 it.each(['ios', 'android'] as const)('opens and focuses on the first tap over a preview, keeping the selection (%s)', (os) => {
   platform.OS = os;
   const container = document.createElement('div');
@@ -295,20 +299,16 @@ it.each(['ios', 'android'] as const)('opens and focuses on the first tap over a 
     render({ overflow: text });
     expect(layer()?.getAttribute('data-accessible')).toBe('false');
     expect(layer()?.getAttribute('data-a11y')).toBe('no-hide-descendants');
-    // Not a label-less stop for keyboard or switch focus either; the input is the only focusable node.
     expect(layer()?.getAttribute('data-focusable')).toBe('false');
     act(() => layer()!.click());
     expect(focus).toHaveBeenCalledTimes(1);
     expect(textInputProps.current.selection).toBeUndefined();
-    // An input that cannot be edited (offline, no members) is not focused, so the card does not open.
     render({ overflow: text, editable: false });
     act(() => layer()!.click());
     expect(focus).toHaveBeenCalledTimes(1);
 
-    // Once open, taps reach the input, which positions the cursor itself.
     render({ cardActive: true, overflow: text });
     expect(layer()).toBeNull();
-    // Text that fits, or no text, is tapped directly as before.
     render({ value: 'short' });
     expect(layer()).toBeNull();
     render({ value: '' });
@@ -322,5 +322,66 @@ it.each(['ios', 'android'] as const)('opens and focuses on the first tap over a 
   } finally {
     act(() => root.unmount());
     platform.OS = 'ios';
+  }
+});
+
+it('routes programmatic inputRef.current.focus() through iOS keyboard focus recovery on plain TextInput', () => {
+  vi.useFakeTimers();
+  platform.OS = 'ios';
+  keyboardListeners.clear();
+  const rawFocus = vi.fn();
+  const rawBlur = vi.fn();
+  const setNativeProps = vi.fn();
+  attachTextInputHandle.current = { focus: rawFocus, blur: rawBlur, setNativeProps };
+  const inputRef: { current: { focus?(): void; blur?(): void; setNativeProps?(props: object): void } | null } = { current: null };
+  const onFocus = vi.fn();
+  const onBlur = vi.fn();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<MobileComposerInputRow
+      accessibilityLabel="Message" inputTestID="input" placeholder="Message" placeholderTextColor="inherit"
+      value="hello" onChangeText={() => {}} cardActive inputRef={inputRef} onFocus={onFocus} onBlur={onBlur} testID="composer"
+    />));
+    expect(inputRef.current).not.toBeNull();
+    inputRef.current?.setNativeProps?.({ selection: { start: 1, end: 1 } });
+    expect(setNativeProps).toHaveBeenCalledWith({ selection: { start: 1, end: 1 } });
+
+    act(() => {
+      (textInputProps.current.onFocus as (e: unknown) => void)?.({});
+      for (const listener of [...(keyboardListeners.get('keyboardDidShow') ?? [])]) {
+        listener({ endCoordinates: { height: 336 } });
+      }
+      for (const listener of [...(keyboardListeners.get('keyboardDidHide') ?? [])]) {
+        listener();
+      }
+    });
+
+    act(() => {
+      inputRef.current?.focus?.();
+    });
+    expect(rawBlur).toHaveBeenCalledTimes(1);
+    expect(rawFocus).not.toHaveBeenCalled();
+
+    act(() => {
+      (textInputProps.current.onBlur as (e: unknown) => void)?.({});
+    });
+    expect(onBlur).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+    expect(rawFocus).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      (textInputProps.current.onFocus as (e: unknown) => void)?.({});
+      inputRef.current?.blur?.();
+    });
+    expect(rawBlur).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    attachTextInputHandle.current = null;
+    keyboardListeners.clear();
+    platform.OS = 'ios';
+    vi.useRealTimers();
   }
 });

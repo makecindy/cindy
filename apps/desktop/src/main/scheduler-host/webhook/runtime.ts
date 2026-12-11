@@ -1,5 +1,4 @@
 import { githubAppAuthorization, configureGithubAppRefresh } from '../../git-context/githubAppAuthorization.desktop.js';
-/** 进程级入口：把账号、端点清单和代理接到 ScheduleWebhookHost。 */
 import { app, BrowserWindow, Notification } from 'electron';
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { ScheduleWebhookHost, type ScheduleWebhookReceiver } from './index.js';
@@ -13,12 +12,10 @@ let host: ScheduleWebhookHost | null = null;
 let generation = 0;
 let stopWatchingAuth: (() => void) | null = null;
 
-/** 本机接收服务只给开发联调：正式版没有这个入口，使用 Webhook 必须有 Cindy 账号。 */
 function localIngressEnabled(): boolean {
   return !app.isPackaged && process.env.XDT_SCHEDULE_WEBHOOK_LOCAL === '1';
 }
 
-/** 发送方的 429 用户看不到，不主动提醒的话任务会悄悄停到第二天。 */
 async function notifyQuotaExhausted({ limit, resetAt }: RemoteWebhookQuota): Promise<void> {
   const [{ getDesktopNotificationsEnabled }, { isLocalPrivacyScreenActive }, { t }] = await Promise.all([
     import('../../notificationService.js'),
@@ -42,7 +39,6 @@ async function notifyQuotaExhausted({ limit, resetAt }: RemoteWebhookQuota): Pro
 export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger): Promise<void> {
   if (host) return;
   const startingGeneration = generation;
-  // 账号模块在加载时就读 Electron 路径；调度器不该因此依赖它们的初始化顺序。
   const [authManager, { getAppCapabilities }, { getClientEndpoint }, { createOutboundHttpAgent, outboundFetch }] =
     await Promise.all([
       import('../../authManager.js'),
@@ -97,7 +93,6 @@ export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger
   try {
     await next.start();
   } catch (error) {
-    // A delayed rejection from a stopped owner must not tear down its successor.
     if (host === next) {
       try {
         await stopScheduleWebhooks();

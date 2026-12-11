@@ -3,8 +3,8 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
-// Execute each production start callback, with the native/network boundaries
-// mocked. In particular, an already-prewarmed ASR must not hide a slow keychain.
+import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+
 function readStart(page: string) {
   const source = ts.createSourceFile(page, readFileSync(resolve(process.cwd(), 'app/sessions', page), 'utf8'),
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -73,13 +73,12 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       buildMobileVoiceSessionRefinementContext: () => ({}), renderItems: [],
       formatRemoteError: String,
       prewarmAgentOnTyping: () => {},
+      voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'fixture-task',
+      NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
     };
     return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError };
   }
 
-  // PR #7126: opening capture now overlaps hydration; the real controller tests
-  // enforce filtering before ASR. These unit cases execute both page callbacks
-  // to protect the promise handoff and cancellation of an in-flight startup.
   it('starts the first controller with pending hydration instead of waiting for it', async () => {
     const test = setup();
     const pending = test.run();
@@ -97,7 +96,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     const test = setup(true);
     const pending = test.run();
     await vi.waitFor(() => expect(test.controller.start).toHaveBeenCalledOnce());
-    test.startupSeq.current += 1; // Page teardown/background cancels this startup.
+    test.startupSeq.current += 1;
     test.finishGate({});
     test.finishStart();
     await pending;

@@ -2,12 +2,10 @@ import type { SupportedLocale } from '../../shared/locale.js';
 import type { MenubarStrings } from '../../shared/menubarQuota.js';
 import type { MenubarTranslate } from './snapshot.js';
 
-/** Raw template lookup with locale fallback; null when no locale has the key. */
 export type MenubarRawLookup = (key: string) => string | null;
 
 const PLURAL_SUFFIX = /_(zero|one|two|few|many|other)$/;
 
-/** Fills `{{name}}` placeholders; unknown placeholders stay visible so gaps are easy to spot. */
 export function fillTemplate(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return template;
   return template.replace(/\{\{(\w+)\}\}/g, (match, name: string) =>
@@ -15,11 +13,6 @@ export function fillTemplate(template: string, vars?: Record<string, string | nu
   );
 }
 
-/**
- * Translator over the `menubar.*` namespace. A numeric `count` selects the CLDR plural
- * variant (`_one`, `_other`, ...) the locale provides, falling back to `_other` and then
- * the bare key.
- */
 export function createMenubarTranslate(locale: SupportedLocale, raw: MenubarRawLookup): MenubarTranslate {
   const plurals = new Intl.PluralRules(locale);
   return (key, vars) => {
@@ -34,12 +27,6 @@ export function createMenubarTranslate(locale: SupportedLocale, raw: MenubarRawL
   };
 }
 
-/**
- * Templates the helper fills itself. Plural families are sent as `key_one` / `key_other`
- * so Swift can pick by count without plural rules of its own. Locales without a "one"
- * category (Chinese, Japanese, Korean) send `other` for both, so a fallback-locale `_one`
- * never leaks in.
- */
 export function buildMenubarUiStrings(
   keys: readonly string[],
   raw: MenubarRawLookup,

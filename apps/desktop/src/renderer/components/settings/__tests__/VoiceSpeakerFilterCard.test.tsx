@@ -151,9 +151,6 @@ describe('VoiceSpeakerFilterCard', () => {
     expect((toggle as HTMLButtonElement).disabled).toBe(true);
   });
 
-  // Regression: Linux main process packages sherpa-onnx-linux-{x64,arm64}, so
-  // the card must trust speakerFilter.getStatus().supported rather than hiding
-  // on platform === 'linux'. Tier: unit (jsdom).
   it('renders and downloads speaker models on Linux when main reports supported', async () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,

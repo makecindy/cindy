@@ -1,9 +1,3 @@
-/**
- * handler 单测(不联网):mock global fetch,验证
- *   - prefs(effort / fast)→ 上游请求体的 reasoning.effort / service_tier 映射
- *   - 上游 SSE → Anthropic SSE 的端到端写回(经真实 ServerResponse)
- *   - count_tokens 本地估算、no-provider 400、buildHeaders 失败 502、未实现 wireProtocol fail-fast
- */
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +23,6 @@ const OK_SSE = [
   JSON.stringify({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } }),
 ];
 
-/** 原样投递一段 SSE 文本(用于构造跨多行 data: 的事件)。 */
 function rawStream(text: string): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   return new ReadableStream({
@@ -50,7 +43,6 @@ function providerConfig(overrides?: Partial<BridgeProviderConfig>): BridgeProvid
   };
 }
 
-/** 经真实 HTTP 往返调 handler(拿真 ServerResponse,断言写回字节)。 */
 async function invoke(
   handler: ResponsesBridgeHandler,
   body: unknown,
@@ -68,7 +60,6 @@ async function invoke(
   const addr = server.address();
   const port = typeof addr === 'object' && addr ? addr.port : 0;
   try {
-    // 用 node:http 直连 harness —— 全局 fetch 已被 stub 成 mock 上游,不能拿来打 harness。
     return await new Promise<{ status: number; text: string; headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
       const req = httpRequest({ hostname: '127.0.0.1', port, method: 'POST', path: '/' }, (res) => {
         const chunks: Buffer[] = [];
@@ -96,8 +87,6 @@ afterEach(() => {
 });
 
 describe('createResponsesHandler', () => {
-  // #9469: translator-only tests cannot detect a later provider rewrite dropping
-  // tool images. Capture the serialized upstream request after all normalization.
   it.each([
     { prefix: 'xai/', model: 'grok-4.7', upstreamBase: 'https://api.x.ai/v1' },
     { prefix: 'chatgpt/', model: 'gpt-5.5', upstreamBase: 'https://chatgpt.com/backend-api/codex' },
@@ -155,7 +144,7 @@ describe('createResponsesHandler', () => {
     const r = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream: true }, { prefs: { fast: true, reasoningEffort: 'xhigh' } });
     expect(r.status).toBe(200);
     expect(r.text).toContain('message_start');
-    expect(r.text).toContain('"chatgpt/gpt-5.5"'); // message_start 回显带前缀 model(记账判据)
+    expect(r.text).toContain('"chatgpt/gpt-5.5"');
     expect(r.text).toContain('"service_tier":"priority"');
     expect(r.text).toContain('message_stop');
     expect(seen).toHaveLength(1);
@@ -164,7 +153,6 @@ describe('createResponsesHandler', () => {
     expect(seen[0].body.service_tier).toBe('priority');
     expect((seen[0].body.reasoning as Record<string, unknown>).effort).toBe('xhigh');
 
-    // fast=false / provider 无 fastServiceTier → 不发 service_tier。
     seen.length = 0;
     const standard = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream: true }, { prefs: { fast: false } });
     expect(seen[0].body.service_tier).toBeUndefined();
@@ -198,7 +186,7 @@ describe('createResponsesHandler', () => {
     }));
     const handler = createResponsesHandler({
       providers: [
-        providerConfig(), // chatgpt/:未声明 strictFunctionTools → 默认全 false
+        providerConfig(),
         providerConfig({ prefix: 'xai/', strictFunctionTools: () => true }),
       ],
     });
@@ -213,7 +201,6 @@ describe('createResponsesHandler', () => {
         },
       },
       {
-        // Edit 真实形态:optional replace_all → 即使 provider 启用也回落 strict:false
         name: 'Edit',
         input_schema: {
           type: 'object',
@@ -230,9 +217,7 @@ describe('createResponsesHandler', () => {
     expect(seen).toHaveLength(2);
     const strictOf = (body: Record<string, unknown>): Array<boolean | undefined> =>
       (body.tools as Array<{ strict?: boolean }>).map((t) => t.strict);
-    // xai/:合规工具 strict:true,不合规工具回落 false
     expect(strictOf(seen[0].body)).toEqual([true, false]);
-    // chatgpt/:provider 未启用 → 全 false
     expect(strictOf(seen[1].body)).toEqual([false, false]);
   });
 
@@ -255,7 +240,6 @@ describe('createResponsesHandler', () => {
     expect(r.status).toBe(200);
     expect(r.text).toContain('event: error');
     expect(r.text).toContain('no translatable SSE events');
-    // 上游正文前缀进错误信息:真实错误不再被空 200 掩盖。
     expect(r.text).toContain('prompt too large for context window');
     expect(warns).toContain('upstream 2xx with non-SSE content-type');
     expect(warns).toContain('upstream stream yielded no translatable events');
@@ -279,8 +263,6 @@ describe('createResponsesHandler', () => {
   it('已写出部分事件后断流 → error 事件收尾,不补 message_stop 伪装正常完成(#941 review)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
       (() => {
-        // pull 式逐块投递:start 里 enqueue 后立即 error 会按 Streams 规范丢弃整个
-        // 未读队列,前面的块根本到不了 handler。
         let step = 0;
         return new ReadableStream<Uint8Array>({
           pull(c) {
@@ -299,7 +281,6 @@ describe('createResponsesHandler', () => {
     const r = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream: true });
     expect(r.text).toContain('message_start');
     expect(r.text).toContain('upstream stream error: socket reset');
-    // 截断响应必须以 error 事件收尾,不能以 message_stop 伪装正常完成。
     expect(r.text).not.toContain('message_stop');
   });
 
@@ -347,10 +328,8 @@ describe('createResponsesHandler', () => {
 
     await invoke(handler, { model: 'xai/grok-4.5', messages: [], stream: true });
     expect(seen[0].body.tools).toEqual([{ type: 'x_search' }]);
-    // 门控拿到的是剥掉前缀与 [1m] 后缀的真实 model id。
     expect(askedModels).toEqual(['grok-4.5']);
 
-    // 编码模型:门控返回空 → 完全不发 tools。
     seen.length = 0;
     await invoke(handler, { model: 'xai/grok-code-fast', messages: [], stream: true });
     expect(seen[0].body.tools).toBeUndefined();
@@ -407,15 +386,10 @@ describe('createResponsesHandler', () => {
       { type: 'text', text: 'hello' },
       { type: 'tool_use', id: 'call_1', name: 'Bash', input: { command: 'pwd' } },
     ]);
-    // 上游恒流式:codex 对 stream:false 返 400 `{"detail":"Stream must be set to true"}`,
-    // 非流式只体现在**下游**表示上。本用例同时覆盖上游直接给 Responses JSON 的兼容路径。
     expect(seen[0]).toMatchObject({ body: { stream: true }, accept: 'text/event-stream' });
   });
 
   it('省略 stream 字段(cc 非流式 fallback 的真实形态)→ 返回 Message JSON,不回 SSE', async () => {
-    // Claude Code 的非流式 fallback 走 SDK 的 messages.create(),请求体**没有 stream 字段**
-    // (随包 cc 二进制实测)。按 `stream !== false` 判会把它误当流式、回 SSE,CLI 随即报
-    // "empty or malformed response (HTTP 200)" —— 正是用户截图那条。
     vi.stubGlobal('fetch', vi.fn(async () => new Response(sse(OK_SSE), {
       status: 200,
       headers: { 'content-type': 'text/event-stream' },
@@ -491,8 +465,6 @@ describe('createResponsesHandler', () => {
   });
 
   it.each([true, false, undefined])('多行 data: 按事件合并（stream=%s）', async (stream) => {
-    // SSE 规范允许同一事件由多条 data: 行组成(以 \n 拼接)。逐行独立 JSON.parse 会在
-    // 第一段就抛错,把一个合法响应变成 502。
     const body = [
       'event: response.created',
       'data: {"type":"response.created",',
@@ -542,7 +514,6 @@ describe('createResponsesHandler', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, {
       headers: { 'content-type': 'text/event-stream' },
     })));
-    // A byte per chunk splits JSON, CRLF and the multibyte text at every boundary.
     for (const byte of encoder.encode(OK_SSE.slice(0, 3).map(event => frame(event.replace('hi', '你好🌿'))).join(''))) {
       upstream.enqueue(Uint8Array.of(byte));
     }
@@ -609,7 +580,6 @@ describe('createResponsesHandler', () => {
   });
 
   it('resets the event limit at each blank line, including within one large chunk', async () => {
-    // More than the per-event limit overall; each complete event is below it.
     const padding = ': ' + 'x'.repeat(9 * 1024 * 1024) + '\n';
     const body = OK_SSE.map(event => `${padding}data: ${event}\n\n`).join('');
     vi.stubGlobal('fetch', vi.fn(async () => new Response(rawStream(body), {
@@ -820,18 +790,6 @@ describe('createResponsesHandler', () => {
   });
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：createResponsesHandler().handle（真实 ServerResponse 写回给 Claude Code 的
- *   Anthropic SSE / 非流式 Message JSON）。
- * - Bug依据：1ed8ec57fe9（同一事件的多条 data: 行未拼接，合法响应被当坏帧）、ff385ab4aa6（缺
- *   Content-Type 的 SSE 在非流式 fallback 中不被识别）、461d7205129 / c7291e9c7ab（非流式 fallback
- *   返回空 200）、89473f62587（上游流内错误被吞成空 200 SSE）。
- * - 现有覆盖缺口：上方用例各用一种固定的分帧／切分；没有把「多行 data、CRLF、event/注释行、
- *   任意字节切分（含 UTF-8 中间）、有无 Content-Type、流式／非流式、正常／失败／截断」组合起来。
- * - 最小失败输入：回退 1ed8ec57fe9 → 单个跨两行 data: 的 output_text.delta 事件，文本丢失。
- * - tier：unit（loopback listen(0) + stub fetch，与本文件其它用例相同）。实测耗时：property 部分约 1s。
- */
 describe('properties from fix history', () => {
   const ending = fc.constantFrom('completed' as const, 'failed' as const, 'truncated' as const);
   it('any SSE framing and byte chunking yields exactly the upstream text, and failures never end as success', async () => {
@@ -858,7 +816,6 @@ describe('properties from fix history', () => {
         if (end === 'completed') events.push({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } });
         if (end === 'failed') events.push({ type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'boom' } } });
         const body = events.map((event) => {
-          // Pretty-printing puts one JSON value over several data: lines (legal SSE).
           const json = format.multiline ? JSON.stringify(event, null, 1) : JSON.stringify(event);
           return (format.comments ? `: ping${nl}` : '')
             + (format.eventLines ? `event: ${String(event.type)}${nl}` : '')

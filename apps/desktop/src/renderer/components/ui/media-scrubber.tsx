@@ -1,6 +1,5 @@
 import { Slider } from './slider';
 
-/** Seconds in/out; playback remains owned by the caller and its existing media bus. */
 export function MediaScrubber({
   currentTime,
   duration,
@@ -37,7 +36,7 @@ export function MediaScrubber({
           PageUp: 10,
           PageDown: -10,
         }[event.key];
-        if (delta === undefined) return; // Radix supplies Home / End.
+        if (delta === undefined) return;
         event.preventDefault();
         onSeek(Math.max(0, Math.min(duration, time + delta)));
       }}

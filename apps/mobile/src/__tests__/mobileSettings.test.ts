@@ -10,12 +10,10 @@ import {
 } from '@/settings/betaPreviewHint';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
-// Windows checkout(core.autocrlf)下源码是 CRLF;统一归一成 LF,含 \n 的多行片段断言才跨平台成立。
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
 
@@ -34,6 +32,28 @@ describe('mobile settings overview', () => {
     expect(logoutBody).toContain('await auth.logout();');
     expect(logoutBody).toContain("t('devices.list.alert.actionFailed')");
     expect(logoutBody).toContain('formatRemoteError(error)');
+  });
+
+  it('splits settings into a category list and a detail column on wide windows', () => {
+    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    expect(source).toContain('const paneLayout = useSessionPaneLayout();');
+    expect(source).toContain('const split = paneLayout.persistent;');
+    const splitBranch = source.slice(source.indexOf('if (split) {'), source.indexOf('function CategoryPage'));
+    expect(splitBranch).toContain('<Stack.Screen options={{ headerShown: false }} />');
+    expect(splitBranch).toContain('width: paneLayout.sidebarWidth');
+    expect(splitBranch).toContain('<SettingsPaneProvider value>');
+    expect(splitBranch).toContain('<CategoryPage category={selectedCategory} key={selectedCategory} />');
+    expect(splitBranch).toContain('const sideEdges = simpleScrollScreenSafeAreaEdges();');
+    expect(splitBranch).toContain("edges={sideEdges ? ['top', ...sideEdges] : undefined}");
+    expect(splitBranch).toContain('paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider');
+    expect(source).not.toContain('useSettingsDeviceDirectory');
+    for (const category of ['notifications', 'appearance', 'voice', 'connection', 'about']) {
+      expect(source).toContain(`{...categoryRow('${category}')}`);
+    }
+    expect(source).toContain("if (split) setSelectedCategory(category);\n    else push(`/settings/${category}`);");
+    const voice = readTextLf(resolve(process.cwd(), 'app/settings/voice.tsx'), 'utf8');
+    expect(voice).toContain('<SettingsSubpage');
+    expect(voice).not.toContain('<SafeAreaView');
   });
 
   it('renders language as one expandable picker instead of a fixed option list', () => {
@@ -130,7 +150,6 @@ describe('mobile settings overview', () => {
       relayTone: 'ready',
     });
     expect(overview.sections.map((section) => section.id)).toEqual(['about', 'debug']);
-    // 设备名称的说明是分组 footer,不在行内。
     expect(overview.sections.find((section) => section.id === 'about')?.footer).toBe('显示在电脑的授权列表中');
 
     expect(overview.sections.find((section) => section.id === 'about')?.rows).toContainEqual({
@@ -168,7 +187,6 @@ describe('mobile settings overview', () => {
       userEmail: 'neo@example.com',
       userName: null,
     });
-    // 没有展示名 → name 回退邮箱;此时 header.email 不再重复一行。
     expect(overview.header.name).toBe('neo@example.com');
     expect(overview.header.email).toBeUndefined();
   });
@@ -211,22 +229,18 @@ describe('mobile settings overview', () => {
   });
 
   it('lets users rename this phone on a real stack page with an explicit save (back discards)', () => {
-    const settings = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const settings = readTextLf(resolve(process.cwd(), 'app/settings/connection.tsx'), 'utf8');
     const directory = readTextLf(resolve(process.cwd(), 'src/session/settingsDeviceDirectory.ts'), 'utf8');
     const editor = readTextLf(resolve(process.cwd(), 'app/settings/device-name.tsx'), 'utf8');
 
-    // 设置页只负责入口:子页是独立路由,系统返回只退回设置。
     expect(settings).toContain('testID="settings.selfDeviceNameRow"');
     expect(settings).toContain("push('/settings/device-name')");
     expect(settings).not.toContain('function RenameSelfDeviceScreen');
     expect(settings).not.toContain('selfDeviceNameEditing');
-    // 名称正本仍是 device-link 设备清单。
     expect(directory).toContain("auth.apiFetch<{ devices: DeviceView[] }>('/api/device-link/devices'");
     expect(directory).toContain('const self = res.devices.find((device) => device.deviceId === selfDeviceId);');
     expect(directory).toContain('export function publishSavedSelfDeviceName');
-    // 共享名称按「账号代次 + deviceId」隔离:同一台手机换账号不串名。
     expect(directory).toContain('return `${accountGeneration}:${deviceId}`;');
-    // 读取发起后若已有新保存,旧快照不覆盖刚存的名称。
     expect(directory).toContain('if (selfDeviceNameWrites === writesAtStart) publish(');
 
     expect(editor).toContain('testID="settings.renameSelfDevice.screen"');
@@ -240,9 +254,7 @@ describe('mobile settings overview', () => {
     expect(editor).toContain("method: 'PATCH'");
     expect(editor).toContain("body: kind === 'reset' ? { name: null } : { name: trimmedDraft }");
     expect(editor).toContain('publishSavedSelfDeviceName(selfDeviceNameKey(accountGeneration, deviceId), res.name);');
-    // 保存按钮只在有改动且非空时可用;离开时不再静默保存,有改动先确认放弃。
     expect(editor).toContain('const canSave = dirty && trimmedDraft.length > 0 && !saving;');
-    // 写入进行中不能离开(已发出的 PATCH 撤不回,「放弃」名不副实)。
     expect(editor).toContain('usePreventRemove(saving || (dirty && !leaveAfterSave)');
     expect(editor).toContain('if (saving) return;');
     expect(editor).toContain("t('settings.deviceNameEditor.discardTitle')");
@@ -278,16 +290,15 @@ describe('mobile settings overview', () => {
   });
 
   it('always shows privacy policy + user agreement (regional links via legalLinks) above the cn-only App filing number', () => {
-    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const source = readTextLf(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
     const filingCardIndex = source.indexOf("title={t('settings.legal.sectionTitle')}");
     const analyticsRowIndex = source.indexOf('testID="settings.analyticsToggleRow"');
     const privacyRowIndex = source.indexOf('testID="settings.privacyPolicy"');
     const userAgreementRowIndex = source.indexOf('testID="settings.userAgreement"');
     const regionGuardIndex = source.indexOf("{AUTH_REGION === 'cn' ? (", userAgreementRowIndex);
     const filingNumberIndex = source.indexOf('testID="settings.appFilingNumber"');
-    const accountActionsIndex = source.indexOf('testID="settings.accountActions"');
+    const developerRowIndex = source.indexOf('testID="settings.developerRow"');
 
-    // 链接不再本地写死:与登录页共用 legalLinks 区域分流单点(cindy.cn / cindy.app)
     expect(source).toContain("import { LEGAL_LINKS } from '@/config/legalLinks';");
     expect(source).toContain('Linking.openURL(LEGAL_LINKS.privacyPolicy)');
     expect(source).toContain('Linking.openURL(LEGAL_LINKS.termsOfService)');
@@ -306,14 +317,13 @@ describe('mobile settings overview', () => {
     expect(userAgreementRowIndex).toBeGreaterThan(privacyRowIndex);
     expect(regionGuardIndex).toBeGreaterThan(userAgreementRowIndex);
     expect(filingNumberIndex).toBeGreaterThan(regionGuardIndex);
-    // 使用统计留在同一分组(合规:关闭入口可被找到),放组末让 footer 说明紧接开关。
     expect(analyticsRowIndex).toBeGreaterThan(filingNumberIndex);
     expect(source).toContain("footer={t('settings.legal.analyticsHint')}");
-    expect(accountActionsIndex).toBeGreaterThan(analyticsRowIndex);
+    expect(developerRowIndex).toBeGreaterThan(analyticsRowIndex);
   });
 
   it('keeps one update action, scopes TestFlight checks to OTA, and shows both versions', () => {
-    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const source = readTextLf(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
 
     expect(source.match(/testID="settings\.checkUpdateButton"/g)).toHaveLength(1);
     expect(source).not.toContain('settings.checkBundleUpdateButton');
@@ -333,8 +343,6 @@ describe('mobile settings overview', () => {
     expect(source).toContain("'settings.version.testFlightCheckAction'");
     expect(source).toContain("'settings.version.testFlightCheckingAccessibility'");
     expect(source).toContain("? t('settings.version.testFlightUpdateManaged')");
-    // 版本分组面向用户:「当前版本 x.y.z」+ 检查行;更新方式与结果在分组 footer,
-    // 检查不可用时不显示检查行;热更版本等技术细节在二级页「开发者」。
     expect(source).toContain("{t('settings.version.currentLabel')}");
     expect(source).toContain('testID="settings.appVersion">{appVersion}</Text>');
     expect(source).toContain('footerTestID="settings.updateMethod"');
@@ -351,13 +359,11 @@ describe('mobile settings overview', () => {
   });
 
   it('整包版本读原生真值 APP_BINARY_VERSION,不读会被 OTA 覆盖的 expoConfig.version', () => {
-    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
-
-    // 整包版本必须取原生烧进的 CFBundleShortVersionString / versionName(APP_BINARY_VERSION),
-    // 热更后不漂移;绝不能读 Constants.expoConfig.version —— 它会被 OTA manifest 内嵌的
-    // expoClient.version(打热更时主仓 app.json 的旧值)覆盖,导致整包版本回退。
-    expect(source).toContain("const appVersion = APP_BINARY_VERSION || '0.0.0';");
-    expect(source).not.toContain("const appVersion = Constants.expoConfig?.version");
+    for (const file of ['app/settings.tsx', 'app/settings/about.tsx']) {
+      const source = readTextLf(resolve(process.cwd(), file), 'utf8');
+      expect(source).toContain("const appVersion = APP_BINARY_VERSION || '0.0.0';");
+      expect(source).not.toContain("const appVersion = Constants.expoConfig?.version");
+    }
   });
 
   it('shows a subtle website preview hint under Version only on non-review non-TestFlight iOS builds', () => {
@@ -386,7 +392,7 @@ describe('mobile settings overview', () => {
       isTestFlightBuild: false,
     })).toBe(false);
 
-    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const source = readTextLf(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
     expect(source).toContain("testID: 'settings.version.betaWebsiteHint'");
     expect(source).toContain('Linking.openURL(resolveMobileDownloadPageUrl())');
     expect(source).not.toContain('itms-beta');

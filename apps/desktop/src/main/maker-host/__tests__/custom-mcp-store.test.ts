@@ -1,7 +1,3 @@
-/**
- * custom-mcp-store —— 校验纯函数 + localDb CRUD（in-memory db 注入）+ 账号隔离。
- */
-
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,7 +12,6 @@ vi.mock('electron', async (importOriginal) => {
   return { ...actual, dialog: { ...actual.dialog, showMessageBox: setupDialog.showMessageBox }, safeStorage: { ...actual.safeStorage, getSelectedStorageBackend: () => 'gnome_libsecret' } };
 });
 
-// Exercise the real store with authenticated encryption; no OS keychain or user profile.
 const cipherKey = randomBytes(32);
 beforeEach(() => {
   vi.spyOn(safeStorage, 'isEncryptionAvailable').mockReturnValue(true);
@@ -169,8 +164,6 @@ describe('validateCustomMcpConfig', () => {
     ).toEqual({ ok: true });
   });
 
-  // 撞名的自定义 MCP 会在装配层顶替同名内置 server，并继承 MCP 审批策略里对该
-  // server 名的信任（策略只看 serverName），所以 id 必须在 CRUD 阶段就拒收。
   it('rejects ids reserved by builtin MCP servers', () => {
     const result = validateCustomMcpConfig({ ...valid, id: 'cindy_browser' }, [
       'cindy_browser',
@@ -180,7 +173,6 @@ describe('validateCustomMcpConfig', () => {
     expect(result.ok === false && result.message).toContain('reserved');
   });
 
-  // Native names are reserved even before any transport provider is registered.
   it('rejects the native Apps id without rejecting a distinct custom id', () => {
     expect(validateCustomMcpConfig({ ...valid, id: 'codex_apps' })).toMatchObject({
       ok: false, code: 'INVALID_PARAMS', message: expect.stringContaining('reserved'),
@@ -198,7 +190,6 @@ describe('validateCustomMcpConfig', () => {
     expect(validateCustomMcpConfig({ ...valid, id: 'cindy_browser' })).toEqual({ ok: true });
   });
 
-  // slug 正则允许下划线，`__proto__` 因此是合法 id，而 server 名会被当作对象 key 用。
   it('rejects ids that are unsafe as object keys', () => {
     for (const id of ['__proto__', 'constructor', 'prototype']) {
       expect(validateCustomMcpConfig({ ...valid, id }).ok, `${id} should be rejected`).toBe(false);
@@ -252,9 +243,6 @@ describe('custom-mcp-store CRUD', () => {
   });
 });
 
-// Regression: PR #6473 two-device test found fake Authorization values in SQLite/WAL.
-// Existing CRUD tests only checked round-trips. Minimum failure: one nonempty header.
-// Tier: existing in-memory DB store suite; validates persistence, upgrade and failure semantics.
 describe('encrypted MCP headers', () => {
   const headers = { Authorization: 'Bearer invalid-test-only-secret' };
   const stored = () => (raw!.prepare('SELECT headers FROM custom_mcp_servers WHERE id = ?').get(valid.id) as { headers: string }).headers;
@@ -317,10 +305,6 @@ describe('encrypted MCP headers', () => {
   });
 });
 
-// Regression #6473: preparing source consent used listCustomMcpServers, decrypting/upgrading
-// headers before the user answered. Existing round-trip tests did not cover prompt preparation.
-// Tier: existing in-memory store suite. Minimum input: selected legacy row + unselected bad ciphertext.
-// Timing: not run in the edit-only window; measure with the next authorized targeted run.
 describe('setup consent MCP metadata', () => {
   async function rows() {
     mountDb();
@@ -348,8 +332,6 @@ describe('setup consent MCP metadata', () => {
 
   it.each([false, true])('reads secrets only after consent allowed=%s', async (allowed) => {
     await rows();
-    // Use the corrupt selected row: denial must never try to open it; approval must report
-    // its real read error instead of silently converting it to an empty credential bundle.
     const collect = vi.fn(async (): Promise<SetupSecretBundle> => {
       await getCustomMcpServer('other');
       return { providers: [], mcpServers: [], builtinKeys: [], plugins: [] };

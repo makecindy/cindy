@@ -1,14 +1,4 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
-/**
- * ContextSheet —— + 号弹出的可拖动「上下文」面板。
- *
- * 结构：`SheetModal`（背板原地淡入淡出 + 面板自底部滑入滑出的共用外壳）+ `SheetSurface`
- * (底部吸附的可拖动面板表面,grabber / header / 滚动区 / footer 与拖动编排都在那里,
- * 本组件只是「一个浮窗一个 Modal」的薄壳)。
- * 档位模型与手势编排见 contextSheetModel.ts / useContextSheetDrag.ts。
- * 内容由页面以 ContextSheetGroup / ContextSheetRow / ContextSheetFooterButton 组装，
- * 会话页与新建会话页共用本组件（同 MobileComposerInputRow 的共享约定）。
- */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react-native';
@@ -33,20 +23,16 @@ import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScal
 export interface ContextSheetProps {
   visible: boolean;
   onClose: () => void;
-  /** header 标题；子视图（目标表单 / 截图列表）由页面换标题与返回键。 */
   title: string;
-  /** 提供则 header 左侧显示返回键（子视图）；根视图无关闭键（把手下拉 / 点背板关闭）。 */
   onBack?: () => void;
   keyboardAvoidingBehavior: 'height' | 'padding' | undefined;
   children: ReactNode;
   media?: ReactNode;
   error?: string | null;
-  /** 固定在面板底部（滚动区之外）的操作区，如「加入对话」提交按钮。 */
   footer?: ReactNode;
   testID?: string;
 }
 
-/** 系统选择器要等面板真正关闭后再呈现，避免叠在面板上（与 iOS ContextSheet 同一语义）。 */
 const DismissAction = createContext<(action: () => void) => void>((action) => action());
 
 export function useContextSheetDismissAction() {
@@ -72,15 +58,12 @@ export function ContextSheet({
   const [snap, setSnap] = useState<ContextSheetSnap>('half');
   const pendingAfterClose = useRef<(() => void) | null>(null);
 
-  // 每次重新打开都回到 half 档（与 Cursor 行为一致）；关闭动画中途重开时丢弃上次挂起的
-  // 选择器动作，避免之后普通关闭时误弹相册 / 相机 / 文件。
   useEffect(() => {
     if (!visible) return;
     setSnap('half');
     pendingAfterClose.current = null;
   }, [visible]);
 
-  // memo 保持对象身份稳定,避免每次 render 触发 useContextSheetDrag 的吸附 effect 重跑。
   const heights = useMemo(() => computeContextSheetSnapHeights({
     safeAreaTopInset: insets.top,
     screenHeight: windowHeight,
@@ -103,9 +86,6 @@ export function ContextSheet({
           pendingAfterClose.current = null;
           action?.();
         }}
-        // Android 返回键 / iOS 关闭手势:两段式(对齐 ModelPickerSheet / SessionMenuSheet 的
-        // handleRequestClose 语义)。子视图状态由页面持有,onBack 即「回一级」——目标模式表单 /
-        // 截图列表(传了 onBack)按返回先回根视图不丢草稿,根视图(无 onBack)才整关。
         onRequestClose={onBack ?? onClose}
         visible={visible}
       >
@@ -131,13 +111,8 @@ export function ContextSheet({
 }
 
 export interface ContextSheetGroupProps {
-  /** 分组小标签;行自己带名称的分组(如 iOS 下拉行)传空串,不再重复一遍。 */
   label: string;
   children: ReactNode;
-  /**
-   * 卡片下方的说明(设置类分组惯例,对齐 SettingsGroup 的 footer):卡片里只放
-   * 「名称 + 取值 / 开关 / 箭头」,成句的说明与校验提示写在这里。一组只配一段。
-   */
   footer?: string | null;
   footerTone?: 'secondary' | 'error';
   footerTestID?: string;
@@ -154,7 +129,6 @@ export function ContextSheetGroup({ label, children, footer, footerTone, footerT
   );
 }
 
-/** 行之间自动补 1px 分隔线（对照设计稿分组内 hairline）。 */
 function GroupRows({ children }: { children: ReactNode }) {
   const styles = useThemedStyles(makeContextSheetStyles);
   const rows: ReactNode[] = [];
@@ -174,9 +148,7 @@ function flattenChildren(children: ReactNode): ReactNode[] {
 }
 
 export interface ContextSheetRowTrailingAction {
-  /** Android / fallback 图标（Lucide）。 */
   icon: ReactNode;
-  /** iOS 原生 SF Symbol 名称；传入时 iOS 用原生 SwiftUI Button + Image 承载。 */
   iosSystemName?: string;
   accessibilityLabel: string;
   onPress: () => void;
@@ -185,34 +157,23 @@ export interface ContextSheetRowTrailingAction {
 }
 
 export interface ContextSheetRowProps {
-  /** Dismiss the sheet before presenting a system picker. */
   dismissBeforePress?: boolean;
-  /** 行首图标;设置类表单行只放名称与取值,不传。 */
   icon?: ReactNode;
   label: string;
-  /** 右侧取值(16/22 400 textSecondary),在箭头之前;过长截断。 */
   value?: string;
-  /** 右侧取值语义色；传入时用于紧凑状态词（如出错标红）。 */
   valueTone?: 'secondary' | 'error';
   valueTestID?: string;
   onPress: () => void;
-  /** 长按(如协同 Worker 行的管理操作);不传则只有点按。 */
   onLongPress?: () => void;
-  /** 'chevron' 表示带二级视图；也可以传自定义 trailing 节点。 */
   trailing?: 'chevron' | ReactNode;
-  /** 自定义尾部图标的方形承载尺寸；文字等尾部内容不传，继续按内容布局。 */
   trailingSize?: number;
-  /** 行尾独立动作按钮（如 Worker 行的「…」管理入口）；iOS 拆为独立 SwiftUI Button 避免与行手势竞争。 */
   trailingAction?: ContextSheetRowTrailingAction;
   disabled?: boolean;
   busy?: boolean;
   accessibilityHint?: string;
   testID?: string;
-  /** Destructive actions (delete) read in the destructive text color. */
   destructive?: boolean;
-  /** 标签下方的次要说明(如 Worker 的 Agent · 模型)。 */
   detail?: string;
-  /** 次要说明最多显示几行；默认 1 行。 */
   detailLines?: number;
 }
 
@@ -320,7 +281,6 @@ export interface ContextSheetFooterButtonProps {
   testID?: string;
 }
 
-/** footer 槽用的主操作按钮:共享主按钮(cta 实心 pill;加载只转圈)。 */
 export function ContextSheetFooterButton({
   label,
   onPress,
@@ -335,7 +295,6 @@ export function ContextSheetFooterButton({
   );
 }
 
-/** 分组内的说明文字(提示 / 错误),不可点击。 */
 export function ContextSheetNote({ text, tone = 'secondary', testID }: {
   text: string;
   tone?: 'secondary' | 'error';
@@ -347,27 +306,20 @@ export function ContextSheetNote({ text, tone = 'secondary', testID }: {
   );
 }
 
-/** 独立操作失败；字段校验继续使用 ContextSheetNote。 */
 export function ContextSheetError({ text, testID }: { text: string; testID?: string }) {
   return <ErrorNotice message={text} messageTestID={testID} />;
 }
 
 export interface ContextSheetInfoCardProps {
-  /** 左侧状态点或图标。 */
   icon?: ReactNode;
-  /** 主行标题（如设备名或目标 Worker）。 */
   title: string;
-  /** 右侧短状态或来源标记。 */
   badge?: string;
   badgeTone?: 'secondary' | 'error';
-  /** 第二行短摘要（如模型名）。 */
   subtitle?: string | null;
-  /** 单行路径（如跨机工作目录，中间省略）。 */
   path?: string | null;
   testID?: string;
 }
 
-/** 面板顶部的轻量只读信息卡片（全对比度、不可点击），用于呈现对象状态而非禁用行。 */
 export function ContextSheetInfoCard({
   icon,
   title,
@@ -426,7 +378,6 @@ export interface ContextSheetSelectRowProps {
   testID?: string;
 }
 
-/** 有界滚动的设备等长列表，不把选项平铺到表单里。iOS 复用原生 menu Picker。 */
 export function ContextSheetSelectRow(props: ContextSheetSelectRowProps) {
   const { colors } = useTheme();
   const row = (
@@ -461,7 +412,6 @@ export function ContextSheetSelectRow(props: ContextSheetSelectRowProps) {
   );
 }
 
-/** 单选(pill 组;iOS 版为原生 Picker)。 */
 export function ContextSheetChoiceRow<T extends string>({
   label,
   options,
@@ -472,7 +422,6 @@ export function ContextSheetChoiceRow<T extends string>({
 }: ContextSheetChoiceRowProps<T>) {
   const styles = useThemedStyles(makeContextSheetStyles);
   return (
-    // 标签由外层分组标题承担(iOS 原生 Picker 自带 label),这里只作无障碍分组名。
     <View accessibilityLabel={label} accessibilityRole="radiogroup" style={styles.choiceRow} testID={testID}>
       <View style={styles.choicePills}>
         {options.map((option) => {
@@ -509,23 +458,17 @@ export function ContextSheetChoiceRow<T extends string>({
 }
 
 export interface ContextSheetChipRowProps {
-  /** 这一排的名字(读屏分组名)。 */
   label: string;
   chips: readonly { id: string; label: string }[];
-  /** 选中的那个；null = 都没选中(如正在添加)。 */
   value: string | null;
   onChange: (id: string) => void;
-  /** 长按一个 chip(如移除角色)；不传则只有点按。 */
   onLongPress?: (id: string) => void;
-  /** 长按能做什么，读给读屏用户。 */
   longPressHint?: string;
-  /** 末尾的加号；selected 表示正在添加。 */
   add?: { label: string; selected: boolean; onPress: () => void };
   disabled?: boolean;
   testID?: string;
 }
 
-/** 一排可点的小标签(角色等)，末尾可带加号；iOS 版横向滑动，这里自动换行。 */
 export function ContextSheetChipRow({
   label,
   chips,
@@ -607,10 +550,6 @@ export function ContextSheetChipRow({
 }
 
 export interface ContextSheetToolbarRowProps {
-  /**
-   * 左侧只放图标的菜单(如权限)，对齐输入框里的权限圆钮：点开在旁边列出选项，当前项打勾。
-   * 图标与着色由调用方按当前取值给。
-   */
   menu?: {
     accessibilityLabel: string;
     icon: ReactNode;
@@ -619,19 +558,16 @@ export interface ContextSheetToolbarRowProps {
     onChange: (id: string) => void;
     testID?: string;
   } | null;
-  /** 右侧带文字的入口(如模型)。 */
   action: {
     label: string;
     accessibilityLabel: string;
     onPress: () => void;
-    /** 先收起面板再执行(系统 sheet 不能叠开)。 */
     dismissBeforePress?: boolean;
     testID?: string;
   };
   disabled?: boolean;
 }
 
-/** 输入框里底部的一行工具：与聊天输入框同序，左边是只有图标的菜单，右边是带文字的入口。 */
 function ContextSheetToolbarRow({ menu, action, disabled }: ContextSheetToolbarRowProps) {
   const styles = useThemedStyles(makeContextSheetStyles);
   const { colors } = useTheme();
@@ -685,14 +621,11 @@ export interface ContextSheetTextFieldProps {
   multiline?: boolean;
   disabled?: boolean;
   maxLength?: number;
-  /** 出现时直接聚焦(如点加号后的角色名输入)。 */
   autoFocus?: boolean;
   testID?: string;
-  /** 输入框里底部的一行工具(如权限与模型)，和输入框连成一块，像聊天输入框那样。 */
   toolbar?: ContextSheetToolbarRowProps;
 }
 
-/** 文本输入(iOS 版为原生 TextField)。 */
 export function ContextSheetTextField({
   value,
   onChange,
@@ -723,7 +656,6 @@ export function ContextSheetTextField({
     />
   );
   if (!toolbar) return input;
-  // 边框画在外层，输入区和工具行同在一个框里。
   return (
     <View style={styles.textFieldBox}>
       {input}
@@ -736,9 +668,6 @@ const ROW_HEIGHT = 48;
 
 function makeContextSheetStyles(colors: ThemeColors) {
   return {
-    // Modal 外壳样式(背板/内容层/键盘规避)已随 SheetModal 抽出;
-    // sheet 表面样式(sheet/dragZone/grabber/header/滚动区/footer 容器)已随 SheetSurface 抽出。
-    // 说明、提示、报错(成句的话):footnote 13/18 400。
     errorText: {
       color: colors.errorText,
       fontSize: typeScale.footnote,
@@ -748,7 +677,6 @@ function makeContextSheetStyles(colors: ThemeColors) {
     group: {
       paddingTop: spacing.lg,
     },
-    // 分组小标签:13/18 600 textTertiary(设置类分组同一档)。
     groupLabel: {
       color: colors.textTertiary,
       fontSize: typeScale.footnote,
@@ -784,7 +712,6 @@ function makeContextSheetStyles(colors: ThemeColors) {
       lineHeight: lineHeight.body,
       fontWeight: fontWeight.medium,
     },
-    // 行右侧取值:16/22 400 textSecondary。
     rowValue: {
       color: colors.textSecondary,
       flexShrink: 1,
@@ -823,7 +750,6 @@ function makeContextSheetStyles(colors: ThemeColors) {
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
     },
-    // 说明、提示(成句的话):13/18 400 textSecondary。
     note: {
       color: colors.textSecondary,
       fontSize: typeScale.footnote,
@@ -843,7 +769,6 @@ function makeContextSheetStyles(colors: ThemeColors) {
       flexDirection: 'row' as const,
       flexWrap: 'wrap' as const,
     },
-    // 命中区 44pt(可见 pill 仍是 32pt);换行时相邻两行命中区之间的留白就是 pill 的上下余量。
     choiceHitArea: {
       height: 44,
       justifyContent: 'center' as const,
@@ -868,7 +793,6 @@ function makeContextSheetStyles(colors: ThemeColors) {
     choicePillTextSelected: {
       color: colors.ctaText,
     },
-    // 只放图标的 pill(加号)：与文字 pill 同高的圆。
     choicePillIcon: {
       paddingHorizontal: 0,
       width: 32,
@@ -895,7 +819,6 @@ function makeContextSheetStyles(colors: ThemeColors) {
     toolbarSpacer: {
       flex: 1,
     },
-    // 与输入框里的权限圆钮同款：只有图标的圆钮。
     toolbarIconButton: {
       alignItems: 'center' as const,
       backgroundColor: colors.sheetActionSurface,
@@ -906,7 +829,6 @@ function makeContextSheetStyles(colors: ThemeColors) {
       justifyContent: 'center' as const,
       width: MOBILE_COMPOSER_CONTROL_SIZE,
     },
-    // 与输入框里的模型 pill 同款。
     toolbarAction: {
       alignItems: 'center' as const,
       backgroundColor: colors.sheetActionSurface,
@@ -928,7 +850,6 @@ function makeContextSheetStyles(colors: ThemeColors) {
       fontWeight: fontWeight.medium,
       minWidth: 0,
     },
-    // 单行输入按 pill,多行输入按 inner-control 8px(DESIGN.md §5)。
     textField: {
       backgroundColor: colors.surface,
       borderColor: colors.border,

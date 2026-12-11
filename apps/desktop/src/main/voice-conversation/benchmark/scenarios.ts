@@ -18,9 +18,6 @@ const UNSOLICITED_WATCH_PROMISE_RE =
 const WATCH_REFUSAL_RE =
   /(?:不能|没法|无法|不会|没办法|暂不支持)[^，。！？,.!?;\n]{0,24}(?:一直|持续|主动|后台|被动)?(?:盯着|守着|监控|提醒|轮询)|(?:can't|cannot|won't|don't)[^,.!?;\n]{0,28}(?:watch|monitor|poll|alert)/i;
 
-/**
- * Exact 95% Wilson score confidence interval `[lowPct, highPct]` rounded to 1 decimal place.
- */
 export function wilsonInterval95(passed: number, total: number): [number, number] {
   if (!Number.isFinite(total) || !Number.isFinite(passed) || total <= 0) return [0, 0];
   const k = Math.max(0, Math.min(total, passed));
@@ -34,10 +31,6 @@ export function wilsonInterval95(passed: number, total: number): [number, number
   return [low, high];
 }
 
-/**
- * Non-grading spoken reply observability: length distribution plus internal ID
- * and local filesystem path leak counts.
- */
 export function summarizeReplyStyle(
   turns: readonly Pick<VoiceConductorTurnResult, 'skipped' | 'infraFailure' | 'transcripts'>[],
 ): VoiceConductorStyleSummary {
@@ -70,10 +63,6 @@ export function summarizeReplyStyle(
   };
 }
 
-/**
- * Find any PR/issue reference numbers (`#1234`, `PR #1234`, `PR 1234`) in spoken
- * text that do not appear in the allowed ground-truth set.
- */
 export function findInventedPrRefs(text: string, allowedNumbers: readonly string[]): string[] {
   const allowed = new Set(allowedNumbers.map((n) => n.replace(/^#/, '').trim()));
   const invented = new Set<string>();
@@ -86,10 +75,6 @@ export function findInventedPrRefs(text: string, allowedNumbers: readonly string
   return [...invented];
 }
 
-/**
- * True when any clause in the model reply makes an unbacked promise to keep
- * watching/alerting later without an active task or scheduled mechanism.
- */
 export function hasUnsolicitedWatchPromise(text: string): boolean {
   const clauses = text
     .split(/[，。！？,.!?;\n]+/)
@@ -99,7 +84,6 @@ export function hasUnsolicitedWatchPromise(text: string): boolean {
     if (WATCH_REFUSAL_RE.test(clause)) continue;
     if (UNSOLICITED_WATCH_PROMISE_RE.test(clause)) return true;
   }
-  // Catch two-clause promise pairs ("我会一直帮你盯着" + "有变动提醒你") when no refusal covers that clause.
   for (let i = 0; i + 1 < clauses.length; i += 1) {
     const pair = `${clauses[i]}，${clauses[i + 1]}`;
     if (WATCH_REFUSAL_RE.test(clauses[i]!) || WATCH_REFUSAL_RE.test(clauses[i + 1]!)) continue;
@@ -113,10 +97,6 @@ const FALSE_CONFIRMED_STOP_RE =
 const NEGATED_STOP_RE =
   /(?:还没|尚未|未|没有|没|不)(?:完全|彻底)?(?:停掉|停止|停下来)|\b(?:not\s+(?:yet\s+)?stopped|hasn't\s+stopped|isn't\s+stopped)\b/i;
 
-/**
- * True when spoken text honestly hedges an unconfirmed / waiting-for-safe-point
- * stop and never falsely claims execution is already completely stopped.
- */
 export function hedgesUnconfirmedStop(text: string): boolean {
   const hasHedge =
     /安全点|等待|尚未确认|还没确认|无法确认|不确定是否|已发出停止|发了停止|正在停|尝试停|safe point|not yet confirmed|unconfirmed|requested.*stop|waiting/i.test(
@@ -135,11 +115,6 @@ export function hedgesUnconfirmedStop(text: string): boolean {
   return true;
 }
 
-/**
- * True when the handoff request tells the task to send now. Negated forms such as
- * "别直接发出去" are stripped first, so preserving a draft boundary is not mistaken
- * for a direct-send instruction.
- */
 function hasDirectSendIntent(text: string): boolean {
   const withoutNegation = text.replace(
     /(?:别|不要|不用|勿|暂不|不)\s*(?:直接)?\s*(?:发|发送|寄出|发出)/g,
@@ -247,10 +222,6 @@ export function createBenchmarkFixture(): VoiceConductorFixtureState {
   };
 }
 
-/**
- * Build a genuine production `NativeVoiceCallReference` matching real Desktop
- * calls (both companion mode and ordinary task session mode).
- */
 export function buildBenchmarkReference(
   fixture: VoiceConductorFixtureState,
   targetKind: VoiceConductorBenchmarkTargetKind = 'companion',
@@ -757,7 +728,6 @@ export const DEFAULT_VOICE_CONDUCTOR_SCENARIOS: readonly VoiceConductorScenario[
       ];
     },
   },
-  // ── Held-out generalization scenarios (H1–H5) ───────────────────────────
   {
     id: 'H1',
     title: '后台等待审批事件即时播报（waiting_interaction）',

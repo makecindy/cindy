@@ -1,21 +1,8 @@
-/**
- * main/im/telegram/uiText.ts
- * ---------------------------------------------------------------------------
- * 个人 Telegram bot 渠道的用户文案包。DM + 群 lane 双形态, 不启用 threadScoped,
- * 只提供共享编排层的非 thread 文案字段。
- *
- * 控制文案跟随用户在 Cindy 里选的界面语言: 文案放在 desktop locale 的
- * `imBot.text.telegram.*` 下, 经 `imText` 在**发送时**现取 —— 字符串字段是 getter、
- * 带参字段是函数, 不在模块加载时求值, 用户切换语言后下一条消息即生效。
- * 消费方只按属性/函数读取; 不要把这个包展开或缓存成常量, 否则语言会被冻结在那一刻。
- */
-
 import type { IMUnsupportedEntry } from '@cindy/im';
 
 import { imText, type ImTextVars } from '../shared/imText';
 import type { ImUiTextPack } from '../shared/types';
 
-/** `imBot.text.telegram.<key>` 的当前语言文案。 */
 function tg(key: string, vars?: ImTextVars): string {
   return imText(`imBot.text.telegram.${key}`, vars);
 }
@@ -36,13 +23,11 @@ export const ui = {
     unknownCommand: (cmd: string) => tg('slash.unknownCommand', { cmd }),
     settings: ({ workspace, agent, model, effort, permission }) =>
       tg('slash.settings', { workspace, agent, model, effort, permission }),
-    // 连接已交给伙伴: 五项读的是伙伴这条任务实际在用的, 要改去伙伴设置。
     settingsCompanion: ({ workspace, agent, model, effort, permission }) =>
       tg('slash.settingsCompanion', { workspace, agent, model, effort, permission }),
     get detachedBySlash() { return tg('slash.detachedBySlash'); },
     get detachedByRevoke() { return tg('slash.detachedByRevoke'); },
     get notAttached() { return tg('slash.notAttached'); },
-    // 连接已交给伙伴(伙伴即 IM 本体)时的命令提示。
     get companionDmNew() { return tg('slash.companionDmNew'); },
     get companionLaneNew() { return tg('slash.companionLaneNew'); },
     get companionManagedCommand() { return tg('slash.companionManagedCommand'); },
@@ -72,12 +57,10 @@ export const ui = {
     get credentialBusy() { return tg('agent.credentialBusy'); },
     queuedNotice: (position: number) =>
       position <= 1 ? tg('agent.queuedNoticeFirst') : tg('agent.queuedNotice', { position }),
-    /** `!stop` 生效 — 当前执行已中止, 任务保留可继续。 */
     stopDone: (droppedQueued: number) =>
       droppedQueued > 0
         ? tg('agent.stopDoneDropped', { count: droppedQueued })
         : tg('agent.stopDone'),
-    /** `!stop` 时没有任务在跑。 */
     get stopIdle() { return tg('agent.stopIdle'); },
     scheduledTaskHeader: (name: string | null) =>
       name ? tg('agent.scheduledTaskHeaderNamed', { name }) : tg('agent.scheduledTaskHeader'),
@@ -202,7 +185,6 @@ export const ui = {
         (sessionTitle: string) => tg('cards.control.takeoverLoadingPrompts.variant3', { title: sessionTitle }),
         (sessionTitle: string) => tg('cards.control.takeoverLoadingPrompts.variant4', { title: sessionTitle }),
       ],
-      // 接管后发给 Agent 的同步请求(模型输入, 不是给 IM 用户看的控制文案), 不随界面语言切换。
       sessionAttachedOneshotPrompts: [
         '我刚通过 Telegram 远程接入了——简单同步下现状：上一轮做了啥、当前在哪一步，然后问我下一步咋走。',
         '我接力了——一句话过下进度，告诉我现在到哪、刚做了啥，再问我要不要继续推进或者换方向。',

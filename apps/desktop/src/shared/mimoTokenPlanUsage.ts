@@ -11,29 +11,16 @@ export const MIMO_TOKEN_PLAN_DASHBOARD_URL = 'https://platform.xiaomimimo.com/#/
 const MIMO_TOKEN_PLAN_ORIGIN_SET = new Set<string>(MIMO_TOKEN_PLAN_ORIGINS);
 const MIMO_TOKEN_PLAN_PATHS = new Set(['/v1', '/anthropic']);
 
-/**
- * 小米 MiMo Token Plan 个人版套餐余量快照（GET /v1/platform/token_plan）。
- * 套餐按整周期（月度/年度）分配 Credits，无 5 小时或每周滚动限额。
- */
 export interface MimoTokenPlanUsageSnapshot {
   kind: 'mimo-token-plan-quota';
-  /** 套餐档位标识（如 lite / standard / pro / max）；缺省时为 null。 */
   planCode: string | null;
-  /** 当前计费周期开始时间（epoch ms）；缺省或无效时为 null。 */
   periodStartAt: number | null;
-  /** 当前计费周期结束 / 恢复时间（epoch ms）；缺省或无效时为 null。 */
   resetsAt: number | null;
-  /** 当前周期总积分额度（含补偿积分）。 */
   totalCredits: number;
-  /** 当前周期已用积分额度。 */
   usedCredits: number;
-  /** 当前周期剩余积分额度。 */
   remainingCredits: number;
-  /** 已用百分比（0..100）。 */
   usedPercent: number;
-  /** 是否开启自动续费；未返回时为 null。 */
   autoRenew: boolean | null;
-  /** 查询时间（epoch ms）。 */
   fetchedAt: number;
 }
 
@@ -41,7 +28,6 @@ export function isMimoTokenPlanPath(pathname: string): boolean {
   return MIMO_TOKEN_PLAN_PATHS.has(pathname.replace(/\/+$/, ''));
 }
 
-/** 仅认领小米 MiMo Token Plan 官方推理端点（cn / sgp / ams），绝不向第三方代理发 key。 */
 export function mimoTokenPlanUsageEndpoint(upstream: string): string | null {
   try {
     const url = new URL(upstream);
@@ -88,7 +74,6 @@ export function isMimoTokenPlanUsageProviderView(
   return isMimoTokenPlanUsageProvider(provider, agent);
 }
 
-/** 仍在当前有效周期内的快照（周期已过期则返回 null，避免继续展示旧周期余量）。 */
 export function currentMimoTokenPlanSnapshot(
   snapshot: MimoTokenPlanUsageSnapshot | null | undefined,
   nowMs: number,
@@ -111,10 +96,6 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-/**
- * 解析小米官方文档定义的 UTC 时间字符串（`YYYY-MM-DD HH:mm:ss`）。
- * 无时区后缀时严格按 UTC 解析，避免 JS `Date.parse` 按本地时区偏移。
- */
 export function parseMimoUtcDateTime(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
     return value > 10_000_000_000 ? value : value * 1000;
@@ -156,7 +137,6 @@ export function parseMimoUtcDateTime(value: unknown): number | null {
   return null;
 }
 
-/** 解析并校验小米 MiMo `/v1/platform/token_plan` 响应；核心字段不合法时抛错（invalid-response）。 */
 export function parseMimoTokenPlanUsage(
   value: unknown,
   fetchedAt: number,

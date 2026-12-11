@@ -1,4 +1,3 @@
-// Developer CLI. Preparing a personal build never invokes this module.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -45,7 +44,6 @@ function history(report, kind, number) {
   assert(slug(repository) && oid(baseSha) && oid(target) && report.author, 'Incomplete frozen build');
   const pulls = new Map();
   for (const pull of built.prs) {
-    // A shared SHA cannot identify which source PR owns a resolution.
     pulls.set(pull.sha, pulls.has(pull.sha) ? null : pull);
   }
   const records = [];
@@ -162,8 +160,6 @@ function compareBranches(cwd, remote) {
   return merge(cwd, remote.head.sha, remote.base.sha);
 }
 
-// Recheck one live PR per group even when several builds contain a solution.
-// Cache the conflict paths for immutable tips, including positives. A failed push stays pending.
 export function checkInventory(rows, previous = {}, pull = livePull) {
   const groups = Map.groupBy(rows, (row) => row.repository + '#' + row.number);
   const cache = {},
@@ -191,8 +187,6 @@ export function checkInventory(rows, previous = {}, pull = livePull) {
   return { open, pending, cache };
 }
 
-// Node cannot launch .cmd wrappers without handing their arguments to a shell.
-// Resolve the installed entry point from the operator's PATH, outside the candidate tree.
 function windowsPnpm(command, worktree) {
   const root = fs.realpathSync.native(worktree);
   const file = (name) => fs.statSync(name, { throwIfNoEntry: false })?.isFile();
@@ -215,8 +209,6 @@ function windowsPnpm(command, worktree) {
     const packages = path.basename(dir).toLowerCase() === '.bin' ? '..' : 'node_modules';
     const known = [packages + '/pnpm/bin/pnpm.cjs', packages + '/corepack/dist/pnpm.js'];
     if (path.basename(dir).toLowerCase() === 'shims') known.push('../dist/pnpm.js');
-    // Both packages may share a prefix. Select only an installed, shim-relative
-    // entry point explicitly named by the wrapper, without executing its contents.
     const source = fs.readFileSync(installed(shim), 'utf8').replaceAll('\\', '/').toLowerCase();
     const targets = Array.from(source.matchAll(/"%(?:~dp0|dp0%)\/?([^"\r\n]+)"/g), (match) => match[1]);
     const entries = known.filter((entry) => targets.includes(entry) && file(path.join(dir, entry)));
@@ -268,7 +260,6 @@ export function forward(row, worktree, checks, { pull = livePull } = {}) {
     );
     git(cwd, 'worktree', 'add', '--detach', worktree, commit);
   } else {
-    // Git reports an empty prefix at the root even when Windows supplies an 8.3 path.
     assert.equal(git(worktree, 'rev-parse', '--show-prefix'), '', 'Expected a worktree root');
     assert.equal(git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', 'Expected detached worktree');
     commit = git(worktree, 'rev-parse', 'HEAD');

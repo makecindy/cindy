@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "Fenêtre de contexte non vérifiée",
+    "nativePermissions": "Application locale · Accès complet",
+    "clientPermissions": "Application locale · Outils de l’application uniquement",
     "adjust": "Ajuster",
     "chooseToAdjust": "Choisissez un modèle à régler",
     "useModel": "Utiliser ce modèle",
@@ -26,7 +29,8 @@
     "priceAmounts": "Entrée {{input}} · Sortie {{output}}",
     "discountedVsStandard": "Remisé · {{percent}} % de moins que le tarif standard",
     "contextSuffix": "Contexte de {{size}}",
-    "fastTag": "Rapide"
+    "fastTag": "Rapide",
+    "hiddenModels": "Masqués ({{count}})"
   },
   "options": {
     "speed": {
@@ -91,6 +95,7 @@
     "favoriteChanged": "Ce favori a été modifié ou retiré. Annulez la modification et rouvrez-le pour réessayer.",
     "favoriteExists": "Cette configuration figure déjà dans les favoris. Annulez la modification pour l'utiliser.",
     "favorites": "Favoris",
+    "favoritesEmpty": "Aucun favori pour l’instant. Ouvrez « Plus de réglages » sur un modèle et enregistrez la configuration que vous utilisez le plus. Elle apparaîtra ici.",
     "all": "Tous les modèles",
     "recommended": "Recommandés",
     "source": "Source",
@@ -141,10 +146,21 @@
       "expiringTotal": "{{percent}}% du total",
       "expiringTotalTokens": "{{percent}}% du total · ~{{tokens}} tokens"
     },
-    "brandTabs": "Filtrer par éditeur"
+    "brandTabs": "Filtrer par éditeur",
+    "addFavorite": "Ajouter aux favoris",
+    "removeFavorite": "Retirer des favoris",
+    "hostRoutedHarness": "Exécuter via le harness du plugin",
+    "catalogDevice": "Catalogue de {{device}}",
+    "followDefault": "Suivre par défaut",
+    "followTask": "Suivre la tâche",
+    "currentlyUsing": "Actuellement {{model}}",
+    "draftSourceUnavailable": "La source sélectionnée est indisponible. Choisissez un modèle pour cette tâche.",
+    "draftModelUnavailable": "Le modèle sélectionné est indisponible. Choisissez un modèle pour cette tâche.",
+    "moreSettings": "Plus de réglages…",
+    "subTabAll": "Tout"
   },
   "modelGroups": {
-    "title": "Groupes de modèles",
+    "title": "Modèles intelligents",
     "routing": "Routage intelligent",
     "sourceCount_one": "{{count}} source",
     "sourceCount_many": "{{count}} sources",
@@ -172,6 +188,8 @@
       "only": "La seule disponible pour l'instant",
       "soonest": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier",
       "soonestUntil": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier ({{reset}})",
+      "creditsFallback": "Le quota de tous les abonnements est épuisé ; on continue avec des crédits",
+      "creditsFallbackSource": "Le quota de tous les abonnements est épuisé ; on continue avec les crédits de {{source}}",
       "cheapest": "Prix affiché le plus bas",
       "cheapestFree": "Il reste du quota d'abonnement, sans coût supplémentaire",
       "drain": "Toujours utilisée jusqu’à épuisement de son quota",
@@ -204,12 +222,13 @@
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
-      "autoTab": "Auto",
+      "autoTab": "Modèles intelligents",
       "routeDefault": "Défaut de route",
       "followRoute": "Suivre la route",
       "taskEffortHint": "Cette tâche uniquement",
       "draftEffortHint": "Cette tâche uniquement",
-      "customEffort": "Personnalisé"
+      "allRoutes": "Tout",
+      "customRoutes": "Modèles intelligents"
     },
     "anotherDevice": "Autre ordinateur",
     "sourceRouteTitle_one": "{{name}} · Route intelligente ({{count}} source)",

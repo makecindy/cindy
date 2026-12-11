@@ -1,11 +1,3 @@
-/**
- * DeviceStatusModal —— 主界面「状态与设备管理」居中弹窗（runcindy.com 风格，双壳复用）。
- * ---------------------------------------------------------------------------
- * 复用同一套 DeviceManagementCards、RemoteConnectionV2Section、useRecentPresence 与
- * MobileDownloadDialog，不离开当前对话即可管理所有同账号设备、查看连接拓扑与活动。
- * 弹窗关闭时所有拉取与轮询均传 active=false，后台零额外开销。
- */
-
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -109,7 +101,6 @@ export function DeviceStatusModal() {
   const cloudComputerEntry = useCloudComputerEntry(active);
   const identityConflict = useDeviceIdentityConflict();
 
-  // 在弹窗内切换 Agent-Net 时的失败与自动重新加入提示（设置页已挂监听时避免重复 toast）。
   useEffect(() => {
     if (!active || location.pathname.startsWith('/settings')) return;
     const report = (event: Event) => {
@@ -133,7 +124,6 @@ export function DeviceStatusModal() {
     };
   }, [active, location.pathname, t]);
 
-  // 打开设备管理弹窗即视为「已看过」当前新设备提醒，写入已见基线不再重复打扰。
   useEffect(() => {
     if (!active || !accountKey || pendingNewDevices.length === 0) return;
     acknowledgeNewDevices(
@@ -265,7 +255,6 @@ export function DeviceStatusModal() {
             )}
             style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}
           >
-            {/* 左侧轻导航栏（对齐 runcindy.com 状态面板） */}
             <nav
               aria-label={t('remoteDevice.statusModal.title')}
               className="flex w-[208px] shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--surface)] px-2.5 pb-3 pt-4"
@@ -394,7 +383,6 @@ export function DeviceStatusModal() {
               </div>
             </nav>
 
-            {/* 右侧主区域 */}
             <section className="flex min-w-0 flex-1 flex-col bg-[var(--surface)]">
               <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface-elevated)] px-5">
                 <h2 className="text-15 font-medium text-[var(--confirm-title)]">{activeTitle}</h2>
@@ -453,7 +441,6 @@ export function DeviceStatusModal() {
 
               {modal.tab === 'devices' && (
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                  {/* 可点击的本机概览卡：保留快捷开关，点击卡片跳到「本机」页做远程桌面/SSH/线路等详细设置 */}
                   <div className="shrink-0 border-b border-[var(--border-default)] bg-[var(--surface)] px-5 py-3">
                     <div
                       className={cn(
@@ -560,7 +547,6 @@ export function DeviceStatusModal() {
                     <DeviceIdentityConflictRow conflict={identityConflict} />
                   </div>
 
-                  {/* 复用同一套卡片网格与详情抽屉，并直接融合云主机与全设备远程设置/更新 */}
                   <CloudDeviceDirectory
                     enabled={active}
                     directory={s.listError ? [] : (s.devices?.map((d) => d.deviceId) ?? null)}
@@ -607,7 +593,6 @@ export function DeviceStatusModal() {
                   className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
                 >
                   <div className="flex flex-col gap-5">
-                    {/* 本机身份、重命名、被控总开关、局域网权限、远程桌面与本机 SSH 访问（完整复用设置页组件） */}
                     <div className="flex flex-col gap-2">
                       <MyDevicesPanel
                         s={s}
@@ -630,7 +615,6 @@ export function DeviceStatusModal() {
                       ) : null}
                     </div>
 
-                    {/* 连接线路（官方中转 / 自建中转） */}
                     <section className="flex flex-col gap-2.5">
                       <div className="flex flex-col gap-0.5">
                         <h3 className={SETTINGS_SECTION_TITLE_CLASS}>
@@ -643,14 +627,12 @@ export function DeviceStatusModal() {
                       <RelayServicePanel controller={relay} />
                     </section>
 
-                    {/* 本机空闲自动更新与更新时段（与设置 → 关于同源复用） */}
                     <SettingsSection title={t('settings.devices.actions.update')} headingLevel={3}>
                       <SettingsCard>
                         <AutoUpdateToggleRow />
                       </SettingsCard>
                     </SettingsSection>
 
-                    {/* Agent 网络协议切换（Agent-Net / Device Link） */}
                     <NetworkProtocolCard v2={v2} />
                   </div>
                 </div>
@@ -722,7 +704,6 @@ export function DeviceStatusModal() {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* 复用现有扫码下载/登录配对弹窗 */}
       <MobileDownloadDialog
         open={pairDialogOpen}
         onOpenChange={setPairDialogOpen}

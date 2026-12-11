@@ -1,16 +1,11 @@
-/**
- * 连接池的真实 Agent 场景(claudeHosted / codexHosted / piHosted 三个 e2e 共用)：同一进程里跑使用方、
- * 提供方(createRemoteAgentHost，按 readLimits 计名额)与真 Agent + 假模型网关。
- *
- *  - 上限 1：打开前已满 → 让出闲置的 a → b 打开；a 再发消息 → 让出 b、带原生会话 id 接回 a，模型看到之前的对话；
- *    闲置不足设置时长或设置为 0 时不让，对方拒绝后照原样报错；会话 id 会被对方改写的 Pi 任务不让；
- *  - 上限 2：本机计数没到上限、对方以名额拒绝 → 让一个再重试一次；
- *  - 上限 5：到水位线(4)后台按最久没活动让出。
- */
+import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
+import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
 import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
@@ -23,15 +18,23 @@ import {
   toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
 } from '@cindy/maker-core';
 import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
+import { prependHandoffToUserMessage } from '../../maker-ipc/agentHandoff';
 import { restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
-import { channelTurnReservation, hostWakeRouteFor, stampHostWakeInput } from '../../maker-ipc/channelTurnSignal';
+import { channelReplyRequestFor, channelTurnReservation, hostWakeRouteFor, stampHostWakeInput } from '../../maker-ipc/channelTurnSignal';
 import { expect, vi } from 'vitest';
 import {
   createMakerSendTransaction,
+  isSubscriptionAccountUnavailableError,
+  liveSharedClaudeNativeId,
+  liveSharedNativeId,
   type MakerSendTransactionDeps,
 } from '../../maker-ipc/makerSendTransaction';
 
 import { createAgentSwitchBoundaryInsert } from '../../maker-ipc/agentSwitchDepsCore';
+import type { DbClient } from '../../localDb/client/DbClient';
+import { writeMessageRow, type MessageWriteBody, type MessageWriteOptions } from '../../localDb/messageWrite';
+import { messages, sessions } from '../../localDb/schema';
+import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx';
 import { relocateForFreshStart } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { withSharedSessionResumeRecovery } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
@@ -39,23 +42,71 @@ import { RuntimePluginControlError } from '../../cindy-brain/runtimeControl';
 import { SessionCreationCleanupPendingError } from '@cindy/maker-core';
 
 import { createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart } from '../../maker-ipc/orcaSessionStartOptions';
-import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { resolveAgentSendToSessionHint, resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { applySessionRuntimeOverrideForStart } from '../../maker-ipc/sessionRuntimeControl.js';
 import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflowRollover.js';
 import { RemoteConnectionPool } from '../controller/connectionPool';
-import { hostRewritesResumeId, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
+import { runOutsideSharedTaskInvokeContext } from '../../device-link/invoke-context';
+import { RemoteAgentRemoteError } from '../controller/runClient';
+import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 
-/** Main's send transaction with in-memory persistence and startup composition. */
+export async function writeSharedAccountBoundary(
+  session: { id: string; status: string; sdkSessionId: string | null; clearedAt: number | null },
+  body: MessageWriteBody,
+  options: MessageWriteOptions,
+  hooks?: {
+    beforePublishTx?(): void;
+    afterPublishTx?(): void;
+    settled?(published: boolean): void;
+  },
+) {
+  const sqlite = new Database(':memory:');
+  try {
+    sqlite.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, status TEXT NOT NULL, sdk_session_id TEXT, cleared_at INTEGER, list_message_count INTEGER
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+        content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER,
+        UNIQUE (session_id, client_id)
+      );
+    `);
+    sqlite.prepare('INSERT INTO sessions (id, status, sdk_session_id, cleared_at) VALUES (?, ?, ?, ?)')
+      .run(session.id, session.status, session.sdkSessionId, session.clearedAt);
+    const syncSession = () => sqlite.prepare('UPDATE sessions SET status = ?, sdk_session_id = ?, cleared_at = ? WHERE id = ?')
+      .run(session.status, session.sdkSessionId, session.clearedAt, session.id);
+    const client = {
+      drizzle: drizzle(sqlite, { schema: { messages, sessions } }),
+      tx: async (name: string, args: { publication?: string }) => {
+        if (args.publication !== 'publish') return runInprocTx(sqlite, { name, args });
+        hooks?.beforePublishTx?.();
+        syncSession();
+        const result = runInprocTx(sqlite, { name, args });
+        hooks?.afterPublishTx?.();
+        syncSession();
+        return result;
+      },
+    } as unknown as DbClient;
+    return await writeMessageRow(client, session.id, body, options);
+  } finally {
+    hooks?.settled?.(sqlite.prepare('SELECT 1 FROM messages WHERE client_id = ? AND rewind_at IS NULL').get(body.clientId) !== undefined);
+    sqlite.close();
+  }
+}
+
 export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDeps,
   'getSession' | 'captureSharedReconnectRecovery' | 'bootstrapSession' | 'peekPendingHandoff'
   | 'consumePendingHandoff' | 'createDbMessage' | 'reconcileCreateOptsWithDb' | 'readScheduledPermissions'>
   & Partial<Pick<MakerSendTransactionDeps, 'readAutoReviewHistory' | 'onSharedReconnectClaimed'
-    | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'>>) {
+    | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'
+    | 'prepareSendUserMessage'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
+    planOrcaRosterNote: async () => null,
     getResolvedMainLocale: () => null,
     getMainClassicalStyle: () => 'plain',
     readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: noop }),
@@ -83,8 +134,6 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
   });
 }
 
-// Load Main's actual wiring without starting Electron and replacing its DB or
-// device link process-wide. The send, bootstrap, relocation and starter stay real.
 const registerSource = fs.readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
 function compileRegisterPart(startAt: string, endAt: string, wrap: (source: string) => string) {
   const start = registerSource.indexOf(startAt);
@@ -97,26 +146,27 @@ function compileRegisterPart(startAt: string, endAt: string, wrap: (source: stri
 const compiledBootstrap = compileRegisterPart('  async function bootstrapSession(', '  installLocalAgentVisibleSessionHost(', source =>
   `${source}
 return (opts, assertCurrent, reconnect) => bootstrapSession(opts, assertCurrent, false, reconnect);`);
-const compiledCapture = compileRegisterPart('    captureSharedReconnectRecovery: (session)', '    markOrcaRoleIfNeeded,', source =>
-  `return ({${source}}).captureSharedReconnectRecovery;`);
+const compiledCapture = compileRegisterPart('  const captureSharedReconnectRecovery:', '  async function sendUserMessageWithAwaitedGitBaseline(', source =>
+  `${source}
+return captureSharedReconnectRecovery;`);
+const compiledAutomaticEnqueue = compileRegisterPart('    onAutomaticEnqueue: (', '    onRejectedUserTurn:', source =>
+  `return ({${source}}).onAutomaticEnqueue;`);
 const compiledStopAll = compileRegisterPart('  registerStopSessionBackgroundTasksHandler(createElectronIpcHandlerRegistry(), {',
-  '  // 单个后台任务的精确停止', source => source);
+  '  const piSubagentControl = createPiSubagentControl({', source => source);
 const compiledAccountHandoff = compileRegisterPart('    needsNativeSessionHandoff:', '    classifyCodexHistory:',
   source => `return ({${source}}).needsNativeSessionHandoff;`);
 
-const compiledSendToSessionInternal = compileRegisterPart('  async function sendToSessionInternal(', '\n    return trackSendToSessionLockRun(targetSessionId, run, () => lockStage);', source =>
-  source + '\n    return trackSendToSessionLockRun(targetSessionId, run, () => lockStage);\n  }');
-const compiledDirectSend = compileRegisterPart('  async function sendUserMessageWithAwaitedGitBaseline(', '\n  /**\n   * 来源标签用的发送方身份快照', source => source);
+const compiledSendToSessionInternal = compileRegisterPart('  async function sendToSessionInternal(', '\n  const welcomeDispatchReceipts', source => source);
+const compiledDirectSend = compileRegisterPart('  async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(', source => source);
 const compiledEnqueueSessionMessage = compileRegisterPart('  async function enqueueSendToSessionMessage(', '  const workerInputs =', source => source);
 const compiledCollabSendToSession = compileRegisterPart('    sendToSession: async (params', ',\n    enableOrca:', source =>
   `return ({${source}, sendInternal: sendToSessionInternal});`);
 const mcpSource = fs.readFileSync(new URL('../../mcp-integrations/mcp-providers.ts', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
 const compiledToolAdapter = transpileModule(`return ({${mcpSource.slice(
-  mcpSource.indexOf('      sendToSession: async ({'),
+  mcpSource.indexOf('      sendToSession: guardSharedTaskDispatch('),
   mcpSource.indexOf('      botMessaging: {'),
 )}}).sendToSession;`, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
 
-/** Tool and Desktop production closures with in-memory DB and vendor boundaries. */
 export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Record<string, unknown>) {
   const noop = () => {};
   const none = async () => undefined;
@@ -138,8 +188,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     modelChoiceStore: { read: async () => null },
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     handoffProvisioningHolder: null,
-    sendToSessionLocks: new Map(), waitForSendToSessionLock: none,
-    trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
+    withSendToSessionLock,
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,
@@ -151,19 +200,24 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     toSessionDispatchOutcome, readSessionSource: none, assertCindyMakeSessionAvailable: noop, prepareUpstreamMergeTurn: noop,
     app: { getPath: () => '/fixture' }, isCindyMakeWorktreePath: () => false, withCindyMakeProjectUse: (_dir: string, _work: string, run: () => unknown) => run(),
     shouldPrependMobileClientPromptNote: () => false, noteChannelTurnSource: () => noop, channelTurnSourceFor: noop,
-    channelTurnReservation, hostWakeRouteFor, stampHostWakeInput,
+    channelReplyRequestFor, channelTurnReservation, hostWakeRouteFor, stampHostWakeInput, prependHandoffToUserMessage,
     beginTurnChangeSetAtDispatch: none, clearPendingTurnChangeSets: noop, gitSnapshotCoordinator: null,
     deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none, ackSessionTurnEndedDurable: none,
     tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,
+    isProviderShareAgentDeviceId,
     ...ports,
   };
-  // A declared function would shadow a caller-supplied direct-send port.
   const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
   const collab = new Function(...Object.keys(bindings), `${compiledSendToSessionInternal}
     ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', compiledToolAdapter)(() => collab);
+  const sendToSession: SendToSessionCallback = new Function('guardSharedTaskDispatch', 'tryGetOrcaCollabService', 'movedTaskRejection', 'reportGroupTaskResumed', compiledToolAdapter)(
+    (_dispatcherOf: unknown, send: unknown) => send,
+    () => collab,
+    () => null,
+    none,
+  );
   const registry = new XdtHelperToolRegistry();
   registerSendToSessionTool(registry, {
     sendToSession,
@@ -178,7 +232,6 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   return Object.assign(call, { sendInternal: collab.sendInternal as GhostAgentTurnRunnerDeps['send'] });
 }
 
-/** Execute Desktop's real pre-send route projection with the in-memory account runtime. */
 export function sharedAccountHandoffProbe(
   needsSubscriptionAccountHandoff: NonNullable<ContextOverflowRolloverDeps['needsNativeSessionHandoff']>,
   groupDeviceId?: string,
@@ -193,14 +246,21 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
   getSessionRowSnapshotStrict(): Promise<{ id: string; sdkSessionId?: string | null; clearedAt: number | null }>;
   setSdkSessionId(id: string | null): void;
 }): Pick<MakerSendTransactionDeps,
-  'bootstrapSession' | 'captureSharedReconnectRecovery'> {
+  'bootstrapSession' | 'captureSharedReconnectRecovery'> & {
+  onAutomaticEnqueue: NonNullable<import('../../maker-ipc/agent-input-coordinator').AgentInputCoordinatorDeps['onAutomaticEnqueue']>;
+} {
   const noop = () => {};
   const none = async () => null;
   const readRow = { from: () => readRow, where: () => readRow, limit: async () => [] };
   type Row = Awaited<ReturnType<typeof ports.getSessionRowSnapshotStrict>>;
   const same = (field: keyof Row, value: unknown) => (row: Row) => row[field] === value;
   const bindings = {
+    permissionModeOrAsk: (mode: string) => mode,
     getInstanceConfig: () => null,
+    contextOverflowRolloverHolder: undefined,
+    autoResumeBookkeeping: { supersedeUnclaimedErrorForUserIntervention: noop },
+    failPendingSchedulerAutoResume: noop,
+    publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -211,8 +271,10 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     worktreeManager: { assertPrecreatedSessionNotCancelled: noop },
     workingDirectoryRecovery: { resolve: (_id: string, dir: string) => dir, observe: async () => {}, isFallback: () => false },
     options: { waitForAccountProviderModelsReady: noop },
-    // bootstrapSession stamps the model-facing send_to_session route from the real resolver.
     resolveAgentSendToSessionHint,
+    resolveAgentSessionReadHint,
+    readSessionAcpSendToSessionHint: async () => undefined,
+    getSelfDeviceId: () => 'test-device',
     applySessionRuntimeOverrideForStart: noop,
     applyPersistedReviewMode: noop,
     applyOrcaInstructions: () => false,
@@ -266,16 +328,31 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
-    withSharedSessionResumeRecovery, withSharedReconnectHandoff, isProviderShareAgentDeviceId,
+    withSharedSessionResumeRecovery, withSharedReconnectHandoff, runOutsideSharedTaskInvokeContext, isProviderShareAgentDeviceId,
+    watchSessionPermissionChanges, liveSharedClaudeNativeId, liveSharedNativeId, isSubscriptionAccountUnavailableError, RemoteAgentRemoteError,
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
-    takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
+    probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
+    readAgentHandoffHistoryPage: async (
+      id: string,
+      opts?: { limit?: number | null; after?: unknown; role?: string },
+    ) => {
+      const list = ports.listMessagesForAgentHandoff as ((...args: unknown[]) => Promise<unknown[]>) | undefined;
+      return {
+        messages: list ? await list(id, opts?.limit ?? 2000, opts?.after, opts?.role ?? 'replay') : [],
+        complete: true,
+      };
+    },
     ...ports,
   };
   const load = (body: string) => new Function(...Object.keys(bindings), body)(...Object.values(bindings));
+  const bootstrapSession = load(compiledBootstrap);
+  const captureSharedReconnectRecovery = load(compiledCapture);
   return {
-    bootstrapSession: load(compiledBootstrap),
-    captureSharedReconnectRecovery: load(compiledCapture),
+    bootstrapSession,
+    captureSharedReconnectRecovery,
+    onAutomaticEnqueue: load(compiledAutomaticEnqueue),
+
   };
 }
 
@@ -286,28 +363,18 @@ export function registerSharedAccountStopAll(ports: Record<string, unknown>): vo
 export interface PoolScenarioOptions {
   kind: RemoteAgentKind;
   root: string;
-  /** 任务的工作目录；缺省在 root 下。 */
   projectDir?: string;
-  /** 第一个任务的原生会话 id 能不能原样带给对方(Pi 的会话文件路径可能被改写)；缺省 true。 */
   expectResumable?: boolean;
   model: string;
   rgPath: string;
   startHosted(input: HostedStartInput): Promise<AgentSessionHandle>;
-  /** 使用方的额外接线(Codex 的 codexPath 等)。 */
   deps?: Partial<StartRemoteAgentDeps>;
-  /** 模型网关到目前为止收到的请求(原文)。 */
   modelRequests(): string[];
-  /** 第一轮(记住暗号)与接回后那一轮各自的额外断言。 */
   afterFirstTurn?(handle: AgentSessionHandle): Promise<void> | void;
   afterResumedTurn?(handle: AgentSessionHandle): Promise<void> | void;
 }
 
-/** 闲置阈值(分钟)：100ms。 */
 const SHORT_IDLE_MINUTES = 100 / 60_000;
-/**
- * 「闲置满阈值」靠把时钟拨快，不真等：场景里只假 `Date`(照常往前走，计时器与真实 Agent 进程不受影响)，
- * 连接的最后活动时间与连接池判断用的都是它。
- */
 const passTime = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
 export async function exerciseConnectionPool(options: PoolScenarioOptions): Promise<void> {
@@ -332,7 +399,6 @@ export async function exerciseConnectionPool(options: PoolScenarioOptions): Prom
   });
   const pool = new RemoteConnectionPool({ idleMinutes: () => idleMinutes, checkMs: 3_600_000, now: () => Date.now() });
   let opens = 0;
-  /** 发出 close 的任务(让出名额或关闭)。 */
   const closedBy: string[] = [];
   const handles: AgentSessionHandle[] = [];
   const open = async (name: string, withPool = true) => {
@@ -381,14 +447,11 @@ export async function exerciseConnectionPool(options: PoolScenarioOptions): Prom
   };
   vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
   try {
-    // ── 上限 1：打开前已满 → 让出；再发消息 → 接回同一个会话 ──
     const a = await open('a');
     await turn(a, 'Remember the codeword PINEAPPLE-42.');
     await options.afterFirstTurn?.(a);
     const nativeA = a.id;
     expect(nativeA).not.toBe('<pending>');
-    // Pi 的会话 id 是对方的会话文件路径：同一台电脑上它落在工作目录的上级目录下，带过去会被对方改写，
-    // 这样的任务不让出(接不回就会丢上下文)。
     const resumable = !hostRewritesResumeId(nativeA, { workingDir: project, homeDir: os.homedir(), extraDirs: [], writableDirs: [] });
     expect(resumable).toBe(options.expectResumable ?? true);
     passTime(150);
@@ -410,17 +473,14 @@ export async function exerciseConnectionPool(options: PoolScenarioOptions): Prom
       expect(started.at(-1)!.options.resumeSessionId).toBe(nativeA);
       const resumed = options.modelRequests().slice(requestsBefore);
       expect(resumed.length).toBeGreaterThan(0);
-      // 模型在接回后的这一轮看得到之前的对话。
       expect(resumed.some((body) => body.includes('PINEAPPLE-42') && body.includes('What was the codeword?'))).toBe(true);
       expect(events.get(a)!.some((event) => event.type === 'error')).toBe(false);
       await options.afterResumedTurn?.(a);
 
-      // 闲置不足设置时长：没有能让的，对方拒绝后照原样报错，不重试。
       idleMinutes = 30;
       opens = 0;
       await expect(open('c')).rejects.toThrow('[REMOTE_AGENT_BUSY] [DEVICE_LIMIT]');
       expect(opens).toBe(1);
-      // 设置为 0：同样不让。
       idleMinutes = 0;
       passTime(150);
       opens = 0;
@@ -431,7 +491,6 @@ export async function exerciseConnectionPool(options: PoolScenarioOptions): Prom
     }
     expect(host.limitUsage().total).toBe(0);
 
-    // ── 上限 2：不进连接池的任务占了一个名额，本机计数没满 → 对方拒绝 → 让一个再重试一次 ──
     limits = { perDevice: 2, total: 64 };
     const e = await open('e');
     const outside = await open('outside', false);
@@ -446,7 +505,6 @@ export async function exerciseConnectionPool(options: PoolScenarioOptions): Prom
     for (const handle of [e, outside, d]) await handle.close({ reason: 'navigation' });
     expect(host.limitUsage().total).toBe(0);
 
-    // ── 上限 5：水位线 4，到了就在后台按最久没活动让出 ──
     limits = { perDevice: 5, total: 64 };
     const p1 = await open('p1');
     passTime(150);
@@ -458,7 +516,6 @@ export async function exerciseConnectionPool(options: PoolScenarioOptions): Prom
     closedBy.length = 0;
     await open('p4');
     await vi.waitFor(() => expect(host.limitUsage().total).toBe(3), { timeout: 30_000 });
-    // 只让了一个(Agent 启动时还在往来的不算闲置，所以不一定是 p1)；它还没有对话，连回时开新会话，不算接不回。
     expect(closedBy).toHaveLength(1);
     const released = ({ p1, p2, p3 } as Record<string, AgentSessionHandle>)[closedBy[0]];
     expect(released).toBeDefined();

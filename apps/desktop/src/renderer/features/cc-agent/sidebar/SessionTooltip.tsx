@@ -1,19 +1,4 @@
 import { prNumberLabel } from '@cindy/maker-shared';
-/**
- * SessionTooltip — sidebar 会话行的统一 hover 浮层。
- *
- * 按优先级二选一渲染同一浮层,避免同一行套多层 tooltip:
- *   1. **PR 引用**(session-git-pr-context):有 PR 引用时显示 owner/repo#N +
- *      状态 + 未解决评论 + 标题;状态按需加载(首次悬停打开触发
- *      fetchStatusesForSession,共享缓存 + main 60s TTL,规则 7 不做 loading 态)。
- *   2. **项目来源**(sourceLabel):无 PR 时展示"Cindy""对话"等来源标签,
- *      与工作空间左下角同口径,orca-lead / 罕见来源走 workingDir basename 回退
- *      (规则见 lib/sessionSourceLabel.ts)。
- *   3. 两者都无 → 直接透传 children,保持"密集列表少挂 Tip"的既有取舍。
- *
- * 视觉:覆盖 Radix 默认的 --tooltip-bg 深黑背景,改用主题 surface-elevated +
- * border-default + --shadow-menu 的浅色胶囊,与侧栏融进同一套调色板(规则 16)。
- */
 
 import { CircleX, GitPullRequest, MessageSquare } from 'lucide-react';
 import { isSharedTaskPeer, providerSharePickerState } from '@cindy/device-link';
@@ -46,19 +31,9 @@ const META_TOOLTIP_DELAY_MS = 450;
 
 const CONTENT_SURFACE_CLASS = cn(
   'bg-[var(--surface-elevated)] text-[var(--text-primary)]',
-  // base Tooltip.Content 默认 border-transparent（深底气泡不要浅描边）。
-  // tailwind-merge 不会被无 variant 的 border-[...] 单独覆盖 dark 态，需要显式
-  // dark: override 才能让这个浅色浮层在两模式下都看得到边框。
   'border-[var(--border-default)] dark:border-[var(--border-default)] shadow-[shadow:var(--shadow-menu)]',
 );
 
-/**
- * 只把 Radix 的**关闭**请求回灌给行级受控开关。
- *
- * 打开仍由行的 `onPointerOver` / `onFocusCapture` 谓词决定:Radix Trigger 自己会在
- * 指针进入时请求打开,写回调用方就绕过了行内动作按钮的排除判断,行级浮层会压在动作
- * 的 Tip 上。关闭请求(点别处 / Esc / 窗口失活)必须回灌,否则受控 open 关不掉。
- */
 function closeRequestOnly(onOpenChange?: (open: boolean) => void) {
   return (open: boolean) => {
     if (!open) onOpenChange?.(false);
@@ -74,30 +49,12 @@ export interface SessionTooltipMeta {
 
 export interface SessionTooltipProps {
   sessionId: string;
-  /** 该 session 关联的 PR 引用列表;非空时浮层内容切到 PR 视图。 */
   prRefs: readonly SessionPrRef[];
-  /** 项目来源标签(项目 displayName / "对话" / workingDir basename),无 PR 时使用。 */
   sourceLabel?: string;
-  /** Plain text set by the owner of a plugin page Session. */
   hoverText?: string | null;
-  /**
-   * 单独渲染的 automation-generated 会话(未被 AutomationSessionGroupItem 吸走)
-   * 需要展示下次运行或停止状态浮层。
-   * 优先级:PR > automation > sourceLabel(PR 承载工程上下文最重,automation 承载
-   * 计划信息次之,sourceLabel 只是「来自哪个项目」的静态标签)。
-   */
   isAutomationSession?: boolean;
-  /**
-   * 行的次级归属上下文（项目名 / 设备名 / Harness / 自动化 / 跟进伙伴）。
-   * 仅在浮层实际打开后才在 Tooltip.Content 内挂载解析，零静息订阅成本。
-   */
   meta?: SessionTooltipMeta;
-  /**
-   * 受控开关。普通任务行在指针进入内嵌动作时传 false，避免行级详情与动作 Tip 重叠。
-   * 未提供时保持各变体原有的 Radix 非受控行为。
-   */
   controlledOpen?: boolean;
-  /** 受控开关的关闭请求(点别处 / Esc / 窗口失活),调用方据此复位。 */
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }
@@ -218,8 +175,6 @@ function PrTooltip({
   const isOpen = controlledOpen ?? localOpen;
 
   return (
-    // 独立 Provider + delayDuration=0:hover 立即弹出,不吃 sidebar 顶层 Provider
-    // 的 500ms 默认延迟。skipDelayDuration 也归零,行间移动同样无跳变。
     <Tooltip.Provider delayDuration={0} skipDelayDuration={0}>
       <Tooltip.Root
         open={controlledOpen}
@@ -234,8 +189,6 @@ function PrTooltip({
       >
         <Tooltip.Trigger
           asChild
-          // PR tip 是 sidebar 密集列表里的 hover-only 信息。SessionItem 本身可聚焦,
-          // 窗口重新 focus 时浏览器会把焦点还给它;阻止 Radix 的 focus-open,避免无 hover 复活。
           onFocus={(event) => event.preventDefault()}
         >
           {children}
@@ -270,17 +223,6 @@ function AutomationTooltipBody({ sessionId, meta }: { sessionId: string; meta?: 
   );
 }
 
-/**
- * 单独 automation-generated 会话行的 hover 浮层 —— 显示下次运行剩余时间或停止状态。
- * 数据源 = 已发布的实时 schedule 索引(useAutomationScheduleSessionInfo,随 scheduler
- * 事件刷新)。旧实现是「tooltip 首次打开时拉一次 listSidebarIndexRuns 就把
- * 快照留在组件 state 里」,此后永不刷新:用户停用(暂停)自动化后,气泡仍拿停用前的
- * scheduleStatus=active + nextFireAt 继续显示倒计时,直到该行重新挂载。
- * 走实时索引后停用/恢复立刻反映,也不用在密集渲染路径上自己发 IPC。
- * 索引未就绪 / 为空时与组头同源降级(不显示气泡),本浮层不再单独兜底拉取。
- * nextFireAt 用一次性 formatSidebarFutureTime 转成 "N 分钟后运行",不做秒级 tick
- * (tooltip 通常只停留几秒,静态文案够用)。
- */
 function AutomationTooltip({
   sessionId,
   meta,
@@ -319,10 +261,6 @@ function AutomationTooltip({
   );
 }
 
-/**
- * 纯次级上下文浮层：行上默认折叠的项目名 / 远端设备 / Harness / 自动化 / 伙伴信息，
- * 悬停停留 450ms 后平滑浮现，鼠标掠过列表时不频闪；解析 hook 仅在打开后于 Content 内挂载。
- */
 function MetaTooltip({
   meta,
   controlledOpen,
@@ -528,7 +466,6 @@ function SourceTooltip({
   if (isOpen && !contentMounted) setContentMounted(true);
 
   return (
-    // 独立 Provider + delayDuration=0:与 PrTooltip 同规,hover 立即弹出。
     <Tooltip.Provider delayDuration={0} skipDelayDuration={0}>
       <Tooltip.Root
         open={controlledOpen}
@@ -545,8 +482,6 @@ function SourceTooltip({
         <Tooltip.Trigger
           asChild
           onFocus={(event) => event.preventDefault()}
-          // The row already opens on pointerover. Letting Radix also open on
-          // pointermove dispatches tooltip.open against the mounted content.
           onPointerMove={controlledOpen === undefined ? undefined : (event) => event.preventDefault()}
         >
           {children}
@@ -571,8 +506,6 @@ function PrLine({ prRef, status }: { prRef: SessionPrRef; status: PrStatusResult
     status?.ok && (kind === 'open' || kind === 'draft') && status.checks && status.checks.failed > 0
       ? status.checks.failed
       : 0;
-  // 失败态与顶栏徽标同一句原因(gh 未登录 / 未安装 / 404 …),不再静默。
-  // 侧栏行本身不承担引导动作,所以只说原因,不说"点击"。
   const failureCopyKey = prFailureCopyKey(status, { readOnly: prRef.provider === 'gitlab' });
 
   return (

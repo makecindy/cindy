@@ -69,7 +69,6 @@ vi.mock("react-native", () => {
     useWindowDimensions: () => harness.window,
     ScrollView: view,
     Text: (props: any) => {
-      // Text is an accessibility element by default; plain Views are not.
       if (props.ref) props.ref.current = { testID: `text:${props.children}` };
       return view(props);
     },
@@ -152,7 +151,6 @@ const gesture = async (name: string, x = 0, y = 0) =>
   act(async () => harness.press[name]({ nativeEvent: { pageX: x, pageY: y } }));
 const card = () => host.querySelector('[data-testid="session.tokenRate.card"]');
 
-// Exercise the actual status component without mounting the entire session route.
 const route = ts.createSourceFile(
   "session.tsx",
   readFileSync(resolve(process.cwd(), "app/sessions/[sessionId].tsx"), "utf8"),
@@ -226,7 +224,6 @@ it.each(["onPress", "onLongPress"])(
     expect(
       host.querySelector('[data-testid="session.tokenRate.trigger"]'),
     ).toBeNull();
-    // The only paired report may arrive at completion, after startedAt clears.
     await renderStatus({
       startedAt: null,
       outputTokens: 100,
@@ -387,7 +384,6 @@ it("floats without a backdrop and dismisses only on taps outside the card and tr
   const cardX = style.left;
   const cardY = style.top;
   const tap = harness.outsideTap!;
-  // Taps on the card or its trigger keep it open.
   expect(tap.contains(cardX + 10, cardY + 10)).toBe(true);
   expect(tap.contains(harness.anchor.x + 10, harness.anchor.y + 10)).toBe(true);
   expect(tap.contains(20, 20)).toBe(false);
@@ -526,7 +522,6 @@ it.each(["onPress", "onLongPress"])(
   },
 );
 
-// Exercise the real status row, which supplies managed history to the pinned card.
 it("shows recent throughput only in the pinned card while live speed is unavailable", async () => {
   const speed = { rate: 50, average: 40, tokens: 80, elapsedMs: 2000, streaming: true, peak: 75 };
   const renderStatus = (streaming: boolean, rate = speed.rate) => act(async () => root.render(
@@ -563,7 +558,6 @@ it("uses paired generation samples, keeps the last reading past a minute, and is
   expect(card()!.textContent).toContain("75 tok/s");
   expect(card()!.textContent).toContain("5.3k tok");
   expect(card()!.textContent).toContain("100 tok/s");
-  // The card describes the turn: its last reading stays after a minute (it used to turn into a dash).
   await act(async () => vi.advanceTimersByTime(60_000));
   expect(card()!.textContent).toContain("50");
   expect(card()!.textContent).not.toContain("—");
@@ -584,7 +578,6 @@ it("moves screen reader focus into the pinned card and back to the trigger, exce
   await gesture("onLongPress");
   await layout();
   await gesture("onPressOut");
-  // Holding is a touch gesture; it never moves screen reader focus.
   expect(harness.focus).toEqual([]);
   for (const close of [
     async () => harness.back!(),
@@ -594,7 +587,6 @@ it("moves screen reader focus into the pinned card and back to the trigger, exce
       harness.press.onPress();
     },
     async () => {
-      // Rotation or a fold change closes the card automatically.
       harness.viewport = {
         ...harness.viewport,
         width: harness.viewport.width + 1,
@@ -647,7 +639,6 @@ it('keeps a slow new-task send in the activity row, then continues as thinking',
   const pill = () => pillNode()?.textContent;
   await show('connecting');
   expect(pill()).toBe('session.new.slowSend.connecting');
-  // Phases are announced (the old in-composer notice was a polite live region); thinking is not.
   expect(pillNode()?.getAttribute('aria-live')).toBe('polite');
   await show('sending');
   expect(pill()).toBe('session.new.slowSend.sending');
@@ -656,10 +647,6 @@ it('keeps a slow new-task send in the activity row, then continues as thinking',
   expect(pillNode()?.getAttribute('aria-live')).toBeNull();
 });
 
-// 生产入口：RunningTokenRatePopover（手机端状态栏速度浮窗）。规则依据：与桌面端（commit aab6ff1b5502 /
-// design-decision-log.md 11-20）统一，速度图不绘制常驻实心圆点，避免密集请求遮挡曲线。
-// 现有覆盖缺口：既有测试把 react-native-svg 的 Circle mock 成 null，未校验速度图不渲染圆点。
-// 最小失败输入：含 request 结算点或单采样点的 RateHistory；tier：unit。
 it("renders the speed curve without permanent request or tail dots", async () => {
   const history = {
     startedAt: 1,
@@ -692,11 +679,6 @@ it("renders the speed curve without permanent request or tail dots", async () =>
   expect(card()!.querySelectorAll("path")).toHaveLength(1);
 });
 
-// 生产入口：ActivityStatus → RunningTokenRatePopover（手机端状态栏速度浮窗）。
-// 规则依据：与桌面端一致，在宿主上报推理拆分（含逐请求 marks 或多步 ACP 整轮 reportedThinkingTokens）时展示「推理占比」，
-// 未上报或切到新一轮时不显示。
-// 现有覆盖缺口：既有测试未覆盖手机端速度浮窗渲染 thinkingShare 与跨轮清空。
-// 最小失败输入：携带 trace.reportedThinkingTokens 的 tokenSpeed 与无推理拆分的下一轮；tier：unit。
 it("shows thinking share in the mobile speed card when reported, and hides it when absent or on a new turn", async () => {
   const renderStatus = (props: Record<string, unknown> = {}) => act(async () => root.render(
     createElement(ActivityStatus, {

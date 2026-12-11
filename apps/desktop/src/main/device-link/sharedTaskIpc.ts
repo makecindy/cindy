@@ -6,12 +6,11 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { requireSharedTaskHost } from './sharedTaskRuntime.js';
 import { forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
-import { executeSharedTaskAccountCommand, executeSharedTaskHostCommand } from './sharedTaskCommands.js';
+import { executeSharedTaskAccountCommand, executeSharedTaskHostCommand, executeSharedTaskSettingsCommand, isSharedTaskSettingsCommand } from './sharedTaskCommands.js';
+import { readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
 
-/** Narrow Renderer adapter; account operations cannot be tunneled on somebody else's login. */
 export function registerSharedTaskIpc(available: () => boolean, relayOnline: () => boolean, waitForRelay: () => Promise<void>): void {
   const availableOnline = () => {
-    // A transient disconnect is not evidence of an unsupported server version.
     if (!relayOnline()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'SharedTask relay is not connected');
     return available();
   };
@@ -25,9 +24,14 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
   ipcMain.handle(SHARED_TASK_ACCOUNT_CHANNEL, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'SharedTask account operations are local only');
     assertTrustedAppRendererEvent(event);
+    if (isSharedTaskSettingsCommand(raw)) {
+      return executeSharedTaskSettingsCommand(raw, {
+        readGuestDelegation: () => readDeviceLinkSettings().sharedTaskGuestDelegation === true,
+        writeGuestDelegation: (enabled) => writeDeviceLinkSetting('sharedTaskGuestDelegation', enabled),
+      });
+    }
     await waitForRelay();
     if (!availableOnline()) throwIpcError('UNSUPPORTED_CAPABILITY', 'SharedTask mode requires updated clients and server');
-    // Event-driven directory reads must not reuse a list cached before the event.
     if (raw && typeof raw === 'object' && (raw as { fresh?: unknown }).fresh === true) forgetSharedTaskList();
     return executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, {
       hostedIds: () => { try { return requireSharedTaskHost().activeSharedTaskIds(); } catch { return []; } },

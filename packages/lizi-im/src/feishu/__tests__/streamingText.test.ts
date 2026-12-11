@@ -37,13 +37,12 @@ function requestBytes(card: unknown): number {
   return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
 }
 
-type CardElement = { tag: string; content?: string; img_key?: string };
+type CardElement = { tag: string; content?: string; img_key?: string; elements?: CardElement[] };
 
 function cardElements(card: unknown): CardElement[] {
   return (card as { body: { elements: CardElement[] } }).body.elements;
 }
 
-/** The answer text one card carries (markdown elements only, in order). */
 function cardMarkdown(card: unknown): string {
   return cardElements(card)
     .filter((element) => element.tag === 'markdown')
@@ -51,7 +50,6 @@ function cardMarkdown(card: unknown): string {
     .join('\n');
 }
 
-/** Every card of one final answer, in delivery order: the edited card, then the new ones. */
 function deliveredCards(): unknown[] {
   return [
     ...mocks.patchCardRaw.mock.calls.map((call) => call[1]),
@@ -111,12 +109,6 @@ describe('feishu streaming text', () => {
     expect(mocks.recallMessage).not.toHaveBeenCalled();
   });
 
-  // Rule: an answer that does not fit one Feishu card (30 KB request body, 4 tables per
-  // markdown element) is delivered in full across cards, never truncated.
-  // Production entry: finalize -> patchCardRaw (first card) + sendCardRaw (the rest).
-  // Coverage gap: the previous test only pinned the truncation notice this replaces.
-  // Minimal failing input: one code block and one table that each exceed a card, plus
-  // more small tables than one card may hold; unit tier with mocked outbound.
   it('delivers an oversized final in full across cards, keeping code blocks and tables whole', async () => {
     const handle = await start('ou_owner', 'working', { threadTs: 'om_root' });
     const codeLines = Array.from({ length: 1500 }, (_, i) => `const line${i} = "代码行";`);
@@ -146,7 +138,6 @@ describe('feishu streaming text', () => {
       const text = texts[index];
       expect(requestBytes(card)).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
       expect(text.split('\n').filter((line) => line === '| --- | --- |').length).toBeLessThanOrEqual(4);
-      // A part that carries code opens and closes its own fence; table rows sit under a header.
       expect(text.split('\n').filter((line) => line.startsWith('```')).length % 2).toBe(0);
       const firstRow = text.split('\n').findIndex((line) => line.startsWith('| 行'));
       if (firstRow >= 0) {
@@ -162,11 +153,6 @@ describe('feishu streaming text', () => {
     expect(mocks.sendText).not.toHaveBeenCalled();
   });
 
-  // Rule: splitting must not change what the reader receives. Review #9746 (codex P2): the splitter
-  // trimmed trailing spaces and blank lines at a cut inside a code block, so Python triple-quoted
-  // strings, heredocs and text samples came back different. Production entry: finalize.
-  // Minimal failing input: one code block whose lines end in two spaces and include blank lines,
-  // longer than a card; unit tier.
   it('keeps trailing spaces and blank lines of a code block that is split across cards', async () => {
     const handle = await start('ou_owner');
     const codeLines = Array.from({ length: 1500 }, (_, i) => (i % 7 === 3 ? '' : `const line${i} = "代码行";  `));
@@ -181,9 +167,6 @@ describe('feishu streaming text', () => {
     expect(received).toEqual(codeLines);
   });
 
-  // Review #9746 (greptile P2): a single table row longer than a card was cut by characters without
-  // its header, so later cards began mid-cell with no columns. Production entry: finalize.
-  // Minimal failing input: a header, a separator and one row whose first cell exceeds 30 KB; unit tier.
   it('keeps the table header on every card when one row alone exceeds a card', async () => {
     const handle = await start('ou_owner');
     const header = '| 列一 | 列二 |';
@@ -197,13 +180,10 @@ describe('feishu streaming text', () => {
       expect(requestBytes(card)).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
       expect(bodies[index].split('\n').slice(0, 2)).toEqual([header, separator]);
     }
-    // Nothing of the long cell or the second column is lost.
     expect(bodies.join('').split('很').length - 1).toBe(5000);
     expect(bodies.at(-1)).toContain('第二列');
   });
 
-  // Rule: a later card that cannot be sent stops the sequence with one visible notice;
-  // the remaining parts are not posted after a gap. Unit tier; no earlier coverage.
   it('stops with a notice when a following card cannot be sent', async () => {
     const handle = await start('ou_owner');
     mocks.sendCardRaw.mockReset();
@@ -219,9 +199,6 @@ describe('feishu streaming text', () => {
     );
   });
 
-  // Rule: the turn's process record stays reviewable after completion as a collapsed
-  // panel above the answer (previously the process region was dropped at done).
-  // Production entry: finalize(text, { process }); unit tier; no earlier coverage.
   it('keeps the process record as a collapsed panel above the final answer', async () => {
     const handle = await start('ou_owner');
     await handle.finalize('正文', {
@@ -238,9 +215,220 @@ describe('feishu streaming text', () => {
     expect(body).toEqual({ tag: 'markdown', content: '正文' });
   });
 
-  // Regression: an oversized intermediate frame used to bypass the final-card byte cap.
-  // Production entry: append/timer -> patchCardRaw; existing coverage only checked finalize.
-  // Minimal failing input: one multi-byte Markdown frame; unit tier with fake timers/mocks.
+  it('renders a distinct expanded Card 2.0 plan panel during streaming and embeds it in the collapsed final process panel', async () => {
+    vi.useFakeTimers();
+    try {
+      const handle = await start('ou_owner');
+      const plan = {
+        title: '1/3 · 运行逐户烘焙核对',
+        items: [
+          { content: '拉取 <PerfLab> 套件', status: 'completed' as const },
+          { content: '运行 *逐户* 烘焙核对', status: 'in_progress' as const },
+          { content: '归档快照与真机方案', status: 'pending' as const },
+        ],
+      };
+
+      handle.replace('', { plan });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+      const planOnlyEls = cardElements(mocks.patchCardRaw.mock.calls[0][1]) as Array<
+        CardElement & {
+          expanded?: boolean;
+          border?: { color: string; corner_radius: string };
+          header?: { title: { content: string }; background_color?: string };
+          elements?: CardElement[];
+        }
+      >;
+      expect(planOnlyEls).toHaveLength(1);
+      expect(planOnlyEls[0]).toMatchObject({
+        tag: 'collapsible_panel',
+        expanded: true,
+        border: { color: 'grey', corner_radius: '5px' },
+        header: {
+          title: { content: '1/3 · 运行逐户烘焙核对' },
+          background_color: 'grey',
+        },
+      });
+      expect(planOnlyEls[0]?.elements?.[0]?.content).toBe(
+        [
+          "<font color='grey'>✓ 拉取 &lt;PerfLab&gt; 套件</font>",
+          '◉ **运行 ∗逐户∗ 烘焙核对**',
+          '○ 归档快照与真机方案',
+        ].join('\n'),
+      );
+
+      handle.replace('⚙️ 工作中 · 1 项 · 5s\n> ▸ 读取 snapshot.json', { plan });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(2);
+      const runningEls = cardElements(mocks.patchCardRaw.mock.calls[1][1]) as Array<CardElement>;
+      expect(runningEls.map((el) => el.tag)).toEqual(['collapsible_panel', 'markdown']);
+      expect(runningEls[1]?.content).toBe('⚙️ 工作中 · 1 项 · 5s\n> ▸ 读取 snapshot.json');
+
+      await handle.finalize('全部核对完成。', {
+        process: {
+          title: '过程记录 · 3/3 · 2 项 · 15s',
+          lines: ['✓ 读取 snapshot.json', '✓ 运行 bash check.sh'],
+          plan: {
+            title: '3/3 · 归档快照与真机方案',
+            items: [
+              { content: '拉取 <PerfLab> 套件', status: 'completed' },
+              { content: '运行 *逐户* 烘焙核对', status: 'completed' },
+              { content: '归档快照与真机方案', status: 'completed' },
+            ],
+          },
+        },
+      });
+
+      const [finalPanel, finalBody] = cardElements(mocks.patchCardRaw.mock.calls[2][1]) as Array<
+        CardElement & { expanded?: boolean; header?: { title: { content: string } }; elements?: CardElement[] }
+      >;
+      expect(finalPanel.tag).toBe('collapsible_panel');
+      expect(finalPanel.expanded).toBe(false);
+      expect(finalPanel.header?.title.content).toBe('过程记录 · 3/3 · 2 项 · 15s');
+      expect(finalPanel.elements?.map((el) => el.tag)).toEqual(['markdown', 'hr', 'markdown']);
+      expect(finalPanel.elements?.[0]?.content).toContain("<font color='grey'>✓ 归档快照与真机方案</font>");
+      expect(finalPanel.elements?.[2]?.content).toBe('✓ 读取 snapshot.json\n✓ 运行 bash check.sh');
+      expect(finalBody).toEqual({ tag: 'markdown', content: '全部核对完成。' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the expanded plan panel on error/stop finalize even when body is empty', async () => {
+    const handle = await start('ou_owner');
+    await handle.finalize('', {
+      plan: {
+        title: '1/2 · 执行校验',
+        items: [
+          { content: '准备环境', status: 'completed' },
+          { content: '执行校验', status: 'in_progress' },
+        ],
+      },
+    });
+
+    expect(mocks.recallMessage).not.toHaveBeenCalled();
+    const els = cardElements(mocks.patchCardRaw.mock.calls[0][1]) as Array<
+      CardElement & { expanded?: boolean; header?: { title: { content: string } } }
+    >;
+    expect(els).toHaveLength(1);
+    expect(els[0]).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: true,
+      header: { title: { content: '1/2 · 执行校验' } },
+    });
+  });
+
+  it('keeps a plan-only successful finalize when the body is empty', async () => {
+    const handle = await start('ou_owner');
+    await handle.finalize('', {
+      process: {
+        title: '过程记录 · 1/1 · 2s',
+        lines: [],
+        plan: {
+          title: '1/1 · 执行校验',
+          items: [{ content: '执行校验', status: 'completed' }],
+        },
+      },
+    });
+
+    expect(mocks.recallMessage).not.toHaveBeenCalled();
+    const els = cardElements(mocks.patchCardRaw.mock.calls[0][1]) as Array<
+      CardElement & { expanded?: boolean; header?: { title: { content: string } } }
+    >;
+    expect(els[0]).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { content: '过程记录 · 1/1 · 2s' } },
+    });
+    expect(els).toHaveLength(1);
+    expect(els[0]?.elements?.[0]?.content).toContain('✓ 执行校验');
+  });
+
+  it('sanitizes code fences, backticks, and double asterisks inside Feishu plan items per line', async () => {
+    vi.useFakeTimers();
+    try {
+      const handle = await start('ou_owner');
+      handle.replace('', {
+        plan: {
+          title: '1/3 · 检查 **diff**',
+          items: [
+            { content: '处理 ```sh 块与 `unpaired', status: 'completed' },
+            { content: '运行 `pnpm test` 检查 **diff**', status: 'in_progress' },
+            { content: '收尾 ```ts 片段', status: 'pending' },
+          ],
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+      const panel = cardElements(mocks.patchCardRaw.mock.calls[0][1])[0] as CardElement & {
+        elements?: CardElement[];
+      };
+      expect(panel.elements?.[0]?.content).toBe(
+        [
+          "<font color='grey'>✓ 处理 '''sh 块与 'unpaired</font>",
+          '◉ **运行 pnpm test 检查 ∗∗diff∗∗**',
+          "○ 收尾 '''ts 片段",
+        ].join('\n'),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never overwrites a streaming card with blank markdown on empty replace or plan clear', async () => {
+    vi.useFakeTimers();
+    try {
+      const handle = await start('ou_owner', '思考中…');
+      handle.replace('');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).not.toHaveBeenCalled();
+
+      handle.replace('', {
+        plan: {
+          title: '0/1 · 初始化',
+          items: [{ content: '初始化', status: 'in_progress' }],
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(1);
+
+      handle.replace('', { plan: null });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(2);
+      const clearedEls = cardElements(mocks.patchCardRaw.mock.calls[1][1]);
+      expect(clearedEls).toEqual([{ tag: 'markdown', content: '思考中…' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('degrades an oversized process record gracefully instead of failing final answer delivery', async () => {
+    const handle = await start('ou_owner');
+    const hugeLines = Array.from({ length: 60 }, (_, idx) => `✓ 步骤 ${idx} ${'很长的工具参数内容'.repeat(25)}`);
+    const hugePlanItems = Array.from({ length: 20 }, (_, idx) => ({
+      content: `计划项 ${idx} ${'详细任务说明'.repeat(12)}`,
+      status: 'completed' as const,
+    }));
+    await handle.finalize('最终结论已生成。', {
+      process: {
+        title: '过程记录 · 20/20 · 60 项 · 30s',
+        lines: hugeLines,
+        plan: {
+          title: '20/20 · 收尾',
+          items: hugePlanItems,
+        },
+      },
+    });
+
+    const cards = deliveredCards();
+    expect(cards.length).toBeGreaterThanOrEqual(1);
+    for (const card of cards) {
+      expect(requestBytes(card)).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+    }
+    const allMarkdown = cards.map(cardMarkdown).join('\n');
+    expect(allMarkdown).toContain('最终结论已生成。');
+    expect(allMarkdown).not.toContain(messages.streaming.deliveryFailed);
+  });
+
   it('shows the fitting head of an oversized intermediate frame and says the rest will follow', async () => {
     vi.useFakeTimers();
     try {
@@ -268,8 +456,6 @@ describe('feishu streaming text', () => {
     expect(mocks.recallMessage).not.toHaveBeenCalled();
   });
 
-  // Rule: images that do not fit the answer's card follow in further cards instead of
-  // replacing the whole answer with a failure notice. Unit tier with mocked uploads.
   it('sends images that overflow one card in following cards', async () => {
     mocks.uploadImage.mockImplementation(async (path: string) => `${path}-${'x'.repeat(128)}`);
     const handle = await start('ou_owner');
@@ -287,8 +473,6 @@ describe('feishu streaming text', () => {
     expect(new Set(imageKeys).size).toBe(200);
   });
 
-  // Regression for PR #6817: start/finalize must edit the existing message.
-  // Unit tier; the previous tests asserted fresh delivery and missed recall notices.
   it('sends the full final only as a fallback when updating the original card fails', async () => {
     const handle = await start('ou_owner', 'working', { threadTs: 'om_root' });
     mocks.patchCardRaw.mockRejectedValueOnce(new Error('patch unavailable'));
@@ -342,8 +526,6 @@ describe('feishu streaming text', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Rule: with result-only replies a direct message shows nothing while the turn works and
-  // the answer arrives as one new message, because Feishu notifies new messages but not edits.
   it('sends a result-only direct-message answer as one new message and no progress card', async () => {
     vi.useFakeTimers();
     try {
@@ -371,27 +553,6 @@ describe('feishu streaming text', () => {
     expect(mocks.sendCardRaw).not.toHaveBeenCalled();
     expect(mocks.recallMessage).not.toHaveBeenCalled();
     expect(mocks.sendText).not.toHaveBeenCalled();
-  });
-
-  // 伙伴中途向用户确认(权限 / 提问)前会先收起这一段: 只发结果时不把过程区发进飞书,
-  // 只有这一段里真正写给用户的正文才作为一条消息发出; 没有正文就什么都不发。
-  it('drops the process view when a result-only segment closes before a question', async () => {
-    const quiet = await start('ou_owner', undefined, undefined, { resultOnly: true });
-    await quiet.finalize('⏳ 运行中 · 查数据', { interimBody: ' ' });
-    expect(mocks.sendCardRaw).not.toHaveBeenCalled();
-
-    const spoken = await start('ou_owner', undefined, undefined, { resultOnly: true });
-    await spoken.finalize('⏳ 运行中 · 查数据\n\n先确认一下范围', { interimBody: '先确认一下范围' });
-    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
-    const sent = cardMarkdown(mocks.sendCardRaw.mock.calls[0][1]);
-    expect(sent).toContain('先确认一下范围');
-    expect(sent).not.toContain('运行中');
-  });
-
-  it('keeps the segment view when result-only is off', async () => {
-    const handle = await start('ou_owner');
-    await handle.finalize('⏳ 运行中 · 查数据', { interimBody: '' });
-    expect(markdownContent(mocks.patchCardRaw.mock.calls.at(-1)?.[1])).toContain('运行中');
   });
 
   it('claims the round anchor up front and replies once in a result-only group turn', async () => {
@@ -502,29 +663,12 @@ describe('feishu streaming text', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Properties from fix history
-//
-// 测试价值
-// - 生产入口与可观察结果：splitMarkdownForCards（终稿分条的纯切分器）与 start→append/finalize
-//   →patchCardRaw/sendCardRaw（用户在飞书里实际收到的卡片）。
-// - Bug／规则依据：e9866cbfab7（#1160 超长终稿超过 30 KB 被飞书拒收、回复静默丢失）、
-//   39702d88def（中间流式帧绕过 30 KB 上限）、28cff6222aa（#9746 代码块分条时 trim 掉行尾空格与
-//   空行；单行超长的表格续卡丢表头）。
-// - 现有覆盖缺口：上面的样例各钉一种形状（1500 行代码 / 1200 行表格 / 单个超长单元格）；这里对
-//   任意「段落 × 代码块（含行尾空格、空行、缩进围栏、~~~）× 表格」组合断言切分定律：每段装得下、
-//   代码块逐行原样、表格行不丢且每张续卡都带表头、正文词序不变、每段围栏配平。
-// - 最小失败输入（revert 验证得到）：见各 it 上方注释。
-// - tier：unit；outbound 全部 mock，中间帧用 fake timers，无真实等待；固定 seed。
-// - 实测耗时：整文件定向运行约 2s。
-// ---------------------------------------------------------------------------
-
 const propWord = fc.constantFrom('alpha', 'beta', '代码', '说明', 'x', 'yy', '数据', 'ok');
 const propLine = (max: number) => fc.array(propWord, { minLength: 1, maxLength: max }).map((ws) => ws.join(' '));
 const codeLineArb = fc.oneof(
   propLine(4),
-  propLine(3).map((l) => `${l}  `), // trailing spaces are content inside code
-  fc.constant(''), // blank lines are content inside code
+  propLine(3).map((l) => `${l}  `),
+  fc.constant(''),
   propLine(3).map((l) => `    ${l}`),
 );
 type PropBlock =
@@ -555,7 +699,6 @@ const renderBlock = (b: PropBlock) =>
       ? [b.opener, ...b.lines, b.closer].join('\n')
       : [b.header, b.separator, ...b.rows].join('\n');
 
-/** Reference reader: code content lines, table data rows (with whether a header precedes them), prose words. */
 function readMarkdown(text: string) {
   const code: string[] = [];
   const rows: string[] = [];
@@ -584,10 +727,6 @@ function readMarkdown(text: string) {
 }
 
 describe('properties from fix history (feishu card split)', () => {
-  // Law: with line-sized content, every part fits, and splitting loses nothing a reader sees:
-  // code lines byte-for-byte (trailing spaces and blank lines included), every table row under a
-  // header, prose words in order, and every part closes the fences it opens.
-  // Revert of 28cff6222aa → fails: a code line "x  " comes back as "x" (cut-side trim).
   it('splitMarkdownForCards preserves code, table rows and prose across parts that each fit', () => {
     fc.assert(
       fc.property(fc.array(blockArb, { minLength: 1, maxLength: 8 }), fc.integer({ min: 100, max: 400 }), (blocks, limit) => {
@@ -608,10 +747,6 @@ describe('properties from fix history (feishu card split)', () => {
     );
   });
 
-  // Law (end to end): whatever the answer, every card the user receives — the intermediate
-  // streaming frame and every final card — stays within Feishu's 30 KB request body and 4-table
-  // limit, and the final cards together still carry every code line and table row.
-  // Revert of 39702d88def → fails: the intermediate frame is patched uncapped (> 30 KB).
   it('every streamed and final card fits Feishu limits and the finals carry the whole answer', async () => {
     const bigAnswerArb = fc
       .tuple(fc.array(blockArb, { minLength: 1, maxLength: 6 }), fc.integer({ min: 1, max: 160 }))

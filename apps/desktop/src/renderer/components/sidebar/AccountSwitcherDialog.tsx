@@ -94,8 +94,6 @@ export function AccountSwitcherDialog({
   }, [listAccounts, open, syncAccounts, t]);
 
   const promptRunningTaskInterruption = async (): Promise<boolean> => {
-    // Full app windows always provide the shared confirmation host. Standalone
-    // story/test mounts fail closed instead of changing accounts without consent.
     if (!confirmDialog) return false;
     return confirmDialog.confirm({
       title: t('sidebar.accountSwitcher.runningTaskTitle'),
@@ -107,8 +105,6 @@ export function AccountSwitcherDialog({
   };
 
   const checkLocalRunningTaskInterruption = async (): Promise<'none' | 'confirmed' | 'cancelled'> => {
-    // Lazy-load the task store only when the user requests an account boundary
-    // change. The dialog is mounted with the sidebar shell, while chat runtime is not.
     const { makerChatStore } = await import('@/lib/makerChatStore');
     const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
       (status) => status.isRunning,
@@ -125,8 +121,6 @@ export function AccountSwitcherDialog({
       const localCheck = await checkLocalRunningTaskInterruption();
       if (localCheck === 'cancelled') return;
 
-      // Main (or Host in client mode) owns the account boundary: it stops and drains
-      // the outgoing runtime before committing the selected account.
       try {
         await switchAccount(account.accountKey);
       } catch (error) {

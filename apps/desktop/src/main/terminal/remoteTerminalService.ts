@@ -1,19 +1,3 @@
-/**
- * Host-side Remote Terminal service reusing Cindy's existing `HostTerminalService` / `PtyManager`
- * and `terminal-bridge` types (zero parallel PTY engine).
- *
- * Security & privacy invariants:
- * - Requires explicit opt-in (`isEnabled()` checks both `remoteControlEnabled` and `remoteTerminalEnabled`).
- * - Same-account controller enforcement happens at `dispatch.ts` (rejecting shared-task & provider-share
- *   guests before reaching here) AND per-session ownership is verified against `controllerDeviceId`.
- * - Bounded output backpressure:
- *   - Per-session ring buffer capped at `ringMaxBytes` (default 128 KiB) for reconnect catch-up.
- *   - Coalesced outbound push queue capped at `pendingMaxBytes` (default 32 KiB) emitting at most
- *     `maxPushBytes` (default 8 KiB) per flush interval (`flushIntervalMs`, default 40ms), dropping
- *     oldest pending chunks on overflow and marking `{ truncated: true, droppedBytes }`.
- * - Terminal input, output, and working directory paths are NEVER logged at any log level.
- */
-
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -45,8 +29,6 @@ import { createLogger } from '../logger.js';
 import type { HostTerminalService } from './hostTerminalService.js';
 import type { PtyOwner } from './ptyManager.js';
 
-// Dedicated scope intentionally absent from `log-upload/sourceAllowlist.ts`.
-// Never log terminal input, output chunks, or working directory paths.
 const log = createLogger('remote-terminal');
 
 const DEFAULT_COLS = 80;
@@ -124,7 +106,6 @@ function remotePtyId(sessionId: string): string {
   return `remote-cli:${sessionId}`;
 }
 
-/** Slice a prefix whose UTF-8 byte length does not exceed `maxBytes`, surrogate-safe. */
 function splitByUtf8Bytes(text: string, maxBytes: number): [string, string] {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return [text, ''];
   let low = 1;
@@ -153,7 +134,6 @@ function splitByUtf8Bytes(text: string, maxBytes: number): [string, string] {
   return [text.slice(0, cut), text.slice(cut)];
 }
 
-/** Split text into UTF-8 byte-bounded, surrogate-safe slices before seq assignment. */
 function splitAllByUtf8Bytes(text: string, maxBytes: number): string[] {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return [text];
   const parts: string[] = [];
@@ -611,8 +591,6 @@ export class RemoteTerminalHostService {
       });
       return this.toOpenReply(session, false);
     } catch (error) {
-      // PtyManager.restart() disposes the old PTY before re-spawning, so remove the
-      // broken session instead of leaving a ghost "running" entry with no underlying PTY.
       this.disposeSession(session, 'closed', false);
       throw new Error(
         `[REMOTE_TERMINAL_SPAWN_FAILED] ${error instanceof Error ? error.message : 'restart failed'}`,
@@ -631,14 +609,12 @@ export class RemoteTerminalHostService {
       const stat = await fs.stat(resolved);
       if (stat.isDirectory()) return resolved;
     } catch {
-      // If caller passed a stale task workingDir that no longer exists, fall back to homedir.
       if (requested !== undefined && target !== fallback) {
         try {
           const resolvedFallback = await fs.realpath(fallback);
           const stat = await fs.stat(resolvedFallback);
           if (stat.isDirectory()) return resolvedFallback;
         } catch {
-          // Fall through to error below.
         }
       }
     }
@@ -647,8 +623,6 @@ export class RemoteTerminalHostService {
 
   private onPtyData(session: RemoteTerminalSession, chunk: string): void {
     if (!chunk) return;
-    // Split by UTF-8 byte budget BEFORE assigning seq so live push and reconnect read
-    // share identical atomic seq-indexed frames (no duplicate seq across split multi-byte frames).
     const sliceMaxBytes = Math.max(4, Math.min(this.maxPushBytes, READ_MAX_BYTES));
     const parts = splitAllByUtf8Bytes(chunk, sliceMaxBytes);
     for (const data of parts) {
@@ -677,7 +651,6 @@ export class RemoteTerminalHostService {
   }
 
   private onPtyExit(session: RemoteTerminalSession, exit: RemoteTerminalExitInfo): void {
-    // Flush any pending output synchronously before emitting exit so final lines are not lost.
     this.flushPending(session, true);
     session.exit = { ...exit };
     log.info('remote terminal exited', {
@@ -804,7 +777,6 @@ export class RemoteTerminalHostService {
     try {
       session.sendPush(DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload);
     } catch {
-      // Best-effort push; controller recovers via reconnect/read or watchdog closes idle session.
     }
   }
 

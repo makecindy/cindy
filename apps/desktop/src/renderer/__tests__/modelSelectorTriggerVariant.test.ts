@@ -11,7 +11,6 @@ const modelSelectorI18nRef = vi.hoisted(() => ({
   resolvedLanguage: 'zh-CN',
 }));
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -272,8 +271,6 @@ vi.mock('@/hooks/useModelPricing', () => ({
   useReferenceModelPricing: () => pricingRef.pricing,
 }));
 
-// 可变 providers mock:默认 = anthropic fixture(分段/hover 用例依赖),
-// 个别来源解析用例可临时替换,用完必须还原 DEFAULT_PROVIDERS。
 const providersRef = vi.hoisted(() => {
   const DEFAULT_PROVIDERS = [
     {
@@ -368,7 +365,6 @@ const visibleModelsRef = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/providerModels', () => ({
   providerMonogram: (name: string) => name.slice(0, 1).toUpperCase(),
-  // #245 新增:ModelSelector 渲染路径直接调用;fixture providers 无 routing,按不过滤透传。
   isLocalOnlyProviderForAgent: () => false,
   filterChatBridgedCodexProviders: (providers: unknown[]) => providers,
   isDeviceModelVisible: (
@@ -461,8 +457,6 @@ import {
   resolveRemoteModelListStatus,
   resolveModelSelectorAgentIdentity,
 } from '@/components/new-chat/ModelSelector';
-// Retain coverage of the capabilities-only compatibility renderer and common trigger.
-// Default A interaction contracts live in unifiedModelPanelRendering.test.tsx.
 const ModelSelector = (props: React.ComponentProps<typeof SharedModelSelector>) =>
   React.createElement(SharedModelSelector, { unifiedPanel: false, ...props });
 const ModelSelectorContent = (props: React.ComponentProps<typeof SharedModelSelectorContent>) =>
@@ -555,28 +549,21 @@ describe('resolveRemoteModelListStatus', () => {
     ).toBe('error');
   });
 
-  // Gap (2026-11-23 field report): one timeout reading the task computer's catalog made the pill
-  // show the red load-failure mark until the picker was opened, although the last catalog was still
-  // within its trust budget. Minimal input: a temporary error with and without a retained snapshot.
   it('does not report a temporary failure while a bounded snapshot is still on screen', () => {
     const base = { deviceId: 'dev-mini', agentKind: 'codex' as const, cc: ready, pi: ready };
     const timeout = '[DEVICE_LINK_TIMEOUT] remote did not answer';
     expect(resolveRemoteModelListStatus({ ...base, codex: { capabilities: {}, error: timeout },
       providers: { error: timeout, providers: [{ id: 'openai' }] } })).toBe('ready');
-    // Nothing on screen yet: the failure is real for this view.
     expect(resolveRemoteModelListStatus({ ...base, codex: ready,
       providers: { error: timeout, providers: [] } })).toBe('error');
     expect(resolveRemoteModelListStatus({ ...base, codex: { capabilities: null, error: timeout },
       providers: { error: null, providers: [{ id: 'openai' }] } })).toBe('error');
-    // Expired budgets and refusals are not temporary even with a snapshot.
     expect(resolveRemoteModelListStatus({ ...base, codex: ready, providers: {
       error: '[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired', providers: [{ id: 'openai' }] } })).toBe('error');
     expect(resolveRemoteModelListStatus({ ...base, codex: ready, providers: {
       error: '[DEVICE_LINK_ACCESS_REVOKED] revoked', providers: [{ id: 'openai' }] } })).toBe('error');
   });
 
-  // Gap (2026-12-01 field report): background catalog re-sync set loading=true while keeping the
-  // bounded snapshot, causing resolveRemoteModelListStatus to return 'loading' and hide all models.
   it('stays ready while re-syncing in the background with a cached snapshot, and still loads on cold start', () => {
     const base = { deviceId: 'dev-mini', agentKind: 'codex' as const, cc: ready, pi: ready };
     expect(resolveRemoteModelListStatus({
@@ -589,7 +576,6 @@ describe('resolveRemoteModelListStatus', () => {
       codex: { capabilities: {}, loading: true, error: null },
       providers: { loading: true, error: null, unsupported: true, providers: [] },
     })).toBe('ready');
-    // Cold start with no snapshot must still report loading.
     expect(resolveRemoteModelListStatus({
       ...base,
       codex: ready,
@@ -616,10 +602,6 @@ describe('resolveRemoteModelListStatus', () => {
   });
 });
 
-/**
- * 面板宽度在 jsdom 里量不出来(没有 ResizeObserver,测量前按 320px 处理并收起订阅标签)。
- * 需要看完整标签的用例用它把面板量成指定宽度。
- */
 function measurePanesAt(width: number): () => void {
   const originalResizeObserver = globalThis.ResizeObserver;
   class StaticResizeObserver {
@@ -638,9 +620,6 @@ function measurePanesAt(width: number): () => void {
 }
 
 describe('ModelSelector trigger variants', () => {
-  // Unit regression for #9453: the existing trigger tests do not opt into the local shortcut. A connected
-  // multi-effort model must render both controls, then hide the shortcut under route management.
-  // 2026-11-30: the shortcut opens the shared slider + speed menu (EffortQuickMenu), not a radio list.
   it('only splits out the effort button for an unmanaged task', () => {
     const props = {
       purpose: 'chat' as const,
@@ -664,8 +643,6 @@ describe('ModelSelector trigger variants', () => {
     expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
 
     const selection = { type: 'route' as const, id: 'managed' };
-    // 自定义智能路由持续托管且落定具体模型时（!isSourceRoute），按钮显示路由名 + 半角括号极简短名 `(Opus 4.8)`，
-    // 且与普通模型交互统一：右侧同样拆出仅含思考强度的快捷按钮（不含速度档，2026-12-02 用户裁决）。
     rerender(React.createElement(ModelSelector, {
       ...props,
       modelGroups: {
@@ -683,7 +660,6 @@ describe('ModelSelector trigger variants', () => {
     expect(within(managedMenu).getByRole('slider')).toBeTruthy();
     expect(within(managedMenu).queryByRole('radio')).toBeNull();
 
-    // pendingSwitch 未落定具体模型时，不显示括号短名，仍可调节思考强度。
     rerender(React.createElement(ModelSelector, {
       ...props,
       modelGroups: {
@@ -697,7 +673,6 @@ describe('ModelSelector trigger variants', () => {
     expect(pendingBtn.querySelector('[data-model-group-trigger-model]')).toBeNull();
     expect(screen.getByRole('button', effortButton)).toBeTruthy();
 
-    // 合并供应商路由持续托管时（isSourceRoute: true），按钮仍显示具体模型名并叠路由角标，且同样拆出右侧快捷按钮。
     rerender(React.createElement(ModelSelector, {
       ...props,
       modelGroups: {
@@ -713,16 +688,12 @@ describe('ModelSelector trigger variants', () => {
 
   it('keeps required model status tags as the fluid picker narrows', () => {
     expect(modelTagDensityForWidth(null)).toBe('full');
-    // 320px pane 还要扣掉图标、effort、勾选和左右 padding；英文 Subscription
-    // 会把模型名压成 GPT-...，所以此时只保留当前模型的已隐藏标识。
     expect(modelTagDensityForWidth(320)).toBe('hidden');
     expect(modelTagDensityForWidth(370)).toBe('subscription');
     expect(modelTagDensityForWidth(UNIFIED_COMPACT_PANEL_MAX_WIDTH_PX)).toBe('subscription');
     expect(modelTagDensityForWidth(UNIFIED_COMPACT_PANEL_MAX_WIDTH_PX + 1)).toBe('full');
   });
 
-  // 打开选择器既发起刷新、又把「发现在途」状态推给内容区(见 useModelDiscoveryPending),
-  // 所以点击要走 act:那次刷新 resolve 后还有一次 setPending(false) 落在微任务里。
   const clickTrigger = async (): Promise<void> => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Current: Opus 4\.8/ }));
@@ -804,8 +775,6 @@ describe('ModelSelector trigger variants', () => {
     }
   });
 
-  // Unit regression: a failed directory read used to put an error on the confirmed
-  // task model even though its remote capability still identifies it and sends can proceed.
   it('keeps a remote catalog failure in the picker when the current task model is known', async () => {
     deviceProvidersRef.error = '[DEVICE_LINK_TIMEOUT] directory read timed out';
     const props: React.ComponentProps<typeof SharedModelSelector> = {
@@ -839,8 +808,6 @@ describe('ModelSelector trigger variants', () => {
     }
   });
 
-  // Unit regression: the saved route's model can remain in the provider catalog
-  // when the host cannot start the task's engine.
   it('warns when the current remote engine is unavailable despite a known provider model', () => {
     const originalCapabilities = agentCapabilitiesRef.capabilities;
     const originalModels = visibleModelsRef.models;
@@ -918,12 +885,8 @@ describe('ModelSelector trigger variants', () => {
     }
   });
 
-  // PR #9369 review:目标目录(另一台电脑 / 共享供应商)已就绪却没有这个模型时,新建草稿
-  // 回落到本机默认模型;trigger 的名称也要回本机目录取,而不是停在「模型信息暂不可用」。
   it('falls back to the local catalog name when the ready remote catalog lacks the model', () => {
     const originalModels = visibleModelsRef.models;
-    // 目标目录就绪但为空:候选与名称在远端都查不到(mock 的 selectVisibleModels 不按
-    // providers 过滤,置空才等价于远端目录查不到该模型)。
     visibleModelsRef.models = [];
     const view = render(
       React.createElement(ModelSelector, { purpose: 'chat',
@@ -945,9 +908,6 @@ describe('ModelSelector trigger variants', () => {
     }
   });
 
-  // Codex review #9369(第八轮):本机目录回退出来的名字**不能进缓存**。目录后来读失败时
-  // 它会消失,而缓存里那份还在 —— trigger 于是继续显示一个「看着可用」的本机型号,
-  // 失败状态(重试入口)被藏起来。
   it('stops showing the local fallback name once the remote catalog fails', () => {
     const originalModels = visibleModelsRef.models;
     const originalError = deviceProvidersRef.error;
@@ -976,9 +936,6 @@ describe('ModelSelector trigger variants', () => {
     }
   });
 
-  // PR #9369 review(第二轮):本机同名模型的名字只够用于**新建草稿**。已建会话的模型
-  // 身份由目标目录决定,目标目录里没有这个模型时不能借本机名字 —— 路由与候选仍指向
-  // 远端目标,名字却来自本机,等于显示成一个「看着正常但其实不对」的模型。
   it('does not borrow the local catalog name for an existing session whose remote catalog lacks the model', () => {
     const originalModels = visibleModelsRef.models;
     visibleModelsRef.models = [];
@@ -1003,8 +960,6 @@ describe('ModelSelector trigger variants', () => {
     }
   });
 
-  // 同一条回退不能抢跑:目录还在读取时仍显示加载文案(否则远端在途时本地同名模型会
-  // 闪一下本地名字再换远端名字)。
   it('keeps the remote loading text while the catalog is in flight even when the model exists locally', () => {
     const originalCapabilities = agentCapabilitiesRef.capabilities;
     const originalModels = visibleModelsRef.models;
@@ -1304,12 +1259,9 @@ describe('ModelSelector trigger variants', () => {
     const view = render(React.createElement(ModelSelector, props));
     const trigger = () => screen.getByRole('button', { name: /Current: Opus 4\.8, effort: 超高/ });
     try {
-      // 空间够：档名与引擎小标照常显示。
       expect(within(trigger()).getByText('超高')).toBeTruthy();
       expect(trigger().querySelector('[data-composer-engine-mark]')).not.toBeNull();
 
-      // 同档位内把 composer 拖窄（ChatInput 不会重渲）：尺寸回调必须自己发现名字被截断。
-      // jsdom 没有布局，直接给出「名字被截断」的盒子尺寸。
       const squeezed = within(trigger()).getByText('Opus 4.8');
       Object.defineProperty(squeezed, 'scrollWidth', { configurable: true, value: 128 });
       Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 72 });
@@ -1317,16 +1269,13 @@ describe('ModelSelector trigger variants', () => {
       act(() => notifyComposerResize?.());
       expect(within(trigger()).queryByText('超高')).toBeNull();
       expect(trigger().querySelector('[data-composer-engine-mark]')).toBeNull();
-      // 收起的只是视觉身份组：完整档名仍留在可及名里。
       expect(trigger().getAttribute('aria-label')).toContain('超高');
 
-      // composer 变宽（≥16px）后名字放得下，尾部自动回来。
       Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 128 });
       composerWidth = 520;
       act(() => notifyComposerResize?.());
       expect(within(trigger()).getByText('超高')).toBeTruthy();
 
-      // 开关 Fast 也会改变尾部宽度：挤着的状态下关掉它，剩下的档名放得下就恢复。
       Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 72 });
       providersRef.providers = [
         {
@@ -1421,10 +1370,8 @@ describe('ModelSelector trigger variants', () => {
       `max-w-[min(${UNIFIED_COMPACT_PANEL_MAX_WIDTH_PX}px,calc(100vw-48px))]`,
     );
     expect(pane.className).toContain(UNIFIED_COMPACT_PANEL_WIDTH_CLASS);
-    // 下限取 300px 与宿主宽度(弹层按按钮宽度给下限)中的较大值:设置页的宽字段不再把面板压窄。
     expect(UNIFIED_COMPACT_PANEL_WIDTH_CLASS).toContain('min-w-[max(300px,100%)]');
 
-    // 只有输入框入口(传 quickConfig)固定取上限宽度。
     view.rerender(React.createElement(ModelSelectorContent, { ...props, quickConfig: {} }));
     pane = view.container.querySelector('[data-unified-model-panel]') as HTMLElement;
     expect(pane.className).not.toContain(UNIFIED_COMPACT_PANEL_WIDTH_CLASS);
@@ -1544,13 +1491,10 @@ describe('ModelSelector trigger variants', () => {
       expect(trigger.title).not.toContain('previous-model');
       expect(trigger.title).toContain('Next message: Codex · GPT-6 Astra');
       expect(trigger.title.split('Next message:')[1]).not.toContain('快速');
-      // 2026-11-30 用户裁决:胶囊上写的就是下一条消息用的配置,待生效不再单独打标记;当前 / 下条的区分留在 title。
       expect(trigger.querySelector('[data-model-selection-pending]')).toBeNull();
       expect(trigger.textContent).not.toContain('下条消息');
       expect(Boolean(trigger.querySelector('[data-composer-engine-mark="codex"]'))).toBe(!ultra);
       expect(trigger.querySelector('.lucide-zap')).toBeNull();
-      // The real selector must distinguish failed/preparing targets from an
-      // applied route; current/next context remains available in both states.
       view.rerender(React.createElement(ModelSelector, { ...props, selectionPreparation: 'preparing' }));
       expect(screen.getByRole('status').textContent).toBe('准备中…');
       view.rerender(React.createElement(ModelSelector, { ...props, selectionPreparation: 'failed' }));
@@ -1602,13 +1546,6 @@ describe('ModelSelector trigger variants', () => {
     } finally { providersRef.providers = providersRef.DEFAULT_PROVIDERS; }
   });
 
-  // Unit: a Cindy AI task whose engine lost the model while its next send moves it to the engine the
-  // catalog names (docs/dev-rules/protocol-compatibility/model-access-silent-switch.md). The case above
-  // covers a source that really lacks the model; here sending works, yet the trigger was red and the
-  // panel offered 「管理来源」. A reopened task has no remembered label either, so the trigger read
-  // 「模型信息暂不可用」 instead of the model's name. The button must preview Codex only while
-  // the same Auto selection is pending a silent switch, and keep Pi without that preview.
-  // A different Pi provider can also expose the same model ID under a different display name.
   it.each([false, true])('previews the target from the saved source (same ID on another source: %s)', async (duplicateId) => {
     const { selectVisibleModels } = await vi.importActual<typeof import('@/lib/providerModels')>('@/lib/providerModels');
     const target = {
@@ -1650,11 +1587,6 @@ describe('ModelSelector trigger variants', () => {
     }
   });
 
-  // Unit: the saved route is unchanged while its first account model read times out.
-  // A complete empty list and a failed read previously rendered the same red error.
-  // Windows CI run 46749184550: finding the retry button did not mean discovery had
-  // settled. Hold the opening read in flight to cover that missing lifecycle boundary
-  // through the real selector, then retry and select from the confirmed catalog.
   it('keeps Astra identifiable and retries an unconfirmed subscription catalog', async () => {
     let finishAutoRefresh!: (value: { ok: true }) => void;
     const autoRefresh = new Promise<{ ok: true }>((resolve) => { finishAutoRefresh = resolve; });
@@ -1695,7 +1627,6 @@ describe('ModelSelector trigger variants', () => {
     expect(props.onModelChange).toHaveBeenCalledWith('gpt-6.2-sol');
   });
 
-  // Unit: a model read that could not reach the provider names the connection, not a stale list.
   it('says the provider cannot be reached when the model read failed on the network', async () => {
     const source = { id: 'openai', name: 'OpenAI · a@example.com', connected: true, agents: ['codex'],
       routing: { codex: {} }, subscriptionAccountPool: 'openai' as const };
@@ -1733,7 +1664,6 @@ describe('ModelSelector trigger variants', () => {
       name: /已断开: Opus 4\.8/,
     });
     expect(trigger.getAttribute('title')).toBe('已断开: Opus 4.8');
-    // compact 隐藏冗余状态文案，但 Unplug 错误图标与悬停 title 仍保留。
     expect(trigger.textContent).not.toContain('已断开');
   });
 
@@ -1784,8 +1714,6 @@ describe('ModelSelector trigger variants', () => {
         (onStoreChange) => makerChatStore.subscribeLight(sessionId, onStoreChange),
         () => makerChatStore.getLightSnapshot(sessionId),
       );
-      // 复刻 CCAgentSessionView(订阅轻快照决定 vendor) + ChatInput(直接读 intent
-      // 覆盖 model/provider)的组合窗口。refresh 模拟其它状态带来的无关重渲染。
       const intent = makerChatStore.getAgentSwitchIntent(sessionId);
       const displayAgent = lightState.agentSwitchIntent?.target ?? 'claude-code';
       return React.createElement(ModelSelector, { purpose: 'chat',
@@ -1795,7 +1723,6 @@ describe('ModelSelector trigger variants', () => {
         onModelChange: vi.fn(),
         onEffortChange: vi.fn(),
         vendorKey: displayAgent === 'codex' ? 'codex' : 'cc',
-        // 稳态来自已加载的真实 runtime；intent 是下一条消息的明确目标，不能写成 Current。
         agentIdentity: resolveModelSelectorAgentIdentity('claude-code', builtinAgentSwitchIntent(intent)?.target),
         currentProviderId: intent?.providerId ?? null,
         onProviderChange: vi.fn(),
@@ -1826,14 +1753,12 @@ describe('ModelSelector trigger variants', () => {
       expect(trigger.textContent).toContain('Codex');
       expect(trigger.textContent).not.toContain('Next:');
       expect(trigger.getAttribute('aria-label')).not.toContain('Current');
-      // 切换失败时 intent 会保留供重试；重复渲染仍明确标成“下条消息”，不会隐藏身份。
       view.rerender(React.createElement(IntentTrigger, { refresh: 2 }));
       expect(
         screen.getByRole('button', {
           name: /Next message: Codex · GPT-5\.5, effort: medium/,
         }),
       ).toBeTruthy();
-      // providerId=null 仍应按目标模型的默认可连来源解析 icon。
       expect(trigger.textContent).toContain('Z');
       expect(trigger.textContent).not.toContain('newChat.modelSelector.source.connect');
     } finally {
@@ -2012,8 +1937,6 @@ describe('ModelSelector trigger variants', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Current: Opus 4\.8/ }));
     });
-    // Opening and the discovery-pending settle each re-render the parent once. The content must
-    // reuse that parent's pricing snapshot; calling useModelPricing inside it would double this.
     expect(pricingRef.renderCalls).toBe(2);
   });
 
@@ -2077,7 +2000,6 @@ describe('ModelSelector trigger variants', () => {
         }),
       );
       const promotionTrigger = screen.getByRole('button', { name: /Current: Opus 4\.8/ });
-      // 折扣和免费标签已从输入框 trigger 移除，仅在下拉菜单/详情里展示。
       expect(within(promotionTrigger).queryByText('立省 50%')).toBeNull();
       expect(within(promotionTrigger).queryByText('限时免费')).toBeNull();
       expect(promotionTrigger.querySelector('[data-model-promotion-badge]')).toBeNull();
@@ -2362,7 +2284,6 @@ describe('ModelSelector trigger variants', () => {
       const modelMemory = {
         getEffort: vi.fn(),
         setEffort: vi.fn(),
-        // Even a stale persisted Fast=true must not render when the model capability is false.
         getFast: vi.fn(() => true),
         setFast: vi.fn(),
       };
@@ -2668,7 +2589,6 @@ describe('ModelSelector trigger variants', () => {
     fireEvent.focus(row);
     expect(screen.getByRole('group', { name: /Opus 4\.8/ })).toBeTruthy();
 
-    // 列表滚动不派发 pointerleave,浮层会跟着滚出视口的锚点行跑到菜单外 → 用户滚动必须立即收起。
     fireEvent.scroll(screen.getByRole('listbox', { name: '模型列表' }));
     expect(screen.queryByRole('group', { name: /Opus 4\.8/ })).toBeNull();
     vi.useRealTimers();
@@ -2916,8 +2836,6 @@ describe('ModelSelector trigger variants', () => {
 
       const firstPane = document.querySelector<HTMLElement>('[data-model-tag-density]');
       expect(firstPane).not.toBeNull();
-      // #9687: the real menu also observes highlight geometry. Select the pane's
-      // density observer by its target, not by the number/order of all observers.
       const observersFor = (pane: HTMLElement | null) => instances.filter((instance) =>
         instance.disconnect.mock.calls.length === 0
         && instance.observe.mock.calls.some(([target]) => target === pane),
@@ -3017,7 +2935,6 @@ describe('ModelSelector trigger variants', () => {
         }),
       );
 
-      // 一级菜单保持单行并保留折价标签；折后价和标准价只在完整详情展示。
       const row = screen.getByRole('option', { name: /Qwen 3\.7/ });
       expect(within(row).getByText('Qwen 3.7').className).toContain('leading-5');
       expect(row.textContent).not.toContain('¥6 / ¥18');
@@ -3033,7 +2950,6 @@ describe('ModelSelector trigger variants', () => {
       expect(within(details).getByText('¥18')).toBeTruthy();
       expect(within(details).getByText('¥12').className).toContain('line-through');
       expect(within(details).getByText('¥36').className).toContain('line-through');
-      // 缓存价同样按折后价展示,标准缓存价并排划线。
       expect(within(details).getByText('¥1.2')).toBeTruthy();
       expect(within(details).getByText('¥2.4').className).toContain('line-through');
       expect(within(details).getByText('¥7.5')).toBeTruthy();
@@ -3366,7 +3282,6 @@ describe('ModelSelector trigger variants', () => {
       name: 'newChat.modelSelector.search.placeholderAll',
     });
     expect(searchInput.hasAttribute('disabled')).toBe(true);
-    // Shared SearchInput disabled state (DESIGN.md §4 input/text: 60% opacity, not-allowed cursor).
     expect(searchInput.className).toContain('cursor-not-allowed');
     expect(searchInput.className).toContain('opacity-60');
 
@@ -3449,10 +3364,8 @@ describe('ModelSelector trigger variants', () => {
 
       fireEvent.click(screen.getByRole('tab', { name: /Codex/ }));
       const row = await screen.findByRole('option', { name: /GPT-5\.5/ });
-      expect(onSwitch).not.toHaveBeenCalled(); // Browsing alone does not stage a switch.
-      // 来源 mark 存在说明目标 Agent 仍走 provider sections，而不是退化成 flat。
+      expect(onSwitch).not.toHaveBeenCalled();
       expect(row.textContent).toContain('Z');
-      // 行尾与悬浮面板同读目标 Agent 的 per-(来源,模型) 记忆，不落模型默认 medium。
       expect(row.textContent).toContain('high');
       expect(row.textContent).not.toContain('medium');
 
@@ -3474,8 +3387,6 @@ describe('ModelSelector trigger variants', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      // 第一笔事务仍在途时，后一次配置也立即交给调用方；调用方会同步登记目标
-      // session 的 pending token，再由 session 级协调器保证同会话顺序。
       expect(onSwitch).toHaveBeenCalledTimes(2);
       expect(setEffort).toHaveBeenNthCalledWith(2, 'codex', 'zeta-codex', 'gpt-5.5', 'high');
 
@@ -3510,7 +3421,6 @@ describe('ModelSelector trigger variants', () => {
       setFast: vi.fn(),
     };
 
-    // 对话 A 当前用 Sonnet,把非当前的 Opus 全局预设改成 High。
     const conversationA = render(
       React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
@@ -3533,7 +3443,6 @@ describe('ModelSelector trigger variants', () => {
     expect(efforts.get('anthropic:claude-opus-4-8')).toBe('high');
     conversationA.unmount();
 
-    // 对话 B 当前用别的模型,其 Opus 非当前行立即读取同一份 High 预设。
     const conversationB = render(
       React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
@@ -3555,7 +3464,6 @@ describe('ModelSelector trigger variants', () => {
     ).toBe('true');
     conversationB.unmount();
 
-    // 对话 C 正在用 Opus/Medium:选中行以 live 值为准,不被全局 High 覆盖。
     render(
       React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
@@ -3580,8 +3488,6 @@ describe('ModelSelector trigger variants', () => {
   });
 
   it('renders the routed source mark on the trigger instead of guessing a model brand', () => {
-    // claude-* 模型经自定义网关路由时,trigger 必须显示该来源的 monogram,
-    // 不能按 model id 猜成 Claude 厂牌图标(否则订阅直连与网关来源同貌,用户无法自查)。
     providersRef.providers = [
       {
         id: 'zeta-gw',
@@ -3615,7 +3521,6 @@ describe('ModelSelector trigger variants', () => {
       );
 
       const trigger = screen.getByRole('button', { name: /Current: Opus 4\.8/ });
-      // ProviderMark 自定义供应商分支渲染 name 首字母 monogram。
       expect(trigger.textContent).toContain('Z');
       expect(trigger.textContent).toContain('Opus 4.8');
     } finally {
@@ -3624,8 +3529,6 @@ describe('ModelSelector trigger variants', () => {
   });
 
   it('honors the gateway-configured model icon over the source mark fallback', () => {
-    // 统一规则:模型条目带 icon(AI Gateway / 目录设定)→ 渲染厂牌 mark(此处 Claude svg),
-    // 不再显示来源 monogram;缺省才回落来源标(上一个用例)。
     providersRef.providers = [
       {
         id: 'zeta-gw',

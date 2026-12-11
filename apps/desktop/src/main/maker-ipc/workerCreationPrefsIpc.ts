@@ -22,7 +22,6 @@ import {
 import { createWorkerRolesHandlers, ORCA_WORKER_ROLES_APPLY, ORCA_WORKER_ROLES_GET } from './workerRolesSync.js';
 
 export function registerWorkerCreationPrefsIpc(): void {
-  // The main window's App subscribes to preference writes before it sends its mirror.
   let workerPrefsFrame: Electron.WebFrameMain | null = null;
   const sendWorkerPrefsMutation = (channel: string, payload: unknown): boolean => {
     const primary = getDeepLinkMainWindow();
@@ -74,7 +73,6 @@ export function registerWorkerCreationPrefsIpc(): void {
     },
   });
 
-  // Worker 创建偏好的真源是 renderer localStorage。main 缓存供本机和远端读取。
   ipcMain.on(
     MAKER_SEND.SYNC_WORKER_CREATION_PREFS,
     createWorkerCreationPrefsSyncHandler<Electron.IpcMainEvent>({

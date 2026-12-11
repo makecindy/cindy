@@ -9,17 +9,12 @@ import { openNativeMediaStream, concatBytes, type NativeMediaApi } from '@cindy/
 import { createVideoPlayer } from 'expo-video';
 import { AGENT_NET_PROBE_VIDEO } from './agentNetProbeVideo';
 
-/** Explicit, mock-only simulator probe. No account, persisted settings, remote
- * service, authentication override or user keys are involved. Its receipt
- * contains only booleans; both native handles are always destroyed. */
 export async function runAgentNetNativeSmoke(): Promise<void> {
   if (!__DEV__ || process.env.EXPO_PUBLIC_CINDY_MOBILE_VISUAL_MOCK !== '1'
     || process.env.EXPO_PUBLIC_CINDY_AGENT_NET_SMOKE !== '1') return;
   const native = agentNetNative, handles: string[] = [];
   let stage = 'create';
   const receipt = (value: object) => {
-    // Public test booleans only, in the OS cache. The simulator gate reads this
-    // rather than treating an app launch or a screenshot as native ABI proof.
     new File(Paths.cache, 'agent-net-native-smoke.json').write(JSON.stringify({ version: 1, at: Date.now(), ...value }));
   };
   try {
@@ -151,7 +146,6 @@ export async function runAgentNetNativeSmoke(): Promise<void> {
           networkId: 'private:unit', deviceId: ib.deviceId, peers: { [ia.deviceId]: ia.signingKey },
           scope: 'unit-native-notification-scope', preview: true, expiresAt: now + 60_000 }));
         const envelope = await command<string>(a, { op: 'notificationSeal', recipientKey: kb.encryptionKey,
-          // Native replay history intentionally survives process restarts.
           text: notificationPayload('private:unit', ia.deviceId, ib.deviceId, 'unit-notification-' + now, now, notice) });
         const bad = decode(envelope); bad[bad.length - 1] ^= 1;
         if (native.openNotification('cindy://agent-net-notification?envelope=' + encodeBase64Url(bad)) !== null) throw new Error('NATIVE_NOTIFICATION_TAMPER');

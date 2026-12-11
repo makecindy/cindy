@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：`UserMessage`（Desktop 唯一的 user 行入口）。宿主盖章的 Orca 行画成回复侧发送方一行 +
- *   细竖线 + Markdown 正文；长正文按实际高度折叠、短正文无展开控件；自动回传显示图标、正文去掉宿主说明行但复制仍是全文；
- *   异常终止为语义红；发送方是当前 Lead 的 Worker 时在协同面板选中，否则打开发送任务；文件操作不借用接收方侧栏。
- * - 规则依据：docs/product-rules/message-source.md「协同任务里 Agent 发来的消息（2026-12-04）」。
- * - 现有覆盖缺口：messageLinkActions.test.tsx 只验证合批正文完整，不覆盖折叠、自动回传、跳转与未盖章信封。
- * - 最小失败输入：未盖章的 `{"orcaSource":"worker"}` 信封（必须保持旧卡片，不显示发送方一行）；
- *   `[Auto-bridged: worker 异常终止]` 开头的盖章行（必须显示 failed、正文去掉前缀、复制保留前缀）；
- *   非当前分屏点击同设备发送方须先上报导航意图；目录在独立 worktree 解析后不能定位到接收方侧栏。
- * - tier：unit（jsdom，单独运行约 3s）。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -109,7 +97,6 @@ describe('agent messages in a collaboration', () => {
     expect(message.closest('.justify-end')).toBeNull();
     expect(message.querySelector('[data-agent-message-toggle]')).toBeNull();
     expect(document.querySelector('[data-agent-message-more]')).toBeNull();
-    // Not the person's own input: no fork, edit, rewind or delete.
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
   });
 
@@ -194,8 +181,6 @@ describe('agent messages in a collaboration', () => {
     expect(reportNavigation).toHaveBeenCalledWith('lead-9', 'lead-9');
   });
 
-  // Unit regression (message-source.md「来源对话段定位」2026-12-05):
-  // Orca sender actions forward senderMessageClientId into local/remote Worker searchJump and Lead route state.
   it('forwards senderMessageClientId when opening local Worker, remote Worker, or Lead source', async () => {
     mocks.workers = [
       { workerId: 'w-local', sessionId: 'worker-1', role: 'frontend' },
@@ -303,7 +288,6 @@ describe('agent messages in a collaboration', () => {
   });
 });
 
-// Paths in a report are the sender's: never resolved against the receiving task's directory or device.
 describe('agent message file context', () => {
   const host: ChatSessionFileContextValue = { sessionId: 'lead-1', workingDir: '/lead', origin: { kind: 'local' }, localConfirmed: true };
   it.each<[string, Parameters<typeof agentSenderFileContext>[1], string | null, string | undefined, Partial<ChatSessionFileContextValue>]>([

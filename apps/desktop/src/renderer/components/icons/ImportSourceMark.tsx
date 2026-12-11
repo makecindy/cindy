@@ -1,8 +1,3 @@
-/**
- * ImportSourceMark —— 任务导入来源（其他 AI 编程工具）的单色身份图形。
- * 路径与显示名共用 @cindy/maker-shared/import-source-marks；全部 currentColor，跟随主题与父级染色。
- */
-
 import { FALLBACK_IMPORT_SOURCE_MARK, IMPORT_SOURCE_MARKS, IMPORT_SOURCE_NAMES } from '@cindy/maker-shared/import-source-marks';
 import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 

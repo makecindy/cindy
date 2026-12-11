@@ -53,14 +53,6 @@ export interface AttachedHostRemoteDaemonBridge {
   dispose(): void;
 }
 
-/**
- * Attaches `cindy-host` as the upstream runtime behind an independent Cindy Remote Daemon.
- * Enables cloud desktops and Host-mode machines to serve native WebRTC remote desktop
- * through the independent daemon while keeping `cindy-host` free to upgrade independently.
- *
- * Security boundary (Scheme B-精简): only revocable device-scoped authorization or
- * short-lived memory-only access tokens are synced to the daemon; never refreshToken.
- */
 export async function attachHostToRemoteDaemon(
   options: HostRemoteDaemonBridgeOptions,
 ): Promise<AttachedHostRemoteDaemonBridge | null> {

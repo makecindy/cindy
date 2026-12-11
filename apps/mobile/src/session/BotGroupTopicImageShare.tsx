@@ -82,7 +82,6 @@ function resolveGroupShareAuthor(
   };
 }
 
-/** Exports selected messages through the system image share sheet. */
 export function BotGroupTopicImageShare({ messages, allIds, members = [], identityFor, resolveMedia, selectionScope, onBusyChange }: {
   messages: BotGroupMessageView[]; allIds: string[];
   members?: readonly BotGroupMemberView[];
@@ -126,7 +125,6 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
         if (message.deleted || source && source.status !== 'available') continue;
         const attachments = [];
         for (const attachment of source?.attachments ?? message.attachments ?? []) {
-          // Reauthorize each media ID at the user's export action; never export a saved signed URL.
           const media = resolveMedia ? await resolveMedia(attachment.id, active.controller.signal) : attachment;
           if (!valid()) return;
           const image = media.mimeType.startsWith('image/');
@@ -173,7 +171,6 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
               return valid() ? { ...size, uri: `data:${mime};base64,${data}` } : null;
             }, active.controller.signal);
           } catch {
-            // Avatar fetch failures degrade gracefully to the circular initial/emoji fallback.
             return null;
           }
         }

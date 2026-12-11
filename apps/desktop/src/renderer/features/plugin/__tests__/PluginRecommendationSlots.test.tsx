@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 import type { DownloadProgressPhase } from '../../../../shared/downloadProgress';
-import { PluginRecommendationSlots } from '../lib/PluginRecommendationSlots';
+import { PluginRecommendationSlots, selectPluginRecommendationBatch, shufflePluginRecommendationBatch } from '../lib/PluginRecommendationSlots';
 
 const progress = vi.hoisted(() => new Map<string, { download: { phase: DownloadProgressPhase } }>());
 vi.mock('../lib/pluginInstallProgress', () => ({ usePluginInstallProgressMap: () => progress }));
@@ -166,15 +166,70 @@ describe('recommendation rotation', () => {
     await advance(3 * (6_000 + 960) - 1);
     expect(onChange).not.toHaveBeenCalled();
     await advance(1);
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(['a', 'b', 'd']);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(['d', 'a', 'b']);
   });
 
-  it('selects a different batch even if the random draw repeats the visible picks', () => {
+  it('selects unseen picks before repeating visible picks when shuffling', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.99);
     const onChange = vi.fn();
     fixture(items('a', 'b', 'c'), { title: 'Today', label: 'Shuffle', candidates: items('a', 'b', 'c', 'd'), onChange });
     fireEvent.click(screen.getByRole('button', { name: 'Shuffle' }));
-    expect(onChange).toHaveBeenCalledWith(['a', 'b', 'd']);
+    expect(onChange).toHaveBeenCalledWith(['d', 'a', 'b']);
+  });
+
+  it('exhausts unseen candidates across consecutive shuffle clicks without repeating visible picks', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const pool = items('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i');
+    const seenBatches: string[][] = [];
+    let activeBatch = ['a', 'b', 'c'];
+    const { rerender, view, current } = fixture(selectPluginRecommendationBatch(pool, activeBatch), {
+      title: 'Today',
+      label: 'Shuffle',
+      candidates: pool,
+      onChange: ids => {
+        seenBatches.push(ids);
+        activeBatch = ids;
+      },
+    });
+    const button = screen.getByRole('button', { name: 'Shuffle' });
+
+    fireEvent.click(button);
+    rerender(view(selectPluginRecommendationBatch(pool, activeBatch)));
+    expect(current()).toEqual(['d', 'e', 'f']);
+
+    fireEvent.click(button);
+    rerender(view(selectPluginRecommendationBatch(pool, activeBatch)));
+    expect(current()).toEqual(['g', 'h', 'i']);
+
+    fireEvent.click(button);
+    rerender(view(selectPluginRecommendationBatch(pool, activeBatch)));
+    expect(current()).toEqual(['a', 'b', 'c']);
+    expect(seenBatches).toEqual([['d', 'e', 'f'], ['g', 'h', 'i'], ['a', 'b', 'c']]);
+  });
+
+  it('prioritizes unseen candidates, refills from non-current seen picks, and ignores stale seen ids', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const pool = items('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h');
+    const first = shufflePluginRecommendationBatch(pool, ['a', 'b', 'c'], ['a', 'b', 'c', 'stale-id']);
+    expect(first.ids).toEqual(['d', 'e', 'f']);
+    expect(first.seenIds).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+
+    const second = shufflePluginRecommendationBatch(pool, first.ids, first.seenIds);
+    expect(second.ids).toEqual(['g', 'h', 'a']);
+    expect(second.seenIds).toEqual(['g', 'h', 'a']);
+    expect(second.ids.some(id => first.ids.includes(id))).toBe(false);
+
+    const third = shufflePluginRecommendationBatch(pool, second.ids, second.seenIds);
+    expect(third.ids).toEqual(['b', 'c', 'd']);
+    expect(third.ids.some(id => second.ids.includes(id))).toBe(false);
+
+    const fivePool = items('a', 'b', 'c', 'd', 'e');
+    const fiveNext = shufflePluginRecommendationBatch(fivePool, ['a', 'b', 'c'], ['a', 'b', 'c']);
+    expect(fiveNext.ids).toEqual(['d', 'e', 'a']);
+
+    const duplicatedPool = items('a', 'a', 'b', 'c', 'd', 'd', 'e', 'f');
+    const deduped = shufflePluginRecommendationBatch(duplicatedPool, ['a', 'b', 'c']);
+    expect(deduped.ids).toEqual(['d', 'e', 'f']);
   });
 
   it.each([0, 1])('keeps shuffle focus only for keyboard activation (detail=%i)', detail => {

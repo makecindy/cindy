@@ -35,17 +35,12 @@ describe('conversationSearch source invariants', () => {
     );
   });
 
-  // 标题匹配必须按**界面上显示的**标题算:未起名会话行上显示的是本地化兜底文案,
-  // 拿原始哨兵匹配会让「搜得到的」与「看得到的」错位,命中下标也会错位。
-  // renderer 渲染同一个 conversationSearchTitle,两端逐字一致(PR #1031)。
   it('matches session titles through the shared display projection', () => {
     expect(conversationSearchSource).toContain(
       'conversationSearchTitle(row.title, request.unnamedLabel);',
     );
   });
 
-  // 返回给 renderer 的 summary 仍是原始存储值:投影只发生在匹配 / 渲染那一刻,
-  // 不把某次请求时的 locale 固化进返回数据(本 PR 第 8 条不变量)。
   it('keeps the raw stored title in the session summary', () => {
     expect(conversationSearchSource).toContain('title: row.title,');
   });
@@ -188,8 +183,6 @@ afterEach(() => {
   mocks.searchChatHistoryHybrid.mockReset();
 });
 
-// Unit: searchConversations must apply the pin union before the page limit. A
-// newer unpinned exact hit and an SSH project at the same path must not displace either pin.
 it('searches task pins and pinned project history before limiting the page', async () => {
   const db = createSearchDb();
   setCurrentDbClient(makeSearchDbClient(db), 'test-user');
@@ -209,8 +202,6 @@ it('searches task pins and pinned project history before limiting the page', asy
   } finally { db.close(); }
 });
 
-// Unit: remote pinned project search goes through IPC. A newer standalone dialogue
-// using the project's cwd must not consume the only result on the peer.
 it('applies remote project membership before cutting the directory result page', async () => {
   const db = createSearchDb();
   setCurrentDbClient(makeSearchDbClient(db), 'test-user');
@@ -232,8 +223,6 @@ it('applies remote project membership before cutting the directory result page',
   } finally { db.close(); }
 });
 
-// Tier: unit. The public search path can find a page with no AI history by
-// its stored provider and must exclude it when a specific Agent is selected.
 it('finds a pure page task by its persisted plugin name', async () => {
   const db = createSearchDb();
   setCurrentDbClient(makeSearchDbClient(db), 'test-user');
@@ -252,7 +241,6 @@ it('finds a pure page task by its persisted plugin name', async () => {
   } finally { db.close(); }
 });
 
-// Review P1, unit: SQLite candidate discovery and ranking through production search.
 it.each(['ordinary', 'specific'] as const)('applies the %s task source before ranking the top 24', async (scope) => {
   const db = createSearchDb();
   setCurrentDbClient(makeSearchDbClient(db), 'test-user');
@@ -280,9 +268,6 @@ it.each(['ordinary', 'specific'] as const)('applies the %s task source before ra
   } finally { db.close(); }
 });
 
-// Explicit search must narrow by visible phrase and by message before limiting.
-// Existing OR-pool tests cannot detect cross-message false positives or token-only
-// false positives. Unit: real in-memory SQLite through searchConversations.
 describe('explicit task search', () => {
   it('requires all keywords in one visible message and never combines title or other messages', async () => {
     const db = createSearchDb();
@@ -305,8 +290,6 @@ describe('explicit task search', () => {
       add('d', 'hidden', JSON.stringify({ text: '登录', attachments: [{ filename: '缓存' }] }));
       add('e', 'hidden', '缓存', 101);
       add('same-message', 'same', '登录后清除缓存');
-      // Chinese is still indexed character by character. Search a substring
-      // in the middle of a longer sentence, through the actual FTS + verifier.
       add('middle-chinese', 'one', '这里的构建目录太大了，清理一下旧缓存再继续。');
       const middlePhrase = await searchConversations({ query: '"目录太大了，清理一下"' });
       expect(middlePhrase.results.map((item) => item.session.id)).toEqual(['one']);
@@ -329,9 +312,6 @@ describe('explicit task search', () => {
       db.prepare('UPDATE messages SET created_at = 1000 WHERE id = ?').run('same-message');
       const newest = await searchConversations({ query: '+ 登录', limit: 1 });
       expect(newest.results.map((item) => item.session.id)).toEqual(['same']);
-      // #13173: adding an indexed OR alternative must not discard an
-      // unindexed emoji/punctuation term before visible-message verification.
-      // Unit: the same production SQLite entry; earlier tests used CJK words only.
       add('emoji-only', 'one', '🔥 build failed');
       add('punctuation-only', 'gapped', '!!!');
       add('indexed-only', 'both', 'cache');
@@ -355,10 +335,6 @@ describe('explicit task search', () => {
   });
 });
 
-// #7026 / #6916: the mobile cache only contains the first 200 tasks. The existing
-// mobile test supplied the matching task in that cache, so it missed this case.
-// Unit tier: exercise production search against in-memory SQLite with an alias-only hit
-// behind 200 unrelated tasks; no mobile cache or copied matching implementation.
 describe('conversationSearch remote project aliases', () => {
   it.each(['/repo', 'C:/Repo'])('finds uncached alias hits in %s before limiting results', async (root) => {
     const db = createSearchDb();
@@ -420,8 +396,6 @@ describe('conversationSearch workingDir filtering', () => {
       const rows = [
         ['drive', 'C:/work/repo'],
         ['unc', '//SERVER/Share/Work/Repo'],
-        // #7644 (unit): exercise the real DB search filter with a mixed-case container;
-        // previous fixtures only varied the base path and missed worktree folding.
         ['worktree-drive', 'C:/Work/Repo/.CINDY-WORKTREES/topic'],
         ['worktree-unc', '//server/share/work/repo/.XDT-WORKTREES/topic'],
         ['other', 'C:/work/other'],
@@ -528,11 +502,7 @@ describe('conversationSearch plugin background tasks', () => {
   });
 });
 
-// Production search entry + real SQLite. The prior source-only test could not
-// catch missing companion transcripts. Owner search now covers all sources. DB tier.
 describe('conversationSearch personal companion chats', () => {
-  // 测试价值: searchConversations 必须返回本机渠道记录并标成只读, 旧覆盖只验证渠道被排除。
-  // 最小输入: 渠道、群专线、后台任务及同词消息; 用户跨电脑可读，删除记录仍排除。DB tier。
   it('finds every owner task locally and remotely while retaining deletion boundaries', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);
@@ -581,8 +551,6 @@ describe('conversationSearch personal companion chats', () => {
       const visibleRemote = await searchConversations({ query: 'needle', filters: { status: 'archived' } }, { remoteVisibleOnly: true });
       expect(visibleRemote.results.map(item => item.session.id).sort()).toEqual(['imported', 'old', 'old-channel']);
 
-      // Old group rows retain their execution directory. Project search and remote
-      // alias matching must use the same Buddy ownership projection as the list.
       db.exec("UPDATE sessions SET working_dir = '/buddy', project_dir = '/buddy' WHERE id = 'main'");
       db.exec("UPDATE sessions SET working_dir = '/group-repo', project_dir = '/group-repo', workspace_kind = 'dialogue' WHERE id = 'group'");
       db.prepare('INSERT INTO project_aliases VALUES (?, ?, ?)').run('local:/group-repo', 'Group Melody', 10);
@@ -600,8 +568,6 @@ describe('conversationSearch personal companion chats', () => {
       expect(privateScoped.results.map(item => item.session.id).sort()).toEqual(['group']);
       db.exec("UPDATE bot_session_links SET route_key = NULL WHERE session_id = 'group'");
 
-      // A content-only hit must retain its client id and read-only owner so the
-      // existing result handler can open history at the exact message.
       db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
         .run('channel-message', 'channel-client', 'feishu-channel', 'assistant', 'contentneedle', 10);
       mocks.searchChatHistoryHybrid.mockResolvedValue({
@@ -630,8 +596,6 @@ describe('conversationSearch personal companion chats', () => {
   });
 });
 
-// Unit: search result rendering leaked JSON escapes after opening the same hit showed paragraphs.
-// Exercise the production search entry + SQLite metadata lookup; retrieval/FTS content stays raw.
 it('projects forwarded search hits only with their persisted session origin', async () => {
   const db = createSearchDb();
   const client = makeSearchDbClient(db);
@@ -667,9 +631,6 @@ it('projects forwarded search hits only with their persisted session origin', as
   }
 });
 
-// Search dropped labels even though the ordinary task list showed them. Existing
-// fixtures had no tags. Unit: real search + in-memory SQLite, two tagged hits and
-// one untagged hit verify association and display order without touching user data.
 it('returns each search hit with its own ordered task tags', async () => {
   const db = createSearchDb();
   const client = makeSearchDbClient(db);

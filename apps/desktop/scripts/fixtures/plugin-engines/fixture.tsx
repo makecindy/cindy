@@ -32,7 +32,6 @@ const modes: PluginEngineView['permissionModes'] = [
   { id: 'bypassPermissions', displayName: 'Allow all' },
 ];
 
-/** 64px DeepSeek mark, as the DSH plugin ships it (manifest `icon`). */
 const DSH_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAE3UlEQVR4nOyaXVLbMBDHVw73qDkJ5h1megPCWwd6h8IdCtO3hBt0Bt7jnqTqPYjVXdlKFFvfVhIY5zfT4nzYsf7aXe2uXMDEKWDinASAiXMSACbOSQCYOCcBYOJ8KgGu79eLr99ECRk5gyNwfSfm8oA1F/KvKP68PrOl65yru/UPPGH+XjQcXz5CJg4mgBw0Ezd4WOGIu3dZ96eh/5eu8xljVff3Aa3g5fcvxiEDDBJpB0Qz2N4YUva+UmvHle06QoiHt+eZd0av7xuhn3PWFFlEiBLg6ruomGhuyBQhE69PhfceyO/XM/G393YNgr34XEenvX+xwvNu1XnBQRBnYCVPzjh4YkRQq9ClFqGBkWJIe//kgM0X9b43BnSqLWBo4lnAoEZxwekCZOo4AZZP2Ryto8SDS/XOIMi2blpuzoDi3/bYwcZk9o5YztbFo8unUQBygdL2+WzNzt/PoMT7xdXCHnPUd9VvWV2AzOowgyfkLK7cpixqxwWAzu/utwI3XBfaKIAl6Oyb0ikC5gq+8yEAXEGW+mujAJ1fHgMp/MaHNbqozWEcvL/kDgSQpo/JBhwTiu4GEdB3KdBxSEQwdtt/byAAzsACPgIGEaTvCkYzyCEWXPvffrJ68DP6iyP5vhstaVFELs2cZt40eGLHAo7o+3YMlkCD6QezIfg5ifdUnNsGT+wkQuj7c3DDYU8JkRMUATO5LyH5P872pWvAg0urg6H5i+Xr02wQNMj8oGkuuuqshMMKssn/9eJIJ6S20NlYQJtFbT8QwhxoOnXpn1xOOn/0Zl9+yKRZCW5RKf+vcPC2QM0hko0AWJKXekhkLGxmlSBjaobWbItavaYCJ7Ho4hDJJgjqFVILKyECEoICDgWe2BshC6JAp7JAcj2q+SESPKeGSFzlcAkJkH8mJCwldYsoBikRKGOLFqHwpsvDU9SBXiKqm0qt1SlSS2sA31KlEDWKJgPuutjGki5t5WHXwDQ3Ivor9toVDjdlWQ0aEzBT+mqBQwLbGFAML5AjMYo15X4samfVb0kp/k84LYASoxx9+BhTNv6mvxSGkMaq8ff0F8auiyEXT8XX1elB6W7dLsfuJTG0s2yiZwEGM2p7+VmIXB2qtiz35wOUIkMiuwKYTa3KtR1Fq4O/iImGj9kf2BHA1nXJWSVGLm1eIlYJI4YgOHQDMkVThyaVsZ2dLWKZsvbrDASg9jSYbg5L0g/mCtxUrcYyEKD1J/Oa6m9dh5OU6mrkiiXGPMBqBbiEhcQDcheq12k7TfYPLIyIB3XqstfHKIDLRCke0D5boCXInSUSwvb9hHhAdcYlZMKaCbpMlESg7rFtUIbVpLL1+6XYLLyEHhv1+zhTYY+J0qCsJm60IMturmxyhonAqXGT8zEZbzXoMVG5f2h0CWttbt4HDBSB+gYLaU2ZnhcKbiAG5vE1zj3vLj33fNf4pEdCa032ElKzwagOKgUzGN38HMCh3bzYRPW2Pxm+Q6Vvd8cSJQAhn7Ro9w9K2CtiKVjx0j2SU3Vvlr0vya2yMdVqtABEt4ewgj2JYNvc0H3+6E+JEfn2BBT+J0VyM0oAhfb0WAXxViHNeNZAfciBK7II0Ge7faaLwUq1QtCuE3WhjzVonb0I8Jk4PS0OE+ckAEyckwAwcU4CwMSZvAD/AQAA//953294AAAABklEQVQDACFExP9b63vuAAAAAElFTkSuQmCC';
 
 const engines: PluginEngineView[] = [
@@ -56,7 +55,6 @@ const engines: PluginEngineView[] = [
     name: 'OpenCode',
     availability: { state: 'unknown' },
     models: [
-      // Reasoning levels as an engine plugin publishes them (DSH: low / high / max, default high).
       { id: 'oc-large', displayName: 'OpenCode Large', description: 'Reported by the engine on its last run',
         efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
       { id: 'oc-small', displayName: 'OpenCode Small' },
@@ -134,7 +132,6 @@ function TaskTrigger({ engineGone }: { engineGone: boolean }) {
   );
 }
 
-/** Sidebar task identity: the plugin icon next to a built-in mark, idle / selected / running. */
 function TaskIcons() {
   const states = [
     { label: 'Idle', props: {} },
@@ -160,7 +157,6 @@ function TaskIcons() {
   );
 }
 
-/** The permission menu of an engine whose agent publishes its own modes (Antigravity). */
 function AgentModes() {
   const [mode, setMode] = useState<string>('plan');
   return (
@@ -228,7 +224,6 @@ function AntigravityQuotaPicker({ quick = false }: { quick?: boolean }) {
   );
 }
 
-/** 输入框入口里一个跑在 Antigravity 上的任务:面板与统一面板同宽,胶囊右侧的强度按钮调这个模型的档位。 */
 function AntigravityTask() {
   const [state, setState] = useState<{ modelId: string; effort: string }>({ modelId: 'gemini-4-neon', effort: 'high' });
   return (

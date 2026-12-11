@@ -2,12 +2,8 @@ import { serialize, deserialize } from 'node:v8';
 import type { Duplex } from 'node:stream';
 import { GHOST_FETCH_RESPONSE_MAX_BYTES } from '../../shared/ghost.js';
 
-// The private transport must accommodate the existing text-fetch limit in its
-// UTF-16 representation plus framing. It does not widen any capability limit.
 const MAX_FRAME_BYTES = GHOST_FETCH_RESPONSE_MAX_BYTES * 2 + 1024 * 1024;
 
-/** Node-launcher equivalent of the private utilityProcess parent port. Plugin
- * stdio remains on separate descriptors; none of these frames enter stdout. */
 export function createPluginControlPipe(
   stream: Duplex,
   onMessage: (message: unknown) => void,
@@ -51,8 +47,6 @@ export function createPluginControlPipe(
   stream.on('data', receive);
   stream.once('error', fail);
   stream.once('end', fail);
-  // A destroyed descriptor need not emit end (e.g. a killed worker). Pending
-  // calls must settle through the same failure path, exactly once.
   stream.once('close', fail);
   return {
     send(message: unknown): void {

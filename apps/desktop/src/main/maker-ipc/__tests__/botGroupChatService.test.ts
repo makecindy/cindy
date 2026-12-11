@@ -12,6 +12,7 @@ vi.mock('../../localDb/client/current.js', async () => {
   const { tx } = await import('../../localDb/worker/opHandlers/tx.js');
   const { drizzle: wrap } = await import('drizzle-orm/better-sqlite3');
   return {
+    ...await vi.importActual<typeof import('../../localDb/client/current.js')>('../../localDb/client/current.js'),
     getDbClient: () => ({
       drizzle: wrap(h.sqlite!),
       tx: async (name: string, args: unknown) => tx(h.sqlite!, { name, args }),
@@ -152,11 +153,11 @@ interface Harness {
   events: BotGroupChangedPayload[];
 }
 
-/** `script` returns the Bot's reply; null leaves the turn pending. `delays` orders parallel replies. */
 function createHarness(
   script: Script,
   overrides: Partial<BotGroupChatServiceDeps> = {},
   delays: Record<string, number> = {},
+  botForSession = (id: string) => id.replace(/^(lane|plan)-/, ''),
 ): Harness {
   const dispatches: Harness['dispatches'] = [];
   const lanes: Harness['lanes'] = [];
@@ -170,7 +171,7 @@ function createHarness(
       return { ok: true, sessionId: `${input.plan ? 'plan' : 'lane'}-${input.botId}` };
     },
     dispatch: async (params) => {
-      const botId = params.targetSessionId.replace(/^(lane|plan)-/, '');
+      const botId = botForSession(params.targetSessionId);
       const index = dispatches.length;
       dispatches.push({
         botId,
@@ -229,6 +230,162 @@ describe('botGroupChatService', () => {
     h.sqlite?.close();
   });
 
+  it('inspects an unmodified waiting SQLite group after the legacy importer writes its workspace and receipt', async () => {
+    const { randomUUID } = await import('node:crypto');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-handoff-'));
+    const { configureUserDataDir } = await import('../../userDataPath.js');
+    const { commitVolatileAppSession } = await import('../../appSessionState.js');
+    const { chatMigrationReceipts } = await import('../chatMigrationReceipts.js');
+    const { chatServerWorkspaces, chatServerAutoContinueRooms } = await import('../chatServerWorkspaces.js');
+    const { ChatResponseError } = await import('../chatServerErrors.js');
+    const { importGroupPlans } = await import('../chatGroupImportPlans.js');
+    const { migrateLocalGroups } = await import('../chatServerMigration.js');
+    const { inspectHostGroupHistory, inspectWaitingGroupSession } = await import('../../../../../host/src/agent/group-handoff-inspection.js');
+    configureUserDataDir(root);
+    commitVolatileAppSession('cloud', 'fixture-owner');
+    const { createBetterSqliteDatabase } = await import('../../localDb/betterSqliteFactory.js');
+    const { runMigrationReplay } = await import('../../localDb/migrationRunner.js');
+    const { ensureBotGroupLane } = await import('../../localDb/ipc/botGroupLaneCore.js');
+    const { getDbClient, setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
+    const { createBotGroupWorkDir, botGroupFolderPath } = await import('../botGroupWorkDir.js');
+    const { setSessionOpeningModelAdmission } = await import('../../localDb/sessionOpening.js');
+    const database = path.join(root, 'legacy.db');
+    h.sqlite!.close();
+    const desktop = path.resolve(__dirname, '../../../..');
+    const open = () => {
+      const handle = createBetterSqliteDatabase(database);
+      const extension = process.platform === 'win32' ? 'dll' : process.platform === 'darwin' ? 'dylib' : 'so';
+      handle.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch, 'vec0.' + extension));
+      return handle;
+    };
+    h.sqlite = open();
+    runMigrationReplay(h.sqlite, { drizzleDir: path.join(desktop, 'drizzle') });
+    for (const id of ['mimi', 'xiaoman', 'abu']) {
+      h.sqlite.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)').run(id, id);
+      h.sqlite.prepare('INSERT INTO bot_profile_versions (id, bot_id, version, created_at) VALUES (?, ?, 1, 1)').run(randomUUID(), id);
+    }
+    setCurrentDbClient(getDbClient(), 'fixture-owner');
+    setSessionOpeningModelAdmission(async body => body);
+    const workDir = createBotGroupWorkDir({
+      ownerRoot: () => root,
+      defaultFolder: async id => {
+        const dir = botGroupFolderPath(root, id);
+        await fs.promises.mkdir(dir, { recursive: true });
+        return dir;
+      },
+      detectRepo: async () => ({ gitInstalled: false, isGitRepo: false }),
+      git: async () => '', prepareWorktree: async () => { throw new Error('unexpected worktree'); },
+      trashItem: async () => { throw new Error('unexpected trash'); },
+    });
+    const legacyService = () => createHarness(() => 'draft complete', { createId: randomUUID,
+      ensureLane: input => ensureBotGroupLane({
+        captureOwner: () => ({ userDataDir: root, assertCurrent() {} }), db: getDbClient,
+        readPrimaryRoute: async () => ({ model: 'fixture', harness: 'claude', providerId: null, effort: '', fastMode: false }),
+        syncLanePermission: async () => {}, syncLinkedPermissions: async () => {}, sessionCreated() {}, sessionArchived() {},
+      }, input),
+      decidePlan: async () => ({ ...THREE_STEPS, steps: [THREE_STEPS.steps[0]!, THREE_STEPS.steps[1]!,
+        { botId: 'mimi', task: 'Review the result' }] }), workDir }, {},
+      id => (h.sqlite!.prepare('SELECT bot_id FROM bot_session_links WHERE session_id = ?').get(id) as { bot_id: string }).bot_id);
+    let harness = legacyService();
+    try {
+      const groupId = await createGroup(harness);
+      const localPlan = await proposePlan(harness, groupId);
+      expect(await harness.service.startPlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      await waitForIdle(harness, groupId);
+      const original = harness.dispatches.at(-1)!;
+      expect(original.botId).toBe('mimi');
+      expect(original.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      const group = await waitForIdle(harness, groupId);
+      expect(openPlan(group)).toMatchObject({ status: 'waiting', currentStep: 1 });
+      const roomId = randomUUID(), serverPlanId = randomUUID(), planMessageId = randomUUID();
+      const endpoint = 'http://127.0.0.1', selfId = randomUUID(), current = () => true;
+      const db = (await import('../../localDb/client/current.js')).getDbClient().drizzle;
+      const actors = group.members.map(m => ({ id: randomUUID(), externalId: m.botId, kind: 'bot', name: m.name }));
+      const actorId = (bot: string) => actors.find(a => a.externalId === bot)?.id;
+      let cursor: string | null = null;
+      let serverPlan: unknown;
+      const writes: string[] = [];
+      const snapshot = { room: { id: roomId, organizer_id: actorId('mimi'), archived: false, kind: 'group' },
+        members: [{ id: selfId, state: 'joined' }] };
+      const api: import('../chatServerMigration.js').ChatApi = async <T>(route: string, method = 'GET', payload?: unknown) => {
+        const body = payload as { messages: {sourceId: string}[]; steps: object[]; status: string; currentStep: number };
+        if (method !== 'GET') writes.push(route);
+        if (route === '/conversations') return { id: roomId } as T;
+        if (route === `/conversations/${groupId}/snapshot`) throw new ChatResponseError('CONVERSATION_NOT_FOUND', 404);
+        if (route.endsWith('/snapshot')) return snapshot as T;
+        if (route.endsWith('/import')) { cursor = body.messages.at(-1)!.sourceId; return {} as T; }
+        if (route.includes('/import?')) return { sourceId: cursor } as T;
+        if (route.includes('/plan-source?')) return { messageId: planMessageId } as T;
+        if (route.endsWith('/plans') && method === 'POST') {
+          serverPlan = { id: serverPlanId, source_message_id: planMessageId, current_step: body.currentStep,
+            status: body.status, steps: body.steps.map((step, position) => ({ ...step, position })) };
+          return serverPlan as T;
+        }
+        if (route.endsWith('/plans')) return [serverPlan] as T;
+        throw new Error(route);
+      };
+      const workspaces = () => chatServerWorkspaces(endpoint, selfId, current);
+      const receipts = chatMigrationReceipts(endpoint, selfId, current);
+      const imported = await migrateLocalGroups({ api, selfId, current, receipts, groups: async () => [group],
+        messages: async (_id, after) => group.messages.filter(m => m.sequence > after),
+        bot: async id => actorId(id)!, attachments: async () => [],
+        plan: async () => openPlan(group),
+        afterMessages: (source, room) => importGroupPlans(source, room, { db, workspaces, actors: () => actors,
+          api, snapshot: () => api('/conversations/' + room + '/snapshot'), managementActor: () => undefined }),
+      });
+      expect(imported.get(groupId)).toBe(roomId);
+      const ctx = { db, endpoint, selfId, current, actorId, get: api };
+      const before = writes.length;
+      expect(workspaces().read(roomId)).toEqual({ projectDir: null, plans: {
+        [serverPlanId]: { workDir: botGroupFolderPath(root, groupId), branch: null, ownerSessionId: null },
+      } });
+      expect(chatServerAutoContinueRooms(endpoint, selfId, current).readPrimary()).toEqual([]);
+      expect(await inspectHostGroupHistory(ctx, groupId)).toEqual({
+        status: 'matched', roomId, planIds: new Map([[localPlan.id, serverPlanId]]),
+      });
+      const links = () => h.sqlite!.prepare('SELECT * FROM bot_session_links ORDER BY id').all();
+      const beforeLinks = links();
+      expect(beforeLinks).toContainEqual(expect.objectContaining({ session_id: original.sessionId, bot_id: 'mimi', role: 'group', archived_at: null }));
+      const sessions = () => h.sqlite!.prepare('SELECT id, status FROM sessions ORDER BY id').all();
+      const beforeSessions = sessions();
+      expect(beforeSessions).toContainEqual({ id: original.sessionId, status: 'active' });
+      const dispatches = harness.dispatches.length;
+      expect(await inspectWaitingGroupSession(ctx, roomId, serverPlanId, {
+        deviceId: 'desk', botId: original.botId, sessionId: original.sessionId, access: { mode: 'owner', revision: 1 },
+      })).toBeNull();
+      expect(links()).toEqual(beforeLinks);
+      expect(writes).toHaveLength(before);
+      expect(harness.dispatches).toHaveLength(dispatches);
+      harness.service.dispose();
+      h.sqlite!.close();
+      h.sqlite = open();
+      setCurrentDbClient(getDbClient(), 'fixture-owner');
+      harness = legacyService();
+      const settlements = vi.spyOn(harness.service, 'settleLaneTurn');
+      expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      const finished = await waitForIdle(harness, groupId);
+      expect(settlements).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: original.sessionId, outcome: 'done' }));
+      expect(harness.dispatches).toHaveLength(1);
+      expect(harness.dispatches[0]).toMatchObject({ botId: original.botId, sessionId: original.sessionId });
+      expect(finished.plans.find(p => p.id === localPlan.id)).toMatchObject({ status: 'done' });
+      const lastStep = finished.plans.find(p => p.id === localPlan.id)!.steps[2]!;
+      expect(lastStep.status).toBe('done');
+      expect(finished.messages.filter(m => m.id === lastStep.resultMessageId)).toHaveLength(1);
+      expect(links()).toEqual(beforeLinks);
+      expect(sessions()).toEqual(beforeSessions);
+    } finally {
+      harness.service.dispose();
+      clearCurrentDbClient();
+      h.sqlite?.close();
+      h.sqlite = null;
+      commitVolatileAppSession('signed-out');
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('creates a group only with 2–6 usable Bots', async () => {
     const harness = createHarness(() => 'NO_REPLY');
     expect(await harness.service.createGroup({ name: '一个人', botIds: ['mimi'] }))
@@ -239,16 +396,11 @@ describe('botGroupChatService', () => {
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     const groupId = await createGroup(harness);
     const listed = await harness.service.listGroups();
-    // Group mention picker (§9, unit): legacy local groups also expose each Buddy's kind.
     expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => [m.name, m.actorKind])])).toEqual([
       [groupId, [['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot']]],
     ]);
   });
 
-  // #6671 / bot-group-chat §4.3–4.4 (unit): a held done-only turn can have
-  // streamed text still queued for persistence. Existing tests covered the
-  // ordinary event path, not release/handback through the real recovery stores.
-  // Read the actual group result so an early empty DB read cannot silently eat it.
   it.each(['group', 'generic'] as const)('keeps a streamed reply pending until persistence when %s recovery releases it', async recovery => {
     let written = false;
     let finishWrite!: () => void;
@@ -326,7 +478,6 @@ describe('botGroupChatService', () => {
       ['round-end', '', ''],
     ]);
     expect(group.round.canContinue).toBe(true);
-    // Later speakers see earlier replies; a Bot never receives its own reply as new.
     expect(harness.dispatches[1]!.prompt).toContain('先定个大框架');
     expect(harness.dispatches[3]!.prompt).not.toContain('补充一下交通');
     expect(harness.dispatches[0]!.prompt).toContain('NO_REPLY');
@@ -342,12 +493,10 @@ describe('botGroupChatService', () => {
     const harness = createHarness((botId) => (hold ? null : replies[botId]!.shift() ?? 'NO_REPLY'));
     const groupId = await createGroup(harness);
     await harness.service.sendMessage({ groupId, text: '你们怎么看', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
-    // Everyone is dispatched before anybody answers.
     await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
     const running = await harness.service.getGroup(groupId);
     expect(running.ok && running.group.round.speakers.map((speaker) => speaker.botId)).toEqual(['mimi', 'xiaoman', 'abu']);
     expect(running.ok && running.group.speakingBotIds).toEqual(['mimi', 'xiaoman', 'abu']);
-    // Nobody in the parallel circle has seen another member's reply.
     for (const call of harness.dispatches) expect(call.prompt).not.toContain('的看法');
 
     hold = false;
@@ -361,14 +510,12 @@ describe('botGroupChatService', () => {
     }
     const group = await waitForIdle(harness, groupId);
     expect(group.lastReplyAt).toBe(Math.max(...group.messages.filter(m => m.authorKind === 'bot' && (m.kind === 'message' || m.kind === 'plan')).map(m => m.createdAt)));
-    // Incoming times are the Bots' messages, oldest first, without the owner's own or notices.
     const incoming = group.messages.filter(m => m.authorKind === 'bot' && (m.kind === 'message' || m.kind === 'plan'))
       .sort((a, b) => a.sequence - b.sequence).map(m => new Date(m.createdAt).toISOString());
     expect(incoming.length).toBeGreaterThan(0);
     expect(group.incomingMessageTimes).toEqual(incoming);
     const listed = await harness.service.listGroups();
     expect(listed.ok && listed.groups.find(g => g.id === groupId)?.incomingMessageTimes).toEqual(incoming);
-    // Second circle takes turns and sees the whole first circle.
     expect(harness.dispatches.slice(3).map((call) => call.botId)).toEqual(['xiaoman', 'abu', 'mimi']);
     expect(harness.dispatches[3]!.prompt).toContain('咪咪的看法');
     expect(harness.dispatches[3]!.prompt).not.toContain('小满的看法');
@@ -395,7 +542,6 @@ describe('botGroupChatService', () => {
       groupId, text: '@阿布 先说，然后 @咪咪 补充', mentions: { all: false, botIds: [] }, clientId: 'c-1',
     });
     await waitForIdle(harness, groupId);
-    // A silent first circle ends the round.
     expect(harness.dispatches.map((call) => call.botId)).toEqual(['abu', 'mimi']);
   });
 
@@ -449,7 +595,6 @@ describe('botGroupChatService', () => {
     const group = await waitForIdle(harness, groupId);
     expect(harness.dispatches.map((call) => call.botId)).toEqual(['mimi', 'xiaoman', 'abu', 'abu']);
     expect(group.messages.some((m) => m.content === '迟到的回复')).toBe(false);
-    // The next time mimi speaks it is told its stopped reply never reached the group.
     await harness.service.sendMessage({ groupId, text: '@咪咪 你呢', mentions: { all: false, botIds: [] }, clientId: 'c-3' });
     await waitForIdle(harness, groupId);
     const mimiAgain = harness.dispatches.at(-1)!;
@@ -488,8 +633,6 @@ describe('botGroupChatService', () => {
       expect.objectContaining({ noticeCode: 'member-failed', runtimeFailureCode: 'AUTH_REQUIRED' }),
     ]);
     expect(JSON.stringify(group.messages)).not.toContain('private credential');
-    // #11097 / unit: follow-up through sendMessage must deliver the stored failure
-    // to the peer. The old UI-only assertion never inspected the next Agent input.
     await harness.service.sendMessage({ groupId, text: '@阿布 咪咪怎么样了', mentions: { all: false, botIds: ['abu'] }, clientId: 'peer-status' });
     await waitForIdle(harness, groupId);
     expect(prompts.at(-1)).toContain('historicalExecutionFailure');
@@ -500,7 +643,6 @@ describe('botGroupChatService', () => {
   });
 
   it.each([
-    // #6835: unit service entry must retain wrapped lane limits; the old matrix only covered codes.
     ['NO_MODEL', 'MODEL_UNAVAILABLE', 'private preparation details'],
     ['MEMBER_UNAVAILABLE', undefined, 'private preparation details'],
     ['LAZY_CREATE_FAILED', 'REMOTE_DEVICE_LIMIT', '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details'],
@@ -535,7 +677,6 @@ describe('botGroupChatService', () => {
     });
     const groupId = await createGroup(harness);
     await harness.service.sendMessage({ groupId, text: '@咪咪 第一句', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
-    // The first round is parked between lane creation and dispatch; the user moves on.
     await harness.service.sendMessage({ groupId, text: '@咪咪 换个问题', mentions: { all: false, botIds: [] }, clientId: 'c-2' });
     await vi.waitFor(() => expect(harness.dispatches).toHaveLength(1));
     releaseSync();
@@ -617,18 +758,14 @@ describe('botGroupChatService', () => {
     const groupId = await createGroup(harness);
     await harness.service.sendMessage({ groupId, text: '讨论下', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
     const group = await waitForIdle(harness, groupId);
-    // User send, the Bot reply and the round end each push their own committed row.
     const pushed = harness.events.filter((event) => event.change === 'messages' && event.messages?.length);
     expect(pushed.map((event) => event.messages!.map((m) => [m.kind, m.authorKind, m.content]))).toEqual([
       [['message', 'user', '讨论下']],
       [['message', 'bot', '咪咪的看法']],
       [['round-end', 'system', '']],
     ]);
-    // Same revision as the full read: the open view merges deltas under it; a service
-    // restart re-reads instead (revision is minted per service instance).
     expect(new Set(pushed.map((event) => event.historyRevision))).toEqual(new Set([group.historyRevision]));
     expect(pushed.map((event) => event.messages![0]!.sequence)).toEqual(group.messages.map((m) => m.sequence));
-    // A clientId retry re-inserts nothing and its push must not carry a synthesized row.
     harness.events.length = 0;
     await harness.service.sendMessage({ groupId, text: '讨论下', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
     expect(harness.events.every((event) => !event.messages?.length)).toBe(true);
@@ -675,11 +812,9 @@ describe('group mention and prompt helpers', () => {
       .toEqual({ all: false, botIds: ['abu', 'xiaoman'] });
     expect(resolveGroupMentions('只按结构化点名', { all: false, botIds: ['abu', 'xiaoman'] }, members))
       .toEqual({ all: false, botIds: ['abu', 'xiaoman'] });
-    // The composer's pick disambiguates same-named members; text never widens it.
     const twins = [{ botId: 'x1', name: '小满' }, { botId: 'x2', name: '小满' }];
     expect(resolveGroupMentions('@小满 在吗', { all: false, botIds: ['x2'] }, twins))
       .toEqual({ all: false, botIds: ['x2'] });
-    // Typed text alone cannot tell same-named members apart: one @ names one identity, so it names nobody.
     expect(resolveGroupMentions('@小满 在吗', null, twins)).toEqual({ all: false, botIds: [] });
     expect(resolveGroupMentions('@小满帮我查一下', null, members)).toEqual({ all: false, botIds: ['xiaoman'] });
     expect(resolveGroupMentions('@所有人看这里', null, members).all).toBe(true);
@@ -716,22 +851,16 @@ describe('group mention and prompt helpers', () => {
       messages: [{ from: 'user', text: '把结果发我' }],
       omitted: 0,
     });
-    // Link delivery is the only route the host has: the same reply's local links become
-    // group attachments, so a member that reads no hint about it concludes it cannot send files.
     expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
     expect(prompt).toContain('it is delivered as a group attachment');
-    // Anything outside that directory is dropped silently by chatServerReplyFiles, so the
-    // prompt must say the group will not see it instead of leaving the member to link it anyway.
     expect(prompt).toContain('A path outside your working directory is not uploaded and the group cannot see it');
-    // The instructions stay in the turn tail, not inside the untrusted message block,
-    // and the reply contract still closes the prompt.
     expect(prompt.indexOf('it is delivered as a group attachment')).toBeGreaterThan(prompt.indexOf('</untrusted-data>'));
     expect(prompt.trimEnd().endsWith('reply with exactly NO_REPLY.')).toBe(true);
   });
 });
 
 const NONE = { all: false, botIds: [] as string[] };
-const THREE_STEPS: PlanDecision = {
+const THREE_STEPS: Extract<PlanDecision, { needsPlan: true }> = {
   needsPlan: true,
   steps: [
     { botId: 'mimi', task: '想清楚这页讲什么' },
@@ -767,7 +896,6 @@ function openPlan(group: BotGroupDetail) {
   return plan;
 }
 
-/** Posts a request and waits for the organizer's plan card. */
 async function proposePlan(harness: Harness, groupId: string, text = '帮我给官网做一个介绍页') {
   await harness.service.sendMessage({ groupId, text, mentions: NONE, clientId: `c-${text}` });
   const group = await waitForIdle(harness, groupId);
@@ -913,7 +1041,6 @@ describe('botGroupChatService active running budget', () => {
       }));
       installInteractionLifecycleObserver(session, {
         onStart: (request, route) => {
-          // Matches register: the router calls this before the Desktop handler adds pending.
           harness.service.refreshPendingInteraction(session.id);
           existingStart(request, route);
         },
@@ -961,7 +1088,6 @@ describe('botGroupChatService active running budget', () => {
       bridge.open(harness.sessionId, snapshot, () => undefined);
       await vi.advanceTimersByTimeAsync(800);
       expect(harness.abortLane).not.toHaveBeenCalled();
-      // The coordinator broadcasts terminal before complete; its delayed close is only UI grace.
       bridge.update({ ...snapshot, revision: 2, terminal: true });
       bridge.complete(snapshot.requestId);
       await vi.advanceTimersByTimeAsync(599);
@@ -984,7 +1110,6 @@ describe('botGroupChatService active running budget', () => {
         activeInputClientId: harness.dispatches[0].clientId,
         outcome: ending,
         resultText: ending === 'done' ? '完成' : '',
-        // Session watchdogs still terminate a turn while its group budget is paused.
         ...(ending === 'error' ? { failureCode: 'RUNTIME_TIMEOUT' as const } : {}),
       });
       await vi.advanceTimersByTimeAsync(0);
@@ -1015,8 +1140,6 @@ describe('botGroupChatService 分工', () => {
     const plan = await proposePlan(harness, groupId);
     const group = await detailOf(harness, groupId);
 
-    // The plan card is the newest incoming item: the read position seeded from lastReplyAt
-    // covers it, and the unread list counts it (bot-group-chat.md §5 未读).
     const planMessage = group.messages.filter(m => m.authorKind === 'bot').sort((a, b) => b.sequence - a.sequence)[0]!;
     expect(planMessage.kind).toBe('plan');
     expect(group.lastReplyAt).toBe(planMessage.createdAt);
@@ -1128,7 +1251,6 @@ describe('botGroupChatService 分工', () => {
   });
 
   it.each([
-    // #6835: unit service entry must retain wrapped lane limits; the old matrix only covered codes.
     ['NO_MODEL', 'MODEL_UNAVAILABLE', 'private preparation details'],
     ['MEMBER_UNAVAILABLE', undefined, 'private preparation details'],
     ['LAZY_CREATE_FAILED', 'REMOTE_DEVICE_LIMIT', '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details'],
@@ -1227,13 +1349,12 @@ describe('botGroupChatService 分工', () => {
     fail = false;
     await harness.service.retryPlan({ groupId, planId: plan.id });
     await waitForIdle(harness, groupId);
-    expect(onStepSettled.mock.calls.map(([event]) => [event.botName, event.task, event.outcome, event.planDone])).toEqual([
-      ['咪咪', '策划', 'done', false],
-      ['小满', '设计', 'failed', false],
-      ['小满', '设计', 'done', true],
+    expect(onStepSettled.mock.calls.map(([event]) => [event.botId, event.botName, event.task, event.outcome, event.planDone])).toEqual([
+      ['mimi', '咪咪', '策划', 'done', false],
+      ['xiaoman', '小满', '设计', 'failed', false],
+      ['xiaoman', '小满', '设计', 'done', true],
     ]);
     expect(onStepSettled.mock.calls[0]![0]).toMatchObject({ groupId, groupName: '周末出游', planId: plan.id, position: 0 });
-    // The whole group, so the push can apply the phone's member-visibility rule.
     expect([...onStepSettled.mock.calls[0]![0].memberBotIds].sort()).toEqual(['abu', 'mimi', 'xiaoman']);
   });
 
@@ -1316,7 +1437,6 @@ describe('botGroupChatService 分工', () => {
     const plan = await proposePlan(harness, groupId);
     await harness.service.startPlan({ groupId, planId: plan.id });
     await waitForIdle(harness, groupId);
-    // 小满 leaves the group before its step.
     h.sqlite!.exec("UPDATE bot_profiles SET status = 'paused' WHERE id = 'xiaoman'");
     await harness.service.continuePlan({ groupId, planId: plan.id });
     let group = await waitForIdle(harness, groupId);
@@ -1429,7 +1549,6 @@ describe('botGroupChatService 分工', () => {
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     await harness.service.startPlan({ groupId, planId: plan.id });
     const group = await waitForIdle(harness, groupId);
-    // The one remaining step finished the plan.
     expect(group.plans.find((row) => row.id === plan.id)!.status).toBe('done');
     expect(await harness.service.editPlanStep({ groupId, planId: plan.id, position: 0, action: 'reassign', botId: 'mimi' }))
       .toMatchObject({ ok: false, errorCode: 'PLAN_CLOSED' });
@@ -1560,12 +1679,10 @@ describe('分工 decision and step brief', () => {
     expect(parsePlanDecision('not json', 'auto', ids)).toBeNull();
     expect(parsePlanDecision('{"needsPlan":true,"steps":[{"botId":"ghost","task":"x"}]}', 'forced', ids)).toBeNull();
     expect(parsePlanDecision(`{"needsPlan":true,"steps":${JSON.stringify(Array.from({ length: 7 }, () => ({ botId: 'mimi', task: 'x' })))}}`, 'forced', ids)).toBeNull();
-    // One member alone is not a division of work when the host decided on its own.
     expect(parsePlanDecision('{"needsPlan":true,"steps":[{"botId":"mimi","task":"a"},{"botId":"mimi","task":"b"}]}', 'auto', ids))
       .toEqual({ needsPlan: false });
     expect(parsePlanDecision('{"needsPlan":true,"steps":[{"botId":"mimi","task":"a"}]}', 'forced', ids))
       .toEqual({ needsPlan: true, steps: [{ botId: 'mimi', task: 'a' }] });
-    // Every step stops for 继续, so one member's consecutive work becomes a single step.
     expect(parsePlanDecision('{"needsPlan":true,"steps":[{"botId":"mimi","task":"写说明"},{"botId":"abu","task":"读说明"},{"botId":"abu","task":"做页面"},{"botId":"mimi","task":"检查"}]}', 'forced', ids))
       .toEqual({ needsPlan: true, steps: [
         { botId: 'mimi', task: '写说明' }, { botId: 'abu', task: '读说明；做页面' }, { botId: 'mimi', task: '检查' },
@@ -1602,7 +1719,6 @@ describe('分工 decision and step brief', () => {
   });
 });
 
-/** Stands in for the attachment store: images get a media address, files keep their path. */
 function fakeAttachments() {
   const commit = vi.fn();
   const discard = vi.fn(async () => undefined);
@@ -1659,7 +1775,6 @@ describe('botGroupChatService attachments', () => {
       expect(call.attachments).toEqual(['photo.png', '需求.pdf']);
       expect(call.prompt).toContain('Attachments listed with a message come with this turn.');
     }
-    // A member's later turns in the round deliver only what it has not seen.
     const later = harness.dispatches.filter((call) => !Array.from(first.values()).includes(call));
     for (const call of later) expect(call.attachments).toEqual([]);
   });

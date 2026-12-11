@@ -32,11 +32,8 @@ export interface AutoRelaunchReadinessInput {
   idleThresholdSeconds?: number;
   busyQuietPeriodMs?: number;
   resumeCooldownMs?: number;
-  /** Linux pkexec 需要用户在场输入密码，禁止无人值守 / 启动自动安装。 */
   requiresInteractiveAuth?: boolean;
-  /** 可选本地更新时段；null/undefined 表示空闲时随时允许。 */
   autoUpdateWindow?: AutoUpdateWindow | null;
-  /** 仅测试注入用，默认按 `new Date(nowMs).getHours()` 取本机小时。 */
   localHour?: number;
 }
 
@@ -68,8 +65,6 @@ export function getAutoRelaunchBlockReason(
   ) {
     return 'recent-resume';
   }
-  // A locked session is a valid unattended state. Only an unreadable state
-  // fails closed; update-launched macOS windows recover presentation on unlock.
   if (input.idleState === 'unknown') return 'screen-state-unknown';
   if (input.idleState === 'active') return 'user-active';
   if (input.idleTimeSeconds < idleThresholdSeconds) return 'user-active';

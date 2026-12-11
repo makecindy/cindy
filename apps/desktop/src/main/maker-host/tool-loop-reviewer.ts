@@ -1,12 +1,3 @@
-/**
- * 工具循环疑似命中时的辅助模型复核。
- *
- * maker-core 的 ToolLoopGuard 只看工具 trace,分不清"等外部进度的轮询"和"原地空转"。
- * 疑似命中后,maker-core 通过注入的 ToolLoopReviewer 把最近的调用摘要交给共享辅助
- * 模型链结合用户目标与行动说明判断。这里只负责脱敏、组 prompt、发请求、解析一个词的结论;
- * 复核不可用时传回原因，由守卫根据被拒回执选择本地策略。
- */
-
 import type {
   ToolLoopEvidence,
   ToolLoopReviewDecision,
@@ -19,7 +10,6 @@ import { redactSecrets } from '../git-snapshot/secretRedactor.js';
 import type { requestUtilityText } from '../utility-model/oneShotCandidates.js';
 
 const TOOL_LOOP_REVIEW_TIMEOUT_MS = 15_000;
-/** 每段输入/输出发送给辅助模型的最大长度(脱敏之后再截断)。 */
 const EVIDENCE_SEND_LIMIT = 400;
 const TOOL_LOOP_REVIEW_MAX_TOKENS = 16;
 
@@ -51,25 +41,18 @@ interface ToolLoopReviewerDeps {
   requestText: RequestText;
 }
 
-/** URL 中内嵌的凭证(scheme://user:pass@host、scheme://token@host)。 */
 const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
-/** 证据已按长度截断,私钥块可能只剩 BEGIN 而没有 END:从 BEGIN 起整段丢弃。 */
 const TRUNCATED_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/g;
 
-/** 命令行凭证参数(curl -u、--password、--token 等)的取值,宁可多删。 */
 const CREDENTIAL_FLAG_NAMES =
   '-u|--user|--pass(?:word|wd)?|--token|--secret|--api[-_]?key|--auth(?:[-_]token)?|--access[-_]key|--secret[-_]key|--client[-_]secret|--bearer';
 const CREDENTIAL_FLAG_RE =
   new RegExp(`(^|\\s)(${CREDENTIAL_FLAG_NAMES})(=|\\s+)(?:'[^']*'|"[^"]*"|\\S+)`, 'gi');
-/** 结构化输入中按键名即可判定为凭证的字段:取值整项删除(逐项脱敏时键名语境会丢失)。 */
 const CREDENTIAL_KEY_RE =
   /pass(?:word|wd|phrase)?|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential|authorization|cookie|session[-_]?id/i;
-/** argv 数组里单独成项的凭证参数名:下一项就是取值。 */
 const CREDENTIAL_FLAG_ONLY_RE = new RegExp(`^(?:${CREDENTIAL_FLAG_NAMES})$`, 'i');
-/** 携带凭证的 HTTP 头(curl -H、HTTP 日志)。 */
 const CREDENTIAL_HEADER_RE =
   /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|private-token)(\s*:\s*)[^\r\n'"]+/gi;
-/** 兜底:32 位以上、同时含字母和数字的连续串(未知格式的令牌);路径分隔符不在其内,任务 ID 等纯数字不受影响。 */
 const HIGH_ENTROPY_RE = /[A-Za-z0-9_+=-]{32,}/g;
 
 function redactHighEntropy(text: string): string {
@@ -77,12 +60,6 @@ function redactHighEntropy(text: string): string {
     /[A-Za-z]/.test(run) && /\d/.test(run) ? '[REDACTED:high-entropy]' : run);
 }
 
-/**
- * 工具输入/输出可能含任意形态的凭证,发往辅助模型前按"凭证种类"整类脱敏,宁可多删:
- * 带标签字段、常见厂商令牌与私钥(与快照标注共用 redactSecrets)、截断的私钥块、
- * URL 内嵌凭证、命令行凭证参数、凭证类 HTTP 头,最后用高熵串兜底未知格式。
- * 仍是尽力而为,不承诺识别任意写法的凭证。
- */
 export function scrubToolLoopEvidence(text: string): string {
   const scrubbed = redactSecrets(redactSensitiveText(text))
     .replace(TRUNCATED_PRIVATE_KEY_RE, '[REDACTED:private-key]')
@@ -92,21 +69,12 @@ export function scrubToolLoopEvidence(text: string): string {
   return redactHighEntropy(scrubbed);
 }
 
-/** 证据里出现的分隔标签一律改写,不能提前闭合 <tool_calls> 块。 */
 const EVIDENCE_DELIMITER_RE = /<(\/?)(tool_calls|user_context|assistant_explanation)/gi;
 
-/**
- * 证据进入 prompt 的出口(输入走 quoteInput,同一流程),顺序固定:先对 maker-core 截取的
- * 完整原文脱敏,再截断到发送长度,最后改写分隔标签。先截断会把跨截断点的凭证切成认不出的前缀。
- */
 function quoteEvidence(text: string, limit = EVIDENCE_SEND_LIMIT): string {
   return boundEvidence(scrubToolLoopEvidence(text), limit);
 }
 
-/**
- * 结构化工具输入:先在每个未转义的字符串上脱敏,再序列化。若先序列化,引号会被转义成
- * \",带引号的凭证参数就只能被正则删掉一半。
- */
 function quoteInput(input: unknown, limit = EVIDENCE_SEND_LIMIT): string {
   const scrubLeaves = (value: unknown): unknown => {
     if (typeof value === 'string') return scrubToolLoopEvidence(value);
@@ -153,7 +121,6 @@ function describeEvidence(evidence: readonly ToolLoopEvidence[]): string {
 }
 
 export function buildToolLoopReviewPrompt(request: ToolLoopReviewRequest): string {
-  // 信号行只放 maker-core 产生的枚举与计数;工具名由模型产生,只在证据块内经转义出现。
   const { reason, count } = request.verdict;
   return [
     `Detector signal: ${reason} (count ${count}).`,

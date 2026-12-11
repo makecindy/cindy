@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "上下文視窗未驗",
+    "nativePermissions": "本機應用 · 全權存取",
+    "clientPermissions": "本機應用 · 惟應用工具",
     "adjust": "調校",
     "chooseToAdjust": "擇模型以調校",
     "useModel": "用此模型",
@@ -26,7 +29,8 @@
     "priceAmounts": "入 {{input}} · 出 {{output}}",
     "discountedVsStandard": "方折價，較常價省 {{percent}}%",
     "contextSuffix": "{{size}} 上下文",
-    "fastTag": "疾"
+    "fastTag": "疾",
+    "hiddenModels": "所藏（{{count}}）"
   },
   "options": {
     "speed": {
@@ -90,6 +94,7 @@
     "favoriteChanged": "原藏已遭改易或刪除。罷修後重啟再試。",
     "favoriteExists": "已有同設之藏。罷修即可徑用。",
     "favorites": "所藏",
+    "favoritesEmpty": "尚無所藏。於模型行末入「餘設」，藏常用之設定，即見於此。",
     "all": "諸模型",
     "recommended": "所薦",
     "source": "所自",
@@ -137,10 +142,21 @@
       "expiringTotal": "佔總額 {{percent}}%",
       "expiringTotalTokens": "佔總額 {{percent}}% · 約 {{tokens}} tokens"
     },
-    "brandTabs": "依廠家而擇"
+    "brandTabs": "依廠家而擇",
+    "addFavorite": "珍藏",
+    "removeFavorite": "去藏",
+    "hostRoutedHarness": "借法器之駕而行",
+    "catalogDevice": "今錄出乎 {{device}}",
+    "followDefault": "隨常制",
+    "followTask": "隨本差",
+    "currentlyUsing": "今用 {{model}}",
+    "draftSourceUnavailable": "所擇來源今不可用，請為此差另擇模型",
+    "draftModelUnavailable": "所擇模型今不可用，請為此差另擇模型",
+    "moreSettings": "餘設…",
+    "subTabAll": "悉數"
   },
   "modelGroups": {
-    "title": "模型組",
+    "title": "智慧模型",
     "routing": "智慧路由",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
@@ -167,6 +183,8 @@
       "only": "今唯彼可用",
       "soonest": "諸源限額皆盡，彼最先復",
       "soonestUntil": "諸源限額皆盡，彼最先復（{{reset}}）",
+      "creditsFallback": "訂閱之額皆盡，改以 credits 續之",
+      "creditsFallbackSource": "訂閱之額皆盡，以 {{source}} 之 credits 續之",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱尚有限額，不另費錢",
       "drain": "續用之，待其限額盡",
@@ -199,12 +217,13 @@
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
       "detached": "已解智慧路由常管，仍用今之模型",
-      "autoTab": "自動",
+      "autoTab": "智慧模型",
       "routeDefault": "路定",
       "followRoute": "從路",
       "taskEffortHint": "僅此務",
       "draftEffortHint": "僅此務",
-      "customEffort": "自定"
+      "allRoutes": "悉數",
+      "customRoutes": "智慧模型"
     },
     "anotherDevice": "他機",
     "sourceRouteTitle_one": "{{name}} · 智慧路由（{{count}} 源）",

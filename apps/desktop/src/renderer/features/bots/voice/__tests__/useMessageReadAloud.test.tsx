@@ -125,7 +125,6 @@ it('requires a usable voice and rechecks the chosen route on every click', async
   api.preference.mockResolvedValue({ selection, customized: true });
   act(() => settingsChanged());
   await waitFor(() => expect(result.current.value?.available).toBe(true));
-  // The saved route has been disabled since the last display refresh.
   api.models.mockResolvedValue([]);
   act(() => result.current.value?.toggle('reply', 'hello'));
   await waitFor(() => expect(h.warning).toHaveBeenCalled());
@@ -133,9 +132,6 @@ it('requires a usable voice and rechecks the chosen route on every click', async
   expect(result.current.value?.available).toBe(false);
 });
 
-// PR #6660 P2: the real hook/controller/queue must carry failed speak/readSpeech
-// errors into the toast. Existing tests covered unavailable configuration, not
-// synthesis errors. Unit tier; no network/audio device or real timeout wait.
 it.each([
   { stage: 'speak', code: 'VOICE_SPEECH_TIMEOUT', key: 'bots.voiceMode.errors.speechTimeout' },
   { stage: 'readSpeech', code: 'VOICE_SPEECH_TIMEOUT', key: 'bots.voiceMode.errors.speechTimeout' },

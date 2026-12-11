@@ -14,7 +14,7 @@ describe('schedule provider discovery IPC trust boundary', () => {
       'ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK',
     );
     const end = scheduleSource.indexOf(
-      '  // 表单「测试运行」:立即执行一次前置检查脚本并回显结果',
+      '  ipcMain.handle(MAKER_INVOKE.SCHEDULE_TEST_PRE_RUN_HOOK',
       start,
     );
     expect(start).toBeGreaterThanOrEqual(0);

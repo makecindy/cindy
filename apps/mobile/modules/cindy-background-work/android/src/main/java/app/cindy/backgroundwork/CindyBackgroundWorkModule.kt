@@ -12,9 +12,6 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
-/** Keep RN timers alive for a bounded user-initiated handoff. This does not
- * restart the process or prevent Android from killing it;
- * the durable outbox remains responsible for recovery. No wake lock/permission. */
 class CindyBackgroundWorkModule : Module() {
   private val handler = Handler(Looper.getMainLooper())
   private var lastId = 0
@@ -50,8 +47,6 @@ class CindyBackgroundWorkModule : Module() {
         }
         val timeout = Runnable { end(id) }
         leases[id] = Lease(context, taskId, SystemClock.elapsedRealtime() + 20_000L, timeout, serviceToken)
-        // Native expiry is independent of suspended JS timers. RN's task timeout
-        // also bounds execution if the JS completion has not arrived yet.
         handler.postDelayed(timeout, 20_000L)
         mapOf("id" to id, "remainingMs" to 20_000)
       }
@@ -69,7 +64,6 @@ class CindyBackgroundWorkModule : Module() {
 
     AsyncFunction("end") { id: Int -> end(id) }.runOnQueue(Queues.MAIN)
 
-    // Handler/RN timeouts use uptime; deep sleep must not renew an old grant.
     OnActivityEntersForeground { expireOverdue() }
 
     OnDestroy {

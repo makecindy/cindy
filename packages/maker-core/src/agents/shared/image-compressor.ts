@@ -1,9 +1,3 @@
-/**
- * Deterministic image encoding (metadata-free when re-encoding) shared by maker-core and Desktop.
- * The caller decides whether the target route accepts WebP; this module never
- * guesses a remote capability from an image MIME type.
- */
-
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 
@@ -12,9 +6,7 @@ export type SupportedImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'im
 export interface ImageCompressionRoute {
   providerId?: string;
   modelId?: string;
-  /** Proxy supplies the resolved capability. Omitted means false (fail closed). */
   acceptsWebp?: boolean;
-  /** Explicit upstream refusal; ordinary WebP preparation must use PNG. */
   rejectsWebp?: boolean;
 }
 
@@ -41,8 +33,6 @@ export interface ImageCompressionResult {
   cacheKey: string;
 }
 
-// Process-local provenance shared by the path resizer and proxy callback.
-// Keep only 512 SHA-256 digests, never source pixels; evict least recently used.
 const compressedOutputs = new Set<string>();
 const outputDigest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
@@ -110,7 +100,6 @@ export function imageCompressionCacheKey(
   return createHash('sha256').update(bytes).update('\0').update(params).digest('hex');
 }
 
-/** Encoding from original bytes; each budget attempt starts from the source. */
 export async function compressImageBuffer(request: ImageCompressionRequest): Promise<ImageCompressionResult> {
   const { bytes } = request;
   const sharp = loadSharp();
@@ -125,14 +114,12 @@ export async function compressImageBuffer(request: ImageCompressionRequest): Pro
     const rotated = (meta.orientation ?? 0) >= 5;
     width = (rotated ? meta.height : meta.width) ?? 0;
     height = (rotated ? meta.width : meta.height) ?? 0;
-    // Never flatten any animated container, including APNG/animated WebP.
     if ((meta.pages ?? 1) > 1) return unchanged();
     const maxBytes = request.budget?.maxBytes;
     const budget = maxBytes !== undefined;
     if (budget && (!Number.isFinite(maxBytes) || maxBytes <= 0)) return unchanged();
     const maxEdge = request.budget?.maxEdgePx;
     const preview = budget && maxEdge !== undefined;
-    // Without an explicit preview or recovery budget, keep the original JPEG.
     if (!budget && maxEdge === undefined && originalMime === 'image/jpeg') return unchanged();
     const resize = maxEdge !== undefined && Number.isFinite(maxEdge) && maxEdge > 0 && Math.max(width, height) > maxEdge;
     const convertRejectedWebp = (request.budget === undefined || preview) && originalMime === 'image/webp' && request.route?.rejectsWebp === true;

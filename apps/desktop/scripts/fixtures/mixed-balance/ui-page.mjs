@@ -15,32 +15,23 @@ export default {
     const label = async (id) => (await scenario(id).getByTestId('task-usage-trigger').textContent()) ?? '';
     const remaining = (percent) => ui.t('quotaCard.remainingPercent', { percent });
     await scenario('calm').getByTestId('task-usage-mixed').waitFor();
-    // 2026-11-30 user decision: one number, "N% left"; no "average", no reset time on the label.
     assert.ok((await label('calm')).startsWith(await remaining(72)), `the label reads what is left: ${await label('calm')}`);
     for (const id of ['calm', 'current-low', 'one-expiring', 'little-expiring', 'many-expiring', 'pool', 'route-low']) {
       assert.doesNotMatch(await label(id), /\d\s*(小时|分钟|天)/, `no countdown on the label of ${id}`);
     }
-    // An account running low is the route's business: no mark outside, the number keeps its colour.
     assert.equal(await scenario('current-low').getByTestId('task-usage-expiring').count(), 0);
     assert.equal(await scenario('current-low').locator('[data-rail-item] [data-quota-warning], [data-rail-item] [data-pool-reset-soon]').count(), 0);
     assert.equal(await scenario('current-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar"]').count(), 0);
-    // Only the whole route running out colours the number.
     assert.equal(await scenario('route-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar-crit"]').count(), 1);
-    // Quota that will still be left when it refills: the same single mark whether it is one share or six. The mark is a
-    // small pie whose teal slice is the part still unused (its share of the pool), so a glance tells how much there is to
-    // use freely; nothing is yellow or red anywhere: this invites the user to go ahead, it is not an alarm (2026-12-05).
     for (const [id, left] of [['one-expiring', 65], ['little-expiring', 22], ['many-expiring', 70], ['pool', 61]]) {
       const mark = scenario(id).getByTestId('task-usage-expiring');
       assert.equal(await mark.count(), 1);
       assert.equal(await mark.locator('[data-quota-left-pie]').getAttribute('data-quota-left-pie'), String(left));
-      // The rail cell's corner mark is the same pie, exactly as large as the dot it replaces (6px, same corner); the
-      // pies beside words (indicator, group header, each line of the hover content) share one size, smaller than the text.
       const corner = scenario(id).locator('[data-rail-item] [data-pool-reset-soon] [data-quota-left-pie]');
       assert.equal(await corner.getAttribute('data-quota-left-pie'), String(left));
       const cornerBox = await corner.boundingBox();
       const cellBox = await scenario(id).locator('[data-rail-item]').boundingBox();
       assert.deepEqual([cornerBox.width, cornerBox.height], [6, 6]);
-      // right-0.5 top-0.5 of the cell, where the dot sits.
       assert.deepEqual([Math.round(cellBox.x + cellBox.width - cornerBox.x - cornerBox.width), Math.round(cornerBox.y - cellBox.y)], [2, 2]);
       const header = scenario(id).locator('[data-mixed-balance-summary] [data-quota-left-pie]');
       assert.equal(await header.getAttribute('data-quota-left-pie'), String(left));
@@ -50,8 +41,6 @@ export default {
       assert.equal(await mark.locator('[class*="quota-bar-spare"]').count(), 1, `the pie of ${id} is the use-freely teal`);
       assert.equal(await scenario(id).locator('svg.lucide-hourglass').count(), 0);
     }
-    // The corner mark never changes the cell: it is laid over the corner, on a route's cell (which carries the route
-    // star beside its brand mark) and on a plain provider's cell alike. Same cell size with or without it, same corner.
     const cellSize = async (id) => { const box = await scenario(id).locator('[data-rail-item]').boundingBox(); return [box.width, box.height]; };
     for (const id of ['calm', 'one-expiring', 'pool']) assert.deepEqual(await cellSize(id), [34, 38], `the rail cell of ${id} keeps its size`);
     assert.equal(await scenario('one-expiring').locator('[data-rail-item] [data-route-source-mark]').count(), 1);
@@ -64,7 +53,6 @@ export default {
     assert.deepEqual(await cornerOf('pool'), await cornerOf('one-expiring'), 'the mark sits in the same corner on both kinds of cell');
     await ui.capture('overview');
 
-    // Hovering the indicator: what the route has left, then the account in use with its own windows, then every source.
     const card = page.getByTestId('quota-hover-card');
     await scenario('current-low').getByTestId('task-usage-trigger').hover();
     await card.waitFor();
@@ -78,18 +66,15 @@ export default {
     await page.mouse.move(2, 2);
     await card.waitFor({ state: 'detached' });
 
-    // Many shares expiring: one sentence with the count, the three most urgent, the rest folded into a line.
     await scenario('many-expiring').getByTestId('task-usage-trigger').hover();
     await card.waitFor();
     const block = card.getByTestId('quota-expiring');
     assert.ok(((await block.textContent()) ?? '').includes(await ui.t('modelGroups.balance.expiringTitle', { count: 6 })));
     assert.equal(await block.locator('[data-expiring-time]').count(), 3);
-    // Each listed share has its own pie; how soon it refills is words in the same teal, never stepped up to yellow or red.
     assert.deepEqual(await block.locator('[data-quota-left-pie]').evaluateAll((items) => items.map((item) => item.getAttribute('data-quota-left-pie'))), ['80', '71', '77']);
     assert.equal(await block.locator('[data-expiring-time][class*="quota-bar-spare"]').count(), 3);
     assert.equal(await block.locator('[class*="quota-bar-crit"], [class*="quota-bar-warn"]').count(), 0);
     assert.equal((await block.locator('[data-quota-left-pie]').first().boundingBox()).width, 8);
-    // No rim: just the track disc and the teal slice over it, both drawn to the outer edge.
     assert.deepEqual(await block.locator('[data-quota-left-pie]').first().locator('circle').evaluateAll((items) => items.map((item) => Number(item.getAttribute('r')) + Number(item.getAttribute('stroke-width') ?? 0) / 2)), [5, 5]);
     assert.ok(((await block.textContent()) ?? '').includes(await ui.t('modelGroups.balance.expiringMore', { count: 3 })));
     assert.match((await block.textContent()) ?? '', /kai@example\.com[\s\S]*ada@example\.com[\s\S]*Studio/, 'the most urgent come first');
@@ -97,7 +82,6 @@ export default {
     await page.mouse.move(2, 2);
     await card.waitFor({ state: 'detached' });
 
-    // The picker rail says the same in its tooltip.
     await scenario('one-expiring').locator('[data-rail-item]').hover();
     const tip = page.locator('[data-mixed-balance]').first();
     await tip.waitFor();

@@ -108,7 +108,6 @@ export default {
     };
     await imageInput.scrollIntoViewIfNeeded();
     await imageInput.click();
-    // A disabled first row may describe a mixed or legacy current state; only two values are choosable.
     if (await page.locator('[role=option]:not([data-disabled])').count() !== 2) throw Error('Image input must have exactly two choices');
     await ui.capture('image-input-options');
     await page.getByRole('option', { name: await label(false), exact: true }).click();
@@ -130,14 +129,12 @@ export default {
     await page.keyboard.press('Escape');
     const compaction = page.locator('[data-model-compaction]');
     await compaction.locator('summary').click();
-    // 滑杆用键盘驱动（与 model-speed fixture 同一手法）：90 → 80 共十次 ArrowLeft。
     const thumb = compaction.getByRole('slider');
     await thumb.focus();
     await ui.capture('compaction-slider');
     for (let step = 0; step < 10; step += 1) {
       const before = await thumb.getAttribute('aria-valuenow');
       await thumb.press('ArrowLeft');
-      // 等数值真的前进一步再按下一格，不靠固定时序赌写入快慢。
       await page.waitForFunction(
         (prev) => document.querySelector('[data-model-compaction] [role="slider"]')?.getAttribute('aria-valuenow') !== prev,
         before,

@@ -764,7 +764,6 @@ describe('pending history selection', () => {
     }) as HTMLInputElement[];
     expect(checks.map((checkbox) => checkbox.checked)).toEqual([true, true, false]);
     expect(checks[2].disabled).toBe(true);
-    // Multi-select can also remove and re-add one entry without losing the others.
     fireEvent.click(checks[0]);
     expect(checks[1].checked).toBe(true);
     fireEvent.click(checks[0]);

@@ -155,7 +155,6 @@ describe('Ollama download snapshot ordering', () => {
     const old = deferred<ReturnType<typeof snapshot>>();
     list.mockReturnValueOnce(old.promise);
     await act(async () => first.resolve({ stopped: true }));
-    // Resume while the old call is still awaiting its post-stop list refresh.
     const input = document.querySelector('#ollama-manual-download')!;
     fireEvent.change(input, { target: { value: 'test' } });
     const manual = screen.getAllByText(downloadLabel).at(-1)!;
@@ -186,9 +185,6 @@ describe('Ollama download snapshot ordering', () => {
     expect(pull).toHaveBeenCalledTimes(1);
   });
 
-  // Regression (Linux parity): renderer must offer managed Ollama install on
-  // Linux (respecting main's canInstallRuntime=false opt-out) and display the
-  // Linux package size hint. Tier: unit (jsdom).
   it('offers managed Ollama install on Linux with accurate archive size hint', async () => {
     const actual = await vi.importActual<typeof import('../components/settings/LocalOllamaInstall')>(
       '../components/settings/LocalOllamaInstall',

@@ -1,37 +1,3 @@
-/**
- * ghostOauthAccounts.ts — 意识 OAuth 凭证的账号与令牌管理器。
- * ---------------------------------------------------------------------------
- * 在 ghostOauthFlow(授权/刷新引擎)之上,管一个 oauth 凭证槽名下的:
- * - 多账号清单(id / 展示标签 / 状态 / 默认账号),JSON 落主机保险库;
- * - refresh token 按账号落库(轮换型服务商刷新后覆盖回写);
- * - access token 只进内存缓存(不落盘,重启后按需重刷)+ 单飞去重;
- * - invalid_grant 时把账号标记 expired(设置页展示"需重新连接"),
- *   凭证注入路径拿到结构化 AUTH_EXPIRED,不再无谓重试。
- *
- * 多实例共库纪律(2026-07-21):dev / packaged 可共用同一 userData 保险库,
- * 轮换型服务商(飞书 / Atlassian / Slack)的 refresh token 一次一换——两个
- * 进程拿同一枚旧 RT 各自去刷,输家必吃 invalid_grant。因此 invalid_grant
- * **不能直接判死**:先重读保险库(必要时短暂等待赢家落库)确认 RT 是否已被
- * 其它实例轮换,轮换了就用新 RT 重试;确认库里仍是自己用过的这枚才标
- * expired,删除也走 compare-and-delete,绝不误删并发写入的新 RT。
- *
- * 保险库键名纪律:同一凭证槽的派生键统一走 `<secretKey>-<后缀>` 形态——
- * ghost.json 的 secret key 字符集是 [a-z0-9_](见 shared/ghost.ts 校验),
- * 不含连字符,派生键与任何已声明凭证键在结构上不可能撞名;连字符同时是
- * providerSecretStore 键名字符集(SAFE_KEY_PART_RE)允许的字符(点号不是)。
- * - `<key>-client-id` / `<key>-client-secret`:用户在意识设置页自填的
- *   OAuth 客户端凭证(/oauth 端点只写通道入库,本模块只读);
- * - `<key>-accounts`:账号清单 JSON(不含任何令牌字节);
- * - `<key>-rt-<accountId>`:该账号的 refresh token(accountId 为 UUID)。
- *
- * 安全纪律与 networkSlot 一致:令牌与 client 凭证明文不进沙箱、不进日志、
- * 不进账号清单;对外(设置页/管子)只暴露 {id, label, status, isDefault,
- * avatarDataUrl}(头像是主机下载转码的 data URL 小图,非机密)。
- *
- * 依赖注入(规则 14):保险库 / fetch / openExternal 全经 deps,单测用内存
- * 假体全覆盖,零 Electron。
- */
-
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { GhostOauthAccountReference, GhostReusableOauthAccount } from '../../shared/pluginAccountReuse.js';
@@ -56,145 +22,63 @@ import {
   type GhostSecretOauthDecl,
 } from '../../shared/ghost.js';
 
-/** 每个 oauth 凭证槽最多可连账号数(防清单无限膨胀;超出连接被拒)。 */
 export const GHOST_OAUTH_MAX_ACCOUNTS = 8;
 
-/**
- * invalid_grant 后延迟二次重读保险库的等待时长:并发实例撞轮换时,输家的
- * 失败响应可能先于赢家的成功落库到达,立即重读会误判"未轮换"。这段等待
- * 只发生在 invalid_grant 路径上(该路径本来就以重新授权收尾),不拖累热路径。
- */
 export const GHOST_OAUTH_INVALID_GRANT_RECHECK_DELAY_MS = 2000;
 
-/* ------------------------------------------------------------------------ */
-/* 契约类型                                                                  */
-/* ------------------------------------------------------------------------ */
-
-/**
- * ghost.json oauth 声明(client 凭证除外——那是用户自填)。直接复用 shared
- * 契约类型:validateGhostManifest 归一化后的详单原样传入,不做二次映射。
- */
 export type GhostOauthDecl = GhostSecretOauthDecl;
 
 export type GhostOauthAccountStatus = 'connected' | 'expired';
 
-/**
- * 对外(设置页 / 管子)暴露的账号形态——只有元数据,零令牌字节。
- * label 优先取人类可读展示名(identity.displayTemplate 渲染,如 Slack 的
- * "workspace · 用户名"),没有才回落稳定身份标签(labelPath 的 user_id /
- * 邮箱)——消费端(settingsHtml / 账号工具)不感知两层区别。
- */
 export interface GhostOauthAccountView {
   id: string;
   label: string | null;
   status: GhostOauthAccountStatus;
   isDefault: boolean;
   createdAt: number;
-  /**
-   * 头像 data URL(声明了 identity.avatarPath 且下载成功才有;主机下载转码,
-   * 沙箱 CSP 的 img-src data: 恰好放行)。只经 /oauth 回设置页,不进 LLM
-   * 上下文(networkSlot 只走 getFreshAccessToken)。
-   */
   avatarDataUrl: string | null;
-  /**
-   * 当前账号有经宿主校验的真实缺权证据，或当前清单新增了该账号全量授权
-   * 时未申请的 scope。没有证据时，老账号与主动降面账号仍不猜。
-   */
   scopeStale: boolean;
-  /** The Host uses a reference to an existing account; no token was copied. */
   reused?: true;
 }
 
-/** 保险库最小面(providerSecretStore 在接线处适配;测试喂内存假体)。 */
 export interface GhostOauthVault {
   read(instanceKey: string, storageKey: string): string | null;
-  /** Optional strict read used only by durable reconciliation. */
   readStrict?(instanceKey: string, storageKey: string): string | null;
-  /** Under the consumer lock, a platform can retire an unreadable manifest. */
   readForUninstall?(instanceKey: string, storageKey: string): string | null;
-  /** 返回 false = 写失败(safeStorage 不可用等),调用方折叠结构化错误。 */
   store(instanceKey: string, storageKey: string, value: string): boolean;
   remove(instanceKey: string, storageKey: string): void;
 }
 
 export interface GhostOauthAccountManagerDeps {
-  /** Only approved, enabled installations of the currently committed owner. */
   connectionSources?(): readonly { instanceKey: string; name: string; manifest: GhostManifest }[];
-  /** Same live checks for one exact instance; token/stream guards never enumerate the catalogue. */
   connectionSource?(instanceKey: string): { instanceKey: string; name: string; manifest: GhostManifest } | null;
   vault: GhostOauthVault;
   fetchImpl: typeof fetch;
-  /** 拉起系统浏览器(仅 connect 用;生产注入 shell.openExternal)。 */
   openExternal(url: string): void | Promise<void>;
-  /**
-   * 设备码登录需要用户手输验证码时的本机展示(如复制到剪贴板);返回本单结束时的
-   * 清理函数。未注入时只拉起确认页。远程单由控制端展示,不经这里。
-   */
   presentDeviceUserCode?: StartGhostOauthFlowOptions['presentDeviceUserCode'];
-  /** XDT server token broker 调用器(tokenBroker 声明的意识用;接线处注入并核验企业绑定)。 */
   broker?: GhostOauthBrokerClient;
-  /**
-   * brokerBounce 声明的公网弹跳地址解析器:入参是声明的站内路径(如
-   * '/slack-mcp/bounce'),返回完整 https 地址(broker 基地址在接线处持有,
-   * 清单不落域名字面量);broker 基地址未配置时返回 null,connect 按
-   * INVALID_CONFIG 结构化拒绝(refresh 不需要 redirect_uri,不受影响)。
-   */
   resolveBrokerPublicUrl?: (path: string) => string | null;
   brandName?: string;
   logger?: GhostOauthLogger;
-  /** 钉死端口被外部进程占用时的自动回收器(生产注入 portReclaim.reclaimLoopbackPort)。 */
   reclaimPort?: (port: number, instanceKey: string, isCurrent: () => boolean) => Promise<boolean>;
-  /**
-   * 授权成功钩子(2026-07-14):新连与同身份重连两个成功出口都触发,调用方
-   * 拿它广播"授权成功"的主机代言 tips(label = 账号展示标签,声明 identity
-   * 且拉取成功才有)。抛错不许影响连接结果,实现侧自兜。
-   */
   onAccountConnected?: (info: { ghostId: string; secretKey: string; label: string | null }) => void;
-  /**
-   * Refresh-path status transition hook. It deliberately carries no token,
-   * label, account id, or provider response and fires only after a real
-   * connected/expired manifest change commits.
-   */
   onAccountStatusChanged?: (info: {
     ghostId: string;
     secretKey: string;
     status: GhostOauthAccountStatus;
   }) => void;
-  /**
-   * Fresh lifecycle guard for long-running browser authorization. Production
-   * verifies that the plugin and the exact OAuth declaration still exist
-   * before any callback result is persisted.
-   */
   captureConnectTarget?: (instanceKey: string) => unknown;
   isConnectTargetCurrent?: (instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
     expectedConnectTarget?: unknown,
   ) => boolean;
-  /**
-   * Serialize the final declaration check and every related vault mutation
-   * with plugin update migration. Browser authorization and identity requests
-   * intentionally remain outside this lock.
-   */
   withMutationLock?: <T>(instanceKey: string, task: () => Promise<T> | T) => Promise<T>;
-  /** 延时器(仅 invalid_grant 轮换探测用;测试注入即时假体,生产缺省 setTimeout)。 */
   sleep?: (ms: number) => Promise<void>;
-  /**
-   * tokenBroker 资格复核。按可信安装事实判定，名称前缀不放行。
-   * 缺省拒绝。
-   */
   isTokenBrokerAuthorized?: (instanceKey: string) => boolean;
-  /**
-   * 头像下载的受防护单跳请求(生产注入 guardedOutboundFetch)。头像地址来自身份
-   * 响应、对所有插件开放,只能经这条通道请求,缺省不下载头像。
-   */
   fetchAvatarHop?: GhostOauthAvatarHop;
 }
 
-/**
- * Reversible part of an OAuth client migration. The plugin update transaction
- * commits or rolls this back together with its receipt and directory swap.
- */
 export interface GhostOauthClientMigration {
   expiredCount: number;
   commit(): number;
@@ -218,11 +102,6 @@ export type GhostOauthAccessTokenResult =
   | { ok: true; accessToken: string; accountId: string; reused?: true; assertCurrent?(): void }
   | {
       ok: false;
-      /**
-       * NO_CLIENT_CONFIG = clientId 未填;NO_ACCOUNT = 无可用账号(未连接
-       * 或指定账号不存在);AUTH_EXPIRED = refresh token 失效需重新授权;
-       * REFRESH_FAILED / NETWORK = 瞬时失败可重试。
-       */
       error:
         | 'NO_CLIENT_CONFIG'
         | 'NO_ACCOUNT'
@@ -233,29 +112,17 @@ export type GhostOauthAccessTokenResult =
       detail?: string;
     };
 
-/* ------------------------------------------------------------------------ */
-/* 内部持久化形态                                                            */
-/* ------------------------------------------------------------------------ */
-
 interface AccountRow {
   id: string;
-  /** 稳定身份标签(identity.labelPath 的值;同身份重连合并的判定键)。 */
   label: string | null;
-  /** 人类可读展示名(identity.displayTemplate 渲染;纯展示,不参与合并判定)。 */
   displayLabel: string | null;
   status: GhostOauthAccountStatus;
-  /** 仅标记由插件内置 OAuth clientId 迁移触发的过期，供宿主精确提示。 */
   expiredReason?: 'oauth_client_changed';
-  /** The retained refresh token was issued to this previous builtin client. */
   expiredFromClientId?: string;
-  /** The plugin update that expired the account introduced this builtin client. */
   expiredForClientId?: string;
   createdAt: number;
-  /** 本次浏览器授权 URL 实际携带的 scope 面；旧账号没有该快照。 */
   authScopes?: string[];
-  /** full = 当时清单全量；subset = 用户主动选择了降面授权。 */
   authFace?: 'full' | 'subset';
-  /** 插件从真实 API 权限错误中上报、且已由宿主按当前声明校验的缺失 scope。 */
   insufficientScopes?: string[];
   reused?: GhostOauthAccountReference;
 }
@@ -273,7 +140,6 @@ function accountsKey(secretKey: string): string {
 function refreshTokenKey(secretKey: string, accountId: string): string {
   return `${secretKey}-rt-${accountId}`;
 }
-/** 头像 data URL 的保险库键(派生键纪律见文件头;非机密但与账号同生命周期)。 */
 function avatarKey(secretKey: string, accountId: string): string {
   return `${secretKey}-avatar-${accountId}`;
 }
@@ -284,7 +150,6 @@ function clientSecretKey(secretKey: string): string {
   return `${secretKey}-client-secret`;
 }
 
-/** 容错解析账号清单(坏形态当空,不让一条脏数据卡死整个凭证槽)。 */
 function parseManifest(raw: string | null): AccountsManifest {
   if (!raw) return EMPTY_MANIFEST;
   try {
@@ -318,8 +183,6 @@ function parseManifest(raw: string | null): AccountsManifest {
           ? { authScopes: [...r.authScopes] }
           : {}),
         ...(r.authFace === 'full' || r.authFace === 'subset' ? { authFace: r.authFace } : {}),
-        // 与 authScopes 同风格宽松读取:上限由写侧(端点校验 + 合并裁剪)钳制,
-        // 库里的坏值对消费方惰性(判定前先按当前声明过滤),不整包丢弃证据。
         ...(Array.isArray(r.insufficientScopes) &&
         r.insufficientScopes.length > 0 &&
         r.insufficientScopes.every((scope) => typeof scope === 'string')
@@ -358,11 +221,6 @@ function toView(
   };
 }
 
-/**
- * 快照推断分量:仅在可证明“当时拿的是全量面”时列出新增 scope；老数据与
- * 降面授权不猜(返回空数组)。合并后的判定入口是 accountMissingScopes
- * (真实错误证据优先,本函数只做无证据时的兜底)。
- */
 export function missingAuthScopes(
   declScopes: readonly string[],
   row: { authScopes?: readonly string[]; authFace?: 'full' | 'subset' },
@@ -372,7 +230,6 @@ export function missingAuthScopes(
   return declScopes.filter((scope) => !granted.has(scope));
 }
 
-/** 真实错误证据优先；没有证据时才退回授权面快照推断。 */
 function accountMissingScopes(declScopes: readonly string[], row: AccountRow): string[] {
   if (row.insufficientScopes?.length) {
     const declared = new Set(declScopes);
@@ -390,23 +247,12 @@ function sameScopeFace(left: readonly string[], right: readonly string[]): boole
 
 interface CachedAccessToken {
   accessToken: string;
-  /** null = 服务商没给 expires_in,视为会话内长期有效,401 时经 invalidate 作废。 */
   expiresAt: number | null;
 }
 
-/* ------------------------------------------------------------------------ */
-/* 管理器                                                                    */
-/* ------------------------------------------------------------------------ */
-
-/**
- * 一个进程级单例管所有意识的所有 oauth 凭证槽(缓存键含 instanceKey + secretKey +
- * accountId,互不串)。接线处(cindy-brain/index.ts)构造一次注入各消费方。
- */
 export class GhostOauthAccountManager {
   private readonly deps: GhostOauthAccountManagerDeps;
-  /** access token 内存缓存:`${instanceKey} ${secretKey} ${accountId}`。 */
   private readonly tokenCache = new Map<string, CachedAccessToken>();
-  /** 刷新单飞:同键并发只跑一单,其余等结果。 */
   private readonly refreshInflight = new Map<string, Promise<GhostOauthAccessTokenResult>>();
   private readonly ghostGenerations = new Map<string, number>();
 
@@ -414,14 +260,9 @@ export class GhostOauthAccountManager {
     this.deps = deps;
   }
 
-  /* ---------------------------- client 凭证 ----------------------------- */
-
-  /** client 凭证是否可用(用户自填或清单内置任一即可;设置页状态展示,不回明文)。 */
   clientConfigured(instanceKey: string, secretKey: string, decl?: GhostOauthDecl): boolean {
     if (decl && parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.some(row =>
       row.reused && this.resolveReusableAccount(instanceKey, secretKey, decl, row.reused) !== null)) return true;
-    // broker 模式:secret 在服务端,声明了内置 clientId 即视为可连(用户零配置);
-    // 由服务端签发应用身份的 broker 连 clientId 也不需要。
     if (decl?.tokenBroker) {
       return tokenBrokerIssuesClientId(decl.tokenBroker)
         || (typeof decl.clientId === 'string' && decl.clientId.length > 0);
@@ -430,17 +271,11 @@ export class GhostOauthAccountManager {
     return typeof decl?.clientId === 'string' && decl.clientId.length > 0;
   }
 
-  /** 用户是否自填过 client 凭证(区分"内置应用身份"与"已自定义"的 UI 态)。 */
   clientCustomized(instanceKey: string, secretKey: string): boolean {
     const clientId = this.deps.vault.read(instanceKey, clientIdKey(secretKey));
     return typeof clientId === 'string' && clientId.length > 0;
   }
 
-  /**
-   * 写入用户自填的 OAuth 客户端凭证(/oauth 端点只写通道;clientSecret
-   * 可省略——纯 PKCE 公共客户端)。改 client 后既有 access token 缓存作废
-   * (旧 client 换的令牌不该再续命)。
-   */
   setClientConfig(instanceKey: string,
     secretKey: string,
     clientId: string,
@@ -458,7 +293,6 @@ export class GhostOauthAccountManager {
     return true;
   }
 
-  /** 清除 client 凭证(幂等;已连账号保留但刷新会 NO_CLIENT_CONFIG,重填即恢复)。 */
   clearClientConfig(instanceKey: string, secretKey: string): void {
     this.deps.vault.remove(instanceKey, clientIdKey(secretKey));
     this.deps.vault.remove(instanceKey, clientSecretKey(secretKey));
@@ -467,12 +301,6 @@ export class GhostOauthAccountManager {
     }
   }
 
-  /**
-   * 插件原位升级后，对比同一 OAuth 凭证槽的新旧内置 clientId。发生变化时
-   * 旧 refresh token 已不能由新客户端续期，因此保留凭证但将账号标为过期，
-   * 并清掉旧 access token 缓存，让设置页立即引导用户重新连接。
-   * 用户自定义了 clientId 时实际客户端未随 manifest 改变，不做处理。
-   */
   expireAccountsForChangedClients(
     previousManifest: GhostManifest,
     currentManifest: GhostManifest,
@@ -487,13 +315,6 @@ export class GhostOauthAccountManager {
     return migration.expiredCount;
   }
 
-  /**
-   * Persist client-change expiry without publishing notifications yet. This
-   * method is called while the owner-scoped OAuth mutation lock is held, so
-   * prepare/rollback and account reconnect cannot interleave across processes.
-   * Accounts whose retained token matches the new client are only marked for
-   * restoration; `commit` restores them after the package receipt commits.
-   */
   prepareAccountsForChangedClients(
     previousManifest: GhostManifest,
     currentManifest: GhostManifest,
@@ -655,21 +476,11 @@ export class GhostOauthAccountManager {
             throw new Error('Unable to roll back OAuth client migration state');
           }
         }
-        // Expiry notifications are delayed until commit, so compensation is
-        // silent. Settle only after every restore succeeds so a partial vault
-        // failure remains safely retryable.
         settled = true;
       },
     };
   }
 
-  /**
-   * Finish crash recovery after GhostManager has selected the committed package
-   * directory. An account is revived only when the installed builtin client is
-   * exactly the client that issued its retained refresh token. This avoids both
-   * the update-crash half state and incorrectly reusing that token for a third
-   * client introduced by a later update.
-   */
   reconcileAccountsForInstalledManifestWithResult(
     currentManifest: GhostManifest,
     vaultId: string,
@@ -733,7 +544,6 @@ export class GhostOauthAccountManager {
     return { restored: restoredCount, retryPending };
   }
 
-  /** Compatibility wrapper for callers that only need the restored count. */
   reconcileAccountsForInstalledManifest(
     currentManifest: GhostManifest,
     vaultId: string,
@@ -741,29 +551,17 @@ export class GhostOauthAccountManager {
     return this.reconcileAccountsForInstalledManifestWithResult(currentManifest, vaultId).restored;
   }
 
-  /** 返回仍未完成重新授权的 clientId 迁移账号数；普通撤销授权不计入。 */
   clientMigrationExpiredAccountCount(instanceKey: string, secretKey: string): number {
     return parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.filter(
       (account) => account.status === 'expired' && account.expiredReason === 'oauth_client_changed',
     ).length;
   }
 
-  /**
-   * client 凭证解析链:用户自填 > 清单内置(cindy-google 等开箱即用意识
-   * 把凭证写在包里)。**成对语义**:自填了 clientId 就用自填的整对
-   * (secret 缺省 = 纯 PKCE),绝不拿自填 id 混内置 secret——错配的
-   * id/secret 只会换来 invalid_client。清除自填即回落内置(配置设计原则
-   * 的"恢复默认 = 清除 override")。
-   */
   private readClientConfig(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
     clientIdOverride?: string,
   ): GhostOauthClientConfig | null {
-    // broker 模式:服务端 secret 与内置 clientId 是绑定的一对,用户自填
-    // client 无意义且必错(自填 id 配服务端 secret = invalid_client),
-    // 一律忽略自填。缺省用内置 clientId;connect 可传已经过清单白名单
-    // 复验的备用 clientId,供同一意识按 region 选择不同 OAuth App。
     const customId = decl.tokenBroker
       ? null
       : this.deps.vault.read(instanceKey, clientIdKey(secretKey));
@@ -780,11 +578,6 @@ export class GhostOauthAccountManager {
       clientSecret = decl.clientSecret;
     }
     if (!clientId && !tokenBrokerIssuesClientId(decl.tokenBroker)) return null;
-    // brokerBounce → 双地址模型:公网弹跳地址由接线处解析器现拼(broker 基
-    // 地址来自端点清单;当前 region 提供该服务时应为非空)。null 仅剩一种
-    // 来源:宿主未接线
-    // resolveBrokerPublicUrl(测试/精简宿主)——此时不带 publicRedirectUri,
-    // 由 connectAccount 结构化拒绝(refresh 不需要 redirect_uri,照常可用)。
     const publicRedirectUri = decl.brokerBounce
       ? (this.deps.resolveBrokerPublicUrl?.(decl.brokerBounce.path) ?? null)
       : null;
@@ -806,8 +599,6 @@ export class GhostOauthAccountManager {
       ...(decl.brokerBounce !== undefined ? { callbackPath: decl.brokerBounce.callbackPath } : {}),
     };
   }
-
-  /* ------------------------------ 账号清单 ------------------------------ */
 
   listAccounts(instanceKey: string, secretKey: string, decl?: GhostOauthDecl): GhostOauthAccountView[] {
     const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
@@ -852,7 +643,6 @@ export class GhostOauthAccountManager {
     return { ...source, row, scopes, targetHosts };
   }
 
-  /** Trusted Cindy UI only. This catalogue is never exposed to plugin pages. */
   listReusableAccounts(instanceKey: string, secretKey: string, decl: GhostOauthDecl): GhostReusableOauthAccount[] {
     const accounts: GhostReusableOauthAccount[] = [];
     for (const source of this.deps.connectionSources?.() ?? []) {
@@ -868,7 +658,6 @@ export class GhostOauthAccountManager {
     return accounts;
   }
 
-  /** Reuse the ordinary OAuth account store: only a reference is persisted. */
   async reuseAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference): Promise<GhostOauthConnectResult> {
     const source = this.resolveReusableAccount(instanceKey, secretKey, decl, ref);
     if (!source) return { ok: false, error: 'INVALID_CONFIG' };
@@ -894,8 +683,6 @@ export class GhostOauthAccountManager {
     });
   }
 
-  /** Follow the existing source archive (including inverse recovery), or remove
-   * incoming reuse rows after uninstall. Ordinary accounts are untouched. */
   async relocateSourceReferences(
     from: string,
     to: string | null,
@@ -910,7 +697,6 @@ export class GhostOauthAccountManager {
           if (!parseManifest(read(target.instanceKey, key)).accounts.some(row => row.reused?.instanceKey === from)) continue;
         } catch (error) {
           if (!readForUninstall) throw error;
-          // Retry under the consumer lock before retiring an unreadable record.
         }
         await this.withMutationLock(target.instanceKey, () => {
           const manifest = parseManifest((readForUninstall ?? read)(target.instanceKey, key));
@@ -925,19 +711,12 @@ export class GhostOauthAccountManager {
     }
   }
 
-  /** 默认账号相对当前声明缺失的 scope；空数组 = 无需重连或判不准。 */
   defaultMissingScopes(instanceKey: string, secretKey: string, decl: GhostOauthDecl): string[] {
     const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const row = manifest.accounts.find((account) => account.id === manifest.defaultAccountId);
     return row ? accountMissingScopes(decl.scopes ?? [], row) : [];
   }
 
-  /**
-   * 把真实权限错误证据合并到当前默认账号,并按当前声明面裁剪——顺手淘汰清单
-   * 换代后的过期证据,恒有条数 ≤ 声明上限(GHOST_OAUTH_SCOPES_MAX)。返回
-   * 'unchanged' = 证据已在库未重写(调用方据此跳过广播);false = 无默认账号
-   * 或写失败。
-   */
   reportInsufficientScopes(instanceKey: string,
     secretKey: string,
     scopes: readonly string[],
@@ -959,7 +738,6 @@ export class GhostOauthAccountManager {
       : false;
   }
 
-  /** 头像 data URL 读取(形状校验兜底:库里的坏值当无头像,不喂给 <img>)。 */
   private readAvatar(instanceKey: string, secretKey: string, accountId: string): string | null {
     const raw = this.deps.vault.read(instanceKey, avatarKey(secretKey, accountId));
     return typeof raw === 'string' && raw.startsWith('data:image/') ? raw : null;
@@ -975,7 +753,6 @@ export class GhostOauthAccountManager {
     );
   }
 
-  /** 断开账号:清 refresh token、清头像、清缓存、从清单摘除(幂等)。 */
   disconnectAccount(instanceKey: string, secretKey: string, accountId: string): boolean {
     const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const remaining = manifest.accounts.filter((a) => a.id !== accountId);
@@ -995,15 +772,6 @@ export class GhostOauthAccountManager {
     );
   }
 
-  /* ------------------------------- 连接 --------------------------------- */
-
-  /**
-   * 跑一单完整授权并落账号。同一身份重复授权 = **重连语义**:授权回来的
-   * identity 标签与清单里已有账号相同时,覆盖那条的 refresh token、状态复活
-   * connected,不新增占位(否则"过期重连 / 手滑重复点连接"会把同一邮箱堆成
-   * 多行)。标签为 null(未声明 identity / 拉取失败)时无从判定,保持追加。
-   * client 凭证未填直接拒;授权流程失败原样透传结构化错误(设置页据此提示)。
-   */
   private isTokenBrokerAuthorized(instanceKey: string): boolean {
     return this.deps.isTokenBrokerAuthorized?.(instanceKey) === true;
   }
@@ -1031,27 +799,11 @@ export class GhostOauthAccountManager {
     secretKey: string,
     decl: GhostOauthDecl,
     opts?: {
-      /**
-       * 本次授权申请的 scope 子集(设置页"只读连接"这类降面授权)。调用方
-       * (/oauth 端点)已校验 ⊆ decl.scopes;这里防御性重验,越界即拒——
-       * 意识永远不能借连接动作申请清单没声明过的授权面。
-       */
       scopes?: readonly string[];
-      /**
-       * broker 模式本次授权使用的公开 clientId。只接受清单默认值或
-       * clientIdAlternatives 明确列出的值;用于意识按宿主 region 选 App。
-       */
       clientId?: string;
-      /**
-       * 该插件 manifest 的 network.hosts 白名单(接线处传入)。跨源 code 投递
-       * 的 CORS 允许面 = 端点 origin + 本白名单命中的 https origin,见
-       * GhostOauthClientConfig.corsDeliveryHosts。
-       */
       deliveryHosts?: readonly string[];
-      /** Main-only handoff for reopening the current authorization page. */
       onAuthorizationUrl?: (url: string) => void;
       remote?: import('../plugin-oauth/context.js').RemoteOauthContext;
-      /** Main-only caller boundary, checked inside the credential mutation lock. */
       assertCurrent?: () => void;
       beforeCommit?: () => Promise<void>;
       expectedConnectTarget?: unknown;
@@ -1126,7 +878,6 @@ export class GhostOauthAccountManager {
       broker: this.deps.broker,
       brandName: this.deps.brandName,
       logger: this.deps.logger,
-      // Every plugin uses the same host confirmation, bound to this connection target.
       reclaimPort: this.deps.reclaimPort ? port => isConnectTargetCurrent()
         ? this.deps.reclaimPort!(port, instanceKey, isConnectTargetCurrent) : Promise.resolve(false) : undefined,
     });
@@ -1134,9 +885,6 @@ export class GhostOauthAccountManager {
     opts?.remote?.assertCurrent();
     if (!isConnectTargetCurrent()) return targetChanged;
 
-    // 身份标签:声明了 identity 才拉,失败降级 null(不阻断授权)。label 是
-    // 同身份合并的判定键;display 是展示名(declaration 有 displayTemplate 才有);
-    // avatar 是头像 data URL(declaration 有 avatarPath 且下载成功才有)。
     let label: string | null = null;
     let display: string | null = null;
     let avatar: string | null = null;
@@ -1153,9 +901,6 @@ export class GhostOauthAccountManager {
       });
       label = identity.label;
       display = identity.display;
-      // 头像地址是身份端点响应里的任意 https,不受 hosts 白名单约束,只走受防护
-      // 通道(拦截内网/回环、逐跳复核、限时限量),不能用普通 fetchImpl 代发。
-      // 下载本身不带任何凭证(CDN 域名不在注入白名单);失败降级无头像。
       if (identity.avatarUrl !== null && this.deps.fetchAvatarHop) {
         avatar = await fetchGhostOauthAvatar({
           url: identity.avatarUrl,
@@ -1168,18 +913,10 @@ export class GhostOauthAccountManager {
       await opts?.beforeCommit?.();
       opts?.assertCurrent?.();
       opts?.remote?.assertCurrent();
-      // Identity/avatar fetches are asynchronous as well. Recheck inside the
-      // same strict mutation lock as the first vault read/write so a package
-      // update cannot replace the declaration between validation and commit.
       if (!isConnectTargetCurrent()) return targetChanged;
 
-      // 清单在授权**之后**才读:授权流可长达数分钟,期间清单可能被并发写
-      // (断开其它账号 / 刷新 invalidGrant 标过期),以新鲜清单为准收窄
-      // 陈旧写回窗口。
       const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
 
-      // 同身份合并:复用既有账号 id(默认位 / 意识侧记住的 account id 全部
-      // 保持有效),只换令牌与状态。
       const existing =
         label !== null ? manifest.accounts.find((a) => !a.reused && a.label === label) : undefined;
       if (existing) {
@@ -1194,12 +931,8 @@ export class GhostOauthAccountManager {
             return { ok: false, error: 'VAULT_WRITE_FAILED' };
           }
         } else if (existing.expiredReason === 'oauth_client_changed') {
-          // 新 client 的授权响应没有 refresh token 时，不能继续保留旧 client
-          // 签发的 token；当前 access token 过期后按无 refresh token 正常引导重连。
           this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, existing.id));
         }
-        // 重连顺带刷新展示名:老账号(displayTemplate 上线前连的)或用户改过
-        // 显示名/workspace 名的,这里追上最新值。
         let manifestDirty = false;
         if (existing.status !== 'connected') {
           existing.status = 'connected';
@@ -1239,7 +972,6 @@ export class GhostOauthAccountManager {
         ) {
           return { ok: false, error: 'VAULT_WRITE_FAILED' };
         }
-        // 重连顺带刷新头像(用户可能换过头像;写失败不影响连接结果)。
         if (avatar !== null) {
           this.deps.vault.store(instanceKey, avatarKey(secretKey, existing.id), avatar);
         }
@@ -1264,8 +996,6 @@ export class GhostOauthAccountManager {
         };
       }
 
-      // 上限只拦"真新增":检查放在合并判定之后——满员时重连既有账号仍然要放行
-      // (代价是满员 + 真新账号会白跑一趟授权才报 ACCOUNT_LIMIT,8 个上限极少命中)。
       if (manifest.accounts.length >= GHOST_OAUTH_MAX_ACCOUNTS) {
         return { ok: false, error: 'ACCOUNT_LIMIT' };
       }
@@ -1280,9 +1010,6 @@ export class GhostOauthAccountManager {
         authFace,
       };
 
-      // refresh token 先落库再挂清单:清单是"账号存在"的事实源,顺序反了
-      // 可能出现"清单有账号但无 rt"的半身位。没有 rt 的服务商(罕见)照样
-      // 挂账号,access token 走内存缓存,过期后 AUTH_EXPIRED 引导重连。
       if (flow.bundle.refreshToken !== null) {
         if (
           !this.deps.vault.store(
@@ -1302,7 +1029,6 @@ export class GhostOauthAccountManager {
         this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, account.id));
         return { ok: false, error: 'VAULT_WRITE_FAILED' };
       }
-      // 头像最后落(清单已是事实源;写失败只是没头像,不回滚账号)。
       if (avatar !== null) {
         this.deps.vault.store(instanceKey, avatarKey(secretKey, account.id), avatar);
       }
@@ -1328,7 +1054,6 @@ export class GhostOauthAccountManager {
     return this.deps.withMutationLock?.(instanceKey, task) ?? Promise.resolve(task());
   }
 
-  /** 授权成功通知(自兜异常:提示挂了不影响连接结果)。 */
   private notifyConnected(instanceKey: string, secretKey: string, label: string | null): void {
     try {
       this.deps.onAccountConnected?.({ ghostId: instanceKey, secretKey, label });
@@ -1340,13 +1065,6 @@ export class GhostOauthAccountManager {
     }
   }
 
-  /* ----------------------------- 令牌获取 -------------------------------- */
-
-  /**
-   * 出网注入路径的唯一入口:拿指定(或默认)账号的新鲜 access token。
-   * 缓存未过期直接回;否则单飞刷新。invalid_grant 标账号 expired 并回
-   * AUTH_EXPIRED(networkSlot 折叠给意识的错误里不含任何令牌字节)。
-   */
   async getFreshAccessToken(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
@@ -1381,8 +1099,6 @@ export class GhostOauthAccountManager {
       try { assertCurrent(); } catch { return { ok: false, error: 'AUTH_EXPIRED' }; }
       return result.ok ? { ...result, accountId: resolvedId, reused: true, assertCurrent } : result;
     }
-    // 旧 refresh token 与新的内置 clientId 不成对；必须重新走浏览器授权，
-    // 不能先拿新 client 尝试刷新再把仍需保留的旧 token 当 invalid_grant 删除。
     if (row.status === 'expired' && row.expiredReason === 'oauth_client_changed') {
       return { ok: false, error: 'AUTH_EXPIRED' };
     }
@@ -1412,7 +1128,6 @@ export class GhostOauthAccountManager {
     return result.ok ? { ...result, assertCurrent } : result;
   }
 
-  /** Only an explicitly bound, directly owned account may enter Node plaintext. */
   async getNodeAccessToken(instanceKey: string, secretKey: string, decl: GhostOauthDecl, accountId?: string): Promise<
     GhostOauthAccessTokenResult | { ok: false; error: 'HOST_INJECTION_REQUIRED' }
   > {
@@ -1420,7 +1135,6 @@ export class GhostOauthAccountManager {
     return result.ok && result.reused ? { ok: false, error: 'HOST_INJECTION_REQUIRED' } : result;
   }
 
-  /** 401 invalidates the original source's cache so the next request refreshes once. */
   invalidateAccessToken(instanceKey: string, secretKey: string, accountId: string): void {
     this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
     const ref = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.find(row => row.id === accountId)?.reused;
@@ -1438,7 +1152,6 @@ export class GhostOauthAccountManager {
     if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
     let refreshToken = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
     if (!refreshToken) {
-      // 无 rt 且缓存已失效:只能重新授权。
       await this.withMutationLock(instanceKey, () => {
         if (this.ghostGeneration(instanceKey) !== generation) return;
         if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
@@ -1447,9 +1160,6 @@ export class GhostOauthAccountManager {
       return { ok: false, error: 'AUTH_EXPIRED' };
     }
 
-    // 最多两轮:第一轮 invalid_grant 先怀疑"RT 已被其它共库实例轮换"(文件头
-    // 多实例共库纪律),探测到新 RT 就换它重试一轮;第二轮仍 invalid_grant
-    // 才判真失效。
     for (let attempt = 0; ; attempt += 1) {
       if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
       const result = await refreshGhostOauthToken({
@@ -1469,7 +1179,6 @@ export class GhostOauthAccountManager {
             refreshTokenKey(secretKey, accountId),
           );
           if (currentRefreshToken !== refreshToken) return false;
-          // 轮换型服务商:新 rt 覆盖落库(丢了下一次刷新必 invalid_grant)。
           if (result.bundle.refreshToken !== null && result.bundle.refreshToken !== refreshToken) {
             if (
               !this.deps.vault.store(
@@ -1488,13 +1197,10 @@ export class GhostOauthAccountManager {
             accessToken: result.bundle.accessToken,
             expiresAt: result.bundle.expiresAt,
           });
-          // 曾标 expired 的账号刷新成功即复活(用户在别处重授权后 rt 又有效的边角)。
           this.markConnected(instanceKey, secretKey, accountId);
           return true;
         });
         if (!committed || this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
-        // 展示名/头像回填(fire-and-forget,不拖累令牌热路径):displayTemplate /
-        // avatarPath 上线前连的老账号缺这些,借下一次令牌刷新顺路补上,无需重连。
         void this.backfillIdentityExtras(
           instanceKey,
           secretKey,
@@ -1531,12 +1237,8 @@ export class GhostOauthAccountManager {
         }
       }
 
-      // 真失效:标 expired 引导重新授权。删除走 compare-and-delete——只删
-      // 仍等于自己最后用过的这枚;若期间有并发实例写入了更新的 RT,留给它。
       await this.withMutationLock(instanceKey, () => {
         if (this.ghostGeneration(instanceKey) !== generation) return;
-        // 插件可能在 provider 请求期间换版。旧声明的 invalid_grant 不得
-        // 删除为包事务保留的旧 client token。
         if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
         this.markExpired(instanceKey, secretKey, accountId);
         const current = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
@@ -1549,11 +1251,6 @@ export class GhostOauthAccountManager {
     }
   }
 
-  /**
-   * invalid_grant 后的轮换探测:立即重读保险库;仍是自己用过的那枚时短暂等待
-   * (并发赢家的成功响应可能还在落库路上)再读一次。返回已轮换的新 RT,或
-   * null(确认未轮换,invalid_grant 是真失效)。
-   */
   private async readRotatedRefreshToken(instanceKey: string,
     secretKey: string,
     accountId: string,
@@ -1573,12 +1270,6 @@ export class GhostOauthAccountManager {
     return null;
   }
 
-  /**
-   * 老账号展示名/头像一次性回填:声明了 displayTemplate(且该行还没有
-   * displayLabel)或 avatarPath(且库里还没有头像)时,用新鲜 access token
-   * 拉一次身份端点补上。best-effort——任何失败静默放弃(下次刷新再试),
-   * 绝不影响令牌获取结果。
-   */
   private async backfillIdentityExtras(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
@@ -1594,7 +1285,6 @@ export class GhostOauthAccountManager {
       const row = before.accounts.find((a) => a.id === accountId);
       if (!row) return;
       const needDisplay = template !== undefined && row.displayLabel === null;
-      // 头像回填同样只走受防护通道(connectAccount 处的 SSRF 口径)。
       const fetchAvatarHop = this.deps.fetchAvatarHop;
       const needAvatar =
         decl.identity.avatarPath !== undefined &&
@@ -1611,8 +1301,6 @@ export class GhostOauthAccountManager {
       });
       if (this.ghostGeneration(instanceKey) !== generation) return;
       if (needDisplay && identity.display !== null) {
-        // 拉取期间清单可能被并发写(断开/设默认/新连接):用 patchAccount 做
-        // 定向字段写入——只改目标行的 displayLabel/label,不覆盖清单其它状态。
         await this.withMutationLock(instanceKey, () => {
           if (this.ghostGeneration(instanceKey) !== generation) return;
           if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
@@ -1631,7 +1319,6 @@ export class GhostOauthAccountManager {
           url: identity.avatarUrl,
           fetchHop: fetchAvatarHop,
         });
-        // 存前重验账号仍在清单(拉取期间可能被断开;断开后不再写孤儿头像键)。
         if (avatar !== null) {
           await this.withMutationLock(instanceKey, () => {
             if (this.ghostGeneration(instanceKey) !== generation) return;
@@ -1656,11 +1343,6 @@ export class GhostOauthAccountManager {
     }
   }
 
-  /**
-   * 原子定向账号字段修补:重读清单 → 定位目标行 → 执行 mutator → 存回。
-   * mutator 返回 true 表示有改动需落盘,false/undefined = 无需写回。
-   * 读→改→写之间无 yield(同步),单线程 JS 保证无并发插入。
-   */
   private patchAccount(instanceKey: string,
     secretKey: string,
     accountId: string,

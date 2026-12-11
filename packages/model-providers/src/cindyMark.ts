@@ -1,7 +1,3 @@
-/** Cindy Chrome extension action-light-small.svg; shared geometry for Desktop/Mobile.
- * Source: cindy-official-plugins/my-browser/assets/icon-source (2026-10-29).
- * Foreground follows the theme; the earring retains the source artwork's brand red.
- */
 export const CINDY_MARK_TRANSFORM =
   "translate(12 12) scale(1.15) translate(-11.97 -11.58)";
 export const CINDY_MARK_PATH =
@@ -10,6 +6,5 @@ export const CINDY_MARK_EARRING_PATH =
   "M 10.22879,11.96118 L 13.40721,13.91787 L 13.40721,14.65125 L 10.22879,16.60782 L 10.22879,15.50708 L 12.30648,14.28390 L 10.22879,13.06192 L 10.22879,11.96118 Z";
 export const CINDY_MARK_EARRING_COLOR = "#F70121";
 
-/** Cindy brand arrow (24×24 viewBox, one filled path in the foreground color). */
 export const BRAND_ARROW_PATH =
   "M19 10.7224V13.2775L7 22V15.1088L11.2366 11.9974L7 8.8859V2L19 10.7224Z";

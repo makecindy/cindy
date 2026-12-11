@@ -1,8 +1,3 @@
-/**
- * The real-machine ports of the SSH access target (sshAccessTargetCore.ts) for both launchers: sshd probe and endpoint
- * facts (sshdProbe.ts), Cindy cloud guest facts (cloudComputer.ts) and session termination (sessionTerminator.ts).
- * Tests pass their own ports instead.
- */
 import os from 'node:os';
 import type { SshAccessTargetPorts } from './sshAccessTargetCore.js';
 import { detectCloudGuest, readCloudPublicIpv4 } from './cloudComputer.js';

@@ -16,10 +16,6 @@ const fixture = vi.hoisted(() => ({
   packageToken: undefined as string | undefined,
 }));
 
-// Retain the real child to inject EPIPE, and expose a real extra stdio pipe as
-// fixture stdout. Windows libuv intentionally skips fs.close for fd 0-2; fd 3
-// can produce actual EOF while the executor remains alive. Never emit a fake
-// Host end event; framing and all turn lifecycle consumers run unchanged.
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
@@ -36,8 +32,6 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-// Replace only the executable. PiAgent, RPC framing, translator, queue and
-// Session are production code. No provider or real build is involved.
 vi.mock('../transport.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../transport.js')>();
   return {
@@ -197,13 +191,10 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
 
   afterEach(async () => {
     vi.useRealTimers();
-    // Only terminate the descendant created and reported by this fixture.
     if (descendantPid) {
       try { process.kill(descendantPid, 'SIGKILL'); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
       }
-      // kill() requests termination; on Windows the descendant can still hold
-      // its inherited cwd open until exit completes. Confirm before deleting it.
       await vi.waitFor(() => {
         try { process.kill(descendantPid!, 0); } catch (error) {
           expect(error).toMatchObject({ code: 'ESRCH' });
@@ -284,23 +275,18 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     return prepared;
   }
 
-  // 三个 harness 的 send 入口共用同一份短语池: 从 send 到 pi 第一个事件之间状态条
-  // 必须已经有带昵称的文案, pi 自己的事件一到就把它覆盖掉。
   it('pushes the personalized turn-start status before pi emits any event', async () => {
     const { events } = await start(false, {}, {}, 'tool_use', { userName: '我是来买贵司股票的' });
     const statuses = events.filter(event => event.type === 'status');
-    // 第一条状态文案就是昵称短语, 且早于 pi 自己的第一个回合事件。
     expect(statuses[0]).toMatchObject({
       source: 'pi',
       data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') },
     });
     expect(events.indexOf(statuses[0])).toBeLessThan(events.findIndex(event => event.type === 'tool_use'));
-    // pi 的事件随后接管状态条: 同一轮不会停在 turn-start 文案上。
     expect(statuses.length).toBeGreaterThan(1);
     expect((statuses.at(-1)!.data as { status: string }).status).not.toContain('我是来买贵司股票的');
   });
 
-  // 派发阶段被明确拒收(pi 回了 success:false): 状态条要收回, 不能停在昵称短语上。
   it('retracts the turn-start status when pi rejects the prompt before acceptance', async () => {
     const { events, transport } = await prepare();
     await transport.writeLine(JSON.stringify({ type: 'fixture_reject_next_prompt' }));
@@ -311,8 +297,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(statuses.at(-1)).toMatchObject({ data: { status: 'Done', isRunning: false } });
   });
 
-  // #15066, stdio integration: earlier exit cases lack a completed side effect
-  // and a new process that reads its receipt through the native resume key.
   it.each(['', 'TypeError: private-stderr /private/path token=private-value'])(
     'preserves the completed tool and diagnoses exit before message_end (%#)', async stderr => {
       fixture.historyFixture = true;
@@ -346,16 +330,12 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     },
   );
 
-  // #10651: cover host-only termination as well as translator completion using
-  // the production queue/Session. The fixture never executes markup as a tool.
   it.each(['completed', 'compaction-close', 'rpc', 'exit', 'stop'] as const)('handles pending DSML through %s', async outcome => {
     const { events, transport, nativeFrames } = await start();
     const raw = '<|DSML|function_calls><|DSML|invoke name="bash"><|DSML|parameter name="command" string="true">echo fixture</|DSML|parameter></|DSML|invoke></|DSML|function_calls>';
     const write = vi.spyOn(transport, 'writeLine');
     await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
       { type: 'message_start', message: { role: 'assistant', content: [] } },
-      // The retried response can begin with a delta. A progress notice must not
-      // put the new sample in the preserve-on-failure mode used for a terminal error.
       ...(outcome === 'completed' ? [{ type: 'auto_retry_start', attempt: 1, maxAttempts: 2 }] : []),
       { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: raw } },
     ] }));
@@ -391,12 +371,10 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       expect(text).toContain(raw);
       expect(events.some(e => (e.data as { reason?: string })?.reason === 'unexecuted-tool-markup')).toBe(false);
     }
-    expect(events.filter(e => e.type === 'tool_use')).toHaveLength(1); // Only the fixture's pre-existing build.
+    expect(events.filter(e => e.type === 'tool_use')).toHaveLength(1);
     expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
   });
 
-  // #12516: the existing mid-generation close misses a delivered reply whose
-  // threshold compaction is interrupted. Exercise the same isolated stdio fixture.
   it('cancels once on close during threshold compaction after reply delivery', async () => {
     const { events, transport } = await start();
     const write = vi.spyOn(transport, 'writeLine');
@@ -419,9 +397,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
   });
 
-  // #8887: real PiAgent/Session and stdio, fake executable only. Two completed
-  // requests followed by each lifecycle termination must retain 120 input tokens.
-  // #11735: app-quit must additionally cancel once, without a crash error or replay.
   it.each(['rpc', 'exit', 'exhausted', 'close', 'detach', 'stop'] as const)(
     'retains request receipts through retry and %s', async cause => {
       const { events, transport } = await start(false);
@@ -457,8 +432,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
 
   it('keeps a quiet live tool running and delivers its result, usage and terminal without another send', async () => {
     const { events, transport, handle } = await start(true);
-    // Twenty minutes without model tokens or tool output is not evidence of
-    // failure. Stay within the native bash tool's supported 30-minute budget.
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(handle.isTurnRunning?.()).toBe(true);
     expect(events.some(event => event.type === 'done' || event.type === 'error')).toBe(false);
@@ -474,7 +447,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       usage: { turnDurationMs: number; durationMs?: number };
     }).usage;
     expect(usage.turnDurationMs).toBeGreaterThanOrEqual(20 * 60_000);
-    // Tool wall time must not be charged as model generation time/TPS.
     expect(usage.durationMs).toBeUndefined();
     expect(session!.isTurnRunning()).toBe(false);
   });
@@ -488,7 +460,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(events.find(event => event.type === 'error')?.data).toMatchObject({
       isTerminal: true, message: expect.stringContaining('code=23'),
     });
-    // Failure of Pi does not prove the build stopped or succeeded.
     expect(() => process.kill(descendantPid!, 0)).not.toThrow();
     expect(events.some(event => event.type === 'tool_result_full')).toBe(false);
     await vi.waitFor(() => expect(session!.getStatus()).toBe('closed'));
@@ -507,8 +478,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(events.some(event => event.type === 'tool_result_full')).toBe(false);
     expect(events.find(event => event.type === 'done')?.data).toMatchObject({ result: 'Build finished.' });
     expect(session!.isTurnRunning()).toBe(false);
-    // The missing result is an upstream evidence gap; executor-exit handling
-    // must not replay the build or fabricate its output to fill that gap.
   });
 
   it('distinguishes missing message_end from a missing agent_settled', async () => {
@@ -542,7 +511,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       try {
         process.kill(transport.pid!, 0);
         executorAliveAtDisconnect = true;
-      } catch { /* The assertion below must distinguish EOF from process exit. */ }
+      } catch { }
     });
     await transport.writeLine(JSON.stringify({ type: 'fixture_lose_rpc' }));
     await vi.waitFor(() => expect(nativeFrames).toContain('fixture_rpc_losing'));
@@ -563,9 +532,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
   describe('completed result followed by RPC EOF', () => {
     let running: Awaited<ReturnType<typeof start>>;
 
-    // Real subprocess startup belongs to fixture preparation, not the EOF
-    // lifecycle deadline. Keep the test and waitFor deadlines unchanged so a
-    // lost result or slow EOF settlement still fails on Windows and macOS.
     beforeEach(async () => {
       running = await start();
     });
@@ -585,8 +551,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
 
   it('preserves tool result, final answer and usage drained after stdin EPIPE', async () => {
     const { events, transport } = await start(true);
-    // Put the command in the real pipe before fencing writes. Its response
-    // reaches the real stdout reader only after the injected input error.
     const finishing = transport.writeLine(JSON.stringify({ type: 'fixture_finish' }));
     fixture.child!.stdin!.emit('error', new Error('EPIPE'));
     expect(transport.isClosed()).toBe(true);
@@ -606,8 +570,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const mutatePiManagedPackage = vi.fn(async () => ({ changed: true }));
     const { events, transport, handle } = await start(true, { mutatePiManagedPackage });
     const child = fixture.child!;
-    // Deterministically keep exit confirmation pending on every OS, including
-    // Windows where SIGTERM cannot be ignored by the child. Own the cleanup.
     const kill = vi.spyOn(child, 'kill').mockImplementation(() => true);
     try {
       if (outcome === 'cancelled') {
@@ -630,11 +592,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       await expect(session!.send('A new user message')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
       await expect(session!.sendHostTurnContinuation('Continue without replaying the build')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
       expect(send).not.toHaveBeenCalled();
-      // Direct adapter consumers must also receive a known-undispatched
-      // rejection, not an ambiguous send that force-closes Session.
       await expect(handle.send({ type: 'user', content: 'Direct follow-up' })).rejects.toBeInstanceOf(TurnDispatchRejectedError);
-      // Cleanup fencing is not steer admission. The established no-active-turn
-      // error lets the input coordinator retain ordinary input for rebuild.
       await expect(session!.steer('Ordinary composer steer')).rejects.toThrow(/no active .*turn/i);
       const command = 'pi install npm:fixture-extension';
       await expect(session!.steer(command, {
@@ -671,7 +629,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const steering = handle.steer({ type: 'user', content: command }, {
       [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: command },
     });
-    // steer passed its initial guard and yielded in buildPiPrompt.
     fixture.child!.stdin!.emit('error', new Error('EPIPE'));
     await expect(steering).rejects.toThrow(/no active .*turn/i);
     expect(mutatePiManagedPackage).not.toHaveBeenCalled();
@@ -831,9 +788,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(events.find(event => event.type === 'done')?.data).toMatchObject({ status: 'cancelled' });
   });
 
-  // #10277: the existing retry tests always supplied settled or disconnected
-  // RPC. A live executor can omit settled after retry exhaustion. Exercise the
-  // real PiAgent/Session admission path, not just the translator's error text.
   it('admits the next message after exhausted retry without agent_settled', async () => {
     const { events, transport, handle, nativeFrames } = await start();
     await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
@@ -847,8 +801,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       (event.data as { isRunning?: boolean }).isRunning === false)).toBe(true);
 
     const boundary = events.length;
-    // Deliver the old native tail while the next prompt is being prepared.
-    // It must not clear the next turn's running state or complete it early.
     const writeLine = transport.writeLine.bind(transport);
     let releasePrompt!: () => void;
     const promptGate = new Promise<void>(resolve => { releasePrompt = resolve; });
@@ -891,14 +843,12 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const { events, transport } = await start();
     let nextSend: ReturnType<Session['send']> | undefined;
     session!.onEvent(event => {
-      // Exercise reentrant admission at both boundaries of Stop's terminal
-      // batch; a failure deliberately holds admission until the paired done.
       const atBoundary = boundary === 'done'
         ? event.type === 'done' && (event.data as { status?: string }).status === outcome
         : event.type === 'status' && (event.data as { isRunning?: boolean }).isRunning === false;
       if (atBoundary && !nextSend) {
         nextSend = session!.send('Continue after restoring quota');
-        void nextSend.catch(() => {}); // Assert dispatch below, without an unhandled rejection.
+        void nextSend.catch(() => {});
       }
     });
     if (outcome === 'cancelled') {
@@ -932,8 +882,6 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     await session!.send('Start a new fixture build');
     await vi.waitFor(() => expect(transport.isClosed()).toBe(true));
     expect(nativeFrames.filter(type => type === 'agent_start')).toHaveLength(1);
-    // A pending accepted prompt is still unsettled even before agent_start.
-    // Steer must not tell the coordinator this generation already finished.
     const write = vi.spyOn(transport, 'writeLine');
     await expect(session!.steer('Do not replay this pending build')).rejects.toThrow(
       'Pi RPC unavailable before steer dispatch',

@@ -7,7 +7,6 @@ import { imText } from '../shared/imText.desktop';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import { permissionOutcomeText } from '../shared/permissionPresentation';
 
-// 钉钉与 iMessage 共用这套纯文本交互(iMessage 直接复用本文件)。
 const K = 'imBot.text.dingtalk.interaction';
 
 export function handleDingTalkTextInteraction(

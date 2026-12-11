@@ -1,20 +1,45 @@
 import { randomUUID } from 'node:crypto';
-import { parseRuntimePluginSettings, withRuntimePluginDefaults, type RuntimePluginDefaultTarget, type RuntimePluginSettings } from '../../shared/pluginRuntime.js';
+import { parseRuntimePluginSettings, withRuntimePluginDefaults, type CompanionPayloadScope, type RuntimePluginDefaultTarget, type RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 
-type ArchivedCompanionGrants = { pluginId: string; botIds: string[] };
+type CompanionPayloadGrants = Record<string, Record<string, string>>;
+type ArchivedCompanionGrants = { pluginId: string; botIds: string[]; delegationBotIds?: string[] };
 
 interface RuntimePluginPreferences {
   tasks: Record<string, RuntimePluginSettings>;
-  companionPayloadPlugins: Record<string, Record<string, string>>;
+  companionPayloadPlugins: CompanionPayloadGrants;
+  companionDelegationPayloadPlugins: CompanionPayloadGrants;
   archivedCompanionPayloadPlugins: Record<string, ArchivedCompanionGrants>;
+}
+
+function normalizeCompanionGrants(source: unknown): CompanionPayloadGrants {
+  const normalized: CompanionPayloadGrants = Object.create(null);
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return normalized;
+  for (const [botId, grants] of Object.entries(source)) {
+    if (!botId || !grants || typeof grants !== 'object' || Array.isArray(grants)) continue;
+    const valid = Object.entries(grants).filter((entry): entry is [string, string] => {
+      const [pluginId, grant] = entry;
+      return pluginId.length > 0 && pluginId.length <= 256
+        && typeof grant === 'string' && /^[a-f0-9-]{36}$/.test(grant);
+    });
+    if (valid.length) normalized[botId] = Object.fromEntries(valid);
+  }
+  return normalized;
+}
+
+function normalizeBotIds(ids: unknown): string[] {
+  return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 256))] : [];
+}
+
+function grantKey(scope: CompanionPayloadScope) {
+  return scope === 'delegations' ? 'companionDelegationPayloadPlugins' : 'companionPayloadPlugins';
 }
 
 const store = createOverrideSettingsFile<RuntimePluginPreferences>({
   filePath: () => ownerScopedPath('runtime-plugin-prefs.json'),
-  defaults: { tasks: {}, companionPayloadPlugins: {}, archivedCompanionPayloadPlugins: {} },
+  defaults: { tasks: {}, companionPayloadPlugins: {}, companionDelegationPayloadPlugins: {}, archivedCompanionPayloadPlugins: {} },
   normalize: raw => {
     const tasks: Record<string, RuntimePluginSettings> = {};
     const source = raw && typeof raw === 'object' ? (raw as { tasks?: unknown }).tasks : undefined;
@@ -24,33 +49,23 @@ const store = createOverrideSettingsFile<RuntimePluginPreferences>({
         if (id && settings && Object.keys(settings).length) tasks[id] = settings;
       }
     }
-    const companionPayloadPlugins: RuntimePluginPreferences['companionPayloadPlugins'] = Object.create(null);
-    const companionSource = raw && typeof raw === 'object'
-      ? (raw as { companionPayloadPlugins?: unknown }).companionPayloadPlugins : undefined;
-    if (companionSource && typeof companionSource === 'object' && !Array.isArray(companionSource)) {
-      for (const [botId, grants] of Object.entries(companionSource)) {
-        if (!botId || !grants || typeof grants !== 'object' || Array.isArray(grants)) continue;
-        const valid = Object.entries(grants).filter((entry): entry is [string, string] => {
-          const [pluginId, grant] = entry;
-          return pluginId.length > 0 && pluginId.length <= 256
-            && typeof grant === 'string' && /^[a-f0-9-]{36}$/.test(grant);
-        });
-        if (valid.length) companionPayloadPlugins[botId] = Object.fromEntries(valid);
-      }
-    }
+    const settings = raw && typeof raw === 'object' ? raw as Partial<RuntimePluginPreferences> : undefined;
+    const companionPayloadPlugins = normalizeCompanionGrants(settings?.companionPayloadPlugins);
+    const companionDelegationPayloadPlugins = normalizeCompanionGrants(settings?.companionDelegationPayloadPlugins);
     const archives: RuntimePluginPreferences['archivedCompanionPayloadPlugins'] = Object.create(null);
     const archiveSource = raw && typeof raw === 'object'
       ? (raw as { archivedCompanionPayloadPlugins?: unknown }).archivedCompanionPayloadPlugins : undefined;
     if (archiveSource && typeof archiveSource === 'object' && !Array.isArray(archiveSource)) {
       for (const [archiveId, entry] of Object.entries(archiveSource)) {
         if (!entry || typeof entry !== 'object') continue;
-        const { pluginId, botIds } = entry as Partial<ArchivedCompanionGrants>;
-        if (typeof pluginId !== 'string' || !pluginId || pluginId.length > 256 || !Array.isArray(botIds)) continue;
-        const validBotIds = botIds.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 256);
-        if (validBotIds.length) archives[archiveId] = { pluginId, botIds: [...new Set(validBotIds)] };
+        const { pluginId, botIds, delegationBotIds } = entry as Partial<ArchivedCompanionGrants>;
+        if (typeof pluginId !== 'string' || !pluginId || pluginId.length > 256) continue;
+        const main = normalizeBotIds(botIds);
+        const delegations = normalizeBotIds(delegationBotIds);
+        if (main.length || delegations.length) archives[archiveId] = { pluginId, botIds: main, delegationBotIds: delegations };
       }
     }
-    return { tasks, companionPayloadPlugins, archivedCompanionPayloadPlugins: archives };
+    return { tasks, companionPayloadPlugins, companionDelegationPayloadPlugins, archivedCompanionPayloadPlugins: archives };
   },
   log: desktopMakerLogger.child('runtime-plugins'),
   label: 'runtime-plugins',
@@ -59,31 +74,20 @@ const store = createOverrideSettingsFile<RuntimePluginPreferences>({
   maxBytes: 1_048_576,
 });
 
-/**
- * 默认生效的纯优化插件清单,由宿主接线时注入(派发层已有已装插件的同步快照)。
- * 本模块不直接枚举已装插件,避免与 cindy-brain 循环依赖。
- */
 let runtimePluginDefaults: readonly RuntimePluginDefaultTarget[] = [];
 
-/**
- * 派发只读这份快照:清单在装卸/启停/换版的通知点刷新,请求路径上不做全量安装扫描。
- * 快照为空时默认生效不成立(优化静默关闭),不会让请求失败。
- */
 export function setRuntimePluginDefaults(entries: readonly RuntimePluginDefaultTarget[]): void {
   runtimePluginDefaults = entries;
 }
 
-/** 派发读:任务选择 + 默认生效的纯优化插件(任务已选同一插件时不重复)。 */
 export function readRuntimePluginSettings(sessionId: string): RuntimePluginSettings | undefined {
   return withRuntimePluginDefaults(store.read().tasks[sessionId], runtimePluginDefaults);
 }
 
-/** 界面与任务设置读写只用任务自己的选择:默认生效的插件不写进任务设置。 */
 export function readTaskRuntimePluginSettings(sessionId: string): RuntimePluginSettings | undefined {
   return store.read().tasks[sessionId];
 }
 
-/** Load the bounded file during existing owner initialization, before sends. */
 export function warmRuntimePluginSettings(): void {
   if (activeDataOwnerId()) store.read();
 }
@@ -106,11 +110,15 @@ export async function writeRuntimePluginSettings(
 }
 
 export function hasCompanionPayloadPlugins(): boolean {
-  return Object.keys(store.read().companionPayloadPlugins).length > 0;
+  return hasCompanionPayloadPluginsFor('main') || hasCompanionPayloadPluginsFor('delegations');
 }
 
-export function readCompanionPayloadGrants(botId: string): Readonly<Record<string, string>> {
-  const plugins = store.read().companionPayloadPlugins;
+export function hasCompanionPayloadPluginsFor(scope: CompanionPayloadScope): boolean {
+  return Object.keys(store.read()[grantKey(scope)]).length > 0;
+}
+
+export function readCompanionPayloadGrants(botId: string, scope: CompanionPayloadScope = 'main'): Readonly<Record<string, string>> {
+  const plugins = store.read()[grantKey(scope)];
   return Object.hasOwn(plugins, botId) ? plugins[botId]! : {};
 }
 
@@ -119,21 +127,22 @@ export async function setCompanionPayloadPlugin(
   pluginId: string,
   enabled: boolean,
   assertCanWrite: () => void,
+  scope: CompanionPayloadScope = 'main',
 ): Promise<void> {
   await store.updateAtomic(current => {
     assertCanWrite();
-    const existing = current.value.companionPayloadPlugins;
+    const key = grantKey(scope);
+    const existing = current.value[key];
     const grants = Object.hasOwn(existing, botId) ? existing[botId]! : {};
     if (Object.hasOwn(grants, pluginId) === enabled) return null;
     const next = enabled ? { ...grants, [pluginId]: randomUUID() } : { ...grants };
     if (!enabled) delete next[pluginId];
-    const companionPayloadPlugins = { ...existing, [botId]: next };
-    if (!Object.keys(next).length) delete companionPayloadPlugins[botId];
-    return { companionPayloadPlugins };
+    const scoped = { ...existing, [botId]: next };
+    if (!Object.keys(next).length) delete scoped[botId];
+    return { [key]: scoped };
   });
 }
 
-/** Join the install journal's forward archive and inverse rollback. */
 export async function relocateCompanionPayloadPlugins(
   pluginId: string,
   archiveId: string,
@@ -142,34 +151,40 @@ export async function relocateCompanionPayloadPlugins(
 ): Promise<void> {
   await store.updateAtomic(({ value }) => {
     assertCurrent();
-    const companionPayloadPlugins: RuntimePluginPreferences['companionPayloadPlugins'] =
-      Object.assign(Object.create(null), value.companionPayloadPlugins);
     const archives = value.archivedCompanionPayloadPlugins;
     const archive = Object.hasOwn(archives, archiveId) ? archives[archiveId] : undefined;
+    if (restore && !archive) return null;
+    if (restore && archive?.pluginId !== pluginId) throw new Error('Companion plugin archive source mismatch');
     const archivedCompanionPayloadPlugins = { ...archives };
-    if (restore) {
-      if (!archive) return null;
-      if (archive.pluginId !== pluginId) throw new Error('Companion plugin archive source mismatch');
-      for (const botId of archive.botIds) {
-        const grants = Object.hasOwn(companionPayloadPlugins, botId) ? companionPayloadPlugins[botId]! : {};
-        if (Object.hasOwn(grants, pluginId)) throw new Error('Companion plugin grant already exists at restore destination');
-        // Restoring a grant issues a new generation, so in-flight work and old handles stay invalid.
-        companionPayloadPlugins[botId] = { ...grants, [pluginId]: randomUUID() };
-      }
-      delete archivedCompanionPayloadPlugins[archiveId];
-    } else {
-      const botIds = Object.keys(companionPayloadPlugins)
-        .filter(botId => Object.hasOwn(companionPayloadPlugins[botId]!, pluginId));
-      if (!botIds.length) return null;
-      if (archive) throw new Error('Companion plugin archive already exists');
+    const nextArchive = { pluginId, botIds: [] as string[], delegationBotIds: [] as string[] };
+    const updated = { companionPayloadPlugins: value.companionPayloadPlugins,
+      companionDelegationPayloadPlugins: value.companionDelegationPayloadPlugins };
+    for (const scope of ['main', 'delegations'] as const) {
+      const key = grantKey(scope);
+      const archiveKey = scope === 'main' ? 'botIds' : 'delegationBotIds';
+      const scoped: CompanionPayloadGrants = Object.assign(Object.create(null), value[key]);
+      const botIds = restore ? archive?.[archiveKey] ?? [] : Object.keys(scoped)
+        .filter(botId => Object.hasOwn(scoped[botId]!, pluginId));
       for (const botId of botIds) {
-        const grants = { ...companionPayloadPlugins[botId] };
-        delete grants[pluginId];
-        if (Object.keys(grants).length) companionPayloadPlugins[botId] = grants;
-        else delete companionPayloadPlugins[botId];
+        const grants = { ...scoped[botId] };
+        if (restore) {
+          if (Object.hasOwn(grants, pluginId)) throw new Error('Companion plugin grant already exists at restore destination');
+          grants[pluginId] = randomUUID();
+        } else {
+          delete grants[pluginId];
+        }
+        if (Object.keys(grants).length) scoped[botId] = grants;
+        else delete scoped[botId];
       }
-      archivedCompanionPayloadPlugins[archiveId] = { pluginId, botIds };
+      updated[key] = scoped;
+      nextArchive[archiveKey] = botIds;
     }
-    return { companionPayloadPlugins, archivedCompanionPayloadPlugins };
+    if (restore) delete archivedCompanionPayloadPlugins[archiveId];
+    else {
+      if (!nextArchive.botIds.length && !nextArchive.delegationBotIds.length) return null;
+      if (archive) throw new Error('Companion plugin archive already exists');
+      archivedCompanionPayloadPlugins[archiveId] = nextArchive;
+    }
+    return { ...updated, archivedCompanionPayloadPlugins };
   });
 }

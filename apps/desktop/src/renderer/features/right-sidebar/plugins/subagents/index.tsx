@@ -1,5 +1,3 @@
-/** Cindy-owned durable Subagent workspace tab. */
-
 import { lazy } from 'react';
 import { Bot } from 'lucide-react';
 import type { TFunction } from 'i18next';

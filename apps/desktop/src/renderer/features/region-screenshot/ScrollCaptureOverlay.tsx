@@ -10,7 +10,6 @@ import type { RegionScreenshotBitmap } from '../../../shared/regionScreenshot';
 import { bitmapToImageData, type RegionScreenshotOverlayBridge } from './bridge';
 import { SCREENSHOT_OVERLAY } from './screenshotColors';
 
-/** The selection stays over the source app; only its thumbnail/actions take input. */
 export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
   begin: RegionCaptureBegin;
   token: string;
@@ -50,8 +49,6 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
     const next = Math.floor(destination / ratio);
     const previous = paintedRange.current;
     if (!force && current >= previous.start && Math.min(capture.height, current + visibleRows) <= previous.end) return;
-    // Buffer the current and destination viewports so native smooth scrolling
-    // moves existing pixels. Never allocate/convert the entire growing image.
     const start = Math.max(0, Math.min(current, next) - Math.ceil(visibleRows / 2));
     const end = Math.min(capture.height, Math.max(current, next) + visibleRows * 2);
     const image = capture.image(start, end - start);
@@ -74,8 +71,6 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
     cancelAnimationFrame(growthFrame.current);
     followGrowth.current = true;
     const fromHeight = container.getBoundingClientRect().height;
-    // Prepending rebases every existing pixel. Compensate before painting so
-    // the old content stays still while the new strip is revealed above it.
     const prepend = followEdge.current === 'start' ? (height - previousHeight.current) * ratio : 0;
     previousHeight.current = height;
     view.scrollTop += prepend;
@@ -85,9 +80,6 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
     const token = getComputedStyle(container).getPropertyValue('--motion-base').trim();
     const duration = reducedMotion ? 0 : (parseFloat(token) || 0) * (token.endsWith('ms') ? 1 : 1000);
     const started = performance.now();
-    // One linear timeline for growing height and following the captured edge.
-    // New samples retarget from the currently displayed geometry, not the old
-    // destination; independent CSS-height and native-scroll animations drift.
     const advance = (now: number) => {
       const progress = duration > 0 ? Math.min(1, (now - started) / duration) : 1;
       container.style.height = `${fromHeight + (previewHeight - fromHeight) * progress}px`;
@@ -96,7 +88,6 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
     };
     advance(started);
     return () => cancelAnimationFrame(growthFrame.current);
-    // The capture layout is fixed for this session; only accepted pixels animate.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [height, reducedMotion]);
 
@@ -106,8 +97,6 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
     const revision = ++state.automaticRevision;
     const accepted = await bridge.autoScroll(token, enabled);
     if (!state.active || state.finishing || revision !== state.automaticRevision) return;
-    // Frames requested before this acknowledgement describe the previous switch
-    // state, including frames requested while the command itself was in flight.
     state.automaticRevision++;
     state.automatic = accepted === true && enabled;
     state.stillFrames = 0;
@@ -171,8 +160,6 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
       state.pending = sample().catch(() => { if (state.active && !state.finishing) { setError('captureFailed'); void changeAutomatic(false); } });
       await state.pending;
       state.pending = null;
-      // Track active manual scrolling more closely; idle and automatic scrolling
-      // keep their existing cadence (and automatic scrolling speed).
       const interval = !state.automatic && performance.now() < state.movingUntil ? 100 : 200;
       if (state.active) timer = setTimeout(tick, Math.max(0, interval - (performance.now() - started)));
     };
@@ -185,7 +172,6 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
     };
     window.addEventListener('keydown', key);
     return () => { state.active = false; clearTimeout(timer); cancelAnimationFrame(scrollPaint.current); window.removeEventListener('keydown', key); void bridge.holdCapture(token).catch(() => {}); };
-    // A fresh session mounts a fresh overlay; mutable capture state lives in runtime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

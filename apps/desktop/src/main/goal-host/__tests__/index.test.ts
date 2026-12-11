@@ -31,6 +31,7 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
 }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({ tapWindowBroadcast: vi.fn() }));
+vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'current-device' }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }));
 vi.mock('../../maker-ipc/register.js', () => ({
   probeWaitingHostConnectivity: vi.fn(async () => true),
@@ -45,7 +46,13 @@ vi.mock('../../maker-ipc/register.js', () => ({
   tryGoalModelGroupRecovery: vi.fn(async () => false),
 }));
 vi.mock('../../device-link/sharedTaskDispatch.js', () => ({ isSessionSharedTaskActive: () => false }));
-vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: async () => {} }));
+vi.mock('../../localDb/ipc/messages.js', () => ({
+  commitDesktopGoalEdit: async ({ expected, normalized }: {
+    expected: GoalState;
+    normalized: Partial<GoalState>;
+  }) => ({ state: { ...expected, ...normalized }, retireTurn: false, resume: null }),
+  createMessage: async () => {},
+}));
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: async () => host.row,
   touchSessionActivityInDb: async () => {},
@@ -156,9 +163,6 @@ beforeEach(() => {
   host.codex.mockResolvedValue({ ...snapshot, webSnapshot: snapshot });
 });
 
-// #11431, unit: run the Desktop Goal Set handler, live controller and queue
-// together. The controller-only queue tests release after dispatch preparation
-// has already returned, missing an ordinary terminal while it still owns firing.
 describe('Goal continuation after ordinary input', () => {
   it.each(['overlap', 'ordinary-finishes-later', 'paused', 'stopped', 'occupied'] as const)('%s', async scenario => {
     const dispatches: string[] = [];
@@ -172,8 +176,6 @@ describe('Goal continuation after ordinary input', () => {
         dispatches.push('user');
         userRunning = true;
         userDispatchStarted.resolve();
-        // The send transaction can still be settling accepted input under the
-        // route lock when the coordinator receives the ordinary turn's done.
         await settleUserSend.promise;
         return { kind: 'session-dispatch', source: 'test', dispatched: true };
       }),
@@ -202,7 +204,6 @@ describe('Goal continuation after ordinary input', () => {
     const continuationAcquiredRoute = vi.fn();
     host.acquireGoalRoute.mockImplementation(acquireSendToSessionLock).mockImplementationOnce(async id => {
       continuationPreparing();
-      // Place the ordinary send ahead of Goal at the async pre-lock boundary.
       await userDispatchStarted.promise;
       const release = await acquireSendToSessionLock(id);
       continuationAcquiredRoute();
@@ -296,10 +297,6 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-// Regression: the real host wiring used exhausted subscription snapshots as admission
-// decisions after success. Controller-only tests inject a different quota reader.
-// This unit exercises startGoalController -> real controller -> persisted state/send;
-// memory storage/session boundaries prevent live model requests or owner-data access.
 describe('ChatGPT goal admission', () => {
   it.each([
     { agent: 'codex', provider: 'openai' },
@@ -342,8 +339,6 @@ describe('ChatGPT goal admission', () => {
   });
 });
 
-// Unit regression: Go quota cards had a deadline, but the real Goal host never
-// scheduled a continuation. Controller-only tests supply the deadline themselves.
 describe('OpenCode Go goal recovery', () => {
   const fiveHours = 5 * 60 * 60 * 1000;
   const month = 30 * 24 * 60 * 60 * 1000;
@@ -432,8 +427,6 @@ describe('OpenCode Go goal recovery', () => {
   });
 });
 
-// 2026-11-10 startup regression, unit: real host readiness must release pending
-// reads only for its own controller lifetime. Prior tests always started first.
 describe('Goal startup readiness', () => {
   it('releases a queued query when Goal starts, independently of Scheduler readiness', async () => {
     let finished = false;

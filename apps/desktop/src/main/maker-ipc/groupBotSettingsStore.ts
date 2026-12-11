@@ -1,8 +1,3 @@
-/**
- * Host-local storage for per-group × companion execution controls and guest-reply runtime state.
- * Stored under `<ownerRoot>/chat-group-bot-settings/<groupId>.json`, keyed by local `botId`.
- * Never shared chat state; readable identically by Desktop and Host processes.
- */
 import { mkdirSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -141,7 +136,6 @@ export function saveGroupBotSettingsPatch(
     runtime: { ...DEFAULT_GROUP_BOT_RUNTIME_STATE },
   };
   const nextSettings = normalizeGroupBotSettings({ ...current.settings, ...patch });
-  // Turning off idle limit or changing its limit clears an active pause, matching WeChat/IM guestGate semantics.
   const clearPause = patch.idleGuestLimitEnabled === false
     || (patch.idleGuestLimitEnabled === true && !current.settings.idleGuestLimitEnabled)
     || (typeof patch.idleGuestLimitMax === 'number' && patch.idleGuestLimitMax !== current.settings.idleGuestLimitMax);

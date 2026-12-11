@@ -156,7 +156,6 @@ export function useMessageReadAloud(options: {
   const stopForVoiceMode = useCallback(async () => {
     const version = scopeVersion.current;
     await controller.stop();
-    // A pending handover must not reopen capture after navigation, suspend or account change.
     return version === scopeVersion.current && ownerValid.current;
   }, [controller]);
   return { value, stopForVoiceMode };

@@ -11,10 +11,10 @@ import { useLocalHtmlAutoReload } from '../web-browser/useLocalHtmlAutoReload';
 import { useHiddenPageAudioMute } from '../web-browser/useHiddenPageAudioMute';
 import { closeTab } from '../../store';
 import { createLogger } from '@/lib/logger';
+import { callWebviewSafely } from '@/lib/webviewCall';
 
 const log = createLogger('rightSidebar.inlineHtmlPreview');
 
-// Ordinary file previews do not need the browser tab's UI bundle.
 const BrowserResourceNotices = lazy(() =>
   import('../web-browser/BrowserTabBody').then(module => ({ default: module.BrowserResourceNotices })),
 );
@@ -32,8 +32,6 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
     resolveSessionFileOrigin(deviceId ?? undefined, remoteHostId), [deviceId, remoteHostId]);
   const absPath = toOsAbsolutePath(workdir, relPath);
   const localUrl = origin?.kind === 'local' ? pathToFileUrl(absPath) : '';
-  // File guests share the browser's bounded lifetime. Only their popup owner
-  // and visibility are reported to main, outside the browser automation registry.
   const browser = useBrowserWebview(tabId, undefined, active, !!origin);
   const { wrapper, webview } = browser;
   const swipeIndicator = useBrowserWebviewSwipe({
@@ -54,8 +52,6 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   useHiddenPageAudioMute(webview, active);
   useLocalHtmlAutoReload({
     sessionId, workdir, url: localUrl, enabled: !!webview && !!localUrl,
-    // The chat store reports edits in memory. Keep watching the live guest's
-    // file while hidden and defer the actual navigation until it is visible.
     reload: () => {
       if (active) reloadGuest.current?.();
       else editedWhileHidden.current = true;
@@ -76,13 +72,14 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
       } else if (command === 'reload') {
         reloadGuest.current?.();
       } else {
-        // Electron history APIs can throw while the guest is attaching or being removed.
-        try {
-          if (command === 'go-back' && webview.canGoBack()) webview.goBack();
-          if (command === 'go-forward' && webview.canGoForward()) webview.goForward();
-        } catch (error) {
-          log.warn('Could not navigate file preview history', error);
-        }
+        callWebviewSafely(
+          () => {
+            if (command === 'go-back' && webview.canGoBack()) return webview.goBack();
+            if (command === 'go-forward' && webview.canGoForward()) return webview.goForward();
+            return undefined;
+          },
+          error => log.warn('Could not navigate file preview history', error),
+        );
       }
     });
   }, [active, sessionId, tabId, webview]);
@@ -101,7 +98,6 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
           log.warn('File preview opener report failed', error);
         });
       } catch {
-        // The id is available after attachment. dom-ready retries early reports.
       }
     };
     webview.addEventListener('did-attach', reportOpener);
@@ -121,16 +117,24 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
     guest.setAttribute('title', relPath);
     let canReload = false;
     let pendingReload = false;
+    const triggerReload = () => {
+      if (disposed || guest.isConnected === false) return;
+      callWebviewSafely(
+        () => guest.reload(),
+        error => log.warn('Could not reload file preview', error),
+      );
+    };
     reloadGuest.current = () => {
-      if (canReload) guest.reload();
+      if (canReload) triggerReload();
       else pendingReload = true;
     };
     const finishLoad = (result: 'ready' | 'failed') => {
+      if (disposed) return;
       canReload = true;
       setStatus(result);
       if (pendingReload) {
         pendingReload = false;
-        guest.reload();
+        triggerReload();
       }
     };
     const ready = () => finishLoad('ready');
@@ -155,7 +159,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
       if (origin.kind !== 'local') void window.electronAPI.fileBrowser.cancelHtmlPreview(requestId).catch(() => {});
     };
   }, [absPath, localUrl, origin, relPath, sessionId, tabId, webview, workdir]);
-  return <div className="relative min-h-0 flex-1">
+  return <div className="relative min-h-0 flex-1" data-swipe-nav-ignore="">
     <div ref={host} className="absolute inset-0" />
     <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
     {!browser.crash && status !== 'ready' && <div role="status" className="absolute inset-0 grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">

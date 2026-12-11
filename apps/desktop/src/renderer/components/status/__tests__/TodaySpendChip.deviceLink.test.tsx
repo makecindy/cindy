@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * TodaySpendChip 的 device-link 远程会话形态:
- *   - 显式 anthropic 的远程订阅会话:用被控端镜像快照按本机订阅形态渲染窗口段,
- *     悬停出同款额度卡(chip 不可点 —— 看板属被控端账号,不跳本机浏览器);
- *   - 被控端镜像不可用(老被控端 / 断链):降级回「仅会话金额 / ¥ 占位」;
- *   - 默认路由(providerId=null)的远程会话:不做本机启发式猜测,维持占位显示。
- */
-
 import { act, cleanup, fireEvent, render as renderUI, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -133,7 +125,6 @@ vi.mock('@/hooks/useSessionTokens', () => ({ useSessionTokens: () => mocks.sessi
 vi.mock('@/hooks/useAccountUsage', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/hooks/useAccountUsage')>();
   return {
-    // 选槽 / 选桶纯函数用真实实现(selectRemoteCodexAccountUsage 依赖同一口径)。
     ...actual,
     requestCodexAccountRefresh: vi.fn(),
     useAccountUsage: (_sessionId?: string, kind?: string) => {
@@ -183,7 +174,6 @@ vi.mock('@/hooks/useRemoteDeviceUsage', async () => {
     '@/hooks/useRemoteDeviceUsage',
   );
   return {
-    // selectRemoteCodexAccountUsage 用真实实现(纯函数,选槽口径与本机一致)。
     selectRemoteCodexAccountUsage: actual.selectRemoteCodexAccountUsage,
     requestRemoteCodexAccountRefresh: vi.fn(),
     requestRemoteXaiSubscriptionRefresh: vi.fn(),
@@ -218,6 +208,7 @@ vi.mock('@/components/chat/ChatDisplaySnapshotContext', () => ({
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     getSnapshot: () => mocks.displaySnapshot,
+    hasClearedHistory: () => false,
     subscribe: () => () => undefined,
   },
 }));
@@ -297,10 +288,7 @@ describe('TodaySpendChip device-link remote sessions', () => {
 
     expect(container.textContent).toContain('5h 剩余 88%');
     expect(container.textContent).toContain('Fable 周限 剩余 66%');
-    // 远程订阅会话读的是被控端镜像 hook(deviceId 透传),不读本机快照。
     expect(mocks.remoteHookDeviceIds).toContain('device-abc');
-    // Account-ownership regression (unit): replaces the old source-string
-    // gate assertion with an actual remote render and its local reader input.
     expect(mocks.localClaudeReadEnabled.length).toBeGreaterThan(0);
     expect(mocks.localClaudeReadEnabled.every(enabled => !enabled)).toBe(true);
   });
@@ -353,8 +341,6 @@ describe('TodaySpendChip device-link remote sessions', () => {
 
     renderRemoteChip('anthropic');
 
-    // #3972 起 trigger 统一为按钮(打开额度卡);「不可点」= 无看板链接:aria-label 回落
-    // 通用标题、点击不打开外链、卡片里没有看板按钮(看板属被控端账号,不跳本机浏览器)。
     const trigger = screen.getByRole('button', { name: 'quotaCard.usageTitle' });
     expect(trigger.textContent).toContain('5h 剩余 88%');
     fireEvent.click(trigger);
@@ -364,7 +350,6 @@ describe('TodaySpendChip device-link remote sessions', () => {
     act(() => vi.advanceTimersByTime(300));
     const card = screen.getByTestId('quota-hover-card');
     expect(within(card).queryByRole('button')).toBeNull();
-    // 额度卡用被控端镜像快照渲染同一套窗口进度条。
     expect(within(card).queryAllByRole('progressbar').length).toBeGreaterThan(0);
   });
 
@@ -374,12 +359,10 @@ describe('TodaySpendChip device-link remote sessions', () => {
     const { container } = renderRemoteChip('anthropic');
 
     expect(container.textContent).not.toContain('剩余');
-    // 占位货币符号分区域('¥' / '$'),断言形态不锁定具体符号。
     expect(container.textContent).toMatch(/[¥$]/);
   });
 
   it('默认路由(providerId=null)且被控端无路由观察值时维持占位,不做本机启发式猜测', () => {
-    // 即使本机自己连了订阅、有本机快照,也不得替被控端会话渲染本机余量。
     mocks.localClaudeSnapshot = {
       source: 'oauth-endpoint',
       fiveHour: { utilization: 12 },
@@ -393,7 +376,6 @@ describe('TodaySpendChip device-link remote sessions', () => {
     const { container } = renderRemoteChip(null);
 
     expect(container.textContent).not.toContain('剩余');
-    // 无路由观察值 → 订阅镜像 hook 不启用(deviceId 恒为 null),但路由镜像已在探测。
     expect(mocks.remoteHookDeviceIds.filter(Boolean)).toHaveLength(0);
     expect(mocks.remoteRouteDeviceIds).toContain('device-abc');
   });
@@ -423,7 +405,6 @@ describe('TodaySpendChip device-link remote sessions', () => {
 
     const { container } = renderRemoteChip(null);
 
-    // 网关形态主 chip 显示今日额度(月度进 tooltip),数据来自被控端 LiteLLM 镜像。
     expect(container.textContent).toContain('今日');
     expect(container.textContent).not.toContain('剩余 ');
     fireEvent.click(screen.getByRole('button', { name: 'quotaCard.usageTitle' }));
@@ -475,7 +456,6 @@ describe('TodaySpendChip device-link remote sessions', () => {
     expect(container.textContent).toContain('5h 剩余 88%');
     expect(container.textContent).toContain('7天 剩余 66%');
     expect(mocks.remoteCodexDeviceIds).toContain('device-abc');
-    // Neither native quota path may read the controller's own Codex account.
     expect(mocks.localCodexReadKinds.length).toBeGreaterThan(0);
     expect(mocks.localCodexReadKinds).not.toContain('codex');
     expect(mocks.localCodexLimitsEnabled.length).toBeGreaterThan(0);
@@ -490,7 +470,6 @@ describe('TodaySpendChip device-link remote sessions', () => {
   });
 
   it('窗口刚重置时倒计时以窗口长度封顶,不显示「8天」', () => {
-    // resetsAt 比 now + 窗口长度晚 30 秒(服务端取整 / 时钟偏差)
     const nowSec = Date.now() / 1000;
     const bucket = {
       source: 'codex-app-server',
@@ -585,8 +564,6 @@ describe('TodaySpendChip device-link remote sessions', () => {
 });
 
 
-// 远程 Agent:Agent 在另一台电脑上用那台的登录运行,余量读那台(2026-10-09 用户反馈:远程供应商
-// 的任务一直「等待配额数据更新」—— chip 拿任务所在电脑的同名账号去读)。
 describe('TodaySpendChip remote Agent account', () => {
   const agentSnapshot: ClaudeSubscriptionUsageSnapshot = {
     source: 'oauth-endpoint',
@@ -613,10 +590,6 @@ describe('TodaySpendChip remote Agent account', () => {
     expect(mocks.remoteHookDeviceIds).toContain('device-agent');
   });
 
-  // Unit (#12191): a provider Cindy created for one Claude account copies the built-in entry, so it
-  // has neither the `anthropic` id nor a native marker. Without the subscriptionPool check the chip
-  // did not treat the task as a Claude subscription and never showed the bound account's quota.
-  // Minimal input: one created provider on the Agent's computer and its task-account reply.
   it('Agent 在另一台电脑用 Cindy 新建的 Claude 订阅供应商:显示任务绑定账号的额度', async () => {
     mocks.remoteClaudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 90 } };
     mocks.deviceProviders = [{
@@ -767,7 +740,6 @@ describe('existing UI with remote account data', () => {
 
   it.each(['cc', 'pi', 'codex'] as const)('reads the selected remote Claude account for %s', vendorKey => {
     mocks.deviceProviders = [{ id: 'second-account', auth: { native: 'claude' } }];
-    // Same id on the controller belongs to a different vendor and must be ignored.
     mocks.localProviders = [{ id: 'second-account', auth: { native: 'xai' } }];
     mocks.remoteClaudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 } };
     const { container } = render(<TodaySpendChip vendorKey={vendorKey} providerId="second-account"
@@ -777,13 +749,7 @@ describe('existing UI with remote account data', () => {
   });
 });
 
-// 2026-11-11 user report (unit/jsdom): with several subscription accounts, the usage under the
-// composer showed the CLI default account (this computer) or the next pool pick (a provider-group
-// computer), not the account the task is pinned to. Existing chip cases have one account per
-// provider. Minimal input: the default/next pick at 90% 5h used, the task's account at 30%.
 describe('TodaySpendChip on a subscription account pool', () => {
-  // Unit: a connected API-only route has no account-pool binding; mixed or
-  // unassigned sources cannot prove which kind of account ran the task.
   it.each([
     [false, 'https://api.openai.com/v1', undefined, 'OpenAI API'],
     [false, 'https://proxy.example/v1', undefined, 'API Key'],
@@ -800,8 +766,6 @@ describe('TodaySpendChip on a subscription account pool', () => {
     expect(container.textContent).toBe(label);
   });
 
-  // A connected provider's default endpoint alone is not proof of this task's
-  // effective model route or readable authentication state.
   it.each(['disabled', 'unknown-model', 'loading', 'oauth'] as const)('does not mark an unconfirmed official-looking route (%s)', state => {
     mocks.localProvidersLoading = state === 'loading';
     mocks.localProviders = [{ id: 'custom-api', connected: true, auth: { method: 'apiKey' },
@@ -815,8 +779,6 @@ describe('TodaySpendChip on a subscription account pool', () => {
     expect(container.textContent).toBe('暂无用量');
   });
 
-  // Mixed pool regression (unit): the same route may run either member. Older hosts
-  // can also return a bound account without identifying its billing type.
   it.each([
     ['openai', null, 'apiKey', null, 'OpenAI API'],
     ['openai', null, 'apiKey', 500, 'OpenAI API本任务已用 500 token'],
@@ -847,8 +809,6 @@ describe('TodaySpendChip on a subscription account pool', () => {
     expect(container.textContent).toBe(label);
   });
 
-  // #10111 (unit): old null-route tasks already have a real second-account binding.
-  // Existing cases always name the provider, bypassing both null-route gates.
   it.each(['oauth-bearer', null, 'env-key', 'provider-oauth'])(
     'shows the bound second account independently of the default host (%s)', async injection => {
     mocks.codexAuthInjection = injection;
@@ -927,9 +887,6 @@ describe('TodaySpendChip on a subscription account pool', () => {
       expect(mocks.localCodexReadKinds.some(kind => kind === 'codex')).toBe(false);
     });
 
-  // #11192 review (unit): a stale OpenAI binding cannot override the same
-  // connected effective-source choice used by the executor. The controller's
-  // catalog must not decide a task running on another computer.
   it.each([
     { name: 'local custom', source: 'custom', deviceId: null, loading: false, error: null, shows: false },
     { name: 'local gateway', source: 'xd', deviceId: null, loading: false, error: null, shows: false },
@@ -974,8 +931,6 @@ describe('TodaySpendChip on a subscription account pool', () => {
     }
   });
 
-  // PR #9918 review (unit): a ChatGPT bridge consumes the pinned account's
-  // model bucket. A depleted generic bucket must not replace that model's 70%.
   it.each([true, false])('uses the bridge model native bucket (generic bucket present: %s)', async (generic) => {
     mocks.localProviders = [{ id: 'openai', auth: { native: 'codex' } }];
     const bucket = (usedPercent: number, limitId: string, limitName: string | null) => ({
@@ -1038,7 +993,6 @@ describe('TodaySpendChip on a subscription account pool', () => {
           {...(deviceId ? { deviceLinkDeviceId: deviceId } : {})} />
       </SessionSubscriptionAccountProvider>,
     );
-    // While the executing computer is asked, the other account's quota is not shown.
     expect(container.textContent).not.toContain('10%');
     await act(async () => {});
     expect(container.textContent).toContain('5h 剩余 70%');
@@ -1051,10 +1005,6 @@ describe('TodaySpendChip on a subscription account pool', () => {
     expect(deviceId ? invoke : sessionAccount).toHaveBeenCalled();
   });
 
-  // 2026-11-11 user report on a real group: the executing Mac ran an older build without the
-  // task-account action, so the chip fell back to the default-account read (its first account,
-  // weekly 0% left) while the task was pinned elsewhere. Older hosts (2026-11-07+) still answer
-  // the reset lookup's native-session scope; it must be used instead of the default read.
   it.each(['anthropic', 'openai'] as const)('reads the %s task account through the native-session scope on an older executing computer', async (providerId) => {
     const claude = providerId === 'anthropic';
     const channel = claude ? 'maker:usage:claude-subscription' : 'maker:usage:account';
@@ -1088,8 +1038,6 @@ describe('TodaySpendChip on a subscription account pool', () => {
     expect(container.textContent).not.toContain('10%');
     expect(invoke).toHaveBeenCalledWith('mac-mini', channel,
       [claude ? providerId : 'codex', claude ? false : providerId, { subscriptionSessionId: 'sdk-on-mac' }]);
-    // 2026-11 field logs: the refused task-account query was re-sent every refresh (~1500 times in
-    // two days). Once refused as unknown, later refreshes go straight to the native-session read.
     const accountQueries = () => invoke.mock.calls.filter(([, requested]) => requested === 'maker:subscription-accounts').length;
     const legacyReads = () => invoke.mock.calls.filter(([, requested]) => requested === channel).length;
     const queriesBefore = accountQueries(), readsBefore = legacyReads();
@@ -1097,22 +1045,12 @@ describe('TodaySpendChip on a subscription account pool', () => {
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(accountQueries()).toBe(queriesBefore);
     expect(legacyReads()).toBeGreaterThan(readsBefore);
-    // The default account's name is not shown for an account it could not name.
     fireEvent.mouseEnter(screen.getAllByRole('button')[0]);
     act(() => vi.advanceTimersByTime(300));
     expect(screen.getByTestId('quota-hover-card').textContent).not.toContain('a@example.test');
   });
 });
 
-/**
- * SSH 远程 Codex 形态的用量回退（#12149）：
- *   - 远程 Codex 没有账号快照镜像（`remoteHostId` 抑制本机额度读取）、反向隧道计费金额为 0，
- *     订阅展示分支的额度段与金额段都为空 —— 此时回退显示会话已记录的 token，
- *     不再渲染孤立的货币符号；
- *   - 连 token 都没有时，区分「尚无用量」与「数据暂不可用」（与 codex-api 分支同一把尺子）。
- * 并入本套件而非新开文件：全套件独立耗时由组件图 transform（~5.5s）主导，新开文件必然
- * 超 §3.2 单文件 5 秒预算，且这些用例与远程会话渲染同属一个被测模块。
- */
 describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
   function renderSshCodexChip(props: { providerId?: string | null; modelId?: string } = {}) {
     return render(
@@ -1132,9 +1070,7 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
     const { container } = renderSshCodexChip();
 
     expect(container.textContent).toContain('本任务已用 500 token');
-    // 修复前该分支只输出一个货币符号（孤零零的 ¥/$）。
     expect(container.textContent?.trim()).not.toMatch(/^[¥$]$/);
-    // SSH 远程不读本机 Codex 账号快照（额度事实在远端）。
     expect(mocks.localCodexReadKinds.length).toBeGreaterThan(0);
     expect(mocks.localCodexReadKinds.every((kind) => kind !== 'codex')).toBe(true);
   });
@@ -1185,9 +1121,6 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
     expect(container.textContent).not.toContain('本任务已用 500 token');
   });
 
-  // codex 复评 P1：xai 账号 / xai/ 模型的 SSH 远程 Codex 归 usesXaiQuotaForm，远程下
-  // 本机额度读取同样被抑制、反向隧道计费为 0，两手空空——不得只按 usesCodexQuotaForm
-  // 回退而把这类会话漏成孤立货币符号。
   it('xai 账号或 xai/ 模型的 SSH 远程 Codex 也回退会话 token', () => {
     mocks.sessionTokens = 500;
 
@@ -1210,8 +1143,6 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
     expect(container.textContent?.trim()).not.toMatch(/^[¥$]$/);
   });
 
-  // Regression (unit): created OpenAI subscription pool providers (`openai-sub-*`, marked by
-  // subscriptionPool) are not accepted by local per-provider maker:usage:account / codex-rate-limits.
   it('created OpenAI subscription provider without task account does not query local per-provider Codex channels', () => {
     mocks.localProviders = [
       {

@@ -7,13 +7,10 @@ import type { RemoteResourceHostContext } from '../../device-link/remoteResource
 import type { createBotRemoteSettingsResource } from './botRemoteSettingsResource.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 
-/** The scheduler calls the Automations page makes. */
 export interface BotRemoteAutomationService {
-  /** This teammate's project folder on this computer. */
   workspace(botId: string): string;
   list(): Promise<Schedule[]>;
   inflight(scheduleId: string): Promise<number>;
-  /** Same as the Automations page: also clears the paused automation's unread results. */
   pause(scheduleId: string): Promise<unknown>;
   resume(scheduleId: string): Promise<unknown>;
 }
@@ -25,12 +22,10 @@ export interface BotRemoteAutomationDeps {
 export interface BotRemoteAutomationRequest {
   botId: string;
   botName: string;
-  /** Schedule segment of `settings:<botId>/automations/<scheduleId>`; absent for the list. */
   scheduleId?: string;
   locale?: string;
 }
 
-/** The renderer strings the desktop teammate Automations page shows (renderer common.json), for the phone. */
 const copy: Record<string, RemoteLocalizedText> = {
   'bots.automations.title': { fallback: "Automations", translations: {"zh-CN":"自动化","zh-TW":"自動化","ja":"自動化","ko":"자동화","es":"Automatizaciones","fr":"Automatisations","de":"Automatisierungen","pt-PT":"Automatizações","pt-BR":"Automações","id":"Otomasi","zh-Hant-x-lzh":"自運","zh-Hans-x-lzh":"自运"} },
   'bots.automations.description': { fallback: "Automations in {{name}}'s project. Turn them on or off here; edit them in Automations.", translations: {"zh-CN":"{{name}} 项目里的自动化。在这里开关，编辑请到自动化页面。","zh-TW":"{{name}} 專案裡的自動化。在這裡開關，編輯請到自動化頁面。","ja":"{{name}} のプロジェクトの自動化です。ここでオン／オフを切り替え、編集は自動化ページで行います。","ko":"{{name}} 프로젝트의 자동화입니다. 여기서 켜고 끄며, 편집은 자동화 페이지에서 합니다.","es":"Automatizaciones del proyecto de {{name}}. Actívalas o desactívalas aquí; edítalas en Automatizaciones.","fr":"Automatisations du projet de {{name}}. Activez-les ou désactivez-les ici ; modifiez-les dans Automatisations.","de":"Automatisierungen im Projekt von {{name}}. Hier ein- oder ausschalten, bearbeiten unter Automatisierungen.","pt-PT":"Automatizações do projeto de {{name}}. Ative ou desative aqui; edite em Automatizações.","pt-BR":"Automações do projeto de {{name}}. Ative ou desative aqui; edite em Automações.","id":"Otomasi di proyek {{name}}. Aktifkan atau matikan di sini; edit di Otomasi.","zh-Hant-x-lzh":"{{name}} 案中之自運。於此啟閉，修改請往自運之頁。","zh-Hans-x-lzh":"{{name}} 案中之自运。于此启闭，修改请往自运之页。"} },
@@ -68,7 +63,6 @@ const MS_HOUR = 60 * MS_MIN;
 const MS_DAY = 24 * MS_HOUR;
 const pad = (value: number) => String(value).padStart(2, '0');
 const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-/** This computer's local time, as the desktop page: `14:23`, `04-30 14:23` or `2025-04-12 14:23`. */
 function clock(at: number, now: number): string {
   const date = new Date(at);
   const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -105,11 +99,6 @@ const sameDir = (a: string, b: string) => {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 };
 
-/**
- * `settings:<botId>/automations[/<scheduleId>]`: the phone's view of the desktop teammate Automations page
- * (2026-11-10 owner): the teammate project's automations with their timing and an on/off switch.
- * Editing stays in the Automations page on the computer.
- */
 export function createBotRemoteAutomationsEditor(deps: BotRemoteAutomationDeps, bind: ReturnType<typeof createBotRemoteSettingsResource>['bindResource']) {
   const read = async (owner: string, botId: string) => {
     const workspace = deps.automations.workspace(botId);
@@ -128,8 +117,6 @@ export function createBotRemoteAutomationsEditor(deps: BotRemoteAutomationDeps, 
     if (!scheduleId) {
       if (!items.length) return { ref: ref(id), revision: hash(items), display: { title: copy['bots.automations.title'] }, links: [],
         blocks: [{ id: 'automations', primitive: 'markdown', fallbackMarkdown: name('bots.automations.empty', { name: botName }) }] };
-      // One switch per automation, so a phone can list them with their timing and switch them in
-      // place (2026-11-10 owner). Each row still links to its own page for clients that show rows.
       const inflight = await Promise.all(items.map(item => item.status === 'active' ? deps.automations.inflight(item.id) : Promise.resolve(0)));
       deps.assertOwner(owner);
       const running = items.filter((_, index) => inflight[index] > 0);
@@ -143,7 +130,6 @@ export function createBotRemoteAutomationsEditor(deps: BotRemoteAutomationDeps, 
             }) } }],
         actions: [{ id: 'automations', label: copy['bots.automations.title'],
           fields: items.map(item => ({ id: item.id, label: item.name, kind: 'toggle' })),
-          // Same as the Automations page: pausing stops runs in progress, so it asks first.
           ...(running.length ? { confirmation: {
             title: name('scheduler.confirm.pause.title', { name: running.map(item => item.name).join('、') }),
             body: name('scheduler.confirm.pause.withInflight', { count: inflight.reduce((sum, count) => sum + count, 0) }),
@@ -170,7 +156,6 @@ export function createBotRemoteAutomationsEditor(deps: BotRemoteAutomationDeps, 
     if (!schedule) throwIpcError('NOT_FOUND', 'Automation unavailable');
     const { frequency, when } = automationTiming(schedule!, locale);
     const active = schedule!.status === 'active';
-    // Same as the Automations page: pausing stops runs in progress, so it asks first.
     const inflight = active ? await deps.automations.inflight(scheduleId) : 0; deps.assertOwner(owner);
     const label = name('bots.automations.toggle', { name: schedule!.name });
     const resource: RemoteResource = {

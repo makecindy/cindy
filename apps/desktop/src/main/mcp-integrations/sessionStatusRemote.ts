@@ -13,7 +13,6 @@ const unknownOutcome = (): Failure => ({
   message: '未收到可信回执，失败项可能已生效；请先查询目标任务状态再决定是否重试。后续项未执行。',
 });
 
-/** Only classify proven pre-write rejections as definite failures. */
 function failure(code: string, message: string, beforeSend = false): Failure {
   const actual = code === 'IPC_ERROR'
     ? /(?:^|:\s*(?:Error:\s*)?)\[([A-Z0-9_]+)]/.exec(message)?.[1] ?? code
@@ -31,7 +30,6 @@ function failure(code: string, message: string, beforeSend = false): Failure {
     case 'DEVICE_LINK_CONTROL_DISABLED':
       return { errorCode: 'REMOTE_DISABLED', message: '未允许远程控制目标电脑。' };
     case 'BACKPRESSURE':
-      // The target can overload while querying its receipt after committing the write.
       if (!beforeSend) return unknownOutcome();
       return { errorCode: 'REMOTE_UNAVAILABLE', message: '发送队列拥塞，尚未发送到目标电脑。' };
     case 'LINK_NOT_OPEN':
@@ -51,10 +49,8 @@ function failure(code: string, message: string, beforeSend = false): Failure {
           message.includes('[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls')) {
         return { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除或由专属生命周期管理，不能通过此工具恢复或归档。' };
       }
-      // The worktree mutation wrapper can also replace a post-write query error with this code.
       return unknownOutcome();
     case 'NOT_FOUND':
-      // dispatch also emits NOT_FOUND *after* the handler on owner/visibility changes.
       if (message.includes('[NOT_FOUND] Session 不存在')) {
         return { errorCode: 'NOT_FOUND', message: '目标任务不存在。' };
       }
@@ -77,7 +73,6 @@ type RemoteInvokeDeps = {
 type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null };
 type RemoteItem = { sessionId: string; title: string | null; workingDir: string | null };
 
-/** Reuse the remote UI's narrow patch-meta service and read-back rule. */
 export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
   const patch = createRemoteSessionsPatcher(deps);
   return async ({ deviceId, sessionIds, status }: {
@@ -89,7 +84,6 @@ export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
   };
 }
 
-/** The inbox's snooze / wake on another computer, through the same patch-meta as its UI. */
 export function createRemoteSessionsSnoozeSetter(deps: RemoteInvokeDeps): NonNullable<SnoozeSessionsDeps['setRemoteSessionsSnooze']> {
   const patch = createRemoteSessionsPatcher(deps);
   return async ({ deviceId, sessionIds, snoozedUntil }) => {
@@ -129,7 +123,6 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
       try {
         assertCurrent();
       } catch {
-        // Preserve receipts without returning the previous account's metadata.
         changed.forEach((item) => { item.title = null; item.workingDir = null; });
         return fail(index, { errorCode: 'HOST_NOT_READY', message: '账号已切换，当前项及后续项未执行。' });
       }
@@ -137,7 +130,6 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
         await assertTaskActionCurrent();
         assertCurrent();
       } catch {
-        // The async authorization check can also cross an account boundary.
         changed.forEach((item) => { item.title = null; item.workingDir = null; });
         return fail(index, {
           errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
@@ -168,7 +160,6 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
             if (task.status === 'deleted') return fail(index, { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除。' });
             if (task.pinnedAt !== null && (typeof task.pinnedAt !== 'string' || !Number.isFinite(Date.parse(task.pinnedAt))))
               return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑未返回置顶状态。' });
-            // Older hosts replace the timestamp on every patch; skip already-satisfied pins.
             if (confirmsRemoteChange(task, change)) {
               changed.push({ sessionId, title: null, workingDir: null });
               continue;

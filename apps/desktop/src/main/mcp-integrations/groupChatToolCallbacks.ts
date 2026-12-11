@@ -1,8 +1,8 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import type { MessageSourceGroup } from '@cindy/maker-shared/message-source';
 import { tryGetDbClient } from '../localDb/client/current.js';
-import { botSessionLinks, orcaTeams, orcaWorkers } from '../localDb/schema.js';
+import { botProfiles, botSessionLinks, orcaTeams, orcaWorkers } from '../localDb/schema.js';
 import { GroupToolDenial } from '../maker-ipc/botGroupToolAuthorizationCore.js';
 import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
 import { assertTaskActionCurrent, TaskActionAuthorizationError } from '../maker-ipc/taskActionAuthorization.js';
@@ -18,9 +18,7 @@ export interface GroupChatToolCallbackDeps {
     sessionId: string | undefined,
     operation: (assertCurrent: () => Promise<void>) => Promise<T>,
   ): Promise<T>;
-  /** Must verify live owner-action authority when a `botSessionLinks.role === 'group'` lane calls a group tool. */
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
-  /** Returns active owner-mode `sourceGroup` for `@Cindy` or Bot group turns when live. */
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
 }
 
@@ -61,7 +59,8 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
   async function resolveCallerAccess(
     callerSessionId: string | undefined,
     service: GroupChatAgentService,
-  ): Promise<{ defaultGroupId?: string; assertGrantsCurrent(): void }> {
+    includeCallerBotId: boolean,
+  ): Promise<{ defaultGroupId?: string; callerBotId?: string; assertGrantsCurrent(): void }> {
     if (!callerSessionId) {
       return { assertGrantsCurrent: () => undefined };
     }
@@ -88,13 +87,24 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       return undefined;
     };
 
+    const resolveCallerBotId = async (sessionId: string | undefined): Promise<string | undefined> => {
+      if (!includeCallerBotId || !sessionId || !db) return undefined;
+      const [row] = await db.drizzle
+        .select({ botId: botSessionLinks.botId, status: botProfiles.status })
+        .from(botSessionLinks)
+        .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+        .where(and(eq(botSessionLinks.sessionId, sessionId), isNull(botSessionLinks.archivedAt)))
+        .limit(1);
+      return row && row.status === 'active' ? row.botId : undefined;
+    };
+
     const directLaneGroup = await checkSessionLink(callerSessionId);
+    const callerBotId = await resolveCallerBotId(callerSessionId);
     defaultGroupId =
       directLaneGroup ??
       deps.readLiveGroupSource?.(callerSessionId)?.groupId ??
       service.defaultGroupForSession(callerSessionId);
 
-    // If caller is an active Orca worker, also honor its lead session's group boundary and default group.
     if (db) {
       const [workerLead] = await db.drizzle
         .select({ leadSessionId: orcaTeams.leadSessionId })
@@ -115,6 +125,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
 
     return {
       ...(defaultGroupId ? { defaultGroupId } : {}),
+      ...(callerBotId ? { callerBotId } : {}),
       assertGrantsCurrent() {
         for (const check of guards) check();
       },
@@ -128,7 +139,9 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
       service: GroupChatAgentService,
       defaultGroupId: string | undefined,
       beforeWrite: () => Promise<void>,
+      callerBotId: string | undefined,
     ) => Promise<GroupToolOutcome>,
+    includeCallerBotId = false,
   ): Promise<GroupToolOutcome> {
     try {
       return await deps.withAccountDataAccess(callerSessionId, async assertAccountCurrent => {
@@ -141,7 +154,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
             message: '云端群聊服务尚未就绪或当前账号未登录。',
           };
         }
-        const caller = await resolveCallerAccess(callerSessionId, service);
+        const caller = await resolveCallerAccess(callerSessionId, service, includeCallerBotId);
         const beforeWrite = async () => {
           await assertTaskActionCurrent();
           caller.assertGrantsCurrent();
@@ -149,7 +162,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         };
         caller.assertGrantsCurrent();
         await assertAccountCurrent();
-        const outcome = await run(service, caller.defaultGroupId, beforeWrite);
+        const outcome = await run(service, caller.defaultGroupId, beforeWrite, caller.callerBotId);
         if (!isWrite) {
           caller.assertGrantsCurrent();
           await assertAccountCurrent();
@@ -185,15 +198,39 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         service.listThreads({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}) }),
       ),
 
-    sendMessage: ({ callerSessionId, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite) =>
-        service.sendMessage({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite }),
-      ),
+    sendMessage: ({ callerSessionId, asTeammate, ...rest }) =>
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
+        if (asTeammate && !callerBotId) {
+          return Promise.resolve({
+            ok: false,
+            errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
+            message: '当前会话不属于已启用的伙伴，无法使用 as_teammate=true 以伙伴身份发消息。',
+          });
+        }
+        return service.sendMessage({
+          ...rest,
+          ...(defaultGroupId ? { defaultGroupId } : {}),
+          ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+          beforeWrite,
+        });
+      }, asTeammate === true),
 
-    replyThread: ({ callerSessionId, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite) =>
-        service.replyThread({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}), beforeWrite }),
-      ),
+    replyThread: ({ callerSessionId, asTeammate, ...rest }) =>
+      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
+        if (asTeammate && !callerBotId) {
+          return Promise.resolve({
+            ok: false,
+            errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
+            message: '当前会话不属于已启用的伙伴，无法使用 as_teammate=true 以伙伴身份回复话题。',
+          });
+        }
+        return service.replyThread({
+          ...rest,
+          ...(defaultGroupId ? { defaultGroupId } : {}),
+          ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
+          beforeWrite,
+        });
+      }, asTeammate === true),
 
     setReaction: ({ callerSessionId, ...rest }) =>
       execute(callerSessionId, true, (service, defaultGroupId, beforeWrite) =>

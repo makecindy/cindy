@@ -35,10 +35,6 @@ function sameTurnOrigin(a: unknown, b: unknown): boolean {
   }
 }
 
-/**
- * Text/thinking deltas from different subagents or reply targets share a sessionId
- * and are distinguished by `agentMeta` routing fields. Never coalesce across them.
- */
 function sameAgentMetaRouting(
   a: Record<string, unknown> | undefined,
   b: Record<string, unknown> | undefined,
@@ -50,19 +46,6 @@ function sameAgentMetaRouting(
   );
 }
 
-/**
- * Bounded 8ms coalescer for local Electron `maker:event` streaming text/thinking deltas.
- * Keeps native 120Hz cadence while preventing micro-chunk IPC storms from saturating
- * structured-clone + renderer IPC dispatch.
- *
- * Ordering & isolation invariants:
- * - Always captures an `OwnerScope` at enqueue time and validates it on flush; cleared on
- *   account/owner boundary invalidation so buffered deltas never cross account boundaries.
- * - Any non-delta `maker:event`, `local-db:messages:*` write, or session clear/delete
- *   flushes or discards the session's pending delta synchronously before sending.
- * - A single message deletion only discards that row's pending delta; other messages
- *   in the same session are flushed first so newer output is not lost.
- */
 export class LocalMakerDeltaBatcher {
   private readonly pending = new Map<string, PendingLocalDeltaBroadcast>();
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -270,10 +253,6 @@ export class LocalMakerDeltaBatcher {
     }
   }
 
-  /**
-   * Deleting one row must not swallow a newer message's buffered delta: flush other
-   * identities and drop only the rows being deleted.
-   */
   discardMessages(sessionId: string, messageIds: ReadonlySet<string>): void {
     const entry = this.pending.get(sessionId);
     if (!entry) return;

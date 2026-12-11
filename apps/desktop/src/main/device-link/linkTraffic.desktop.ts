@@ -11,13 +11,9 @@ import { LinkTrafficMeter, mergeTrafficBuckets, readTrafficBuckets, TICKS_PER_HO
 
 let current: { scope: string; meter: LinkTrafficMeter } | undefined;
 let priorCheckpoint = Promise.resolve();
-// Old sockets and renderer callbacks may finish after an owner change. Keep their
-// original meter reachable for quit only while it has a live source or unsaved bytes.
 const activeMeters = new Set<LinkTrafficMeter>();
 const log = createLogger('device-link:traffic');
 
-// Twenty-five rotating hour files cover both partial hours at the ends of a rolling day.
-// A checkpoint rewrites at most 240 small rows per active hour.
 const HOUR_FILES = 25;
 function createMeter(previous: Promise<void>): LinkTrafficMeter {
   if (!getActiveAppSession().dataOwnerId) return new LinkTrafficMeter();
@@ -38,7 +34,6 @@ function createMeter(previous: Promise<void>): LinkTrafficMeter {
           .filter(row => Math.floor(row[0] / TICKS_PER_HOUR) % HOUR_FILES === slot);
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
-        // Only malformed contents of a verified regular file are recoverable on the next write.
         log.warn('discarding malformed connection traffic hour');
       }
       cache.set(slot, { version: version(saved.stat), rows });
@@ -50,7 +45,6 @@ function createMeter(previous: Promise<void>): LinkTrafficMeter {
   };
   return new LinkTrafficMeter({
     read: async () => {
-      // Returning to the same owner quickly must also see the checkpoint started on sign-out.
       await previous;
       let names: Set<string>;
       try {
@@ -93,7 +87,6 @@ function createMeter(previous: Promise<void>): LinkTrafficMeter {
 }
 
 export function currentLinkTraffic(): LinkTrafficMeter {
-  // A source created during teardown has no stable owner. Its lifetime stays ephemeral.
   if (isAppSessionBoundaryPending()) return new LinkTrafficMeter();
   const scope = activeOwnerScopeKey();
   if (current?.scope !== scope) {
@@ -112,7 +105,6 @@ export async function flushLinkTraffic(): Promise<void> {
   await Promise.all([priorCheckpoint, ...Array.from(meters, meter => meter.flush())]);
 }
 
-/** Each renderer reports cumulative bytes to the account which registered its top frame. */
 export function registerRtcTraffic(
   host: DesktopCaptureWindow,
   channels: { REGISTER: string; TRAFFIC: string; FINISH_TRAFFIC: string; AGENT_NET_TRAFFIC?: string },
@@ -156,8 +148,6 @@ export function registerRtcTraffic(
   return (contents: Electron.WebContents, destroy: () => void) => {
     const record = reporters.get(contents);
     if (!record || contents.isDestroyed()) { destroy(); return; }
-    // The caller has already revoked all regular IPC. This private port can only settle this
-    // renderer's own meter, even if a different account opens a replacement window immediately.
     const { port1, port2 } = new MessageChannelMain();
     let settled!: () => void;
     const closing = new Promise<void>(resolve => { settled = resolve; });

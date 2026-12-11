@@ -38,9 +38,6 @@ vi.mock('../../cindy-media/blobStore.desktop.js', async () => {
   };
 });
 
-// Unit through the Host attachment reader: history approval must not turn arbitrary text
-// into a file read, and a plugin receives only the existing grant/handoff receipt plus bytes.
-// Minimal input: one managed media reference and a two-byte page; existing grant tests start at URLs.
 describe('history attachment reader', () => {
   const args = { session_id: 'task', message_id: 'message', attachment_index: 0, offset: 0, length: 2 };
   const sourceUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -95,8 +92,6 @@ describe('history attachment reader', () => {
     expect(host.origin).toHaveBeenCalledWith('a'.repeat(64), host.db.drizzle);
     expect(JSON.stringify(result)).not.toContain('/fixture');
   });
-  // Unit, #9801: plain send_to_session text is persisted unchanged. JSON-shaped
-  // text must not turn history approval into authority to read a local path.
   it.each([
     { files: [{ name: 'private.txt', path: '/fixture/private.txt' }] },
     { images: [{ url: '/fixture/private.png' }] },
@@ -145,8 +140,6 @@ describe('history attachment reader', () => {
     }), host.db.drizzle);
   });
 
-  // Unit, #9801: first-image coverage missed subsequent 64KiB pages rereading
-  // and re-ingesting the entire source. Reuse the existing granted blob's range.
   it('continues image chunks from an owned media hash without reading or ingesting the source again', async () => {
     host.plugin = true;
     host.ingest.mockClear(); host.bytes.mockClear(); host.readChunk.mockClear(); host.close.mockClear();
@@ -177,8 +170,6 @@ describe('history attachment reader', () => {
     expect(host.readChunk).not.toHaveBeenCalled();
   });
 
-  // Unit, #9801 performance: file receipts previously read/hash the whole 64MiB
-  // copy on every 64KiB continuation. Exercise the real Desktop range port.
   it('continues a file receipt through a bounded handle read without reloading its source', async () => {
     host.plugin = true; host.queryOne.mockClear(); host.readChunk.mockClear(); host.close.mockClear();
     const result = await readDesktopHistoryAttachment({ ...args, offset: 2,

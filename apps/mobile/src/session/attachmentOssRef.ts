@@ -1,4 +1,3 @@
-/** Mobile 兼容入口；附件引用契约的唯一实现位于 @cindy/device-link。 */
 export {
   ATTACH_OSS_SCHEME,
   buildAttachmentOssRef,

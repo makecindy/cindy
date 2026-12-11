@@ -49,10 +49,6 @@ vi.mock('../api', () => ({
   },
 }));
 
-// 生产入口：TaxInvoiceDialog（订单行自助申请开票表单、企业抬头邮件说明与开票进度/撤回视图）。
-// 覆盖缺口：既有 BillingPage 测试仅覆盖旧邮件弹窗，未覆盖自助表单校验提交、状态展示、撤回与 404 降级。
-// 最小失败输入：空抬头提交、旧服务端返回 UNSUPPORTED、REQUESTED 状态点击撤回；tier: unit/jsdom。
-
 function sampleOrder(overrides: Partial<BillingPaymentHistoryRecord> = {}): BillingPaymentHistoryRecord {
   return {
     recordId: 'CREDIT_TOPUP:ord_1',
@@ -111,8 +107,6 @@ describe('TaxInvoiceDialog', () => {
     });
   });
 
-  // DESIGN.md §4 permits one visible cancel action. Existing unit tests cover pending
-  // Esc and request completion, so exercise the idle close button on each dialog.
   it.each([
     ['request', sampleOrder()],
     ['detail', sampleOrder({ taxInvoice: sampleInvoice() })],
@@ -133,8 +127,6 @@ describe('TaxInvoiceDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  // DESIGN.md §4: existing tests exercise success and email fallback. Rejecting
-  // either request should show a toast and announce the error inside the modal.
   it.each([
     {
       action: '提交开票申请',
@@ -271,7 +263,6 @@ describe('TaxInvoiceDialog', () => {
 
     expect(screen.getByText('开票进度')).toBeTruthy();
     expect(screen.getByText('待开票')).toBeTruthy();
-    // Focus the safe exit on open so Enter doesn't withdraw the request.
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '关闭' }));
 
     await act(async () => {
@@ -352,8 +343,6 @@ describe('TaxInvoiceDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  // Unit/jsdom: keep the modal recoverable when either OS launch stays pending.
-  // The existing Gmail test covers an explicit failure followed by success.
   it.each(['mail client', 'Gmail browser'])('unlocks the dialog when the %s launch times out', async (target) => {
     vi.useFakeTimers();
     try {
@@ -422,8 +411,6 @@ describe('TaxInvoiceDialog', () => {
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
-  // Unit/jsdom: a remounted dialog may still receive the old write's failure.
-  // Unlike a confirmed write receipt, it must never start another history read.
   it.each([
     { kind: 'submit', reason: 'NOT_AVAILABLE' },
     { kind: 'withdraw', reason: 'NOT_ALLOWED' },

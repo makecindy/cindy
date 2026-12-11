@@ -32,8 +32,6 @@ describe("mobile remote media", () => {
     releaseB(); expect(close).toHaveBeenCalledOnce();
     expect(isResolvedRemoteMediaFresh(result)).toBe(false);
   });
-  // Unit regression: full-image viewing used stream=true and skipped LAN peer
-  // transfer. Keep staging bytes alive until copied; disk-full still shows the image.
   it.each([false, true])('retains a peer original image, with URL fallback on copy failure (%s)', async (fails) => {
     const { recordPeerMedia } = await import('@/device-link/peerFileRegistry');
     const staged = { ossKey: '', mimeType: 'image/png', size: 100_000 };
@@ -79,8 +77,6 @@ describe("mobile remote media", () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
-  // V2 decryption returns an owned local file. A remote JSON response must not
-  // gain the same local-file authority by copying its field values.
   it('accepts only native-owned local media receipts and preserves the file protection lease', async () => {
     const protectLocalFile = vi.fn(() => () => undefined);
     const native = localAgentNetMediaReceipt({ getUrl: 'file:///cache/authenticated.mp4', expiresAt: '2099-01-01T00:00:00Z', protectLocalFile });
@@ -95,8 +91,6 @@ describe("mobile remote media", () => {
       fetchRemoteMedia, presignGet: async () => ({ ...native }),
     })).rejects.toThrow();
   });
-  // Regression: video streaming forced OSS even when authenticated peer bytes
-  // were available. Retention must finish before the staging lease is released.
   it.each([false, true])('owns peer video playback beyond its staging lifetime (copy fails=%s)', async (fails) => {
     const { recordPeerMedia } = await import('@/device-link/peerFileRegistry');
     const staged = { ossKey: '', mimeType: 'video/mp4', size: 3 };
@@ -152,8 +146,6 @@ describe("mobile remote media", () => {
       expect(onOssKey).toHaveBeenCalledExactlyOnceWith('oss/file');
     } finally { releasePeerMedia('file:///cached/pdf'); }
   });
-  // Unit regression: retained sent images must serve original and thumbnail requests
-  // offline. Existing tests covered only remote downloads and already-resolved copies.
   it.each([false, true])('reads a retained sent image offline (thumbnail=%s), with forced repair bypass', async (thumbnail) => {
     const findLocalImage = vi.fn(async () => ({ uri: 'file:///doc/sent.png', size: 100, mimeType: 'image/png' }));
     const fetchRemoteMedia = vi.fn(async () => { throw new Error('NOT_CONNECTED'); });
@@ -250,9 +242,6 @@ describe("mobile remote media", () => {
   });
 
   it("hands the ossKey to onOssKey before presign, so a presign failure is still recoverable", async () => {
-    // presign 失败会让本函数在返回之前抛错 —— 调用方拿不到 resolved 结果,围绕它写的
-    // finally 不会执行,已上传的对象永久遗留(review P1)。onOssKey 让 key 在上传成功那一刻
-    // 就交出去,失败路径也能 best-effort DELETE。
     const order: string[] = [];
     const fetchRemoteMedia = vi.fn(async () => {
       order.push("upload");
@@ -282,13 +271,10 @@ describe("mobile remote media", () => {
     ).rejects.toThrow("relay down");
 
     expect(seen).toEqual(["cindy/device-link/user-1/a.png"]);
-    // 顺序必须是 上传 → 交出 key → presign,否则失败窗口依旧漏。
     expect(order).toEqual(["upload", "onOssKey", "presign"]);
   });
 
   it("accepts a zero-byte file and hands out its OSS key before presign", async () => {
-    // 合法的零字节文件(空 .css / .js)会因 `size > 0` 这条校验先抛错,而被控端的 PUT
-    // 已经完成 —— key 必须在校验**之前**交出去,否则那个对象永久遗留(review P1)。
     const fetchRemoteMedia = vi.fn(async () => ({
       ossKey: "cindy/device-link/user-1/empty.css",
       mimeType: "text/css",
@@ -498,7 +484,6 @@ describe("mobile remote media", () => {
     };
 
     it("swaps the presigned url for the local file and keeps the oss key", () => {
-      // 保留 ossKey 是硬要求:对象仍在世,退屏清理靠它 DELETE。
       expect(
         localCopyResolvedMedia(resolved, {
           uri: "file:///cache/obj-1.png",
@@ -516,7 +501,6 @@ describe("mobile remote media", () => {
     });
 
     it("falls back to the presigned entry when the disk copy is unusable", () => {
-      // 落盘被跳过(单对象超预算)/ 失败 / 落成了非图片:回落原条目,不能返回坏地址。
       expect(localCopyResolvedMedia(resolved, null)).toBeNull();
       expect(localCopyResolvedMedia(resolved, undefined)).toBeNull();
       expect(
@@ -541,8 +525,6 @@ describe("mobile remote media", () => {
         mimeType: "image/png",
         size: 10,
       });
-      // 队列按 isResolvedRemoteMediaFresh 判缓存可用性:本地文件必须恒 fresh,
-      // 否则再次点开又会回到「重新取件 + 重新下载」。
       expect(
         local &&
           isResolvedRemoteMediaFresh(
@@ -561,8 +543,6 @@ describe("mobile remote media", () => {
   });
 });
 
-// Unit: existing stream test only exercised release, not native idle shutdown.
-// Jump the clock past five minutes, then drive one real production poll.
 it('keeps a leased file player alive across native idle expiry, then closes on release', async () => {
   const { openNativeByteStream } = await import('@cindy/agent-net/portable');
   const { recordPeerMediaPlayback } = await import('@/device-link/peerFileRegistry');

@@ -121,7 +121,6 @@ describe('detectClaudeModelMismatch', () => {
   });
 });
 
-// 保护「直连 Anthropic / 第三方供应商点名，Cindy AI 网关与未知来源走通用保底」的归因契约。
 describe('resolveModelMismatchProviderName', () => {
   it.each([
     ['Claude 订阅忽略本机账号别名统一返回 Anthropic', { providerId: 'claude-sub-1', providerName: 'Work Claude', subscriptionKind: 'claude' as const, billingRoute: 'subscription' as const }, 'Anthropic'],

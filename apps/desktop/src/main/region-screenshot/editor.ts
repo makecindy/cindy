@@ -19,7 +19,6 @@ interface EditorDocument {
   selection: RegionRect;
 }
 
-/** Ordinary auxiliary window: hidden prewarm/reuse and bounded recovery use the shared controller. */
 export class ScreenshotEditor {
   private window: BrowserWindow | null = null;
   private ready = false;
@@ -44,7 +43,6 @@ export class ScreenshotEditor {
         return window;
       },
       prewarmWork: false,
-      // Minimizing or switching a macOS Space must retain the current image and annotations.
       pauseWhenHidden: false,
       activityChannel: C.ACTIVITY,
       isOpenSender: (sender) => sender === this.window?.webContents,
@@ -79,7 +77,6 @@ export class ScreenshotEditor {
     ownerScope = activeOwnerScopeKey(),
     composerTarget: RegionScreenshotComposeTarget | null = null,
   ): boolean {
-    // Do not overwrite an unfinished image if another capture reaches Edit.
     if (this.document) return false;
     this.controller.prewarm();
     const window = this.window;
@@ -152,7 +149,6 @@ export class ScreenshotEditor {
       if (!bitmap || bitmap.width !== doc.payload.frame.width || bitmap.height !== doc.payload.frame.height) return false;
       const image = nativeImage.createFromBitmap(Buffer.from(bitmap.data.buffer, bitmap.data.byteOffset, bitmap.data.byteLength), { width: bitmap.width, height: bitmap.height, scaleFactor: 1 });
       if (image.isEmpty()) return false;
-      // A retained editor may still have the locale from its original BEGIN payload.
       const target = action === 'translate'
         ? resolveScreenshotTranslationLanguage(readScreenshotTranslationPreference(), getResolvedMainLocale()) : undefined;
       this.close();

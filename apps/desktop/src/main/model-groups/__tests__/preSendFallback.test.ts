@@ -19,6 +19,7 @@ const bindingsState = vi.hoisted(() => ({
     pickedKey: string;
     at: number;
   } | null,
+  detached: false,
   autoRoutes: [] as ModelGroupRoute[],
   config: null as ModelGroupsConfig | null,
 }));
@@ -33,7 +34,7 @@ vi.mock('../sessionBindings.js', async (importOriginal) => {
     }),
     readModelGroupBindingForDispatch: vi.fn(async () => bindingsState.binding),
     readModelGroupSessionBinding: vi.fn(() => bindingsState.binding),
-    isModelGroupSessionDetachedForDispatch: vi.fn(async () => false),
+    isModelGroupSessionDetachedForDispatch: vi.fn(async () => bindingsState.detached),
   };
 });
 
@@ -56,6 +57,7 @@ vi.mock('../decisionLog.js', () => ({
 describe('smart routing pre-send fallback', () => {
   beforeEach(() => {
     bindingsState.binding = null;
+    bindingsState.detached = false;
     bindingsState.autoRoutes = [];
     bindingsState.config = null;
   });
@@ -108,6 +110,7 @@ describe('smart routing pre-send fallback', () => {
 
     const result = await runModelGroupBeforeSend(
       {
+        commitRoutePick: () => {},
         readSession: async () => ({
           source: 'plugin',
           agentKind: 'cc',
@@ -164,6 +167,7 @@ describe('smart routing pre-send fallback', () => {
       const applySameEngineRoute = vi.fn(async () => routeOutcome);
 
       const result = await runModelGroupBeforeSend({
+        commitRoutePick: () => {},
         readSession: async () => ({ ...current, source: 'plugin' }),
         evaluateTurnRouting,
         applySameEngineRoute,
@@ -179,6 +183,7 @@ describe('smart routing pre-send fallback', () => {
   it('returns immediately for an unbound local task when the remote directory is offline', async () => {
     const locations = vi.fn(() => new Promise<never>(() => {}));
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => 'owner-1',
       localViews: async () => [],
       localAgents: () => ['pi'],
@@ -228,6 +233,7 @@ describe('smart routing pre-send fallback', () => {
 
     let remoteReads = 0;
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => 'owner-1',
       localViews: async () => [],
       localAgents: () => ['claude-code', 'codex', 'pi'],
@@ -295,5 +301,98 @@ describe('smart routing pre-send fallback', () => {
     });
     expect(remoteReads).toBeGreaterThan(readsBefore);
     expect(secondDecision.action).toBe('switch');
+  });
+
+  it.each(['desktop', 'bot'])('recovers an unbound %s ACP session without overriding a live scheduled selection or a detached task', async (source) => {
+    const offlineAcp: ModelGroupCandidate = {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-4-neon',
+      agentDeviceId: 'offline-mac-mini',
+    };
+    const healthyClaude: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+    };
+    const route: ModelGroupRoute = {
+      id: 'route-expert',
+      name: '专家',
+      strategy: 'order',
+      candidates: [offlineAcp, healthyClaude],
+    };
+    const config: ModelGroupsConfig = { routes: [route] };
+    const facts: ModelGroupCandidateFacts[] = [
+      { available: false, acceptsImage: true, modelName: 'Gemini 4 Neon', sourceName: 'Offline Mini', windows: [] },
+      { available: true, acceptsImage: true, modelName: 'Opus 5.5', sourceName: 'Local Anthropic', windows: [] },
+    ];
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const readBotProfileModelGroup = vi.fn(async () => null);
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const baseline = { ...healthyClaude, agentKind: 'claude-code', agentDeviceId: null, scopeId: 'prior-run', effort: null, fastMode: false };
+    const priorBaseline = JSON.stringify(baseline);
+    const runRecovery = (scheduledModelBaseline: string, forceCurrentUnavailable = true, fallbackId = route.id) =>
+      runModelGroupBeforeSend(
+        {
+          commitRoutePick: () => {},
+          readSession: async () => ({
+            source,
+            agentKind: 'acp',
+            providerId: offlineAcp.providerId,
+            model: offlineAcp.model,
+            agentDeviceId: offlineAcp.agentDeviceId ?? null,
+            effort: 'xhigh',
+            fastMode: false,
+            scheduledModelBaseline,
+          }),
+          readBotProfileModelGroup,
+          retireScheduledBaseline,
+          evaluateTurnRouting: async (sid, current, turn) =>
+            evaluateModelGroupBeforeSend(
+              {
+                readBinding: () => bindingsState.binding,
+                config: () => config,
+                candidateFacts: async () => facts,
+                now: () => 20_000,
+              },
+              sid,
+              current,
+              turn,
+            ),
+          applySameEngineRoute: vi.fn(async () => ({ deferred: false, superseded: false })),
+          performCrossSwitch,
+        },
+        'bound-acp-session',
+        {
+          scheduled: true,
+          bootstrapAfterSwitch: false,
+          fallbackSelection: { type: 'route', id: fallbackId },
+          forceCurrentUnavailable,
+        },
+      );
+
+    bindingsState.detached = true;
+    await expect(runRecovery(priorBaseline)).resolves.toEqual({ switched: false });
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+
+    bindingsState.detached = false;
+    await expect(runRecovery(priorBaseline, false)).resolves.toEqual({ switched: false });
+    await expect(runRecovery(JSON.stringify({ ...baseline, pendingBotProfileVersion: 5 })))
+      .resolves.toEqual({ switched: false });
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    const recovered = await runRecovery(priorBaseline);
+    expect(recovered.switched).toBe(true);
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'bound-acp-session',
+      targetAgentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      agentDeviceId: null,
+    }));
+    expect(bindingsState.binding?.selection).toEqual({ type: 'route', id: route.id });
+    expect(retireScheduledBaseline).toHaveBeenCalledExactlyOnceWith('bound-acp-session', priorBaseline, expect.objectContaining({ agentKind: 'cc' }));
+    expect(readBotProfileModelGroup).toHaveBeenCalledTimes(source === 'bot' ? 1 : 0);
+    expect(bindingsState.binding?.pickedKey).toBe(modelGroupCandidateKey(healthyClaude));
+    await expect(runRecovery(priorBaseline, true, 'different-schedule-route')).resolves.toMatchObject({ switched: true });
   });
 });

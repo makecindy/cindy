@@ -1,7 +1,6 @@
 import { BOT_GROUP_ATTACHMENTS_MAX, type BotGroupAttachment } from '../../shared/botGroupChat.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
 
-/** Settles every item a few at a time and preserves input order. */
 export async function settleBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<Array<PromiseSettledResult<R>>> {
   const results: Array<PromiseSettledResult<R>> = new Array(items.length);
   let next = 0;
@@ -55,7 +54,6 @@ export async function downloadTaskAttachments(
   };
 }
 
-/** The values in order, or the first failure in input order (the former serial order). */
 export function settledValues<R>(results: Array<PromiseSettledResult<R>>): R[] {
   const failed = results.find(result => result.status === 'rejected');
   if (failed) throw (failed as PromiseRejectedResult).reason;

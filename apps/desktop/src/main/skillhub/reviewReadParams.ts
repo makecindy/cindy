@@ -1,14 +1,12 @@
 import { isSkillhubCatalogScope } from '../../shared/skillhubCatalog.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-/** Bound authenticated review reads without changing native/team catalog selection. */
 export function reviewReadParams(value: unknown, nameField: 'name' | 'slug') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throwIpcError('INVALID_PARAMS', 'Invalid Skill review request');
   }
   const params = value as Record<string, unknown>;
   const slug = params[nameField];
-  // Existing scan callers may use an empty optional version to request the latest release.
   const version = params.version === '' ? undefined : params.version;
   const catalogScope = params.catalogScope;
   const validText = (text: unknown): text is string => typeof text === 'string'

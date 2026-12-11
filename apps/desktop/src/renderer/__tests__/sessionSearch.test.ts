@@ -1,22 +1,7 @@
-/**
- * sessionSearch — vitest unit tests
- *
- * 覆盖 useSessionSearch 的核心 compute pipeline(下沉到 computeSessionSearchView 纯函数后)。
- * 不依赖 RTL/jsdom —— 纯输入数据 → 输出 view 的逻辑。
- *
- * 配套覆盖关系:
- *   - fuzzyMatch 评分细节 → fuzzyMatch.test.ts
- *   - 高亮 segments 渲染 → highlightSegments.test.ts
- *   - 本文件             → 两者拼接成 search view 的 pipeline 行为
- *   - hook 副作用        → useSessionSearch.ts 表面只剩 useState glue,可视审查保证
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { computeSessionSearchView } from '@/features/cc-agent/lib/sessionSearch';
 import type { Session } from '@/lib/ccAgent.types';
-
-/* ---------------- helpers ---------------- */
 
 function s(partial: Partial<Session> & { id: string; title: string }): Session {
   return {
@@ -43,8 +28,6 @@ const SAMPLE: Session[] = [
   s({ id: '5', title: 'unrelated thing' }),
 ];
 
-/* ---------------- INACTIVE: empty / whitespace query ---------------- */
-
 describe('computeSessionSearchView — INACTIVE (empty / whitespace query)', () => {
   it('empty query returns input by reference + empty matchMap + isFiltering=false', () => {
     const view = computeSessionSearchView(SAMPLE, '');
@@ -59,8 +42,6 @@ describe('computeSessionSearchView — INACTIVE (empty / whitespace query)', () 
     expect(view.isFiltering).toBe(false);
   });
 });
-
-/* ---------------- ACTIVE: non-empty query ---------------- */
 
 describe('computeSessionSearchView — ACTIVE (non-empty query)', () => {
   it('filters out non-matching items', () => {
@@ -82,12 +63,9 @@ describe('computeSessionSearchView — ACTIVE (non-empty query)', () => {
 
   it('orders by score (prefix wins over scattered)', () => {
     const view = computeSessionSearchView(SAMPLE, 'session');
-    // id=4 ("session-grouping refactor") 是真正的前缀,排第一
     expect(view.filtered[0].id).toBe('4');
   });
 });
-
-/* ---------------- edge cases ---------------- */
 
 describe('computeSessionSearchView — edge cases', () => {
   it('empty sessions list with non-empty query → empty filtered + empty matchMap + isFiltering=true', () => {

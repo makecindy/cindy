@@ -15,7 +15,6 @@ import { restoreLocalProjectVisibility } from '../sidebarSettingsStoreCore.js';
 
 const fail = (errorCode: string, message: string) => ({ ok: false as const, errorCode, message });
 
-/** Register an existing folder or use the same allocation/clone flow as the project form. */
 export async function createProject({
   callerSessionId,
   workingDir,

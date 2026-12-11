@@ -1,11 +1,3 @@
-/**
- * source（目录加载/兜底/合并）与 registry（可见性/来源/路由解析）的纯逻辑测试。
- *
- * 2026-07-19 统一重构后:bundled 的 anthropic/openai/xd 是动态清单供应商(零静态模型),
- * registry / resolveRoute 的行为测试统一在「运行时注入后的目录」fixture 上进行
- * (与生产一致:active-catalog 把 SDK 发现 / codex 注册表 / 网关下发注入后再 buildRegistry)。
- */
-
 import { describe, it, expect, vi } from "vitest";
 import { modelRegistryCanonicalJson } from "../modelRegistryCanonical.js";
 
@@ -73,7 +65,6 @@ function model(id: string, extra: Partial<CatalogModel> = {}): CatalogModel {
   };
 }
 
-/** 模拟生产形态:动态清单注入后的目录(active-catalog 合并结果的等价物)。 */
 function runtimeCatalog(): Catalog {
   const clone = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
   for (const p of clone.providers) {
@@ -170,7 +161,6 @@ describe("mergeWithBundled", () => {
     expect(ids).toContain("anthropic");
     expect(ids).toContain("openai");
     expect(ids).toContain("xd");
-    // primary's anthropic wins (only 1 cc model in MINIMAL)
     expect(
       merged.providers.find((p) => p.id === "anthropic")!.models["claude-code"]!
         .length,
@@ -257,7 +247,6 @@ describe("mergeWithBundled", () => {
       "xd",
       "gemini",
     ]);
-    // 远端独有的新供应商追加在 bundled 之后。
     const withExtra: Catalog = {
       version: "2",
       providers: [
@@ -464,10 +453,6 @@ describe("mergeWithBundled", () => {
   });
 
   it("旧远端未声明向量清单时继承 bundled;显式空清单仍是停用语义", () => {
-    // 与 xai 图像清单同一个道理(PR #1707 review):向量清单是客户端新增的 bundled
-    // 元数据,远端 / 本地目录里同 id 的 xd 可能还是升级前的结构。primary 整体优先
-    // 会让旧结构把新字段整段遮掉 → 目录派生空清单 → 设置页"无可用模型"、所有
-    // embed_text 直接 NO_CANDIDATE,能力等于没上线。
     const bundledXd = BUNDLED_CATALOG.providers.find((p) => p.id === "xd")!;
     const oldRemoteXd = JSON.parse(JSON.stringify(bundledXd)) as Provider;
     delete oldRemoteXd.embeddingModels;
@@ -480,7 +465,6 @@ describe("mergeWithBundled", () => {
     expect(inheritedXd?.embeddingModels).toEqual(bundledXd.embeddingModels);
     expect(inheritedXd?.embeddingDefaults).toEqual(bundledXd.embeddingDefaults);
 
-    // 显式 `[]` = "这个供应商不提供向量",不能被 bundled 顶回来。
     const explicitlyDisabled = mergeWithBundled({
       version: "2",
       providers: [{ ...oldRemoteXd, embeddingModels: [] }],
@@ -943,7 +927,6 @@ describe("loadCatalog", () => {
       ...MINIMAL,
       modelRegistry: { ...registry, updatedAt },
     };
-    // 同 updatedAt、内容被悄悄改写 = 非法重发(纠错必须 forward-fix 抬 updatedAt)。
     const mutatedRemote: Catalog = {
       ...MINIMAL,
       modelRegistry: {
@@ -1358,7 +1341,6 @@ describe("registry visibility & sources(运行时注入 fixture)", () => {
     );
   });
 
-  // 2026-11-11 upgrade regression, unit: the display marker must not disconnect saved routes.
   it("keeps imported connection IDs available to saved-route validators", () => {
     const connected = buildRegistry(runtimeCatalog(), { openai: true });
     const original = connected.find(provider => provider.id === "openai")!;
@@ -1535,18 +1517,13 @@ describe("registry visibility & sources(运行时注入 fixture)", () => {
       ],
     };
     const views = buildRegistry(mixedModeCatalog, { xd: true, openai: true });
-    // 显式指定的来源不是聊天来源时拒绝，不改用另一个账号。
     expect(
       effectiveSourceIdForModel(views, "xd", "shared-id", "claude-code"),
     ).toBeNull();
-    // 未显式指定 providerId 时,默认来源同样只能是聊天来源。
     expect(
       effectiveSourceIdForModel(views, null, "shared-id", "claude-code"),
     ).toBe("openai");
 
-    // chatEligibleSourcesForModel 是这份过滤的共享底层——直接断言它自己的输出,
-    // 保证 UI 侧的"有没有可发送来源"判断(ChatInput/useConnectedSource/
-    // isSelectedSourceDisconnected)与路由解析用的是同一份口径,不会互相打架。
     expect(
       chatEligibleSourcesForModel(views, "shared-id", "claude-code").map(
         (p) => p.id,
@@ -1555,10 +1532,6 @@ describe("registry visibility & sources(运行时注入 fixture)", () => {
   });
 
   it("chatEligibleSourcesForModel 不误杀用户自定义供应商显式配置的模型(2026-07 review 第 25 轮)", () => {
-    // flux-image-x 的 id 撞上 /image/ 启发式,但它来自 source:'user' 的自定义供应商且
-    // group 是未知的 custom:*——isAgentSelectableModel 的 userProvider 例外有意放行
-    // (用户显式配置的就是聊天模型)。裸 isChatEligible 会把它从路由/发送门禁里删掉,
-    // 用户配好的模型 UI 显示"没有已连接的来源"、请求发不出去。
     const userProviderCatalog: Catalog = {
       version: "test",
       providers: [
@@ -1606,7 +1579,6 @@ describe("resolveRoute(运行时注入 fixture)", () => {
     openai: true,
     xai: true,
   });
-  // xd 网关地址以内置身份卡(builtin.ts,端点单点)为准;门禁校验其与权威源一致
   const xdRouting = BUNDLED_CATALOG.providers.find(
     (prov) => prov.id === "xd",
   )?.routing;
@@ -1755,8 +1727,6 @@ describe("server-delivered local models", () => {
   });
 });
 
-// Tier: integration. Same loader instance/unchanged code accepts data-only updates;
-// schema negotiation uses one deadline and never blends two profile revisions.
 describe('V6 negotiation', () => {
   it('retries a frozen unknown-version response as V5 once and caches the actual variant', async () => {
     const old = { ...MINIMAL, modelRegistry: { schemaVersion: 5, updatedAt: '2099-01-01T00:00:00.000Z', models: [] } };
@@ -1787,8 +1757,6 @@ it('keeps the accepted complete V6 snapshot when an old server answers with its 
   expect(writeCache).toHaveBeenCalledWith(expect.stringContaining('Version=6'), expect.any(String));
 });
 
-// Upgrading adds `registryRecommendedAgents=1`; an offline first start must still use the
-// V6 snapshot cached under the previous URL instead of dropping to the bundled catalog.
 it('falls back offline to the V6 snapshot cached before the recommendation capability', async () => {
   const cached = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-01T00:00:00.000Z' } };
   const previous = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1';

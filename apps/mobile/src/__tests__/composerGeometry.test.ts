@@ -21,7 +21,6 @@ describe('shared composer bottom edge', () => {
   });
   it('sizes the compact pill to the button only for the same window', () => {
     expect(composerPillHeight(source, 402, 874)).toBe(56);
-    // Without a usable button frame the pill keeps the shared button size.
     expect(composerPillHeight(source, 874, 402)).toBe(composerGeometry.pillHeight);
     expect(composerPillHeight(null, 402, 874)).toBe(composerGeometry.pillHeight);
   });

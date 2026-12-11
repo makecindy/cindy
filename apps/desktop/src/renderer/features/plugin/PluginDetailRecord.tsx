@@ -32,7 +32,6 @@ const PluginDetailLayoutContext = createContext<{
   relaxation: DetailRelaxation;
 } | null>(null);
 
-/** Fit the available detail content at opening and keep the result for the rest of the visit. */
 export function usePluginDetailLayout({
   id, blocks, ready = true, navigationScope, hasParent = false,
 }: {
@@ -78,7 +77,6 @@ export function usePluginDetailLayout({
       return;
     }
     if (!measuringThisVisit) {
-      // Give the text disclosures a layout pass to settle their line counts.
       setMeasuring({ visit, relaxation: { level: 0, blocks } });
       return;
     }
