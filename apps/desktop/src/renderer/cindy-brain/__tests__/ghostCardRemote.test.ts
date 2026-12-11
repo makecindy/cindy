@@ -11,7 +11,7 @@ vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
-import { __resetGhostCardActionsForTest, dispatchGhostCardAction } from '../ghostCardActions';
+import { __resetGhostCardActionsForTest, answerRemoteCardConfirm, dispatchGhostCardAction, getRemoteCardPrompt } from '../ghostCardActions';
 import { getCachedRemoteCardIdentity, readRemoteCardIdentity } from '../useRemoteCardIdentity';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -19,7 +19,12 @@ const route = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'm', e
 
 function stubApi() {
   let push: (payload: { deviceId: string; channel: string; payload: unknown }, stamp?: unknown) => void = () => {};
+  const hiddenListeners = new Set<(hidden: boolean) => void>();
   const api = {
+    onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      hiddenListeners.add(listener);
+      return () => { hiddenListeners.delete(listener); };
+    },
     ghosts: {
       getRemoteCard: vi.fn(async (_device: string, _session: string, callId: string) => ({
         card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
@@ -38,8 +43,12 @@ function stubApi() {
     },
   };
   vi.stubGlobal('window', { electronAPI: api });
-  vi.stubGlobal('document', { visibilityState: 'visible', documentElement: { hasAttribute: () => false } });
-  return { api, push: (...args: Parameters<typeof push>) => push(...args) };
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', documentElement: { hasAttribute: () => false } }));
+  return {
+    api,
+    push: (...args: Parameters<typeof push>) => push(...args),
+    setWindowHidden: (hidden: boolean) => hiddenListeners.forEach(listener => listener(hidden)),
+  };
 }
 
 describe('remote plugin cards', () => {
@@ -265,7 +274,7 @@ describe('remote plugin cards', () => {
 
   it.each(['expiry', 'unmount', 'hidden'] as const)('receives late notices and stops polling on %s', async (stop) => {
     vi.useFakeTimers();
-    const { api } = stubApi();
+    const { api, setWindowHidden } = stubApi();
     const noticeAt = Date.now() + 22_000;
     const poll = vi.fn(() => ({ result: { notifications: Date.now() >= noticeAt ? [{ id: 'late', text: 'Finished' }] : [] } }));
     api.deviceLink.invoke.mockImplementation(async (_device, channel, [rawRequest]) => {
@@ -283,10 +292,68 @@ describe('remote plugin cards', () => {
     expect(getToastSnapshot()).toEqual([expect.objectContaining({ message: 'Finished' })]);
     if (stop === 'expiry') await vi.advanceTimersByTimeAsync(64_000);
     if (stop === 'unmount') release();
-    if (stop === 'hidden') Object.assign(window, { __xdtHiddenAnimationGateLastHidden: true });
+    if (stop === 'hidden') setWindowHidden(true);
     const count = poll.mock.calls.length;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(poll).toHaveBeenCalledTimes(count);
+    if (stop === 'hidden') {
+      await vi.advanceTimersByTimeAsync(54_000);
+      setWindowHidden(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(poll).toHaveBeenCalledTimes(count);
+    }
+  });
+
+  it.each(['poll', 'identity'] as const)('keeps the prompt answerable and delivers a drained notice after hiding during %s', async (stage) => {
+    vi.useFakeTimers();
+    const { api, setWindowHidden } = stubApi();
+    const confirm = { id: 'confirm-1', expiresAt: Date.now() + 30_000 };
+    const reply = { result: { confirms: [confirm], notifications: [{ id: 'notice-1', text: 'Please confirm' }] } };
+    let finish!: () => void;
+    const pending = (value: unknown) => new Promise(resolve => { finish = () => resolve(value); });
+    const poll = vi.fn().mockReturnValue({ result: { confirms: [confirm] } });
+    poll.mockImplementationOnce(() => stage === 'poll' ? pending(reply) : reply);
+    const answer = vi.fn();
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [rawRequest]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) {
+        const identity = { display: { title: 'GitHub' } };
+        return stage === 'identity' ? pending(identity) : identity;
+      }
+      const request = rawRequest as { actionId: string; input?: unknown };
+      if (request.actionId === 'open-interaction') return { result: { pageId: 'page-1' } };
+      if (request.actionId === 'poll') return poll();
+      if (request.actionId === 'answer') answer(request.input);
+      return { effects: [] };
+    });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'hide-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('hide-card', 'pr:publish')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(500);
+    const existingPrompt = getRemoteCardPrompt('hide-card');
+    if (stage === 'identity') {
+      expect(existingPrompt).toMatchObject({ kind: 'confirm', confirm });
+      setWindowHidden(true);
+    } else {
+      Object.assign(document, { visibilityState: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    finish();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(getToastSnapshot()).toEqual([]);
+    if (stage === 'identity') setWindowHidden(false);
+    else {
+      Object.assign(document, { visibilityState: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(poll).toHaveBeenCalledTimes(2);
+    expect(getToastSnapshot()).toEqual([expect.objectContaining({ message: 'Please confirm', source: { name: 'GitHub' } })]);
+    const prompt = getRemoteCardPrompt('hide-card');
+    if (existingPrompt) expect(prompt).toBe(existingPrompt);
+    expect(prompt?.kind === 'confirm' && await answerRemoteCardConfirm(prompt, true)).toBe(true);
+    expect(answer).toHaveBeenCalledWith({ pageId: 'page-1', confirmId: 'confirm-1', confirmed: true });
   });
 
   it('bounds cached identities and does not restore a previous owner’s in-flight result', async () => {

@@ -378,7 +378,8 @@ function CardControls({
   useEffect(() => { if (readonly) uploadAbort.current?.abort(); }, [readonly]);
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
-  const noticeGeneration = useRef(0);
+  const noticeClickGeneration = useRef(0);
+  const activeNoticePoll = useRef<{ pageId: string; reply: Promise<PluginPagePoll> } | undefined>(undefined);
   const page = useRef<string | undefined>(undefined);
   const [lease, setLease] = useState<string>();
   const [foreground, setForeground] = useState(
@@ -479,7 +480,6 @@ function CardControls({
     unconfirmedChange.current = false;
     setUnknown(false);
     setActionFailed(false);
-    noticeGeneration.current += 1;
     setPluginNotice("");
   }, [revision]);
   useEffect(() => {
@@ -513,17 +513,22 @@ function CardControls({
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      if (disposed || !current()) return;
-      const expectedNoticeGeneration = noticeGeneration.current;
-      const expectedRevision = revisionRef.current;
+      const previous = activeNoticePoll.current;
+      if (previous?.pageId === lease) await previous.reply.catch(() => {});
+      if (disposed || !current() || page.current !== lease) return;
+      const expectedNoticeClick = noticeClickGeneration.current;
+      const token = lifetime.current;
+      const pendingPoll = {
+        pageId: lease,
+        reply: invokePlugin<PluginPagePoll>(invoke, deviceId, pluginId, "poll", { pageId: lease, after: 0 }),
+      };
+      activeNoticePoll.current = pendingPoll;
       try {
-        const result = await invokePlugin<PluginPagePoll>(
-          invoke,
-          deviceId,
-          pluginId,
-          "poll",
-          { pageId: lease, after: 0 },
-        );
+        const result = await pendingPoll.reply;
+        if (lifetime.current === token && current() && page.current === lease && noticeClickGeneration.current === expectedNoticeClick) {
+          const latestNotice = result.notifications?.map(item => typeof item?.text === "string" ? item.text.trim() : "").filter(Boolean).at(-1);
+          if (latestNotice) setPluginNotice(latestNotice);
+        }
         if (!disposed && current()) {
           setConfirm(result.confirms[0]);
           setModelRequest(result.modelPickers?.find(request => request.requestId !== lastAnsweredModel.current));
@@ -531,10 +536,6 @@ function CardControls({
             (intent): intent is Extract<NativeIntent, { kind: 'preview' }> =>
               intent.kind === 'preview' && !dismissedPreviews.current.has(intent.id),
           ));
-          if (noticeGeneration.current === expectedNoticeGeneration && revisionRef.current === expectedRevision) {
-            const latestNotice = result.notifications?.map(item => typeof item?.text === "string" ? item.text.trim() : "").filter(Boolean).at(-1);
-            if (latestNotice) setPluginNotice(latestNotice);
-          }
         }
       } catch (error) {
         if (!disposed && current()) {
@@ -548,6 +549,8 @@ function CardControls({
             return;
           }
         }
+      } finally {
+        if (activeNoticePoll.current === pendingPoll) activeNoticePoll.current = undefined;
       }
       if (!disposed && current()) timer = setTimeout(() => void poll(), 1000);
     };
@@ -582,6 +585,7 @@ function CardControls({
     const token = lifetime.current,
       expectedRevision = revision;
     const expectedChangeGeneration = changeGeneration.current;
+    const previousPoll = !passive && activeNoticePoll.current?.pageId === page.current ? activeNoticePoll.current : undefined;
     const valid = () =>
       token.active &&
       lifetime.current === token &&
@@ -597,7 +601,7 @@ function CardControls({
       inFlightClick.current = click;
       setLocalClick(click);
       setActionFailed(false);
-      noticeGeneration.current += 1;
+      noticeClickGeneration.current += 1;
       setPluginNotice("");
     }
     const endClick = () => {
@@ -611,6 +615,7 @@ function CardControls({
         if (unconfirmedChange.current)
           throw new Error("CARD_FORM_SYNC_FAILED");
       }
+      if (previousPoll) await previousPoll.reply.catch(() => {});
       if (!page.current) {
         let opened: { pageId: string };
         try {

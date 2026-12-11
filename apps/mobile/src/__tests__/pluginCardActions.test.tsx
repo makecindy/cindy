@@ -1522,12 +1522,14 @@ it.each(['slow', 'unconfirmed'] as const)('shows plugin notifications alongside 
   expect(container.textContent).not.toContain(noticeText);
 });
 
-it.each(['revision', 'click'] as const)('does not restore a notice from a poll started before a new %s', async change => {
+it.each(['revision', 'click'] as const)('preserves notice delivery when an in-flight poll overlaps a new %s', async change => {
   vi.useFakeTimers();
   let resolvePoll!: (reply: unknown) => void;
+  const dispatch = vi.fn();
   h.invoke.mockImplementation(async (_device, _channel, [action]) => {
     if (action.actionId === 'open-interaction') return { result: { pageId: 'pr-page' } };
     if (action.actionId === 'poll') return new Promise(resolve => { resolvePoll = resolve; });
+    if (action.actionId === 'pr:publish') dispatch();
     return { effects: [] };
   });
   const container = document.createElement('div'), root = createRoot(container);
@@ -1541,8 +1543,11 @@ it.each(['revision', 'click'] as const)('does not restore a notice from a poll s
   await act(async () => click());
   expect(resolvePoll).toBeDefined();
   await act(async () => { if (change === 'revision') render('2'); else click(); });
-  await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'old', text: 'Old notice' }] } }));
-  expect(container.textContent).not.toContain('Old notice');
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'first', text: 'First reply' }] } }));
+  expect(dispatch).toHaveBeenCalledTimes(change === 'click' ? 2 : 1);
+  if (change === 'revision') expect(container.textContent).toContain('First reply');
+  else expect(container.textContent).not.toContain('First reply');
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'new', text: 'New notice' }] } }));
   expect(container.textContent).toContain('New notice');

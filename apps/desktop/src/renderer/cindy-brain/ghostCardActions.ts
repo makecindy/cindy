@@ -8,7 +8,7 @@ import {
   type PluginPagePoll,
 } from '@cindy/device-link';
 import { readGhostCardFormChange } from '@cindy/maker-shared/ghost-card-form';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { toast } from '@/lib/toast';
 import type { GhostCardModelSelection } from '../../shared/ghost';
@@ -152,7 +152,8 @@ interface Poller {
   callId: string;
   sessionId: string;
   promptUntil: number;
-  wake?: () => void;
+  schedule?: (delay?: number) => void;
+  dispose?: () => void;
   timer?: ReturnType<typeof setTimeout>;
   prompt?: RemoteCardPrompt;
   answered: Set<string>;
@@ -168,9 +169,8 @@ function currentDocumentLocale(): string {
     || 'en';
 }
 
-function canReadCardInteraction(lease: Lease, sessionId: string): boolean {
+function isCardInteractionCurrent(lease: Lease, sessionId: string): boolean {
   return isDataOwnerGenerationCurrent(lease.owner)
-    && document.visibilityState !== 'hidden' && !isWindowHidden()
     && isRemoteCardSessionRetained(lease.deviceId, sessionId);
 }
 
@@ -200,16 +200,16 @@ function deliverRemoteCardNotices(
   lease: Lease,
   sessionId: string,
   notices: ReadonlyArray<{ text: string; tone?: unknown }>,
+  display: (deliver: () => void) => void,
 ): void {
   const locale = currentDocumentLocale();
   const cached = getCachedRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, locale);
   if (cached) {
-    showRemoteCardNoticeToasts(lease.pluginId, cached, notices);
+    display(() => showRemoteCardNoticeToasts(lease.pluginId, cached, notices));
     return;
   }
   void readRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, locale).then((identity) => {
-    if (!canReadCardInteraction(lease, sessionId)) return;
-    showRemoteCardNoticeToasts(lease.pluginId, identity, notices);
+    display(() => showRemoteCardNoticeToasts(lease.pluginId, identity, notices));
   });
 }
 
@@ -222,6 +222,7 @@ function stopPolling(key: string): void {
   if (!poller) return;
   if (poller.timer) clearTimeout(poller.timer);
   pollers.delete(key);
+  poller.dispose?.();
   if (poller.prompt) notifyPrompts();
 }
 
@@ -231,8 +232,8 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
     const wasIdle = Date.now() >= existing.promptUntil;
     existing.callId = callId;
     existing.sessionId = sessionId;
-    existing.promptUntil = Date.now() + PROMPT_WINDOW_MS;
-    if (wasIdle) existing.wake?.();
+    existing.promptUntil = Math.max(existing.promptUntil, Date.now() + PROMPT_WINDOW_MS);
+    if (wasIdle) existing.schedule?.(POLL_INTERVAL_MS / 2);
     return;
   }
   stopPolling(key);
@@ -245,21 +246,55 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
     seenNotices: new Set(),
   };
   pollers.set(key, poller);
-  const canPoll = () => canReadCardInteraction(lease, poller.sessionId);
+  let windowHidden = isWindowHidden();
+  let inFlight = false;
+  const deferredNotices: Array<() => void> = [];
+  const visible = () => !windowHidden && document.visibilityState !== 'hidden';
+  const active = () => pollers.get(key) === poller;
   const deadline = () => Math.max(poller.promptUntil, lease.usedAt + LEASE_IDLE_MS);
+  const current = () => isCardInteractionCurrent(lease, poller.sessionId);
+  const whenVisible = (sourceSessionId: string, deliver: () => void): void => {
+    if (!isCardInteractionCurrent(lease, sourceSessionId)) return;
+    if (visible()) deliver();
+    else if (active()) {
+      if (deferredNotices.length >= 16) deferredNotices.shift();
+      deferredNotices.push(() => { if (isCardInteractionCurrent(lease, sourceSessionId)) deliver(); });
+    }
+  };
+  const schedule = (delay?: number) => {
+    if (!active()) return;
+    if (poller.timer) clearTimeout(poller.timer);
+    poller.timer = undefined;
+    const now = Date.now();
+    const remaining = deadline() - now;
+    if (!current() || remaining <= 0) return stopPolling(key);
+    if (!visible()) {
+      poller.timer = setTimeout(schedule, remaining);
+      return;
+    }
+    for (const deliver of deferredNotices.splice(0)) deliver();
+    if (inFlight) return;
+    const interval = now < poller.promptUntil ? POLL_INTERVAL_MS : NOTICE_POLL_INTERVAL_MS;
+    poller.timer = setTimeout(() => void tick(), Math.min(delay ?? interval, remaining));
+  };
   const tick = async () => {
     poller.timer = undefined;
-    if (pollers.get(key) !== poller) return;
-    if (!canPoll() || Date.now() > deadline()) return stopPolling(key);
+    if (!active()) return;
+    if (!current() || Date.now() > deadline()) return stopPolling(key);
+    if (!visible()) return schedule();
+    const sourceSessionId = poller.sessionId;
+    inFlight = true;
     let result: PluginPagePoll | undefined;
     try {
       result = await invokePlugin<PluginPagePoll>(lease.deviceId, lease.pluginId, 'poll', { pageId: lease.pageId, after: 0 });
     } catch {
-      if (pollers.get(key) === poller) dropLease(key, lease);
+      if (active()) dropLease(key, lease);
       return;
+    } finally {
+      inFlight = false;
     }
-    if (pollers.get(key) !== poller) return;
-    if (!canPoll()) return stopPolling(key);
+    if (!active()) return;
+    if (!current() || Date.now() > deadline()) return stopPolling(key);
     const notices = (result?.notifications ?? []).filter((item) => {
       if (!item || typeof item.id !== 'string' || typeof item.text !== 'string') return false;
       if (!item.text.trim() || poller.seenNotices.has(item.id)) return false;
@@ -270,9 +305,12 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
       poller.seenNotices.add(item.id);
       return true;
     });
-    if (notices.length) deliverRemoteCardNotices(lease, poller.sessionId, notices);
-    const confirm = result?.confirms?.find((item) => !poller.answered.has(item.id));
-    const request = result?.modelPickers?.find((item) => !poller.answered.has(item.requestId));
+    if (notices.length) whenVisible(sourceSessionId, () => {
+      deliverRemoteCardNotices(lease, sourceSessionId, notices, (deliver) => whenVisible(sourceSessionId, deliver));
+    });
+    const now = Date.now();
+    const confirm = result?.confirms?.find((item) => item.expiresAt > now && !poller.answered.has(item.id));
+    const request = result?.modelPickers?.find((item) => item.expiresAt > now && !poller.answered.has(item.requestId));
     const next: RemoteCardPrompt | undefined = confirm
       ? { kind: 'confirm', callId: poller.callId, confirm }
       : request
@@ -285,18 +323,23 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
     }
     const expiresAt = next?.kind === 'confirm' ? next.confirm.expiresAt : next?.request.expiresAt;
     if (expiresAt) poller.promptUntil = Math.max(poller.promptUntil, expiresAt);
-    const now = Date.now();
-    const remaining = deadline() - now;
-    if (remaining <= 0) return stopPolling(key);
-    const interval = now < poller.promptUntil ? POLL_INTERVAL_MS : NOTICE_POLL_INTERVAL_MS;
-    poller.timer = setTimeout(() => void tick(), Math.min(interval, remaining));
+    schedule();
   };
-  poller.wake = () => {
-    if (!poller.timer) return;
-    clearTimeout(poller.timer);
-    poller.timer = setTimeout(() => void tick(), POLL_INTERVAL_MS / 2);
+  const onVisibilityChange = () => schedule(0);
+  const unsubscribeOwner = subscribeDataOwnerGeneration(onVisibilityChange);
+  const unsubscribeHidden = window.electronAPI.onWindowHiddenChange?.((hidden) => {
+    windowHidden = hidden;
+    onVisibilityChange();
+  });
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  poller.dispose = () => {
+    unsubscribeOwner();
+    unsubscribeHidden?.();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    deferredNotices.length = 0;
   };
-  poller.timer = setTimeout(() => void tick(), POLL_INTERVAL_MS / 2);
+  poller.schedule = schedule;
+  schedule(POLL_INTERVAL_MS / 2);
 }
 
 export function getRemoteCardPrompt(callId: string): RemoteCardPrompt | undefined {
@@ -317,7 +360,12 @@ export function subscribeRemoteCardPrompts(listener: () => void): () => void {
 }
 
 function pollerFor(prompt: RemoteCardPrompt): [string, Poller] | undefined {
-  for (const entry of pollers) if (entry[1].prompt === prompt) return entry;
+  const expiresAt = prompt.kind === 'confirm' ? prompt.confirm.expiresAt : prompt.request.expiresAt;
+  if (expiresAt <= Date.now()) return;
+  for (const entry of pollers) {
+    const poller = entry[1];
+    if (poller.prompt === prompt && isCardInteractionCurrent(poller.lease, poller.sessionId)) return entry;
+  }
   return undefined;
 }
 
@@ -331,6 +379,7 @@ function settle(key: string, poller: Poller, answeredId: string): void {
     const now = Date.now();
     poller.lease.usedAt = now;
     poller.promptUntil = Math.max(poller.promptUntil, now + PROMPT_WINDOW_MS);
+    poller.schedule?.();
   }
 }
 
