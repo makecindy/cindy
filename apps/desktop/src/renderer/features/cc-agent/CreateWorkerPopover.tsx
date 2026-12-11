@@ -1,3 +1,4 @@
+import { readDraftWorkerProjectContext, type DraftWorkerLeadProject } from './draftWorkerProject';
 import {
   useWorkerProjectSelection,
   workerProjectName,
@@ -245,6 +246,7 @@ export interface CreateWorkerPopoverProps {
     editDraft?: WorkerTeamDraft;
     newTask?: {
       draftKey?: string;
+      leadProject?: DraftWorkerLeadProject;
       seedDraft?: WorkerTeamDraft;
       recheckMembers?: ReadonlySet<string>;
       recheckPermissionDefaults?: boolean;
@@ -276,6 +278,7 @@ interface TeamEditorContext {
   newTaskHostDialogueSupported?: boolean;
   recheckMembers?: ReadonlySet<string>;
   readBaseContext: () => Promise<WorkerProjectContext>;
+  draftLeadProject?: DraftWorkerLeadProject;
   report: (id: string, prepared: PreparedTeamMember | null) => void;
 }
 
@@ -396,13 +399,16 @@ function CreateWorkerPopoverForm({
       return { ...memory, draft: next };
     });
   }, [teamDraftScope, updateTeamMemory]);
+  const draftLeadProject = teamEnable?.newTask?.leadProject;
   const editingTeamMember = !!teamMember;
   const inactiveTeamMember = teamMember?.inactive === true;
   const readTeamBaseContext = useMemo(() => {
     let request: Promise<WorkerProjectContext> | undefined;
     return () => {
       request ??= Promise.resolve().then(() => {
-        if (!leadSessionId || !isDataOwnerGenerationCurrent(owner)) throw new Error('Orca team owner changed');
+        if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Orca team owner changed');
+        if (draftLeadProject) return readDraftWorkerProjectContext(draftLeadProject);
+        if (!leadSessionId) throw new Error('Orca team Lead session is unavailable');
         return window.electronAPI.localDb.orcaWorkflows.projectContext(leadSessionId);
       }).catch(error => {
         request = undefined;
@@ -410,7 +416,7 @@ function CreateWorkerPopoverForm({
       });
       return request;
     };
-  }, [leadSessionId, open, owner]);
+  }, [draftLeadProject, leadSessionId, open, owner]);
   const reportPrepared = useCallback((id: string, next: PreparedTeamMember | null) => {
     setPreparedMembers(current => {
       const existing = current.get(id);
@@ -720,7 +726,8 @@ function CreateWorkerPopoverForm({
   const linkedDevices = useDeviceLinkDeviceList();
   const peerLinks = usePeerLinks(open && showTeam && !leadDeviceId, 'push');
   const leadComputer = linkedDevices?.find(device => device.deviceId === leadDeviceId);
-  const projectTargetEnabled = projectSelectionEnabled && !!leadSessionId
+  const draftProject = teamMember?.context.draftLeadProject;
+  const projectTargetEnabled = projectSelectionEnabled && (!!leadSessionId || !!draftProject)
     && !sshRemote && !executionDeviceId && !isSidebarWindow() && !isSharedTaskPeer(leadDeviceId ?? '');
   const projectEnabled = projectTargetEnabled && (!leadDeviceId
     || (!hostCaps.loading && !hostCaps.error && hostCaps.capabilities?.supportsOrcaWorkerProject === true));
@@ -729,6 +736,7 @@ function CreateWorkerPopoverForm({
     deviceId: leadDeviceId,
     active: projectTargetEnabled,
     draft: { value: draft.project, onChange: setProjectDraft },
+    draftLeadProject: draftProject,
     readBaseContext: teamMember?.context.readBaseContext ?? (teamAvailable ? readTeamBaseContext : undefined),
     keepExplicitCurrentProject: Boolean(teamMember?.context.props.companionLaunchContext),
     windows: leadComputer?.platform === 'win32',
@@ -2360,6 +2368,7 @@ function CreateWorkerPopoverForm({
       : newLocalTeamCapabilities?.supportsOrcaWorkerDialogue === true,
     recheckMembers: teamEnable?.newTask?.recheckMembers,
     readBaseContext: readTeamBaseContext,
+    draftLeadProject,
     report: reportPrepared,
   } : null;
 

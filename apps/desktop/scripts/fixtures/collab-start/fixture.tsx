@@ -85,6 +85,7 @@ const buddies = [
 ];
 
 let submitted: CreateWorkerForm | null = null;
+let submittedTeam: readonly { form: CreateWorkerForm }[] = [];
 const teamWorkers: Array<{ id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }> = [];
 const firstReceipt = Promise.withResolvers<void>();
 const newTaskDeviceDirectory = Promise.withResolvers<{ devices: DeviceLinkDeviceView[] }>();
@@ -105,6 +106,7 @@ const remoteRoles = {
 Object.assign(window, {
   collabStart: {
     submitted: () => submitted,
+    submittedTeam: () => submittedTeam,
     remoteRoleCalls: () => remoteRoleCalls,
     releaseTeamFirst: () => firstReceipt.resolve(),
     teamMembers: () => teamWorkers.map(({ label }) => label),
@@ -342,9 +344,10 @@ function Fixture({ scenario }: { scenario: string }) {
   const viewId = 'fixture-lead-view';
   const { run } = useOrcaTeamEnableRun('fixture-lead', viewId);
   const addWorker = scenario === 'add-worker';
+  const newTaskTeam = scenario === 'new-task-worker-project';
   const remote = scenario === 'remote' || scenario === 'permission-remote-window-unavailable';
   const props: CreateWorkerPopoverProps = {
-    leadSessionId: scenario === 'draft' ? undefined : 'fixture-lead',
+    leadSessionId: scenario === 'draft' || newTaskTeam ? undefined : 'fixture-lead',
     ...(remote ? { deviceId: 'studio' } : {}),
     open,
     onClose: () => setOpen(false),
@@ -359,6 +362,17 @@ function Fixture({ scenario }: { scenario: string }) {
       requireWorkerPermissionModeSupport: true,
     }),
     executionDevicesEnabled: !remote,
+    teamEnable: newTaskTeam ? {
+      leadName: 'Cindy',
+      newTask: {
+        leadProject: { workingDir: lead.directory, worktreePath: '/projects/cindy/.cindy-worktrees/lead', projects },
+      },
+      onSubmit: (members) => {
+        submittedTeam = members;
+        setOpen(false);
+        return true;
+      },
+    } : undefined,
   };
   return (
     <>
@@ -366,7 +380,7 @@ function Fixture({ scenario }: { scenario: string }) {
       Reopen
     </button>
     {scenario === 'team-enable' && <TeamChat viewId={viewId} />}
-    {addWorker || scenario === 'draft'
+    {addWorker || scenario === 'draft' || newTaskTeam
       ? <CreateWorkerPopover {...props} />
       : <OrcaTeamEnableDialog {...props} viewId={viewId} eligible={!remote} leadName="Cindy" enableFirst={enableFirst} onFirstCreated={() => {}} />}
     </>
@@ -391,7 +405,8 @@ void mountPage({
   route: '/',
   host: (ctx) => {
     const teamEntry = ctx.page === 'orca-team-enable';
-    if (teamEntry && !crypto.randomUUID) {
+    const draftProjects = ctx.page === 'orca-new-task-worker-project';
+    if ((teamEntry || draftProjects) && !crypto.randomUUID) {
       Object.defineProperty(crypto, 'randomUUID', { value: () => {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
         bytes[6] = (bytes[6] & 15) | 64;
@@ -431,7 +446,15 @@ void mountPage({
         }
         return { defaultMode: 'bypassPermissions', override: workerPermissionOverride(readWorkerCreationPrefs(), owner.dataOwnerId) };
       },
+      ...(draftProjects ? {
+        fsBrowse: { statPath: async (directory: string) => ({ kind: 'dir' as const, resolvedPath: directory }) },
+        worktreeDetectCwd: async ({ cwd }: { cwd: string }) => ({
+          isGitRepo: true, isInsideWorktree: cwd.includes('.cindy-worktrees'),
+          repoRoot: cwd, currentBranch: cwd.includes('.cindy-worktrees') ? 'lead-preview' : 'main',
+        }),
+      } : {}),
       maker: {
+        ...(draftProjects ? { plugins: { getState: async () => ({ effectiveEnabled: true }) } } : {}),
         getCapabilities: async () => ctx.case === 'new-task'
           ? { ...capabilities, supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true }
           : capabilities,
@@ -466,6 +489,11 @@ void mountPage({
           getState: async () => ({ linkStatus: 'online' }),
           listDevices: () => newTaskDeviceDirectory.promise,
         } : {}),
+        ...(draftProjects ? {
+          listDevices: async () => ({ devices: [{
+            deviceId: 'studio', name: 'Mac Studio', platform: 'darwin', online: true, remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+          }] }),
+        } : {}),
         onControlTargetChanged: subscription('controlTarget'),
         onRemotePush: subscription('remotePush'),
         onPeerLinkReset: subscription('peerReset'),
@@ -475,6 +503,15 @@ void mountPage({
           if (remoteWindowUnavailable && channel === 'maker:worker-permission-preference') {
             if (args.length) throw new Error('[PRECONDITION_FAILED] worker-prefs-window-unavailable');
             return { defaultMode: 'auto', override: 'bypassPermissions' };
+          }
+          if (draftProjects && channel === 'local-db:recent-workdirs:list') {
+            return [{ path: '/srv/projects/graphics', exists: true, lastUsedAt: '2026-07-01T00:00:00Z' }];
+          }
+          if (draftProjects && channel === 'fs:list-dir') {
+            return { resolvedPath: '/srv/projects', parent: '/srv', entries: [{ name: 'graphics', path: '/srv/projects/graphics', kind: 'dir' }] };
+          }
+          if (draftProjects && channel === 'fs:stat-path') {
+            return { kind: 'dir', resolvedPath: (args[0] as { path: string }).path };
           }
           if (channel === 'maker:worker-roles:get') return remoteRoles;
           if (channel === 'maker:worker-roles:apply') {
@@ -494,7 +531,7 @@ void mountPage({
           bots: { list: async () => buddies },
         } : {}),
         orcaWorkflows: {
-          ...(teamEntry ? {
+          ...(teamEntry || draftProjects ? {
             listWorkersByLeads: async () => ({ 'fixture-lead': teamWorkers }),
             getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
             getByLeadSession: async () => null,
@@ -528,7 +565,7 @@ void mountPage({
         },
       },
       getNewMakerWorktreeBranchPreference: async () => null,
-      worktreeListBranches: async () => ({ branches: ['main'] }),
+      worktreeListBranches: async () => ({ branches: draftProjects ? ['main', 'feature-worker'] : ['main'] }),
     };
   },
   render: (ctx) => {
@@ -547,8 +584,9 @@ void mountPage({
         },
       });
     }
+    const draftScenario = ctx.page === 'orca-new-task-worker-project' ? 'new-task-worker-project' : ctx.case;
     return ctx.page === 'orca-team-enable' && ctx.case === 'new-task'
       ? <NewTaskTeamFixture />
-      : <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : ctx.case} />;
+      : <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : draftScenario} />;
   },
 });
