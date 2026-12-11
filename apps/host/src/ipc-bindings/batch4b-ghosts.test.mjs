@@ -849,23 +849,25 @@ test('ghosts:session-focused dispatches did-session-switched for older remote se
   const ctx = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-archive');
   assert.ok(ctx);
   assert.equal(
-    await mirrorCache.upsertRemoteSessionSwitchEntries(
-      'peer-archive',
-      [
-        { id: 'archived-500', status: 'archived', source: 'desktop', orcaRole: 'lead', agentKind: 'codex' },
-        {
-          id: 'archived-worker-501',
-          status: 'archived',
-          source: 'desktop',
-          orcaRole: 'worker',
-          orcaLeadSessionId: 'archived-500',
-          agentKind: 'cc',
-        },
-        { id: 'archived-bot-502', status: 'archived', source: 'bot', orcaRole: null },
-      ],
-      ctx,
-      'focus',
-    ),
+    (
+      await mirrorCache.upsertRemoteSessionSwitchEntries(
+        'peer-archive',
+        [
+          { id: 'archived-500', status: 'archived', source: 'desktop', orcaRole: 'lead', agentKind: 'codex' },
+          {
+            id: 'archived-worker-501',
+            status: 'archived',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'archived-500',
+            agentKind: 'cc',
+          },
+          { id: 'archived-bot-502', status: 'archived', source: 'bot', orcaRole: null },
+        ],
+        ctx,
+        'focus',
+      )
+    ).written,
     true,
   );
 

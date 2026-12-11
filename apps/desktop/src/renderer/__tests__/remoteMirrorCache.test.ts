@@ -27,8 +27,9 @@ import { projectHistoryView, type HistoryViewSnapshot } from '@cindy/maker-share
 import { decodeRemoteHistory, encodeRemoteHistory, fitsRemoteHistoryCache } from '../../shared/remoteHistoryCache';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
-import { getSessionOnDevice, listMessagesFor } from '@/lib/makerTransport';
+import { listMessagesFor } from '@/lib/makerTransport';
 import { collectSessionListSnapshot } from '@/features/device-link/refreshRemoteSessions';
+import type { MirrorCacheSwitchIndexChangedPayload } from '../../shared/deviceLinkIpc';
 import {
   cancelSessionListPersist,
   clearCachedDevice,
@@ -213,9 +214,21 @@ const putSessionList = vi.fn<
   return { ok: true as const, written: true, persistedSessionIdsByDevice };
 });
 const clearCache = vi.fn(async () => ({ ok: true as const }));
+const switchIndexListeners = new Set<(payload: MirrorCacheSwitchIndexChangedPayload) => void>();
+const onSwitchIndexChanged = vi.fn((cb: (payload: MirrorCacheSwitchIndexChangedPayload) => void) => {
+  switchIndexListeners.add(cb);
+  return () => {
+    switchIndexListeners.delete(cb);
+  };
+});
+
+function emitSwitchIndexChanged(payload: MirrorCacheSwitchIndexChangedPayload): void {
+  for (const listener of switchIndexListeners) listener(payload);
+}
 
 function stubApi(): void {
   const onNoop = vi.fn(() => vi.fn());
+  switchIndexListeners.clear();
   vi.stubGlobal('window', {
     dispatchEvent: vi.fn(),
     electronAPI: {
@@ -239,6 +252,7 @@ function stubApi(): void {
           getSessionList,
           putSessionList,
           clear: clearCache,
+          onSwitchIndexChanged,
         },
       },
     },
@@ -1943,31 +1957,75 @@ describe('列表快照的采集口径', () => {
     }
   });
 
-  it('tracks verified switch-index remote sessions independently across list, getSessionOnDevice, clearDevice, and owner reset', async () => {
+  it('tracks verified switch-index remote sessions only from confirmed index broadcasts and advances versions monotonically across clear and re-persist', async () => {
     setDataOwnerGeneration('owner-a', 1);
     clearMirrorCacheAccountState();
     const notifications = vi.fn();
     const unsubscribe = subscribeVerifiedRemoteSessions(notifications);
     try {
-      noteVerifiedRemoteSessions('dev-a', [{ id: 'archived-500', status: 'archived' }]);
-      noteVerifiedRemoteSessions('dev-a', [{ id: 'archived-500', status: 'archived' }]);
-      noteVerifiedRemoteSessions(sharedTaskHostPeer('task-1', 'host-1'), [
-        { id: 'scoped-1', status: 'active' },
-      ]);
-      expect(isRemoteSessionVerifiedInSwitchIndex('archived-500')).toBe(true);
-      expect(remoteSessionVerifiedVersion('archived-500')).toBe(1);
+      emitSwitchIndexChanged({
+        deviceId: sharedTaskHostPeer('task-1', 'host-1'),
+        upsertedIds: ['scoped-1'],
+        changedIds: ['scoped-1'],
+      });
       expect(isRemoteSessionVerifiedInSwitchIndex('scoped-1')).toBe(false);
+      expect(notifications).not.toHaveBeenCalled();
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-a',
+        upsertedIds: ['archived-500'],
+        changedIds: ['archived-500'],
+      });
+      const v1 = remoteSessionVerifiedVersion('archived-500');
+      expect(isRemoteSessionVerifiedInSwitchIndex('archived-500')).toBe(true);
+      expect(v1).toBeGreaterThan(0);
       expect(notifications).toHaveBeenCalledTimes(1);
 
-      invoke.mockResolvedValueOnce({ id: 'archived-500', status: 'archived', source: 'desktop' } as never);
-      await getSessionOnDevice('archived-500', 'dev-a');
-      await Promise.resolve();
-      expect(remoteSessionVerifiedVersion('archived-500')).toBe(2);
+      emitSwitchIndexChanged({
+        deviceId: 'dev-a',
+        upsertedIds: ['archived-500'],
+        changedIds: [],
+      });
+      expect(remoteSessionVerifiedVersion('archived-500')).toBe(v1);
+      expect(notifications).toHaveBeenCalledTimes(1);
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-a',
+        upsertedIds: ['archived-500'],
+        changedIds: ['archived-500'],
+      });
+      const v2 = remoteSessionVerifiedVersion('archived-500');
+      expect(v2).toBeGreaterThan(v1);
       expect(notifications).toHaveBeenCalledTimes(2);
 
-      invoke.mockRejectedValueOnce(new Error('[NOT_FOUND] gone'));
-      await expect(getSessionOnDevice('archived-500', 'dev-a')).rejects.toThrow(/NOT_FOUND/);
-      await Promise.resolve();
+      emitSwitchIndexChanged({ deviceId: 'dev-a', cleared: true });
+      expect(isRemoteSessionVerifiedInSwitchIndex('archived-500')).toBe(false);
+      expect(remoteSessionVerifiedVersion('archived-500')).toBe(0);
+      emitSwitchIndexChanged({
+        deviceId: 'dev-a',
+        upsertedIds: ['archived-500'],
+        changedIds: ['archived-500'],
+      });
+      const v3 = remoteSessionVerifiedVersion('archived-500');
+      expect(v3).toBeGreaterThan(v2);
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-b',
+        upsertedIds: ['archived-500'],
+        changedIds: [],
+      });
+      const v4 = remoteSessionVerifiedVersion('archived-500');
+      expect(v4).toBeGreaterThan(v3);
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-a',
+        removedIds: ['archived-500'],
+      });
+      expect(isRemoteSessionVerifiedInSwitchIndex('archived-500')).toBe(true);
+      emitSwitchIndexChanged({
+        deviceId: 'dev-b',
+        removedIds: ['archived-500'],
+      });
       expect(isRemoteSessionVerifiedInSwitchIndex('archived-500')).toBe(false);
       expect(remoteSessionVerifiedVersion('archived-500')).toBe(0);
 
@@ -1986,5 +2044,6 @@ describe('列表快照的采集口径', () => {
     } finally {
       unsubscribe();
     }
+    expect(switchIndexListeners.size).toBe(0);
   });
 });

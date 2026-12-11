@@ -71,7 +71,16 @@ export const DEVICE_LINK_PUSH = {
   UNTRUSTED_TRANSPORT_CHANGED: 'device-link:untrusted-transport-changed',
   OFFLINE_INBOX_INTENTS_CHANGED: 'device-link:offline-inbox-intents:changed',
   REMOTE_POWER_CONTROL_CHANGED: 'device-link:remote-power-control-changed',
+  MIRROR_CACHE_SWITCH_INDEX_CHANGED: 'device-link:mirror-cache:switch-index-changed',
 } as const;
+
+export interface MirrorCacheSwitchIndexChangedPayload {
+  deviceId: string;
+  upsertedIds?: string[];
+  changedIds?: string[];
+  removedIds?: string[];
+  cleared?: boolean;
+}
 
 export type ControlledByActivity = 'viewing' | 'executing';
 

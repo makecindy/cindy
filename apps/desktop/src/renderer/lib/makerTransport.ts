@@ -4,8 +4,6 @@ import {
 } from '@/features/device-link/remoteProjectsStore';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import {
-  getDataOwnerGeneration,
-  isDataOwnerGenerationCurrent,
   isDataOwnerPushCurrent,
   isDataOwnerPushStampCurrent,
 } from '@/contexts/dataOwnerGeneration';
@@ -13,11 +11,8 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
   accountCounterAtRequestStart,
   invalidationAtRequestStart,
-  isRemoteSessionVerifiedInSwitchIndex,
-  noteVerifiedRemoteSessions,
   ownerTokenAtRequestStart,
   persistCachedMessages,
-  removeVerifiedRemoteSession,
   sessionCacheInvalidationToken,
 } from '@/features/device-link/mirrorCacheClient';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -424,25 +419,7 @@ export function getSessionFor(sessionId: string): Promise<Session> {
 }
 
 export function getSessionOnDevice(sessionId: string, deviceId: string): Promise<Session> {
-  const ownerAtStart = getDataOwnerGeneration();
-  const promise = invokeRemote(deviceId, 'local-db:sessions:get', [sessionId]) as Promise<Session>;
-  void promise.then(
-    (row) => {
-      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
-      if (!row || row.id !== sessionId || row.status === 'deleted') {
-        removeVerifiedRemoteSession(deviceId, sessionId);
-        return;
-      }
-      noteVerifiedRemoteSessions(deviceId, [row], true);
-    },
-    (error) => {
-      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
-      if (extractIpcError(error)?.code === 'NOT_FOUND') {
-        removeVerifiedRemoteSession(deviceId, sessionId);
-      }
-    },
-  );
-  return promise;
+  return invokeRemote(deviceId, 'local-db:sessions:get', [sessionId]) as Promise<Session>;
 }
 
 export async function getSessionTurnActiveOn(
@@ -811,30 +788,9 @@ function remoteOrcaWorkflows(deviceId: string): RoutableOrcaWorkflows {
       invokeRemote(deviceId, channel, args);
   return {
     getByLeadSession: t('local-db:orca-workflows:get-by-lead') as FullOrca['getByLeadSession'],
-    getByWorkerSession: ((workerSessionId: string) => {
-      const ownerAtStart = getDataOwnerGeneration();
-      const promise = invokeRemote(deviceId, 'local-db:orca-workflows:get-by-worker-session', [
-        workerSessionId,
-      ]) as ReturnType<FullOrca['getByWorkerSession']>;
-      void promise.then(
-        (team) => {
-          if (
-            !isDataOwnerGenerationCurrent(ownerAtStart) ||
-            !team ||
-            typeof team.leadSessionId !== 'string' ||
-            !team.leadSessionId ||
-            (team.status !== undefined && team.status !== 'active')
-          ) {
-            return;
-          }
-          if (isRemoteSessionVerifiedInSwitchIndex(workerSessionId)) {
-            noteVerifiedRemoteSessions(deviceId, [{ id: workerSessionId, status: 'active' }], true);
-          }
-        },
-        () => undefined,
-      );
-      return promise;
-    }) as FullOrca['getByWorkerSession'],
+    getByWorkerSession: t(
+      'local-db:orca-workflows:get-by-worker-session',
+    ) as FullOrca['getByWorkerSession'],
     listWorkersByLead: t(
       'local-db:orca-workflows:list-workers-by-lead',
     ) as FullOrca['listWorkersByLead'],

@@ -24,6 +24,7 @@ import {
   cacheLockPath,
   clearPendingMark,
   hasPendingClears,
+  listPendingClearScopes,
   markClearPending,
   controlDir,
   numericCounter,
@@ -85,7 +86,21 @@ export interface RemoteSessionSwitchWriteContext {
   ownerRoot: string;
   accountCounter: number;
   deviceCounter: number;
-  anyCounter: number;
+  purgeAllEpoch: number;
+  deviceGeneration: number;
+  requestSeq: number;
+  focusAt: number;
+}
+
+export interface UpsertRemoteSessionSwitchResult {
+  written: boolean;
+  persistedIds: string[];
+  changedIds: string[];
+}
+
+export interface RemoveRemoteSessionSwitchResult {
+  written: boolean;
+  removedIds: string[];
 }
 
 export interface WriteSessionListResult {
@@ -190,6 +205,13 @@ function sameSwitchIndexMetadata(
   );
 }
 
+function sameSwitchIndexEntry(
+  left: CachedRemoteSessionSwitchEntry,
+  right: CachedRemoteSessionSwitchEntry,
+): boolean {
+  return sameSwitchIndexMetadata(left, right) && left.activityAt === right.activityAt;
+}
+
 function normalizeStoredSwitchEntries(input: readonly unknown[]): CachedRemoteSessionSwitchEntry[] {
   const byId = new Map<string, CachedRemoteSessionSwitchEntry>();
   for (const item of input) {
@@ -208,18 +230,75 @@ function mergeSwitchIndexEntries(
   incoming: readonly CachedRemoteSessionSwitchEntry[],
   priority: 'focus' | 'detail' | 'list',
   focusTimestamp?: number,
-): { entries: CachedRemoteSessionSwitchEntry[]; changed: boolean } {
-  if (incoming.length === 0) return { entries: [...existing], changed: false };
+  requestSeq?: number,
+  recordedSeqById?: ReadonlyMap<string, number>,
+  removedSeqById?: ReadonlyMap<string, number>,
+): {
+  entries: CachedRemoteSessionSwitchEntry[];
+  changed: boolean;
+  persistedIds: string[];
+  metadataChangedIds: Set<string>;
+  updatedSeqIds: Set<string>;
+} {
+  if (incoming.length === 0) {
+    return {
+      entries: [...existing],
+      changed: false,
+      persistedIds: [],
+      metadataChangedIds: new Set(),
+      updatedSeqIds: new Set(),
+    };
+  }
   const existingIndexById = new Map<string, number>();
   for (let i = 0; i < existing.length; i += 1) {
     existingIndexById.set(existing[i].id, i);
   }
-  const incomingById = new Map<string, CachedRemoteSessionSwitchEntry>();
+  const dedupedIncoming = new Map<string, CachedRemoteSessionSwitchEntry>();
   for (const entry of incoming) {
-    const prevIncoming = incomingById.get(entry.id);
+    const prevIncoming = dedupedIncoming.get(entry.id);
     if (!prevIncoming || entry.activityAt >= prevIncoming.activityAt) {
-      const existingIdx = existingIndexById.get(entry.id);
-      const prevStored = existingIdx !== undefined ? existing[existingIdx] : undefined;
+      dedupedIncoming.set(entry.id, entry);
+    }
+  }
+  const incomingById = new Map<string, CachedRemoteSessionSwitchEntry>();
+  const metadataChangedIds = new Set<string>();
+  const updatedSeqIds = new Set<string>();
+  for (const entry of dedupedIncoming.values()) {
+    const removedSeq = removedSeqById?.get(entry.id);
+    if (removedSeq !== undefined && requestSeq !== undefined && requestSeq < removedSeq) {
+      continue;
+    }
+    const existingIdx = existingIndexById.get(entry.id);
+    const prevStored = existingIdx !== undefined ? existing[existingIdx] : undefined;
+    const prevRecordedSeq = recordedSeqById?.get(entry.id);
+    const isOlderActivity = prevStored !== undefined && entry.activityAt < prevStored.activityAt;
+    const isSupersededSameActivity =
+      prevStored !== undefined &&
+      entry.activityAt === prevStored.activityAt &&
+      requestSeq !== undefined &&
+      prevRecordedSeq !== undefined &&
+      requestSeq < prevRecordedSeq;
+
+    let nextEntry: CachedRemoteSessionSwitchEntry;
+    if (prevStored && (isOlderActivity || isSupersededSameActivity)) {
+      const hydratedLead =
+        isSupersededSameActivity &&
+        prevStored.orcaRole === 'worker' &&
+        prevStored.orcaLeadSessionId === null &&
+        entry.orcaRole === 'worker' &&
+        entry.orcaLeadSessionId !== null
+          ? entry.orcaLeadSessionId
+          : prevStored.orcaLeadSessionId;
+      const nextFocusedAt =
+        priority === 'focus' && focusTimestamp !== undefined
+          ? Math.max(prevStored.focusedAt ?? 0, focusTimestamp)
+          : prevStored.focusedAt;
+      nextEntry = {
+        ...prevStored,
+        orcaLeadSessionId: hydratedLead,
+        ...(nextFocusedAt !== undefined ? { focusedAt: nextFocusedAt } : {}),
+      };
+    } else {
       const preservedLead =
         priority !== 'list' &&
         entry.orcaRole === 'worker' &&
@@ -228,16 +307,33 @@ function mergeSwitchIndexEntries(
         prevStored.orcaLeadSessionId !== null
           ? prevStored.orcaLeadSessionId
           : entry.orcaLeadSessionId;
+      const candidateFocusedAt =
+        priority === 'focus' ? (focusTimestamp ?? entry.focusedAt) : entry.focusedAt;
       const resolvedFocusedAt =
-        priority === 'focus'
-          ? (focusTimestamp ?? entry.focusedAt ?? prevStored?.focusedAt)
-          : (entry.focusedAt ?? prevStored?.focusedAt);
-      incomingById.set(entry.id, {
+        candidateFocusedAt !== undefined || prevStored?.focusedAt !== undefined
+          ? Math.max(candidateFocusedAt ?? 0, prevStored?.focusedAt ?? 0)
+          : undefined;
+      nextEntry = {
         ...entry,
         orcaLeadSessionId: preservedLead,
         ...(resolvedFocusedAt !== undefined ? { focusedAt: resolvedFocusedAt } : {}),
-      });
+      };
+      updatedSeqIds.add(entry.id);
     }
+
+    incomingById.set(entry.id, nextEntry);
+    if (!prevStored || !sameSwitchIndexMetadata(prevStored, nextEntry)) {
+      metadataChangedIds.add(entry.id);
+    }
+  }
+  if (incomingById.size === 0) {
+    return {
+      entries: [...existing],
+      changed: false,
+      persistedIds: [],
+      metadataChangedIds,
+      updatedSeqIds,
+    };
   }
   let allSameAndInPlace = true;
   for (const next of incomingById.values()) {
@@ -247,7 +343,7 @@ function mergeSwitchIndexEntries(
       break;
     }
     const prev = existing[idx];
-    if (!sameSwitchIndexMetadata(prev, next)) {
+    if (!sameSwitchIndexEntry(prev, next)) {
       allSameAndInPlace = false;
       break;
     }
@@ -260,7 +356,15 @@ function mergeSwitchIndexEntries(
       break;
     }
   }
-  if (allSameAndInPlace) return { entries: [...existing], changed: false };
+  if (allSameAndInPlace) {
+    return {
+      entries: [...existing],
+      changed: false,
+      persistedIds: [...incomingById.keys()],
+      metadataChangedIds,
+      updatedSeqIds,
+    };
+  }
   const merged: CachedRemoteSessionSwitchEntry[] = [];
   const seen = new Set<string>();
   for (const next of incomingById.values()) {
@@ -275,6 +379,9 @@ function mergeSwitchIndexEntries(
   return {
     entries: merged.slice(0, MAX_SWITCH_INDEX_SESSIONS_PER_DEVICE),
     changed: true,
+    persistedIds: [...incomingById.keys()],
+    metadataChangedIds,
+    updatedSeqIds,
   };
 }
 
@@ -522,7 +629,7 @@ export interface MirrorCache {
     sessions: readonly unknown[],
     context: RemoteSessionSwitchWriteContext,
     priority?: 'focus' | 'detail' | 'list',
-  ): Promise<boolean>;
+  ): Promise<UpsertRemoteSessionSwitchResult>;
   hydrateRemoteWorkerLeadSessionId(
     deviceId: string,
     workerSessionId: string,
@@ -533,7 +640,7 @@ export interface MirrorCache {
     deviceId: string,
     sessionIds: readonly string[],
     context: RemoteSessionSwitchWriteContext,
-  ): Promise<boolean>;
+  ): Promise<RemoveRemoteSessionSwitchResult>;
   clearDevice(deviceId: string): Promise<void>;
   clearAll(): Promise<void>;
 }
@@ -553,6 +660,8 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
 
   let generation = 0;
 
+  let switchRequestSeq = 0;
+
   let lastFocusTimestamp = 0;
 
   function nextFocusTimestamp(): number {
@@ -565,6 +674,26 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
 
   let purgeAllInFlight = 0;
 
+  const deviceGenerations = new Map<string, number>();
+
+  const switchRecordedSeq = new Map<string, number>();
+
+  const switchRemovedSeq = new Map<string, number>();
+
+  function switchSeqKey(deviceId: string, sessionId: string): string {
+    return `${deviceId}\0${sessionId}`;
+  }
+
+  function clearDeviceSwitchSeq(deviceId: string): void {
+    const prefix = `${deviceId}\0`;
+    for (const key of switchRecordedSeq.keys()) {
+      if (key.startsWith(prefix)) switchRecordedSeq.delete(key);
+    }
+    for (const key of switchRemovedSeq.keys()) {
+      if (key.startsWith(prefix)) switchRemovedSeq.delete(key);
+    }
+  }
+
   const writeChains = new Map<string, Promise<unknown>>();
 
   const clearingDevices = new Map<string, number>();
@@ -574,7 +703,9 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
   }
 
   type WriteGuard =
-    { kind: 'write'; epoch: number; deviceId?: string } | { kind: 'purge'; allEpoch: number };
+    | { kind: 'write'; epoch: number; deviceId?: string }
+    | { kind: 'purge'; allEpoch: number }
+    | { kind: 'switch-index'; purgeAllEpoch: number; deviceGeneration: number; deviceId: string };
 
   type SessionListWriteResult =
     | {
@@ -588,10 +719,28 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
     if (guard.kind === 'purge') {
       return guard.allEpoch !== purgeAllEpoch || purgeAllInFlight > 0;
     }
+    if (guard.kind === 'switch-index') {
+      return (
+        guard.purgeAllEpoch !== purgeAllEpoch ||
+        purgeAllInFlight > 0 ||
+        guard.deviceGeneration !== (deviceGenerations.get(guard.deviceId) ?? 0) ||
+        isClearingDevice(guard.deviceId)
+      );
+    }
     if (guard.epoch !== generation || purgeAllInFlight > 0) return true;
     return guard.deviceId === undefined
       ? clearingDevices.size > 0
       : isClearingDevice(guard.deviceId);
+  }
+
+  async function hasPendingClearsForDevice(root: string, deviceId: string): Promise<boolean> {
+    try {
+      const scopes = await listPendingClearScopes(root);
+      const targetKey = deviceClearKey(deviceId);
+      return scopes.some((scope) => scope === CLEARED_ACCOUNT || scope === targetKey);
+    } catch {
+      return true;
+    }
   }
 
   async function invalidateSessionList(file: string): Promise<SessionListWriteResult> {
@@ -1182,99 +1331,167 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       const id = deviceId.trim();
       if (!id || isScopedPeer(id)) return null;
       const root = resolveRoot();
-      if (await hasPendingClears(root)) return null;
-      const [deviceCounter, anyCounter, accountCounter] = await readCounters(root, [
+      if (purgeAllInFlight > 0 || isClearingDevice(id)) return null;
+      const capturedPurgeAllEpoch = purgeAllEpoch;
+      const capturedDeviceGeneration = deviceGenerations.get(id) ?? 0;
+      if (await hasPendingClearsForDevice(root, id)) return null;
+      const [deviceCounter, accountCounter] = await readCounters(root, [
         deviceClearKey(id),
-        CLEARED_ANY,
         CLEARED_ACCOUNT,
       ]);
+      if (typeof deviceCounter !== 'number' || typeof accountCounter !== 'number') {
+        return null;
+      }
       if (
-        typeof deviceCounter !== 'number' ||
-        typeof anyCounter !== 'number' ||
-        typeof accountCounter !== 'number'
+        purgeAllInFlight > 0 ||
+        isClearingDevice(id) ||
+        capturedPurgeAllEpoch !== purgeAllEpoch ||
+        capturedDeviceGeneration !== (deviceGenerations.get(id) ?? 0) ||
+        (await hasPendingClearsForDevice(root, id))
       ) {
         return null;
       }
-      if (await hasPendingClears(root)) return null;
       return {
         ownerRoot: root,
         accountCounter,
         deviceCounter,
-        anyCounter,
+        purgeAllEpoch: capturedPurgeAllEpoch,
+        deviceGeneration: capturedDeviceGeneration,
+        requestSeq: ++switchRequestSeq,
+        focusAt: nextFocusTimestamp(),
       };
     },
 
     async upsertRemoteSessionSwitchEntries(deviceId, sessions, context, priority = 'list') {
+      const skipped: UpsertRemoteSessionSwitchResult = {
+        written: false,
+        persistedIds: [],
+        changedIds: [],
+      };
       const id = deviceId.trim();
-      if (!id || isScopedPeer(id)) return false;
+      if (!id || isScopedPeer(id)) return skipped;
       const incoming: CachedRemoteSessionSwitchEntry[] = [];
       for (const raw of sessions) {
         if (!isRecord(raw) || (raw.status !== 'active' && raw.status !== 'archived')) continue;
         const entry = coerceSwitchIndexEntry(raw);
         if (entry) incoming.push(entry);
       }
-      if (incoming.length === 0) return false;
-      const epoch = generation;
+      if (incoming.length === 0) return skipped;
       const rootAtStart = resolveRoot();
-      if (context.ownerRoot !== rootAtStart) return false;
+      if (context.ownerRoot !== rootAtStart) return skipped;
+      const writeGuard: WriteGuard = {
+        kind: 'switch-index',
+        purgeAllEpoch: context.purgeAllEpoch,
+        deviceGeneration: context.deviceGeneration,
+        deviceId: id,
+      };
       return withRootMutex(rootAtStart, async () => {
         if (
-          await hasPendingClears(rootAtStart) ||
-          await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter) ||
-          await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter) ||
-          await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)
+          isStale(writeGuard) ||
+          (await hasPendingClearsForDevice(rootAtStart, id)) ||
+          (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) ||
+          (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter))
         ) {
-          return false;
+          return skipped;
         }
         return withCacheFileLock(rootAtStart, async (held) => {
           const dir = path.join(rootAtStart, SWITCH_INDEX_DIR);
           const fileName = switchIndexFileName(id);
           const file = path.join(dir, fileName);
-          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId: id };
           const canCommit = async (): Promise<boolean> => {
             if (!held || isStale(writeGuard)) return false;
             if (resolveRoot() !== rootAtStart) return false;
-            if (await hasPendingClears(rootAtStart)) return false;
+            if (await hasPendingClearsForDevice(rootAtStart, id)) return false;
             if (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) return false;
             if (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter)) return false;
-            if (await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)) return false;
             return true;
           };
           return serializeWrite(file, async () => {
-            if (!(await canCommit())) return false;
+            if (!(await canCommit())) return skipped;
             const parsed = await readJson(file);
             const existing =
               isRecord(parsed) && parsed.deviceId === id && Array.isArray(parsed.entries)
                 ? normalizeStoredSwitchEntries(parsed.entries)
                 : [];
-            const { entries: merged, changed } = mergeSwitchIndexEntries(
+            const recordedSeqById = new Map<string, number>();
+            const removedSeqById = new Map<string, number>();
+            for (const item of incoming) {
+              const key = switchSeqKey(id, item.id);
+              const rec = switchRecordedSeq.get(key);
+              if (rec !== undefined) recordedSeqById.set(item.id, rec);
+              const rem = switchRemovedSeq.get(key);
+              if (rem !== undefined) removedSeqById.set(item.id, rem);
+            }
+            const {
+              entries: merged,
+              changed,
+              persistedIds,
+              metadataChangedIds,
+              updatedSeqIds,
+            } = mergeSwitchIndexEntries(
               existing,
               incoming,
               priority,
-              priority === 'focus' ? nextFocusTimestamp() : undefined,
+              priority === 'focus' ? context.focusAt : undefined,
+              context.requestSeq,
+              recordedSeqById,
+              removedSeqById,
             );
+            if (persistedIds.length === 0) return skipped;
             const fitted = fitSwitchIndexPayload(id, merged);
+            const fittedIds = new Set(fitted.entries.map((entry) => entry.id));
+            const confirmedPersistedIds = persistedIds.filter((entryId) => fittedIds.has(entryId));
+            const confirmedChangedIds = [...metadataChangedIds].filter((entryId) =>
+              fittedIds.has(entryId),
+            );
+            const commitRecordedSeq = (): void => {
+              for (const entryId of updatedSeqIds) {
+                if (!fittedIds.has(entryId)) continue;
+                const key = switchSeqKey(id, entryId);
+                switchRecordedSeq.set(
+                  key,
+                  Math.max(switchRecordedSeq.get(key) ?? 0, context.requestSeq),
+                );
+              }
+            };
             const body = JSON.stringify({ deviceId: id, entries: fitted.entries });
             if (!changed && existing.length > 0 && fitted.entries.length === existing.length) {
               rememberWritten(file, body);
-              return true;
+              commitRecordedSeq();
+              return {
+                written: true,
+                persistedIds: confirmedPersistedIds,
+                changedIds: confirmedChangedIds,
+              };
             }
-            if (unchanged(file, body)) return true;
+            if (unchanged(file, body)) {
+              commitRecordedSeq();
+              return {
+                written: true,
+                persistedIds: confirmedPersistedIds,
+                changedIds: confirmedChangedIds,
+              };
+            }
             await ensureDir(dir);
-            if (!(await canCommit())) return false;
+            if (!(await canCommit())) return skipped;
             const written = await writeFileAtomic(file, fitted.serialized);
             if (!written.ok) {
               lastWritten.delete(file);
-              return false;
+              return skipped;
             }
             if (isStale(writeGuard)) {
               lastWritten.delete(file);
               await fsp.rm(file, { force: true }).catch(() => undefined);
-              return false;
+              return skipped;
             }
             rememberWritten(file, body);
+            commitRecordedSeq();
             await evictSwitchIndexIfNeeded(dir, fileName, lastWritten);
-            return true;
+            return {
+              written: true,
+              persistedIds: confirmedPersistedIds,
+              changedIds: confirmedChangedIds,
+            };
           });
         });
       });
@@ -1294,15 +1511,20 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       ) {
         return false;
       }
-      const epoch = generation;
       const rootAtStart = resolveRoot();
       if (context.ownerRoot !== rootAtStart) return false;
+      const writeGuard: WriteGuard = {
+        kind: 'switch-index',
+        purgeAllEpoch: context.purgeAllEpoch,
+        deviceGeneration: context.deviceGeneration,
+        deviceId: id,
+      };
       return withRootMutex(rootAtStart, async () => {
         if (
-          await hasPendingClears(rootAtStart) ||
-          await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter) ||
-          await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter) ||
-          await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)
+          isStale(writeGuard) ||
+          (await hasPendingClearsForDevice(rootAtStart, id)) ||
+          (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) ||
+          (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter))
         ) {
           return false;
         }
@@ -1310,18 +1532,19 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           const dir = path.join(rootAtStart, SWITCH_INDEX_DIR);
           const fileName = switchIndexFileName(id);
           const file = path.join(dir, fileName);
-          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId: id };
           const canCommit = async (): Promise<boolean> => {
             if (!held || isStale(writeGuard)) return false;
             if (resolveRoot() !== rootAtStart) return false;
-            if (await hasPendingClears(rootAtStart)) return false;
+            if (await hasPendingClearsForDevice(rootAtStart, id)) return false;
             if (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) return false;
             if (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter)) return false;
-            if (await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)) return false;
             return true;
           };
           return serializeWrite(file, async () => {
             if (!(await canCommit())) return false;
+            const key = switchSeqKey(id, workerId);
+            const removedSeq = switchRemovedSeq.get(key);
+            if (removedSeq !== undefined && context.requestSeq < removedSeq) return false;
             const parsed = await readJson(file);
             if (!isRecord(parsed) || parsed.deviceId !== id || !Array.isArray(parsed.entries)) {
               return false;
@@ -1331,7 +1554,18 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
             if (idx === -1) return false;
             const current = existing[idx];
             if (current.orcaRole !== 'worker') return false;
-            if (current.orcaLeadSessionId === leadId) return true;
+            const prevRecordedSeq = switchRecordedSeq.get(key);
+            if (
+              current.orcaLeadSessionId !== null &&
+              prevRecordedSeq !== undefined &&
+              context.requestSeq < prevRecordedSeq
+            ) {
+              return false;
+            }
+            if (current.orcaLeadSessionId === leadId) {
+              switchRecordedSeq.set(key, Math.max(prevRecordedSeq ?? 0, context.requestSeq));
+              return true;
+            }
             const updated = [...existing];
             updated[idx] = { ...current, orcaLeadSessionId: leadId };
             const fitted = fitSwitchIndexPayload(id, updated);
@@ -1349,6 +1583,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
               return false;
             }
             rememberWritten(file, body);
+            switchRecordedSeq.set(key, Math.max(prevRecordedSeq ?? 0, context.requestSeq));
             return true;
           });
         });
@@ -1356,66 +1591,94 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
     },
 
     async removeRemoteSessionSwitchEntries(deviceId, sessionIds, context) {
+      const skipped: RemoveRemoteSessionSwitchResult = { written: false, removedIds: [] };
       const id = deviceId.trim();
-      if (!id || isScopedPeer(id)) return false;
+      if (!id || isScopedPeer(id)) return skipped;
       const toRemove = new Set(
         sessionIds.filter((value): value is string => typeof value === 'string' && value.length > 0),
       );
-      if (toRemove.size === 0) return false;
-      const epoch = generation;
+      if (toRemove.size === 0) return skipped;
       const rootAtStart = resolveRoot();
-      if (context.ownerRoot !== rootAtStart) return false;
+      if (context.ownerRoot !== rootAtStart) return skipped;
+      const writeGuard: WriteGuard = {
+        kind: 'switch-index',
+        purgeAllEpoch: context.purgeAllEpoch,
+        deviceGeneration: context.deviceGeneration,
+        deviceId: id,
+      };
       return withRootMutex(rootAtStart, async () => {
         if (
-          await hasPendingClears(rootAtStart) ||
-          await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter) ||
-          await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter) ||
-          await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)
+          isStale(writeGuard) ||
+          (await hasPendingClearsForDevice(rootAtStart, id)) ||
+          (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) ||
+          (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter))
         ) {
-          return false;
+          return skipped;
         }
         return withCacheFileLock(rootAtStart, async (held) => {
           const dir = path.join(rootAtStart, SWITCH_INDEX_DIR);
           const fileName = switchIndexFileName(id);
           const file = path.join(dir, fileName);
-          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId: id };
           const canCommit = async (): Promise<boolean> => {
             if (!held || isStale(writeGuard)) return false;
             if (resolveRoot() !== rootAtStart) return false;
-            if (await hasPendingClears(rootAtStart)) return false;
+            if (await hasPendingClearsForDevice(rootAtStart, id)) return false;
             if (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) return false;
             if (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter)) return false;
-            if (await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)) return false;
             return true;
           };
           return serializeWrite(file, async () => {
-            if (!(await canCommit())) return false;
+            if (!(await canCommit())) return skipped;
+            const allowedIds: string[] = [];
+            for (const targetId of toRemove) {
+              const prevRecorded = switchRecordedSeq.get(switchSeqKey(id, targetId));
+              if (prevRecorded !== undefined && context.requestSeq < prevRecorded) continue;
+              allowedIds.push(targetId);
+            }
+            if (allowedIds.length === 0) return skipped;
+            const allowedSet = new Set(allowedIds);
+            const recordRemoved = (): void => {
+              for (const targetId of allowedIds) {
+                const key = switchSeqKey(id, targetId);
+                switchRecordedSeq.delete(key);
+                switchRemovedSeq.set(
+                  key,
+                  Math.max(switchRemovedSeq.get(key) ?? 0, context.requestSeq),
+                );
+              }
+            };
             const parsed = await readJson(file);
             if (!isRecord(parsed) || parsed.deviceId !== id || !Array.isArray(parsed.entries)) {
-              return true;
+              recordRemoved();
+              return { written: true, removedIds: allowedIds };
             }
             const existing = normalizeStoredSwitchEntries(parsed.entries);
-            const remaining = existing.filter((entry) => !toRemove.has(entry.id));
-            if (remaining.length === existing.length) return true;
+            const remaining = existing.filter((entry) => !allowedSet.has(entry.id));
+            if (remaining.length === existing.length) {
+              recordRemoved();
+              return { written: true, removedIds: allowedIds };
+            }
             if (remaining.length === 0) {
               lastWritten.delete(file);
               await fsp.rm(file, { force: true }).catch(() => undefined);
-              return true;
+              recordRemoved();
+              return { written: true, removedIds: allowedIds };
             }
             const fitted = fitSwitchIndexPayload(id, remaining);
             const body = JSON.stringify({ deviceId: id, entries: fitted.entries });
             const written = await writeFileAtomic(file, fitted.serialized);
             if (!written.ok) {
               lastWritten.delete(file);
-              return false;
+              return skipped;
             }
             if (isStale(writeGuard)) {
               lastWritten.delete(file);
               await fsp.rm(file, { force: true }).catch(() => undefined);
-              return false;
+              return skipped;
             }
             rememberWritten(file, body);
-            return true;
+            recordRemoved();
+            return { written: true, removedIds: allowedIds };
           });
         });
       });
@@ -1425,6 +1688,8 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       const id = deviceId.trim();
       if (!id) return;
       generation += 1;
+      deviceGenerations.set(id, (deviceGenerations.get(id) ?? 0) + 1);
+      clearDeviceSwitchSeq(id);
       clearingDevices.set(id, (clearingDevices.get(id) ?? 0) + 1);
       try {
         return await clearDeviceLocked(id);
@@ -1440,6 +1705,8 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       purgeAllEpoch += 1;
       purgeAllInFlight += 1;
       lastWritten.clear();
+      switchRecordedSeq.clear();
+      switchRemovedSeq.clear();
       const root = resolveRoot();
       return withCacheLock(root, async (lockHeld) => {
         if (!lockHeld) log.warn('mirror cache: clearAll without cross-process lock');

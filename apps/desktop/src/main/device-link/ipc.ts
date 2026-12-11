@@ -72,6 +72,7 @@ import {
   type DeviceLinkWolPowerResult,
   type DeviceLinkWolStatusSnapshot,
   type DeviceLinkWolWakeResult,
+  type MirrorCacheSwitchIndexChangedPayload,
 } from '../../shared/deviceLinkIpc';
 import {
   buildWolRelayDirectoryScope,
@@ -1147,9 +1148,14 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
   result: InvokeResultPayload,
   context: Awaited<ReturnType<MirrorCache['captureRemoteSessionSwitchWriteContext']>>,
   ownerScopeAtStart: string,
+  broadcast?: (channel: string, payload: unknown) => void,
 ): Promise<void> {
   if (!context || activeOwnerScopeKey() !== ownerScopeAtStart || isAppSessionBoundaryPending()) return;
   if (await mirrorCacheReadsBlocked()) return;
+  const emitSwitchIndexChanged = (payload: MirrorCacheSwitchIndexChangedPayload): void => {
+    if (!broadcast || activeOwnerScopeKey() !== ownerScopeAtStart || isAppSessionBoundaryPending()) return;
+    broadcast(DEVICE_LINK_PUSH.MIRROR_CACHE_SWITCH_INDEX_CHANGED, payload);
+  };
   if (!result.ok) {
     if (
       channel === 'local-db:sessions:get' &&
@@ -1158,7 +1164,10 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
     ) {
       const requestedId = typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
       if (requestedId) {
-        await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
+        const removed = await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
+        if (removed?.written && removed.removedIds.length > 0) {
+          emitSwitchIndexChanged({ deviceId, removedIds: removed.removedIds });
+        }
       }
     }
     return;
@@ -1173,12 +1182,19 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
       team.leadSessionId.length > 0 &&
       (team.status === undefined || team.status === 'active')
     ) {
-      await cache.hydrateRemoteWorkerLeadSessionId?.(
+      const hydrated = await cache.hydrateRemoteWorkerLeadSessionId?.(
         deviceId,
         workerSessionId,
         team.leadSessionId,
         context,
       );
+      if (hydrated === true) {
+        emitSwitchIndexChanged({
+          deviceId,
+          upsertedIds: [workerSessionId],
+          changedIds: [workerSessionId],
+        });
+      }
     }
     return;
   }
@@ -1187,7 +1203,10 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
     if (value === null) {
       const requestedId = typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
       if (requestedId) {
-        await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
+        const removed = await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
+        if (removed?.written && removed.removedIds.length > 0) {
+          emitSwitchIndexChanged({ deviceId, removedIds: removed.removedIds });
+        }
       }
       return;
     }
@@ -1195,7 +1214,10 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
     const row = value as { id?: unknown; status?: unknown };
     if (typeof row.id !== 'string' || !row.id) return;
     if (row.status === 'deleted') {
-      await cache.removeRemoteSessionSwitchEntries(deviceId, [row.id], context);
+      const removed = await cache.removeRemoteSessionSwitchEntries(deviceId, [row.id], context);
+      if (removed?.written && removed.removedIds.length > 0) {
+        emitSwitchIndexChanged({ deviceId, removedIds: removed.removedIds });
+      }
       return;
     }
     if (row.status === 'active' || row.status === 'archived') {
@@ -1205,7 +1227,14 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
         callArgs[1] !== DEVICE_LINK_RECONCILIATION_PROBE_MARKER && !isBackground
           ? 'focus'
           : 'detail';
-      await cache.upsertRemoteSessionSwitchEntries(deviceId, [row], context, priority);
+      const upserted = await cache.upsertRemoteSessionSwitchEntries(deviceId, [row], context, priority);
+      if (upserted?.written && upserted.persistedIds.length > 0) {
+        emitSwitchIndexChanged({
+          deviceId,
+          upsertedIds: upserted.persistedIds,
+          changedIds: upserted.changedIds,
+        });
+      }
     }
     return;
   }
@@ -1227,15 +1256,25 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
     else if (row.status === 'active' || row.status === 'archived') upserts.push(row);
   }
   if (removals.length > 0) {
-    await cache.removeRemoteSessionSwitchEntries(deviceId, removals, context);
+    const removed = await cache.removeRemoteSessionSwitchEntries(deviceId, removals, context);
+    if (removed?.written && removed.removedIds.length > 0) {
+      emitSwitchIndexChanged({ deviceId, removedIds: removed.removedIds });
+    }
   }
   if (upserts.length > 0) {
-    await cache.upsertRemoteSessionSwitchEntries(
+    const upserted = await cache.upsertRemoteSessionSwitchEntries(
       deviceId,
       upserts,
       context,
       channel === 'local-db:sessions:get-many' ? 'detail' : 'list',
     );
+    if (upserted?.written && upserted.persistedIds.length > 0) {
+      emitSwitchIndexChanged({
+        deviceId,
+        upsertedIds: upserted.persistedIds,
+        changedIds: upserted.changedIds,
+      });
+    }
   }
 }
 
@@ -1449,6 +1488,7 @@ export async function handleInvoke(
       result,
       switchWriteContext,
       switchOwnerScopeAtStart,
+      deps.broadcast,
     ).catch(() => undefined);
   }
 
@@ -2849,6 +2889,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const result = await handleMirrorCacheClear(getMirrorCache(), p.deviceId);
     if (typeof p.deviceId === 'string' && p.deviceId.trim()) {
       const device = p.deviceId.trim();
+      deps.broadcast(DEVICE_LINK_PUSH.MIRROR_CACHE_SWITCH_INDEX_CHANGED, {
+        deviceId: device,
+        cleared: true,
+      } satisfies MirrorCacheSwitchIndexChangedPayload);
       await Promise.all([
         remotePluginIconCache.clearDevice(device).catch(() => undefined),
         ...[...mirrorCacheDeviceClearListeners].map((listener) =>

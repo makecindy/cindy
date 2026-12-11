@@ -998,6 +998,9 @@ const fanOutDeviceLinkDeviceDirectoryInvalidated = createIpcFanOut(DEVICE_LINK_P
 const fanOutDeviceLinkOfflineInboxIntentsChanged = createIpcFanOut(
   DEVICE_LINK_PUSH.OFFLINE_INBOX_INTENTS_CHANGED,
 );
+const fanOutDeviceLinkMirrorCacheSwitchIndexChanged = createIpcFanOut(
+  DEVICE_LINK_PUSH.MIRROR_CACHE_SWITCH_INDEX_CHANGED,
+);
 
 const fanOutMakerDraftPrefApply = createIpcFanOut('maker:draft-pref:apply');
 const fanOutMakerWorktreePrefApply = createIpcFanOut('maker:worktree-pref:apply');
@@ -5612,6 +5615,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         }),
       clear: (deviceId: string): Promise<{ ok: true }> =>
         ipcRenderer.invoke('device-link:mirror-cache:clear', { deviceId }),
+      onSwitchIndexChanged: fanOutDeviceLinkMirrorCacheSwitchIndexChanged,
       getPluginIcons: (deviceId: string): Promise<{ refs: string[]; icons: Record<string, string> }> =>
         ipcRenderer.invoke('device-link:mirror-cache:plugin-icons:get', { deviceId }),
       putPluginIcons: (

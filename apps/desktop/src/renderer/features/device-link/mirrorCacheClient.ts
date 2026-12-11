@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { isScopedPeer } from '@cindy/device-link';
+import type { MirrorCacheSwitchIndexChangedPayload } from '../../../shared/deviceLinkIpc';
 import type { Message, Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import {
@@ -272,8 +273,10 @@ let persistedRemoteSessionIds: ReadonlySet<string> = new Set();
 const persistedSessionListListeners = new Set<() => void>();
 const verifiedSessionIdsByDevice = new Map<string, Set<string>>();
 const verifiedSessionVersions = new Map<string, number>();
+let verifiedVersionSeq = 0;
 let verifiedRemoteSessionIds: ReadonlySet<string> = new Set();
 const verifiedSessionListeners = new Set<() => void>();
+let detachSwitchIndexListener: (() => void) | null = null;
 let sessionListWriteSeq = 0;
 
 function emitPersistedSessionListChange(): void {
@@ -338,6 +341,70 @@ function replacePersistedSessionIdsByDevice(
   emitPersistedSessionListChange();
 }
 
+export function applySwitchIndexChanged(payload: MirrorCacheSwitchIndexChangedPayload): void {
+  const trimmedDeviceId = typeof payload?.deviceId === 'string' ? payload.deviceId.trim() : '';
+  if (!trimmedDeviceId || isScopedPeer(trimmedDeviceId)) return;
+  if (payload.cleared === true) {
+    if (verifiedSessionIdsByDevice.delete(trimmedDeviceId)) emitVerifiedSessionChange();
+    return;
+  }
+  let changed = false;
+  let bumped = false;
+  if (Array.isArray(payload.removedIds) && payload.removedIds.length > 0) {
+    const ids = verifiedSessionIdsByDevice.get(trimmedDeviceId);
+    if (ids) {
+      for (const rawId of payload.removedIds) {
+        if (typeof rawId === 'string' && rawId.length > 0 && ids.delete(rawId)) {
+          changed = true;
+        }
+      }
+      if (ids.size === 0) verifiedSessionIdsByDevice.delete(trimmedDeviceId);
+    }
+  }
+  if (Array.isArray(payload.upsertedIds) && payload.upsertedIds.length > 0) {
+    const changedSet = new Set(
+      Array.isArray(payload.changedIds)
+        ? payload.changedIds.filter(
+            (value): value is string => typeof value === 'string' && value.length > 0,
+          )
+        : [],
+    );
+    let ids = verifiedSessionIdsByDevice.get(trimmedDeviceId);
+    for (const rawId of payload.upsertedIds) {
+      if (typeof rawId !== 'string' || !rawId) continue;
+      if (!ids) {
+        ids = new Set<string>();
+        verifiedSessionIdsByDevice.set(trimmedDeviceId, ids);
+      }
+      if (!ids.has(rawId)) {
+        ids.add(rawId);
+        verifiedSessionVersions.set(rawId, ++verifiedVersionSeq);
+        changed = true;
+        bumped = true;
+      } else if (changedSet.has(rawId)) {
+        verifiedSessionVersions.set(rawId, ++verifiedVersionSeq);
+        bumped = true;
+      }
+    }
+  }
+  if (changed || bumped) emitVerifiedSessionChange(bumped);
+}
+
+function ensureSwitchIndexListener(): void {
+  if (detachSwitchIndexListener) return;
+  const unsubscribe = bridge()?.onSwitchIndexChanged?.(applySwitchIndexChanged);
+  if (typeof unsubscribe === 'function') {
+    detachSwitchIndexListener = unsubscribe;
+  }
+}
+
+function releaseSwitchIndexListenerIfUnused(): void {
+  if (verifiedSessionListeners.size > 0 || !detachSwitchIndexListener) return;
+  const detach = detachSwitchIndexListener;
+  detachSwitchIndexListener = null;
+  detach();
+}
+
 export function noteVerifiedRemoteSessions(
   deviceId: string,
   sessions: ReadonlyArray<{ id?: unknown; status?: unknown }>,
@@ -357,10 +424,11 @@ export function noteVerifiedRemoteSessions(
     }
     if (!ids.has(session.id)) {
       ids.add(session.id);
-      verifiedSessionVersions.set(session.id, (verifiedSessionVersions.get(session.id) ?? 0) + 1);
+      verifiedSessionVersions.set(session.id, ++verifiedVersionSeq);
       changed = true;
+      bumped = true;
     } else if (bumpRevision) {
-      verifiedSessionVersions.set(session.id, (verifiedSessionVersions.get(session.id) ?? 0) + 1);
+      verifiedSessionVersions.set(session.id, ++verifiedVersionSeq);
       bumped = true;
     }
   }
@@ -401,8 +469,10 @@ export function isRemoteSessionVerifiedInSwitchIndex(sessionId: string | null | 
 
 export function subscribeVerifiedRemoteSessions(listener: () => void): () => void {
   verifiedSessionListeners.add(listener);
+  ensureSwitchIndexListener();
   return () => {
     verifiedSessionListeners.delete(listener);
+    releaseSwitchIndexListenerIfUnused();
   };
 }
 

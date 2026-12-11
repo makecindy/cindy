@@ -68,11 +68,26 @@ function fakeCache() {
       ownerRoot: '/data/owners/owner-a/device-link-mirror-cache',
       accountCounter: 0,
       deviceCounter: 0,
-      anyCounter: 0,
+      purgeAllEpoch: 0,
+      deviceGeneration: 0,
+      requestSeq: 1,
+      focusAt: 1000,
     })),
-    upsertRemoteSessionSwitchEntries: vi.fn(async () => true),
+    upsertRemoteSessionSwitchEntries: vi.fn(
+      async (_deviceId: string, sessions: readonly { id?: string }[]) => {
+        const ids = sessions
+          .map((item) => item?.id)
+          .filter((value): value is string => typeof value === 'string' && value.length > 0);
+        return { written: true, persistedIds: ids, changedIds: ids };
+      },
+    ),
     hydrateRemoteWorkerLeadSessionId: vi.fn(async () => true),
-    removeRemoteSessionSwitchEntries: vi.fn(async () => true),
+    removeRemoteSessionSwitchEntries: vi.fn(
+      async (_deviceId: string, sessionIds: readonly string[]) => ({
+        written: true,
+        removedIds: [...sessionIds],
+      }),
+    ),
     clearDevice: vi.fn(async () => undefined),
     clearAll: vi.fn(async () => undefined),
   } satisfies Record<keyof MirrorCache, unknown> as unknown as MirrorCache & {
@@ -1298,8 +1313,10 @@ describe('putSessionList 落盘回执与 handleInvoke 同账号核验索引写�
 
   it('handleInvoke 为同账号 sessions:get / get-many / list 写入核验索引并忽略跨账号或账号切换中响应', async () => {
     const invoke = vi.fn();
+    const broadcast = vi.fn();
     const deps = {
       invoke,
+      broadcast,
       getState: () => ({ disabledControlDeviceIds: [] }),
       getMirrorCache: () => cache,
     } as unknown as DeviceLinkIpcDeps;
@@ -1313,7 +1330,23 @@ describe('putSessionList 落盘回执与 handleInvoke 同账号核验索引写�
       expect.objectContaining({ ownerRoot: '/data/owners/owner-a/device-link-mirror-cache' }),
       'focus',
     );
+    expect(broadcast).toHaveBeenCalledWith('device-link:mirror-cache:switch-index-changed', {
+      deviceId: 'dev-1',
+      upsertedIds: ['old-150'],
+      changedIds: ['old-150'],
+    });
 
+    broadcast.mockClear();
+    cache.upsertRemoteSessionSwitchEntries.mockResolvedValueOnce({
+      written: false,
+      persistedIds: [],
+      changedIds: [],
+    });
+    invoke.mockResolvedValueOnce({ ok: true, result: getRow });
+    await expect(handleInvoke(deps, 'dev-1', 'local-db:sessions:get', ['old-150'])).resolves.toEqual(getRow);
+    expect(broadcast).not.toHaveBeenCalled();
+
+    broadcast.mockClear();
     cache.upsertRemoteSessionSwitchEntries.mockClear();
     invoke.mockResolvedValueOnce({ ok: false, error: { code: 'NOT_FOUND', message: 'missing' } });
     await expect(handleInvoke(deps, 'dev-1', 'local-db:sessions:get', ['gone-1'])).rejects.toThrow();
@@ -1322,6 +1355,10 @@ describe('putSessionList 落盘回执与 handleInvoke 同账号核验索引写�
       ['gone-1'],
       expect.any(Object),
     );
+    expect(broadcast).toHaveBeenCalledWith('device-link:mirror-cache:switch-index-changed', {
+      deviceId: 'dev-1',
+      removedIds: ['gone-1'],
+    });
 
     cache.upsertRemoteSessionSwitchEntries.mockClear();
     cache.removeRemoteSessionSwitchEntries.mockClear();

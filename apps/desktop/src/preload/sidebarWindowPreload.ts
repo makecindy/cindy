@@ -259,6 +259,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         }),
       clear: (deviceId: string): Promise<{ ok: true }> =>
         ipcRenderer.invoke(DEVICE_LINK_INVOKE.MIRROR_CACHE_CLEAR, { deviceId }),
+      onSwitchIndexChanged: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload(DEVICE_LINK_PUSH.MIRROR_CACHE_SWITCH_INDEX_CHANGED, cb),
     },
     offlineInboxIntents: {
       list: (): Promise<unknown> =>

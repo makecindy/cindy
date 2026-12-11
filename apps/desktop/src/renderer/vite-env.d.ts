@@ -5053,6 +5053,9 @@ interface ElectronAPI {
       }>;
       /** 清掉一台设备的缓存;deviceId 必填(登出的整体清理由 main 在账号边界自己做) */
       clear: (deviceId: string) => Promise<{ ok: true }>;
+      onSwitchIndexChanged?: (
+        cb: (payload: import('../shared/deviceLinkIpc').MirrorCacheSwitchIndexChangedPayload) => void,
+      ) => () => void;
       getPluginIcons?: (deviceId: string) => Promise<{ refs: string[]; icons: Record<string, string> }>;
       putPluginIcons?: (
         deviceId: string,
