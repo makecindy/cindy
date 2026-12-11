@@ -4,7 +4,10 @@ import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import type { UiPageRuntime } from '../../ui-page/harness/types';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
-import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '../../../src/renderer/cindy-brain/PluginUiContributions';
+import * as PluginUiContributions from '../../../src/renderer/cindy-brain/PluginUiContributions';
+import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { remoteProjectsStore } from '../../../src/renderer/features/device-link/remoteProjectsStore';
+import type { Session } from '../../../src/shared/types';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 import { makerChatStore, type QueuedMessage } from '../../../src/renderer/lib/makerChatStore';
 import { GoalIndicator } from '../../../src/renderer/components/new-chat/GoalIndicator';
@@ -12,7 +15,6 @@ import { RunningStatusBar } from '../../../src/renderer/features/cc-agent/CCAgen
 import { PendingQueuePanel } from '../../../src/renderer/components/new-chat/PendingQueuePanel';
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
 import { getDraft } from '../../../src/renderer/lib/composerDraftStore';
-import { PluginUiProvider } from '../../../src/renderer/cindy-brain/PluginUiContributions';
 import type { InstalledGhost } from '../../../src/shared/ghost';
 import { pluginUiInterestKey, type PluginUiInterest, type PluginUiControlItem } from '../../../src/shared/pluginUi';
 import fixturePhoto from '../../../src/renderer/assets/bot-presets/cindy.png';
@@ -41,9 +43,25 @@ const plugin: InstalledGhost = {
   manifest: {
     schemaVersion: 3, id: 'composer-fixture', name: 'Composer fixture', kind: 'chip', entry: 'main.js', version: '1',
     tools: [{ name: 'run', description: 'Run the fixture action' }],
-    mcpApps: { ui: { resources: ctx.data.headerLong ? [{ uri: 'ui://header', file: 'header.html' }] : [], tools: { run: { visibility: ['app'] } } }, host: {
-      views: ctx.data.headerLong ? [{ id: 'header', title: 'Header panel', resourceUri: 'ui://header', scope: 'task' as const }] : [],
-      contributions: ctx.data.pluginHeader ? ctx.data.headerDynamic ? [
+    mcpApps: { ui: { resources: ctx.data.headerRemote
+      ? [{ uri: 'ui://header', file: 'header.html' }, { uri: 'ui://global', file: 'global.html' }]
+      : ctx.data.headerLong ? [{ uri: 'ui://header', file: 'header.html' }] : [], tools: { run: { visibility: ['app'] } } }, host: {
+      views: ctx.data.headerRemote
+        ? [
+            { id: 'header', title: 'Header panel', resourceUri: 'ui://header', scope: 'task' as const },
+            { id: 'global', title: 'Global panel', resourceUri: 'ui://global', scope: 'global' as const },
+          ]
+        : ctx.data.headerLong ? [{ id: 'header', title: 'Header panel', resourceUri: 'ui://header', scope: 'task' as const }] : [],
+      contributions: ctx.data.pluginHeader ? ctx.data.headerRemote ? [
+        { id: 'global-memo', title: 'Watch', position: 'composer.header', view: 'global', presentation: 'popover' as const, visible: true },
+        { id: 'global-deferred', title: 'Deferred', position: 'composer.header', view: 'global', presentation: 'popover' as const, visible: false },
+        { id: 'task-popup', title: 'Task panel', position: 'composer.header', view: 'header', presentation: 'popover' as const, visible: true },
+        { id: 'refresh', title: 'Refresh', position: 'composer.header', tool: 'run' },
+        { id: 'status', title: 'Ready', position: 'composer.header', kind: 'status' },
+        ...(ctx.data.headerRemote !== 'ssh' ? [
+          { id: 'toolbar-global', title: 'Toolbar memo', position: 'composer.toolbar', view: 'global', presentation: 'popover' as const },
+        ] : []),
+      ] : ctx.data.headerDynamic ? [
         { id: 'actions', title: 'Do not display the template', position: 'composer.header', tool: 'run', dynamicItems: true, visible: false },
       ] : [
         { id: 'refresh', title: ctx.data.headerLong ? 'Refresh with a very long plugin action title that must stay on one line' : 'Refresh', position: 'composer.header', tool: 'run', ...(ctx.data.headerIcons ? { icon: 'sparkles' } : {}) },
@@ -87,8 +105,21 @@ function CacheScenario() {
 
 function Fixture() {
   const { t } = useTranslation();
+  const remoteMode = typeof ctx.data.headerRemote === 'string' ? ctx.data.headerRemote : null;
+  const remoteDeviceId = remoteMode === 'device'
+    ? 'remote-peer-device'
+    : remoteMode === 'shared-guest'
+      ? sharedTaskHostPeer('fixture-companion', 'host-device')
+      : null;
+  const remoteHostId = remoteMode === 'ssh' ? 'ssh-host-1' : null;
+  const hasComposerHeader = PluginUiContributions.usePluginUiHas('composer.header');
+  const hasRemoteComposerHeader = (PluginUiContributions.usePluginUiHasGlobalView ?? PluginUiContributions.usePluginUiHas)('composer.header');
+  const isRemoteComposerHeader = Boolean(remoteHostId || remoteDeviceId);
+  const showComposerHeader = !isSharedTaskPeer(remoteDeviceId ?? '') &&
+    (isRemoteComposerHeader ? hasRemoteComposerHeader : hasComposerHeader);
+  const useComposerHeaderPortal = Boolean(ctx.data.headerRuntime) && (!remoteMode || showComposerHeader);
   const [attached, setAttached] = useState(false);
-  const [running, setRunning] = useState(Boolean(ctx.data.headerRuntime) || typeof ctx.data.followUp === 'string');
+  const [running, setRunning] = useState((Boolean(ctx.data.headerRuntime) && !ctx.data.headerIdle) || typeof ctx.data.followUp === 'string');
   const [headerTarget, setHeaderTarget] = useState<HTMLDivElement | null>(null);
   const [modelReady, setModelReady] = useState(!ctx.data.modelLoading);
   const [callOpen, setCallOpen] = useState(false);
@@ -145,20 +176,24 @@ function Fixture() {
   return (
     <main className="flex h-screen flex-col justify-center gap-6 bg-[var(--surface-base)] p-6 text-[var(--text-primary)]">
       <div className="text-16 font-medium">{ctx.data.pluginHeader
-        ? ctx.data.headerNewTask ? '新建页回归：无新增入口（验收样本）' : '已有本机任务 · 输入区验收样本（非产品界面）'
+        ? ctx.data.headerNewTask ? '新建页回归：无新增入口（验收样本）'
+          : remoteMode === 'device' ? '跨设备远端任务 · 输入区验收样本（非产品界面）'
+          : remoteMode === 'ssh' ? 'SSH 远端任务 · 输入区验收样本（非产品界面）'
+          : remoteMode === 'shared-guest' ? '共享访客任务 · 输入区验收样本（非产品界面）'
+          : '已有本机任务 · 输入区验收样本（非产品界面）'
         : 'Cindy'}</div>
-      <div data-fixture-composer data-plugin-ui-task={ctx.data.headerRuntime ? 'fixture-companion' : undefined}>
+      <div data-fixture-composer data-plugin-ui-task={ctx.data.headerRuntime && !remoteMode ? 'fixture-companion' : undefined}>
         {ctx.data.headerRuntime && <RunningStatusBar status="Generating..." visible={running}
           sessionKey="fixture-companion" startedAt={running ? 1000 : null} tokenUsage={ctx.data.headerRate ? 1280 : 0}
           tokenSpeed={ctx.data.headerRate ? { rate: 64, average: 64, tokens: 1280, elapsedMs: 20000, streaming: true } : undefined}
           centeredSlot={ctx.data.headerCenter ? <span className="flex h-8 items-center px-2" data-header-center>验收计划</span> : undefined}
-          inputWidth="100%" composerHeaderRef={setHeaderTarget} />}
+          inputWidth="100%" composerHeaderRef={useComposerHeaderPortal ? setHeaderTarget : undefined} />}
         {ctx.data.dispatchNormalRoute && <UserMessage workingDir="/fixture" content="Normal message without fallback"
-          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} allowPrivilegedLinks={false}
+          pluginUi={PluginUiContributions.EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} allowPrivilegedLinks={false}
           dispatchRoute={{ agentKind: 'acp', model: 'fixture-chat',
             providerId: 'acp-plugin:fixture:engine', agentDeviceId: null, engineName: 'Fixture Engine' }} />}
         {ctx.data.switchPreparation === 'failed' && <UserMessage workingDir="/fixture" content="Continue the task"
-          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} allowPrivilegedLinks={false}
+          pluginUi={PluginUiContributions.EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} allowPrivilegedLinks={false}
           dispatchRoute={{ agentKind: ctx.data.dispatchPluginSource ? 'acp' : 'pi', model: 'fixture-chat',
             providerId: ctx.data.dispatchPluginSource ? 'acp-plugin:fixture:engine' : 'xd', agentDeviceId: null,
             ...(ctx.data.dispatchPluginSource ? { engineName: 'Fixture Engine' } : {}),
@@ -167,11 +202,12 @@ function Fixture() {
         {ctx.data.headerStack && <div data-header-goal><GoalIndicator sessionId="fixture-companion" /></div>}
         <ChatInput
           sessionId={ctx.data.headerNewTask ? undefined : 'fixture-companion'}
-          composerHeaderTarget={ctx.data.headerRuntime ? headerTarget : undefined}
+          composerHeaderTarget={ctx.data.headerRuntime ? (useComposerHeaderPortal ? headerTarget : null) : undefined}
           initialWorkingDir="/fixture"
           runtimeAgentKind={ctx.data.switchPreparation ? 'pi' : 'codex'}
           vendorKey={ctx.data.switchPreparation ? 'pi' : 'codex'}
-          deviceLinkDeviceId={null}
+          remoteHostId={remoteHostId}
+          deviceLinkDeviceId={remoteDeviceId}
           collaboration={draftControl ? {
             ...draftControl,
             disabledReason: draftControl.disabledReason ? t(draftControl.disabledReason) : undefined,
@@ -260,14 +296,16 @@ void mountPage({
       mcpApps: async (_session: string | null, input: { op: string; id?: string; value?: string; epoch?: string; entries?: PluginUiInterest[]; title?: string; visible?: boolean; items?: PluginUiControlItem[] }) => {
         if (input.op === 'plugin-action' && input.id) pluginActions.push(input.id);
         if (input.op === 'plugin-action' && typeof input.value === 'string') pluginItemValues.push(input.value);
-        if ((ctx.data.headerFeedback || ctx.data.headerDynamic) && input.op === 'native-interest') {
+        if ((ctx.data.headerFeedback || ctx.data.headerDynamic || ctx.data.headerRemote) && input.op === 'native-interest') {
           feedbackTarget = { epoch: input.epoch!, entries: input.entries ?? [] };
+          (window as unknown as { __pluginInterests: PluginUiInterest[] }).__pluginInterests = feedbackTarget.entries;
         }
         if (input.op === 'fixture-feedback' && feedbackTarget) {
           const revision = ++feedbackRevision;
+          const targetId = input.id ?? (ctx.data.headerDynamic ? 'actions' : 'status');
           (window as unknown as { __uiPage: UiPageRuntime }).__uiPage.emit?.('plugin-ui', {
             epoch: feedbackTarget.epoch,
-            updates: feedbackTarget.entries.filter(interest => interest.id === (ctx.data.headerDynamic ? 'actions' : 'status')).map(interest => ({
+            updates: feedbackTarget.entries.filter(interest => interest.id === targetId).map(interest => ({
               key: pluginUiInterestKey(interest), revision, state: { title: input.title, visible: input.visible, items: input.items },
             })),
           });
@@ -285,10 +323,34 @@ void mountPage({
       getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
       onGlobalShortcutTrigger: subscription('voice-shortcut'),
     },
-    deviceLink: { onRemotePush: subscription('remote-push') },
+    deviceLink: {
+      onRemotePush: subscription('remote-push'),
+      ...(ctx.data.headerRemote ? {
+        invoke: async () => ({ success: false }),
+        onStatusChanged: subscription('device-link-status'),
+        onPresenceChanged: subscription('device-link-presence'),
+      } : {}),
+    },
+    ...(ctx.data.headerRemote === 'ssh' ? {
+      remoteSsh: {
+        list: async () => ({ hosts: [] }),
+        listCodexModels: async () => [],
+        onStatusChanged: subscription('remote-ssh-status'),
+      },
+    } : {}),
     ghosts: { listSync: () => ({ ghosts: ctx.data.pluginToolbar || ctx.data.pluginHeader ? [plugin] : [] }), onChanged: subscription('ghosts') },
   },
   render: () => {
+    if (ctx.data.headerRemote === 'device' || ctx.data.headerRemote === 'shared-guest') {
+      const peerId = ctx.data.headerRemote === 'device'
+        ? 'remote-peer-device'
+        : sharedTaskHostPeer('fixture-companion', 'host-device');
+      remoteProjectsStore.setDeviceSessions(
+        peerId,
+        ctx.data.headerRemote === 'device' ? 'Peer Mac' : 'Host Mac',
+        [{ id: 'fixture-companion', title: 'Remote task', status: 'active', workingDir: '/fixture', workspaceKind: 'project' } as Session],
+      );
+    }
     if (ctx.data.switchPreparation) makerChatStore.mirrorAgentSwitchIntent('fixture-companion', {
       targetAgentKind: 'codex', model: 'fixture-chat', providerId: 'openai', preparation: ctx.data.switchPreparation,
     });
@@ -299,6 +361,6 @@ void mountPage({
     else localStorage.removeItem('chat.sendShortcutPreference');
     (window as unknown as { __pluginActions: string[] }).__pluginActions = pluginActions;
     (window as unknown as { __pluginItemValues: string[] }).__pluginItemValues = pluginItemValues;
-    return <PluginUiProvider>{ctx.case === 'late-attachment' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
+    return <PluginUiContributions.PluginUiProvider>{ctx.case === 'late-attachment' ? <CacheScenario /> : <Fixture />}</PluginUiContributions.PluginUiProvider>;
   },
 });

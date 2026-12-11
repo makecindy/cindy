@@ -29,11 +29,98 @@ export default {
     'running-with-center': { about: 'A centered plan and metrics do not overlap the plugin controls', viewport: { width: 480, height: 480 }, data: { pluginHeader: true, headerLong: true, headerRuntime: true, headerRate: true, headerCenter: true } },
     icons: { about: 'Icon and text buttons keep their shapes, height and center line inside and outside More', viewport: { width: 480, height: 480 }, data: { pluginHeader: true, headerLong: true, headerIcons: true } },
     'icons-narrow': { about: 'Mixed buttons fold beside running status and metrics in a narrow window', viewport: { width: 320, height: 480 }, data: { pluginHeader: true, headerLong: true, headerIcons: true, headerRuntime: true, headerRate: true } },
+    'remote-portal': { about: 'Same-account remote session mounts only global-view controls in the status-row portal without data-plugin-ui-task, stays visible across idle transitions and reveals deferred controls from collapsed idle state', data: { pluginHeader: true, headerRemote: 'device', headerRuntime: true, headerRate: true } },
+    'remote-ssh': { about: 'SSH remote session mounts only global-view controls in the idle status-row portal without data-plugin-ui-task', data: { pluginHeader: true, headerRemote: 'ssh', headerRuntime: true, headerIdle: true } },
+    'remote-shared-guest': { about: 'Shared-task guest session blocks all composer.header entries including global views and leaves no layout gap', data: { pluginHeader: true, headerRemote: 'shared-guest', headerRuntime: true, headerIdle: true } },
   },
   async ready(page) { await page.locator('[contenteditable="true"]').waitFor(); },
   async check(page, ui) {
     const header = page.locator('[data-plugin-composer-header]');
     const root = page.locator('[data-chat-input-root]');
+    if (ui.data.headerRemote) {
+      assert.equal(await page.locator('[data-plugin-ui-task]').count(), 0, 'remote/SSH composer has no data-plugin-ui-task ancestor');
+      if (ui.data.headerRemote === 'shared-guest') {
+        assert.equal(await header.count(), 0);
+        assert.equal(await page.locator('[data-header-control]').count(), 0);
+        assert.equal(await page.locator('[data-composer-status-row]').count(), 0);
+        assert.equal(await page.getByRole('button', { name: 'Watch' }).count(), 0);
+        const empty = await root.boundingBox(), card = await root.locator(':scope > div').last().boundingBox();
+        assert.ok(empty && card && empty.height === card.height, 'shared-guest session leaves no header or layout gap');
+        await ui.capture('final');
+        return;
+      }
+      await header.waitFor({ state: 'visible' });
+      const statusRow = page.locator('[data-composer-status-row]');
+      assert.equal(await statusRow.locator('[data-plugin-composer-header]').count(), 1, 'header mounts inside the status-row portal');
+      assert.equal(await root.locator('[data-plugin-composer-header]').count(), 0, 'header does not mount inline inside chat-input-root');
+      await page.getByRole('button', { name: 'Watch', exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Task panel' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Refresh' }).count(), 0);
+      assert.equal(await page.getByText('Ready', { exact: true }).count(), 0);
+      if (ui.data.headerRemote === 'device') {
+        assert.equal(await page.getByRole('button', { name: 'Toolbar memo' }).count(), 0);
+      }
+      assert.equal(await statusRow.getByRole('button', { name: 'Toolbar memo' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Deferred' }).count(), 0);
+      await page.waitForFunction(() =>
+        (window.__pluginInterests ?? []).some(entry => entry.id === 'global-memo' && entry.sessionId === 'fixture-companion') &&
+        (window.__pluginInterests ?? []).some(entry => entry.id === 'global-deferred' && entry.sessionId === 'fixture-companion'),
+      );
+      const updatedTitle = ui.data.headerRemote === 'device' ? 'Watch 3' : 'Watch 2';
+      await page.evaluate(title => window.electronAPI.maker.mcpApps(null, {
+        op: 'fixture-feedback', id: 'global-memo', title, visible: true,
+      }), updatedTitle);
+      const trigger = page.getByRole('button', { name: updatedTitle, exact: true });
+      await trigger.waitFor();
+      const lane = await header.boundingBox();
+      const input = await root.locator(':scope > div').last().boundingBox();
+      assert.ok(lane && input && lane.y + lane.height <= input.y && lane.height <= 32, 'remote header stays single-line above the input card');
+      if (!ui.data.headerIdle) {
+        const status = page.getByText(await ui.t('ccAgent.agentStatus.generating'), { exact: true });
+        const meta = page.locator('[data-running-status-meta]');
+        await meta.getByText(/64\s*tok/i).waitFor();
+        const statusBox = await status.boundingBox(), metaBox = await meta.boundingBox();
+        assert.ok(statusBox && metaBox);
+        assert.ok(statusBox.x + statusBox.width <= lane.x && lane.x + lane.width <= metaBox.x, 'remote controls fit between running status and metrics');
+        assert.ok([statusBox, metaBox].every(box => Math.abs(box.y + box.height / 2 - lane.y - lane.height / 2) <= 2), 'remote running status, controls and metrics share a baseline');
+      } else {
+        assert.ok(Math.abs(lane.width - input.width) <= 1, 'idle remote header aligns with the composer width');
+        const buttonBox = await trigger.boundingBox();
+        assert.ok(buttonBox && Math.abs(buttonBox.x + buttonBox.width - (lane.x + lane.width)) <= 1, 'idle remote control aligns to the right edge');
+      }
+      await ui.capture('controls');
+      await trigger.click();
+      const popup = page.locator('[data-header-view]');
+      await popup.waitFor();
+      const panel = await popup.boundingBox();
+      assert.ok(panel && panel.y < lane.y && panel.height > lane.height / 2, 'remote header popover opens above the status row');
+      await ui.capture('popover');
+      await page.keyboard.press('Escape');
+      await popup.waitFor({ state: 'detached' });
+      if (!ui.data.headerIdle) {
+        await page.getByTestId('running').click();
+        await page.locator('[data-running-status-label]').waitFor({ state: 'detached' });
+        await trigger.waitFor({ state: 'visible' });
+        await page.evaluate(() => window.electronAPI.maker.mcpApps(null, {
+          op: 'fixture-feedback', id: 'global-memo', visible: false,
+        }));
+        await header.waitFor({ state: 'hidden' });
+        const collapsedRow = await statusRow.boundingBox();
+        assert.ok(collapsedRow && collapsedRow.height === 0, 'hiding all remote header controls collapses the idle status row');
+        await page.evaluate(() => window.electronAPI.maker.mcpApps(null, {
+          op: 'fixture-feedback', id: 'global-deferred', title: 'Watch 4', visible: true,
+        }));
+        await header.waitFor({ state: 'visible' });
+        await page.getByRole('button', { name: 'Watch 4', exact: true }).waitFor();
+        await ui.capture('revealed');
+      }
+      const ghosts = await page.evaluate(() => window.electronAPI.ghosts.listSync().ghosts);
+      await page.evaluate(() => window.__uiPage.emit('ghosts', { ghosts: [] }));
+      await header.waitFor({ state: 'detached' });
+      await page.evaluate(ghosts => window.__uiPage.emit('ghosts', { ghosts }), ghosts);
+      await header.waitFor({ state: 'visible' });
+      return;
+    }
     if (ui.data.headerNewTask) {
       assert.equal(await header.count(), 0);
       assert.equal(await page.locator('[data-header-control], [data-plugin-composer-toolbar]').count(), 0);
