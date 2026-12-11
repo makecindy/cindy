@@ -209,6 +209,7 @@ it.each([true, false])('refreshes authenticated review reads only through a capt
 it('retries the standalone Desktop catalog only under current authority', async () => {
   const serverRoot = 'https://fixture.invalid';
   const stamp: MarketScope = { owner: 'a:1', holdGeneration: 1, realm: 'global', serverRoot, document: 'original' };
+  let expireRefreshedToken = false;
   let token = 'old';
   const authorizations: (string | null)[] = [];
   const unexpected = () => { throw new Error('unexpected implicit auth action'); };
@@ -219,7 +220,7 @@ it('retries the standalone Desktop catalog only under current authority', async 
       (init as RequestInit & { beforeDispatch?: () => void }).beforeDispatch?.();
       const authorization = new Headers(init?.headers).get('Authorization');
       authorizations.push(authorization);
-      return authorization === 'Bearer old'
+      return authorization === 'Bearer old' || expireRefreshedToken
         ? Response.json({ error: { code: 'TOKEN_EXPIRED' } }, { status: 401 })
         : Response.json({ schemaVersion: 2, plugins: [], currentOrganization: null, nextCursor: null, counts: null });
     },
@@ -231,7 +232,8 @@ it('retries the standalone Desktop catalog only under current authority', async 
   vi.doMock('../objectUrlPolicy.js', () => ({ pluginObjectUrlOptions: () => undefined }));
   try {
     const { createDesktopPluginMarketApi } = await import('../api.desktop.js');
-    for (const mode of ['current', 'revoked', 'no-writer']) {
+    for (const mode of ['current', 'revoked', 'no-writer', 'expired-again']) {
+      expireRefreshedToken = mode === 'expired-again';
       token = 'old';
       authorizations.length = 0;
       const refresh = vi.fn(async (check: () => void) => {
@@ -245,7 +247,8 @@ it('retries the standalone Desktop catalog only under current authority', async 
       if (mode === 'current') await expect(result).resolves.toMatchObject({ plugins: [] });
       else await expect(result).rejects.toMatchObject({ code: mode === 'revoked' ? 'PRECONDITION_FAILED' : 'ACCOUNT_REAUTH_REQUIRED' });
       expect(refresh).toHaveBeenCalledTimes(mode === 'no-writer' ? 0 : 1);
-      expect(authorizations).toEqual(mode === 'current' ? ['Bearer old', 'Bearer fresh'] : ['Bearer old']);
+      expect(authorizations).toEqual(mode === 'current' || mode === 'expired-again'
+        ? ['Bearer old', 'Bearer fresh'] : ['Bearer old']);
     }
   } finally {
     vi.doUnmock('electron');
