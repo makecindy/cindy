@@ -53,9 +53,9 @@ const EMPTY_FORM: FormState = {
   cacheCreate: '',
 };
 
-function formFromView(view: ModelPriceOverrideView): FormState {
-  const quote = view.effective ?? view.reference;
-  const empty = { ...EMPTY_FORM, currency: view.allowedCurrencies[0] ?? EMPTY_FORM.currency };
+function formFromView(view: ModelPriceOverrideView | null | undefined): FormState {
+  const quote = view?.effective ?? view?.reference;
+  const empty = { ...EMPTY_FORM, currency: view?.allowedCurrencies?.[0] ?? EMPTY_FORM.currency };
   return quote
     ? {
         currency: quote.currency ?? empty.currency,
