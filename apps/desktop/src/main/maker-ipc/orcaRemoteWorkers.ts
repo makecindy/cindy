@@ -426,6 +426,11 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       try {
         const result = await invoke(deviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [request]) as OrcaRemoteWorkerModelsResult;
         assertOwner(owner);
+        const requestedSource = request.agentDeviceId === 'local' || request.agentDeviceId === deviceId ? null : request.agentDeviceId;
+        if (!result || typeof result !== 'object' || Array.isArray(result)
+          || (result.agentDeviceId ?? null) !== (requestedSource ?? null)) {
+          throw new Error('[UNSUPPORTED_CAPABILITY] The execution computer did not confirm the requested model source');
+        }
         return result;
       } catch (error) {
         if (codeOf(error) === 'CHANNEL_NOT_ALLOWED') throw new Error('[UNSUPPORTED_CAPABILITY] Update the Worker execution computer to select its remote providers');
@@ -508,6 +513,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             permissionMode: input.permissionMode,
             ...(input.workingDir ? { workingDir: input.workingDir } : {}),
             title: input.title,
+            ...(input.hidden === true ? { hidden: true } : {}),
             lead: {
               leadSessionId: input.leadSessionId,
               leadTitle: await deps.readLeadTitle(input.leadSessionId).catch(() => ''),

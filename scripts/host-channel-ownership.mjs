@@ -66,6 +66,9 @@ const deviceInvokes = [
   ['maker:orca:remote-worker:bridge',
     '编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。',
     'apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951'],
+  ['maker:orca:remote-worker:models',
+    '成员设备接收同账号控制端的目录请求，查询本机模型；不支持的目标由执行端明确拒绝。',
+    'apps/desktop/src/main/maker-ipc/orcaRemoteWorkers.ts、apps/host/src/device-link.ts、apps/host/src/agent/session-handoff.ts'],
   ['maker:orca:remote-worker:caps',
     '设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。',
     'apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
@@ -205,7 +208,7 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(variable(receiver, 'receiver'), 'bindWorker') && call(receiver, 'receiver[method]')) {
     for (const tuple of routes?.elements ?? []) {
       const [channel, method] = tuple.elements;
-      if (method.text !== 'caps' && method.text !== 'release') continue;
+      if (method.text !== 'caps' && method.text !== 'release' && method.text !== 'models') continue;
       const key = `maker:orca:remote-worker:${method.text}`;
       if (constValues(channel)?.includes(key) && (method.text !== 'caps' || call(receiver, 'receiver.caps'))) connected.add(key);
     }

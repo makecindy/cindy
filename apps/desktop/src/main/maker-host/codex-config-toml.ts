@@ -1,5 +1,9 @@
 import { parse } from 'smol-toml';
 
 export function parseCodexConfigToml(text: string) {
-  return parse(text.replace(/^\uFEFF/, ''));
+  const body = text.replace(/^﻿/, '');
+  if (body.startsWith('﻿')) {
+    throw new Error('Invalid TOML document: repeated byte order mark');
+  }
+  return parse(body);
 }
