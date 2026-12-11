@@ -1030,6 +1030,50 @@ describe('same-harness native relocation', () => {
     );
   });
 
+  it('preserves the selected plugin effort during prepareCleanSafetyRebuildForSession', async () => {
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; permissionMode?: string | null }) => ({
+      providerId: target.providerId,
+      engineName: 'Antigravity',
+      model: target.model,
+      effort: target.effort ?? '',
+      permissionMode: target.permissionMode ?? 'ask',
+    }));
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'acp',
+        model: 'gemini-3-pro',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        effort: 'max',
+        sdkSessionId: 'acp-thread-1',
+        source: 'desktop',
+      })),
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal turn.', createdAt: 1 },
+        { role: 'assistant', content: 'Normal reply.', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused prompt.', createdAt: 3 },
+        { role: 'assistant', content: 'Blocked partial reply.', createdAt: 4 },
+      ]),
+      admitPluginEngineTarget,
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+
+    expect(await prepareCleanSafetyRebuildForSession(deps, 's1', {
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    })).toBe(true);
+    expect(admitPluginEngineTarget).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-3-pro',
+      effort: 'max',
+    }));
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'acp',
+      model: 'gemini-3-pro',
+      effort: 'max',
+      sdkSessionId: null,
+    }));
+  });
+
   it('strips refused turn fragments while preserving normal history for later independent work', async () => {
     const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Earlier fixture input', createdAt: 1 },

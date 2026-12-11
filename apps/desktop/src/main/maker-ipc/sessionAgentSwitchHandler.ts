@@ -216,6 +216,7 @@ export interface AgentSwitchSessionRow {
   agentKind: string;
   model: string | null;
   providerId: string | null;
+  effort?: string | null;
   status: string;
   remoteHostId: string | null;
   orcaRole: string | null;
@@ -2323,6 +2324,7 @@ export async function prepareCleanSafetyRebuildForSession(
     targetAgentKind,
     model: row.model,
     providerId: row.providerId,
+    ...(typeof row.effort === 'string' && row.effort.length > 0 ? { effort: row.effort } : {}),
     agentDeviceId: row.agentDeviceId ?? null,
     applyNow: true,
     cleanSafetyRebuild: true,

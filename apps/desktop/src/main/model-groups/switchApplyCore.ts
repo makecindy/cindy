@@ -37,7 +37,7 @@ export function deriveSafetyRefusalRetryIds(
   refusedTurnClientId: string = turn.clientId,
 ): SafetyRefusalRetryIds {
   const retryClientId = turn.originalSyntheticTrigger === 'continue'
-    ? (turn.supersedesUserClientId ?? refusedTurnClientId)
+    ? refusedTurnClientId
     : (turn.retrySourceClientId ?? turn.supersedesUserClientId ?? refusedTurnClientId);
   return {
     ...(retryClientId ? { retryClientId } : {}),

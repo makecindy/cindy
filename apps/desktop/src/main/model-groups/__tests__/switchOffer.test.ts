@@ -2206,6 +2206,15 @@ describe('switchApplyCore', () => {
       retryClientId: 'u-cont',
       refusedTurnClientId: 'u-cont',
     });
+    expect(deriveSafetyRefusalRetryIds({
+      clientId: 'u-cont-2',
+      retrySourceClientId: 'u1',
+      supersedesUserClientId: 'u-cont-1',
+      originalSyntheticTrigger: 'continue',
+    })).toEqual({
+      retryClientId: 'u-cont-2',
+      refusedTurnClientId: 'u-cont-2',
+    });
   });
 
   it('builds excludeCurrentModel-aware recovery options and applies offers via pure ports', async () => {
@@ -2215,8 +2224,9 @@ describe('switchApplyCore', () => {
       {
         kind: 'active-turn',
         item: {
-          clientId: 'u-cont',
+          clientId: 'u-cont-2',
           retrySourceClientId: 'u1',
+          supersedesUserClientId: 'u-cont-1',
           originalSyntheticTrigger: 'continue',
         },
       },
@@ -2229,8 +2239,8 @@ describe('switchApplyCore', () => {
         manual: true,
         manualOffer: offer,
         excludeCurrentModel: true,
-        retryClientId: 'u-cont',
-        refusedTurnClientId: 'u-cont',
+        retryClientId: 'u-cont-2',
+        refusedTurnClientId: 'u-cont-2',
       },
       fallbackReason: 'provider_safety_refusal',
     });
