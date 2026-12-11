@@ -1,0 +1,155 @@
+import { useLayoutEffect, type RefObject } from 'react';
+
+import {
+  browserWebviewPool,
+  type BrowserWebviewSlotGeometry,
+} from '../lib/browserWebviewPool';
+
+const CLIPPING_OVERFLOW = new Set(['hidden', 'clip', 'scroll', 'auto']);
+const TRANSITION_TRACKING_MAX_MS = 600;
+
+function measureSlotGeometry(slot: HTMLElement): BrowserWebviewSlotGeometry | null {
+  if (!slot.isConnected) return null;
+  const rect = slot.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return null;
+
+  let visibleLeft = rect.left;
+  let visibleTop = rect.top;
+  let visibleRight = rect.right;
+  let visibleBottom = rect.bottom;
+
+  if (window.innerWidth > 0 && window.innerHeight > 0) {
+    visibleLeft = Math.max(visibleLeft, 0);
+    visibleTop = Math.max(visibleTop, 0);
+    visibleRight = Math.min(visibleRight, window.innerWidth);
+    visibleBottom = Math.min(visibleBottom, window.innerHeight);
+  }
+
+  let ancestor = slot.parentElement;
+  while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+    const computed = getComputedStyle(ancestor);
+    if (computed.display === 'none' || computed.visibility === 'hidden') return null;
+    const clipsX =
+      CLIPPING_OVERFLOW.has(computed.overflowX) || CLIPPING_OVERFLOW.has(computed.overflow);
+    const clipsY =
+      CLIPPING_OVERFLOW.has(computed.overflowY) || CLIPPING_OVERFLOW.has(computed.overflow);
+    if (clipsX || clipsY) {
+      const ancestorRect = ancestor.getBoundingClientRect();
+      if (clipsX) {
+        visibleLeft = Math.max(visibleLeft, ancestorRect.left);
+        visibleRight = Math.min(visibleRight, ancestorRect.right);
+      }
+      if (clipsY) {
+        visibleTop = Math.max(visibleTop, ancestorRect.top);
+        visibleBottom = Math.min(visibleBottom, ancestorRect.bottom);
+      }
+    }
+    ancestor = ancestor.parentElement;
+  }
+
+  if (visibleRight - visibleLeft < 1 || visibleBottom - visibleTop < 1) return null;
+
+  return {
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+    clipInset: {
+      top: Math.max(0, visibleTop - rect.top),
+      right: Math.max(0, rect.right - visibleRight),
+      bottom: Math.max(0, rect.bottom - visibleBottom),
+      left: Math.max(0, visibleLeft - rect.left),
+    },
+  };
+}
+
+export function useBrowserWebviewSlotSync(
+  tabId: string,
+  wrapper: HTMLDivElement | null,
+  slotRef: RefObject<HTMLDivElement | null>,
+  visible: boolean,
+): void {
+  useLayoutEffect(() => {
+    const slot = slotRef.current;
+    if (!wrapper) return;
+    if (!visible || !slot) {
+      browserWebviewPool.park(tabId, slot);
+      return;
+    }
+
+    let disposed = false;
+    let rafId = 0;
+    let trackingUntil = 0;
+
+    const syncNow = () => {
+      if (disposed) return;
+      if (browserWebviewPool.peek(tabId)?.wrapper !== wrapper) return;
+      const geometry = measureSlotGeometry(slot);
+      if (!geometry) {
+        browserWebviewPool.park(tabId, slot);
+        return;
+      }
+      browserWebviewPool.projectToSlot(tabId, slot, geometry);
+    };
+
+    const tick = () => {
+      rafId = 0;
+      if (disposed) return;
+      syncNow();
+      if (trackingUntil > performance.now()) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const scheduleSync = () => {
+      if (disposed || rafId !== 0) return;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const startTransitionTracking = () => {
+      trackingUntil = performance.now() + TRANSITION_TRACKING_MAX_MS;
+      scheduleSync();
+    };
+
+    const stopTransitionTracking = () => {
+      trackingUntil = 0;
+      syncNow();
+    };
+
+    syncNow();
+
+    const resizeObserver =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(syncNow) : null;
+    if (resizeObserver) {
+      let node: HTMLElement | null = slot;
+      while (node && node !== document.body && node !== document.documentElement) {
+        resizeObserver.observe(node);
+        node = node.parentElement;
+      }
+    }
+
+    const intersectionObserver =
+      typeof IntersectionObserver === 'function' ? new IntersectionObserver(syncNow) : null;
+    intersectionObserver?.observe(slot);
+
+    window.addEventListener('resize', syncNow);
+    window.addEventListener('scroll', syncNow, true);
+    document.addEventListener('transitionrun', startTransitionTracking, true);
+    document.addEventListener('transitionend', stopTransitionTracking, true);
+    document.addEventListener('transitioncancel', stopTransitionTracking, true);
+
+    return () => {
+      disposed = true;
+      trackingUntil = 0;
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      intersectionObserver?.disconnect();
+      window.removeEventListener('resize', syncNow);
+      window.removeEventListener('scroll', syncNow, true);
+      document.removeEventListener('transitionrun', startTransitionTracking, true);
+      document.removeEventListener('transitionend', stopTransitionTracking, true);
+      document.removeEventListener('transitioncancel', stopTransitionTracking, true);
+      browserWebviewPool.park(tabId, slot);
+    };
+  }, [slotRef, tabId, visible, wrapper]);
+}
