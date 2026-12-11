@@ -6278,10 +6278,12 @@ export function ChatInput({
       const sourceRemoteDeviceId =
         (sessionId ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId)) : deviceLinkDeviceId) ??
         undefined;
+      const ownerAtChange = getDataOwnerGeneration();
       const persisted = await persistFastModeChange(enabled, {
         remoteDeviceId: sourceRemoteDeviceId,
       });
       if (!persisted) return false;
+      if (!isDataOwnerGenerationCurrent(ownerAtChange)) return true;
       if (modelId && currentModelAgentKind && memoryProviderId) {
         modelMemory?.setFast(currentModelAgentKind, memoryProviderId, modelId, enabled);
       }
