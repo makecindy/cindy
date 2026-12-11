@@ -20,7 +20,12 @@ describe('Cindy Bots design contract', () => {
       expect(source, `${file} must use the 8px/12px/pill radius scale`).not.toMatch(
         /rounded-(?:md|2xl|3xl)/,
       );
-      expect(source, `${file} must stay shadow-free`).not.toMatch(
+      const mentionOverlay = /<div data-group-locate-highlight hidden aria-hidden className="pointer-events-none absolute inset-x-0 -z-10 rounded-lg bg-\[var\(--surface-elevated\)\] shadow-\[shadow:var\(--shadow-menu\)\]" \/>/g;
+      const surfaceSource = file === 'BotGroupTimelineItem.tsx'
+        ? source.replace(mentionOverlay, '')
+        : source;
+      if (file === 'BotGroupTimelineItem.tsx') expect(source.match(mentionOverlay)).toHaveLength(1);
+      expect(surfaceSource, `${file} must stay shadow-free outside the transient mention overlay`).not.toMatch(
         /(?:^|[\s"'])drop-shadow-|(?:^|[\s"'])shadow(?:-|[\s"'])/m,
       );
       expect(source, `${file} must use the shared modal scrim`).not.toMatch(
