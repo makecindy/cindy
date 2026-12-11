@@ -32,6 +32,10 @@ export interface ToolResultDiagnostics {
   observationErrorCode?: string;
   afterSnapshotOk?: boolean;
   afterSnapshotErrorCode?: string;
+  browserError?: string;
+  failedStep?: number;
+  completed?: number;
+  total?: number;
 }
 
 export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnostics | undefined {
@@ -45,6 +49,10 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
   if (previous?.errorCode === 'TASK_ACTION_AUTHORIZATION_EXPIRED' && typeof previous.firedAt === 'number'
     && Number.isSafeInteger(previous.firedAt) && previous.firedAt > 0 && typeof previous.laterRunSucceeded === 'boolean') {
     result.previousFailure = { errorCode: previous.errorCode, firedAt: previous.firedAt, laterRunSucceeded: previous.laterRunSucceeded };
+  }
+  for (const key of ['failedStep', 'completed', 'total']) {
+    const count = source[key];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count <= 1000) result[key] = count;
   }
   const enums: Record<string, readonly string[]> = {
     outcome: ['confirmed', 'unknown', 'failed'],
@@ -65,6 +73,11 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
       'ACT_INVALID_REQUEST', 'BROWSER_UNAVAILABLE', 'BROWSER_NOT_CONNECTED',
       'BROWSER_RUNTIME_ACTION_FAILED', 'BROWSER_RUNTIME_INVALID_REQUEST', 'TIMEOUT',
       'BROWSER_RUNTIME_NOT_CONFIGURED', 'BROWSER_RUNTIME_UNAVAILABLE', 'BROWSER_SCREENSHOT_INVALID',
+    ],
+    browserError: [
+      'STALE_REF', 'WAIT_TIMEOUT', 'EVAL_BLOCKED_BY_PAGE', 'CONTENT_NOT_READY', 'ACT_TARGET_ID_MISMATCH',
+      'CHROME_OPERATION_FAILED', 'ADDRESS_UNVERIFIED', 'PAGE_CHANGED', 'TAB_NOT_VISIBLE', 'SCREENSHOT_TIMEOUT',
+      'TAB_CLOSED', 'TAB_ACCESS_FAILED',
     ],
   };
   enums.observationErrorCode = enums.errorCode;
@@ -130,12 +143,21 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
     return sanitizeToolResultDiagnostics(root.diagnostics) ?? sanitizeToolResultDiagnostics({ ok: root.ok });
   }
   const data = root.tool !== undefined || root.errorCode !== undefined ? object(root.data) : root;
+  const steps = Array.isArray(root.steps) ? root.steps : [];
+  const failedStep = root.action === 'batch' && root.ok === false && typeof root.failedStep === 'number'
+    && Number.isSafeInteger(root.failedStep) && root.failedStep >= 0 && root.failedStep < steps.length
+    ? object(steps[root.failedStep]) : undefined;
+  const failure = failedStep ?? (root.ok === false && (root.action === 'act' || root.action === 'read') ? root : {});
+  const failedPage = failure.action === 'read' && Array.isArray(failure.pages)
+    ? object(failure.pages.find(page => object(page).ok === false)) : {};
   return sanitizeToolResultDiagnostics({
     ok: root.ok,
     previousFailure: root.ok === true && typeof object(root.data).deleted === 'string'
       ? object(root.data).previousFailure : undefined,
     isError: isError ? true : root.isError,
-    errorCode: root.errorCode ?? root.code ?? object(root.refusal).code,
+    errorCode: root.errorCode ?? root.code ?? object(root.refusal).code ?? failure.errorCode ?? failedPage.errorCode,
+    browserError: object(failure.data).error ?? failedPage.error,
+    ...(failedStep ? { failedStep: root.failedStep, completed: root.completed, total: root.total } : {}),
     outcome: object(root.outcome).status,
     outcomeUnknown: data.outcome_unknown,
     effect: data.effect,

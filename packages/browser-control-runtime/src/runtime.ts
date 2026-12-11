@@ -12,6 +12,7 @@ import type {
 } from './types.js';
 import { parseBrowserProxyServer, redactBrowserProxyText } from './proxy.js';
 import { RecipeBrowserSessions } from './recipe-sessions.js';
+import { buildScrollFnSource, resolveScrollDelta } from './scroll.js';
 import { openRecipeSocket } from './recipe-socket.js';
 import {
   consumeManagedLaunchRefusal,
@@ -172,6 +173,21 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
         },
       };
     case 'act':
+      if (req.request?.kind === 'scroll') {
+        const { deltaX, deltaY } = resolveScrollDelta(req.request);
+        return {
+          method: 'POST',
+          path: '/act',
+          query: withProfile(),
+          body: {
+            kind: 'evaluate',
+            fn: buildScrollFnSource({ selector: req.request.ref ? undefined : req.request.selector, deltaX, deltaY }),
+            ...(req.request.ref ? { ref: req.request.ref } : {}),
+            targetId: req.request.targetId ?? req.targetId,
+            timeoutMs: req.request.timeoutMs ?? req.timeoutMs,
+          },
+        };
+      }
       return {
         method: 'POST',
         path: '/act',

@@ -1,7 +1,9 @@
-import type {
-  BrowserActRequest,
-  BrowserControlRequest,
-  BrowserElementQuery,
+import {
+  resolveScrollDelta,
+  SCROLL_IN_PAGE_FN,
+  type BrowserActRequest,
+  type BrowserControlRequest,
+  type BrowserElementQuery,
 } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
 
@@ -735,6 +737,37 @@ async function callOnNode<T>(
     );
   }
   return result.result?.value as T;
+}
+
+async function scrollWithinPage(
+  send: DebuggerTransport['sendCommand'],
+  target: ResolvedNode | undefined,
+  deltaX: number,
+  deltaY: number,
+): Promise<unknown> {
+  if (target) {
+    return callOnNode(
+      send,
+      target.objectId,
+      `function(dx, dy) { return (${SCROLL_IN_PAGE_FN})(this, null, dx, dy); }`,
+      [deltaX, deltaY],
+    );
+  }
+  const evaluated = (await send('Runtime.evaluate', {
+    expression: `(${SCROLL_IN_PAGE_FN})(null, null, ${deltaX}, ${deltaY})`,
+    returnByValue: true,
+  })) as {
+    result?: { value?: unknown };
+    exceptionDetails?: { text?: string; exception?: { description?: string } };
+  };
+  if (evaluated.exceptionDetails) {
+    throw new Error(
+      evaluated.exceptionDetails.exception?.description ??
+        evaluated.exceptionDetails.text ??
+        'page scroll failed',
+    );
+  }
+  return evaluated.result?.value;
 }
 
 async function withReleasedNode<T>(
@@ -2126,6 +2159,21 @@ export class RsbWebviewAutomation {
             request.delayMs,
           );
           return { tabId, kind: request.kind, key: request.key };
+        }
+        case 'scroll': {
+          const { direction, deltaX, deltaY } = resolveScrollDelta(request);
+          const located = Boolean(request.ref || request.selector || request.query);
+          const scrolled = located
+            ? await withReleasedNode(send, resolveTarget, (target) => scrollWithinPage(send, target, deltaX, deltaY))
+            : await scrollWithinPage(send, undefined, deltaX, deltaY);
+          return {
+            tabId,
+            kind: request.kind,
+            direction,
+            deltaX,
+            deltaY,
+            ...(scrolled && typeof scrolled === 'object' ? scrolled as Record<string, unknown> : {}),
+          };
         }
         case 'hover': {
           return withReleasedNode(send, resolveTarget, async (target) => {
