@@ -146,6 +146,24 @@ describe('subscriptionCapacity', () => {
     expect(relaunched.record.active?.pendingCut).toBeUndefined();
     expect(relaunched.discardedSegment).toMatchObject({ reason: 'turn-tracking-restarted', turns: 3, usd: 260 });
 
+    const relaunchedMidTurn = observeCapacityQuota(secondTurn, {
+      ...quota, localTurnTrackerId: 'launch-b', usedPercent: 29, atMs: at(600), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(500),
+    });
+    expect(relaunchedMidTurn.record.samples).toEqual([]);
+    expect(relaunchedMidTurn.record.active).toMatchObject({
+      baselineUsedPercent: 29,
+      segmentUsd: 0,
+      pendingCut: { usedPercent: 29, atMs: at(600), discard: true, segmentUsd: 0, turnTrackerId: 'launch-b' },
+    });
+    const relaunchedRestored = parseSubscriptionCapacityFile({ version: 1, pools: { weekly: relaunchedMidTurn.record } }).pools.weekly;
+    expect(relaunchedRestored?.active?.pendingCut).toEqual(relaunchedMidTurn.record.active?.pendingCut);
+    const straddling = recordCapacityTurn(relaunchedRestored, { ...pool, usd: 60, tokens: 3_000, atMs: at(700), spanStartMs: at(500) });
+    expect(straddling?.active).toMatchObject({ segmentUsd: 30, pendingCut: { segmentUsd: 30 } });
+    const discardSettled = observeCapacityQuota(straddling, { ...quota, localTurnTrackerId: 'launch-b', usedPercent: 31, atMs: at(720) });
+    expect(discardSettled.record.samples).toEqual([]);
+    expect(discardSettled.record.active).toMatchObject({ baselineUsedPercent: 29, segmentUsd: 30 });
+    expect(discardSettled.record.active?.pendingCut).toBeUndefined();
+
     const reset = observeCapacityQuota(frozen.record, {
       ...quota, usedPercent: 2, resetsAtMs: RESET_MS + 7 * 86_400_000, atMs: at(500), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
     });

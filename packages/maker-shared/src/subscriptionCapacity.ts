@@ -33,6 +33,7 @@ export interface SubscriptionCapacityPendingCut extends SubscriptionCapacitySegm
   usedPercent: number;
   atMs: number;
   turnTrackerId?: string;
+  discard?: true;
 }
 
 export interface SubscriptionCapacityActiveWindow extends SubscriptionCapacitySegmentTotals {
@@ -635,7 +636,7 @@ export function observeCapacityQuota(
     sampleEmitted = true;
   };
 
-  if (pendingCut && pendingSettles && !pendingUnverifiable) {
+  if (pendingCut && pendingSettles && !pendingUnverifiable && !pendingCut.discard) {
     keepSample(capacitySegmentSample(
       pendingCut,
       pendingCut.usedPercent - pendingCut.baselineUsedPercent,
@@ -655,6 +656,22 @@ export function observeCapacityQuota(
   if (pendingUnverifiable) {
     nextActive = {
       ...nextActive,
+      ...(turnsInFlight
+        ? {
+            pendingCut: {
+              baselineUsedPercent: usedPercent,
+              baselineAtMs: active.baselineAtMs,
+              usedPercent,
+              atMs,
+              ...(input.localTurnTrackerId !== undefined ? { turnTrackerId: input.localTurnTrackerId } : {}),
+              discard: true as const,
+              segmentUsd: 0,
+              segmentTokens: 0,
+              segmentCacheReadTokens: 0,
+              segmentTurns: 0,
+            },
+          }
+        : {}),
       baselineUsedPercent: usedPercent,
       baselineAtMs: atMs,
       ...EMPTY_CAPACITY_SEGMENT,
@@ -973,6 +990,7 @@ function parsePendingCut(raw: unknown): { pendingCut?: SubscriptionCapacityPendi
       usedPercent: clamp(p.usedPercent, 0, 100),
       atMs: p.atMs,
       ...(typeof p.turnTrackerId === 'string' && p.turnTrackerId ? { turnTrackerId: p.turnTrackerId } : {}),
+      ...(p.discard === true ? { discard: true as const } : {}),
       ...parseCapacitySegmentTotals(p),
     },
   };
