@@ -231,8 +231,14 @@ export function startCompanionCloud(input: {
   const roomName = (botId: string) => input.bots().find(bot => bot.botId === botId)?.name ?? '';
   const store = input.store ? createCompanionStore(input.api, input.store) : undefined;
   const uploader = createCompanionUploader({ api: input.api, state, log: input.log, store,
-    readValues: async (botId, actorId) => {
+    canUpload: (botId, actorId) => {
+      const runnable = input.bots().some(bot => bot.botId === botId && bot.actorId === actorId);
+      return live() && runnable
+        && !state.isDemoted(botId) && installOwner(botId) === 'mine' && !uploadsBlocked(botId);
+    },
+    readValues: async (botId, actorId, assertCurrent) => {
       const localValues = await input.host.readValues(botId);
+      assertCurrent();
       const entry = state.bot(botId);
       const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
       const blockedFiles = [...blocked].filter(key => key.startsWith(COMPANION_SKILL_FILES_PREFIX));
@@ -241,12 +247,15 @@ export function startCompanionCloud(input: {
         gaps: state.bot(botId)?.skillFileGaps ?? {},
         ...(input.media ? { upload: async file => {
           const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
+          assertCurrent();
           const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
             mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
+          assertCurrent();
           if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
           return block.mediaId;
         } } : {}),
         retain: (media, gaps, preserveExisting) => {
+          assertCurrent();
           const known = state.bot(botId);
           const nextMedia = preserveExisting || blockedFiles.length ? { ...known?.skillFileMedia, ...media } : media;
           const nextGaps = preserveExisting ? known?.skillFileGaps ?? {} : { ...gaps };
@@ -660,6 +669,7 @@ export function startCompanionCloud(input: {
   }
 
   function demoteNow(actor: CompanionRuntimeActor) {
+    uploader.invalidate(actor.externalId);
     if (state.isDemoted(actor.externalId)) return;
     state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
     publish();
@@ -790,6 +800,7 @@ export function startCompanionCloud(input: {
     }
     actor.disabled = true;
     actor.homeDeviceId = null;
+    uploader.invalidate(actor.externalId);
     state.update(actor.externalId, actor.id, entry => {
       delete entry.retirePending;
       if (demoteLocal) entry.demoted = true;
@@ -918,6 +929,7 @@ export function startCompanionCloud(input: {
     }
     if (input.assertWriteAccess && !live()) return { ok: true };
     actor.homeDeviceId = targetDeviceId;
+    uploader.invalidate(actor.externalId);
     state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
     publish();
     return { ok: true };
@@ -1091,6 +1103,7 @@ export function startCompanionCloud(input: {
           identityConflicts.delete(botId);
           if (entry?.retirePending) state.update(botId, actor.id, next => { delete next.retirePending; });
           if (local && local.status !== 'deleting' && !entry?.demoted) {
+            uploader.invalidate(botId);
             state.update(botId, actor.id, next => { next.demoted = true; });
             input.log?.info?.('Companion was disabled in the cloud; local copy demoted', { actorId: actor.id });
           }
@@ -1124,6 +1137,7 @@ export function startCompanionCloud(input: {
         if (actor.homeDeviceId && actor.homeDeviceId !== self) {
           identityConflicts.delete(botId);
           if (local && local.status !== 'deleting' && !entry?.demoted) {
+            uploader.invalidate(botId);
             state.update(botId, actor.id, next => { next.demoted = true; });
             input.log?.info?.('Companion now runs on another computer; local copy demoted', { actorId: actor.id });
           }
@@ -1227,6 +1241,7 @@ export function startCompanionCloud(input: {
         recordProfileFailure(actor, actorId, error);
         return homeActionFailure('takeOver', botId, error, { stage: 'profile-check' });
       }
+      uploader.invalidate(botId);
       try {
         await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: self,
           expectedHomeDeviceId: correction ? correction.home : actor.homeDeviceId ?? null });

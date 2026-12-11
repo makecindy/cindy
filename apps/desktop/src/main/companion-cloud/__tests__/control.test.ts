@@ -77,7 +77,9 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   return { runtime, actors, calls, local, state, files, refresh, publish, onShadowChanged, host, log };
 }
 
-it.each(['loop', 'merge'] as const)('keeps restored cloud memory when an older %s upload resumes after a failed manual takeover', async upload => {
+it.each([
+  ['loop', 'empty'], ['loop', 'stale'], ['merge', 'empty'], ['merge', 'stale'],
+] as const)('keeps restored cloud memory when an older %s upload with %s local data resumes after a failed manual takeover', async (upload, localData) => {
   const key = 'companion.memory.v1:user_restored.md';
   const memory = { filename: 'user_restored.md', content: 'cloud memory' };
   let cloudMemory: unknown = memory;
@@ -85,18 +87,22 @@ it.each(['loop', 'merge'] as const)('keeps restored cloud memory when an older %
   const release = Promise.withResolvers<void>();
   let holdSeed = true;
   let readLocal = false;
-  const t = setup({ home: 'desk', readValues: async () => { readLocal = true; return []; }, handler: async (route, method, data) => {
+  const t = setup({ home: 'desk', readValues: async botId => {
+    readLocal = true;
+    return botId === 'bot_mia' && localData === 'stale' ? [{ key, value: { ...memory, content: 'old local memory' } }] : [];
+  }, handler: async (route, method, data, actorId) => {
     if (route === '/preferences' && method === 'GET') {
       if (holdSeed && readLocal) {
         holdSeed = false;
         seeding.resolve();
         await release.promise;
       }
-      return [{ key: 'companion.profile.v1', value: { ...MIA, templateId: 'cindy' }, revision: 1 }, { key, value: cloudMemory, revision: 2 }];
+      return [{ key: 'companion.profile.v1', value: { ...MIA, templateId: 'cindy' }, revision: 1 },
+        ...(actorId === 'actor-1' ? [{ key, value: cloudMemory, revision: 2 }] : [])];
     }
     if (route === '/preferences' && method === 'POST') {
       const row = data as { key: string; value: unknown };
-      if (row.key === key) cloudMemory = row.value;
+      if (row.key === key && actorId === 'actor-1') cloudMemory = row.value;
       return { revision: 3 };
     }
     if (route === '/conversations') return { id: ROOM };
