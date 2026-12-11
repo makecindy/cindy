@@ -6007,7 +6007,7 @@ function CCAgentSessionContent({
                   continueAsSingleSession: true,
                   executionDeviceName: deviceLinkDisplayName(
                     deviceDirectoryRef.current,
-                    pending.remoteCollab?.options.executionDeviceId,
+                    pending.remoteCollab?.options?.executionDeviceId,
                   ),
                 }),
               ),
@@ -6201,7 +6201,7 @@ function CCAgentSessionContent({
                   continueAsSingleSession: true,
                   executionDeviceName: deviceLinkDisplayName(
                     deviceDirectoryRef.current,
-                    pendingGoal.remoteCollab?.options.executionDeviceId,
+                    pendingGoal.remoteCollab?.options?.executionDeviceId,
                   ),
                 }),
               ),
