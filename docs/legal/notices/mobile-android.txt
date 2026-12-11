@@ -1686,7 +1686,7 @@ SECTION 2: npm packages (603 packages)
 - yallist@3.1.1 — ISC — https://github.com/isaacs/yallist
 - yargs@17.7.3 — MIT — https://github.com/yargs/yargs
 - yargs-parser@21.1.1 — ISC — https://github.com/yargs/yargs-parser
-- zod@4.3.6 — MIT — https://github.com/colinhacks/zod
+- zod@4.6.7 — MIT — https://github.com/colinhacks/zod
 - zxing-wasm@3.1.8 — MIT — https://github.com/Sec-ant/zxing-wasm
 
 ==============================================================================
@@ -9643,7 +9643,7 @@ WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[247] Applies to: npm:zod@4.3.6
+[247] Applies to: npm:zod@4.6.7
 ------------------------------------------------------------------------------
 MIT License
 

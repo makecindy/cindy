@@ -920,13 +920,15 @@ it.each([
   await submit('directed-reply', [personal]);
   if (chatMode === 'topic') {
     await submit('quoted-reply', [], replyId);
-    await submit('quoted-and-mentioned', [author], self);
+    await submit('quoted-reply-and-mentioned', [author], replyId);
+    await submit('quoted-root-and-mentioned', [personal], self);
   }
   const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
   expect(posts.map(([, { body }]) => [body.operationId, body.threadRootId, body.mentions])).toEqual([
     ['plain-reply', self, chatMode === 'topic' ? [] : [author]],
     ['directed-reply', self, [personal]],
-    ...(chatMode === 'topic' ? [['quoted-reply', self, [personal]], ['quoted-and-mentioned', self, [author]]] : []),
+    ...(chatMode === 'topic' ? [['quoted-reply', self, [personal]], ['quoted-reply-and-mentioned', self, [author]],
+      ['quoted-root-and-mentioned', self, [personal]]] : []),
   ]);
 });
 
