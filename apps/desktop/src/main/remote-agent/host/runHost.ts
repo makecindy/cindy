@@ -25,6 +25,7 @@ import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLi
 import { createHash, randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 
@@ -751,6 +752,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const sharedImageJobs = createSharedImageJobs();
   const remoteDecisionJobs = createRemoteDecisionJobs();
   const runs = new Map<string, Run>();
+  const unconfirmedNativeStops = new Map<string, Pick<Run,
+    'id' | 'controller' | 'hostSessionId' | 'kind' | 'resumeSessionId' | 'archiveMarker' | 'sessionId'> & {
+    nativeId: string;
+    handle: AgentSessionHandle;
+    retry?: Promise<boolean>;
+  }>();
   type ArchiveGeneration = { owner: unknown; runId: string; marker: string; recovery?: true; restored?: true; outcome?: 'closed' | 'startup-ended' | 'denied' };
   const workerArchiveRuns = new Map<string, ArchiveGeneration>();
   function registerArchiveGeneration(scope: string, generation?: ArchiveGeneration): void {
@@ -1973,9 +1980,30 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       const { shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs, writableDirs, projectText, controllerManagedSkills } = await timing.measure('shadow-workspace', () =>
         withShadowLock(hostSessionId, async () => {
+          const resumingNativeSession = !!run.resumeSessionId;
+          const matchesSession = (other: Run) => other.controller === run.controller
+            && (other.hostSessionId === hostSessionId || (resumingNativeSession && other.kind === run.kind
+              && (other.resumeSessionId === run.resumeSessionId || other.handle?.id === run.resumeSessionId)));
           for (const other of runs.values()) {
-            if (other !== run && other.controller === run.controller && other.hostSessionId === hostSessionId && !other.closing) {
+            if (other === run) {
+              if (resumingNativeSession) break;
+              continue;
+            }
+            if (!matchesSession(other)) continue;
+            if (resumingNativeSession && startingRuns.has(other)) {
+              fail('REMOTE_AGENT_BUSY', 'The previous session is still starting');
+            }
+            if (!other.closing || (resumingNativeSession && other.closedAt === undefined)) {
               await finishRun(other, 'superseded', 'navigation');
+            }
+          }
+          if (resumingNativeSession) {
+            for (const [stopKey, other] of unconfirmedNativeStops) {
+              if (other.controller === run.controller && (other.hostSessionId === hostSessionId
+                || other.kind === run.kind && (other.nativeId === run.resumeSessionId || other.resumeSessionId === run.resumeSessionId))
+                && !await retryUnconfirmedNativeStop(stopKey, other)) {
+                fail('REMOTE_AGENT_BUSY', 'The previous native session could not be confirmed stopped');
+              }
             }
           }
           const workspacePayload = applicationMcp
@@ -3331,11 +3359,39 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return finishing;
   }
 
+  function rememberUnconfirmedNativeStop(run: Run, handle: AgentSessionHandle): void {
+    const { id, controller, hostSessionId, kind, resumeSessionId, archiveMarker, sessionId } = run;
+    unconfirmedNativeStops.set(key(controller, id), {
+      id, controller, hostSessionId, kind, resumeSessionId, archiveMarker, sessionId, nativeId: handle.id, handle,
+    });
+  }
+
+  async function retryUnconfirmedNativeStop(
+    stopKey: string,
+    stop: NonNullable<ReturnType<typeof unconfirmedNativeStops.get>>,
+  ): Promise<boolean> {
+    const retry = stop.retry ??= Promise.resolve().then(() => stop.handle.close({ reason: 'navigation' })).then(
+      () => {
+        unconfirmedNativeStops.delete(stopKey);
+        void settleArchiveMarker(stop, 'closed');
+        return true;
+      },
+      () => false,
+    ).finally(() => { stop.retry = undefined; });
+    const timeout = new AbortController();
+    try {
+      return await Promise.race([retry, delay(2_000, false, { ref: false, signal: timeout.signal })]);
+    } finally {
+      timeout.abort();
+    }
+  }
+
   async function closeStartupHandle(run: Run, handle: AgentSessionHandle): Promise<void> {
     try {
       await handle.close({ reason: 'navigation' });
       await settleArchiveMarker(run, 'closed');
     } catch (error) {
+      rememberUnconfirmedNativeStop(run, handle);
       deps.log?.warn('remote agent startup handle close failed', { runId: run.id, error: String(error) });
     }
   }
@@ -3345,7 +3401,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     await fsp.rmdir(path.dirname(marker)).catch(() => undefined);
   }
 
-  async function settleArchiveMarker(run: Run, outcome: 'closed' | 'startup-ended'): Promise<void> {
+  async function settleArchiveMarker(
+    run: Pick<Run, 'id' | 'controller' | 'archiveMarker' | 'sessionId'>,
+    outcome: 'closed' | 'startup-ended',
+  ): Promise<void> {
     if (!run.archiveMarker) return;
     try {
       await clearArchiveMarker(run.archiveMarker);
@@ -3379,6 +3438,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           stopped = true;
         }
       } catch (error) {
+        rememberUnconfirmedNativeStop(run, run.handle);
         deps.log?.warn('remote agent close failed', { runId: run.id, error: String(error) });
       }
     }
@@ -5375,6 +5435,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         finishForHostStop(run, 'app-quit').then(() => disposeRun(run)),
       );
       disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(async results => {
+        unconfirmedNativeStops.clear();
         await guestIndexWrite;
         if (guestIndexStaleTmpCleanup) await guestIndexStaleTmpCleanup;
         for (const result of results) {

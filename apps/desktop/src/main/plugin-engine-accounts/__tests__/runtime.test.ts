@@ -69,11 +69,11 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses }),
   readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
-  readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null): void }) => {
+  readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void }) => {
     const id = dir ? path.basename(dir) : 'default';
     const usage = h.usage.get(id);
     const fallback = h.usageFallback.get(id);
-    if (usage !== undefined || !fallback) options?.onProbeResult?.(usage ?? null);
+    if (usage !== undefined || !fallback) options?.onProbeResult?.(usage ?? null, Date.now());
     return usage ?? fallback ?? null;
   },
   invalidatePluginHarnessUsage: h.invalidateUsage,
@@ -107,6 +107,7 @@ const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = 
 const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
 const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
+const { getSubscriptionCapacityStore, pluginCapacityAccountKey, observePluginEngineCapacityQuota } = await import('../../usage/subscriptionCapacityQuota.js');
 
 const ENGINE = 'dsh-plugin:dsh';
 const PROVIDER = `acp-plugin:${ENGINE}`;
@@ -141,6 +142,134 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('keeps quota rows visible when a shared probe finishes after the confirmed tier changes', async () => {
+    const engine = 'antigravity:agy';
+    const provider = `acp-plugin:${engine}`;
+    const scope = pluginCapacityAccountKey(engine, 'default');
+    const store = getSubscriptionCapacityStore();
+    const status = (plan: string) => ({ state: 'signed-in' as const, identity: { email: 'qa@example.test' }, plan });
+    const start = Date.now() - 1000;
+    let now = start + 1000;
+    const windows = ['Gemini', 'Claude & GPT'].map(name => ({ label: `${name} · weekly`, remainingPercent: 75, windowMinutes: 10_080 }));
+    h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true }];
+    h.status.set('default', status('Pro'));
+    h.usage.set('default', { updatedAt: start, windows });
+    const refresh = () => readPluginEnginePoolView(provider, undefined, true);
+    await refresh();
+    const pending = Promise.withResolvers<GhostHarnessUsage>();
+    const changedTier = Promise.withResolvers<void>();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    h.status.set('default', status('Ultra'));
+    const unsubscribe = onPluginEngineAccountsChanged(() => changedTier.resolve());
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async (_engine, _dir, options) => {
+      const result = await pending.promise;
+      if (h.invalidateUsage.mock.calls.length) return null;
+      options?.onProbeResult?.(result, start);
+      return result;
+    });
+    try {
+      const crossing = refresh();
+      await changedTier.promise;
+      const late = { updatedAt: ++now, windows };
+      pending.resolve(late);
+      const view = await crossing;
+      expect(view.accounts[0]).toMatchObject({ plan: 'Ultra', usage: { plugin: late },
+        capacity: [{ status: 'warming', fullUsd: null }, { status: 'warming', fullUsd: null }] });
+      await refresh();
+      expect(store.readPoolRecords(scope)).toEqual([]);
+    } finally {
+      clock.mockRestore();
+      probe.mockRestore();
+      unsubscribe();
+      store.clearAccount(scope);
+      store.flush();
+    }
+  });
+
+  it('recalibrates both Google quota pools only from fresh readings after confirmed upgrades and downgrades', async () => {
+    const engine = 'antigravity:agy';
+    const provider = `acp-plugin:${engine}`;
+    const store = getSubscriptionCapacityStore();
+    const scope = pluginCapacityAccountKey(engine, A);
+    const peer = pluginCapacityAccountKey(engine, B);
+    let now = Date.now();
+    let resetsAt = now + 7 * 86_400_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const status = (plan?: string) => ({ state: 'signed-in' as const, identity: { email: 'a@example.test' }, plan });
+    const usage = (remainingPercent: number) => ({
+      updatedAt: ++now,
+      windows: ['Gemini', 'Claude & GPT'].map(name => ({
+        label: `${name} · weekly`, remainingPercent, windowMinutes: 10_080, resetsAt,
+      })),
+    });
+    const read = async () => {
+      const view = await readPluginEnginePoolView(provider, undefined, true);
+      return view.accounts.find(row => row.id === A)?.capacity?.map(row => [row.status, row.fullUsd]);
+    };
+    const calibrate = async (usd: number) => {
+      h.usage.set(A, usage(100));
+      await read();
+      for (const percent of [95, 90]) {
+        for (const record of store.readPoolRecords(scope)) {
+          store.recordTurn({ accountScopeKey: scope, poolKey: record.poolKey, tokens: 500, usd, atMs: ++now });
+        }
+        h.usage.set(A, usage(percent));
+        await read();
+      }
+    };
+    try {
+      h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true }];
+      await updatePluginEnginePool(engine, pool => ({ ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })) }));
+      h.status.set(A, status('Google AI Pro'));
+      h.status.set(B, { ...status('Google AI Ultra'), identity: { email: 'b@example.test' } });
+      h.usage.set(B, usage(70));
+      await read();
+      await calibrate(5);
+      const ready = [['ready', 100], ['ready', 100]];
+      expect(await read()).toEqual(ready);
+      h.status.set(A, status());
+      expect(await read()).toEqual(ready);
+      h.status.set(A, status(' PRO '));
+      resetsAt += 7 * 86_400_000;
+      h.usage.set(A, usage(100));
+      expect(await read()).toEqual(ready);
+      const otherPools = structuredClone(store.readPoolRecords(peer));
+      expect(otherPools).toHaveLength(2);
+      store.resetMemoryCache();
+      resetPluginEngineAccountsRuntimeForTests();
+      for (const [label, cost] of [['Google AI Ultra', 30], ['Google Pro', 3]] as const) {
+        h.status.set(A, status(label));
+        const oldUsage = h.usage.get(A)!;
+        const warming = [['warming', null], ['warming', null]];
+        expect(await read()).toEqual(warming);
+        expect(await read()).toEqual(warming);
+        expect(store.readPoolRecords(scope)).toEqual([]);
+        h.usage.delete(A);
+        h.usageFallback.set(A, usage(70));
+        expect(await read()).toEqual(warming);
+        h.usage.set(A, null);
+        expect(await read()).toEqual(warming);
+        observePluginEngineCapacityQuota(engine, A, usage(60), now);
+        expect(store.readPoolRecords(scope)).toEqual([]);
+        h.status.set(A, status());
+        h.usage.set(A, usage(65));
+        expect(await read()).toEqual(warming);
+        expect(store.readPoolRecords(scope)).toEqual([]);
+        h.status.set(A, status(label));
+        h.usage.set(A, oldUsage);
+        await read();
+        await calibrate(cost);
+        expect(await read()).toEqual([['ready', cost * 20], ['ready', cost * 20]]);
+        expect(store.readPoolRecords(peer)).toEqual(otherPools);
+      }
+    } finally {
+      clock.mockRestore();
+      store.clearAccount(scope);
+      store.clearAccount(peer);
+      store.flush();
+    }
+  });
+
   it.each(['fast', 'slow', 'offline', 'signed-out', 'mismatch'] as const)(
     'rechecks the bound account before recovering a native session: %s', async result => {
       const sessionId = 'recover-acp';
@@ -323,10 +452,11 @@ describe('plugin engine account pool', () => {
     const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
     try {
       probe.mockImplementationOnce(async (_key, _dir, options) => {
+        const startedAtMs = Date.now();
         await Promise.resolve();
         options?.onPreview?.(initial);
         await catalog;
-        options?.onProbeResult?.(final);
+        options?.onProbeResult?.(final, startedAtMs);
         return final;
       });
       const selected = { ...command, refreshUsageAccountId: B };
