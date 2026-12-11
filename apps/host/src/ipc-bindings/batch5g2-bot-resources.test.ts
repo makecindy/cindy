@@ -358,6 +358,22 @@ test('a profile-first upgrade publishes the downgrade receipt with usable skills
   }
 });
 
+test('profile import repairs a missing provisioned workspace link before placing the legacy skill', async t => {
+  const host = await fixture(t);
+  await host.addBot(projectBot, true);
+  const legacy = botProfileDir(host.profile, projectBot);
+  const original = await writeShelfSkill(legacy, 'original', 'Original procedure');
+  const drive = path.join(host.profile, 'fixture-drive');
+  await fsp.mkdir(drive);
+  const link = await provisionDecoupledWorkspace(host.root, projectBot, drive);
+  const physical = await fsp.realpath(link);
+  await fsp.unlink(link);
+  await migrateLegacyBotProfileFolder(host.root, host.profile, projectBot);
+  assert.equal(await fsp.realpath(link), physical);
+  assert.deepEqual(await fsp.readFile(path.join(physical, '.agents', 'skills', 'original', 'SKILL.md')), await fsp.readFile(original));
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, 'original')).body, 'Original procedure');
+});
+
 test('an offline project workspace leaves the profile and Home skill retryable together', async t => {
   const host = await fixture(t);
   await host.addBot(projectBot, true);

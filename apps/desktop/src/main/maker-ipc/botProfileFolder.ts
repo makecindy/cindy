@@ -850,6 +850,9 @@ export async function migrateHostBotSkillHomeExclusively(scope: BotSkillMigratio
     await verifyBot();
     const projectMode = await scope.readProjectMode();
     if (beforeProfileImport && projectMode) {
+      if (!await entry(path.join(home, 'workspace'))) {
+        await recoverProvisionedWorkspace(ownerRoot, botId, checkTarget);
+      }
       const current = await captureWorkspaceResources(ownerRoot, botId);
       if (!await entry(current.directory)) {
         checkTarget();
