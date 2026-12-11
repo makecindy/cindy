@@ -7574,6 +7574,7 @@
       },
       "toast": {
         "revoked": "Accès révoqué pour cet appareil",
+        "databasePending": "Paramètres enregistrés, confirmation de la base de données en attente",
         "revokeFailed": "Échec de la révocation de l'accès",
         "restored": "Accès rétabli pour cet appareil",
         "restoreFailed": "Échec du rétablissement de l'accès"

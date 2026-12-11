@@ -7428,6 +7428,7 @@
       },
       "toast": {
         "revoked": "已撤銷該裝置的存取權限",
+        "databasePending": "設定已儲存，資料庫待確認",
         "revokeFailed": "撤銷失敗",
         "restored": "已恢復該裝置的存取權限",
         "restoreFailed": "恢復失敗"

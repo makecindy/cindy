@@ -7574,6 +7574,7 @@
       },
       "toast": {
         "revoked": "Acceso revocado para este dispositivo",
+        "databasePending": "Configuración guardada, pendiente de confirmación de la base de datos",
         "revokeFailed": "No se pudo revocar el acceso",
         "restored": "Acceso restaurado para este dispositivo",
         "restoreFailed": "No se pudo restaurar el acceso"
