@@ -89,7 +89,10 @@ it.skipIf(process.platform !== 'win32')('reaps the blocked pack reader after Git
       const { spawn } = require('node:child_process');
       const git = spawn('git', ['index-pack', '--stdin'], { stdio: ['pipe', 'ignore', 'ignore'] });
       git.once('spawn', () => git.stdin.write('PACK', () => process.send(git.pid)));
-      setTimeout(() => git.stdin.end(), 15000).unref();
+      setTimeout(() => {
+        require('node:fs').writeFileSync('reader-watchdog', 'expired');
+        git.stdin.end();
+      }, 15000).unref();
     `);
     await writeFile(path.join(cwd, 'parent.cjs'), `
       const { fork } = require('node:child_process');
@@ -106,6 +109,7 @@ it.skipIf(process.platform !== 'win32')('reaps the blocked pack reader after Git
       extraEnv: { FIXTURE_NODE: process.execPath.replaceAll('\\', '/') },
     });
     expect(result.exitCode).toBe(0);
+    await expect(readFile(path.join(cwd, 'reader-watchdog'))).rejects.toMatchObject({ code: 'ENOENT' });
     const pid = Number(await readFile(path.join(cwd, 'pack.pid'), 'utf8'));
     expect(pid).toBeGreaterThan(0);
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
