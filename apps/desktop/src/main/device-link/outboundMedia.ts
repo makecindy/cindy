@@ -83,6 +83,11 @@ function persistedIntegrityFields(
   return parsed?.size === undefined ? {} : { size: parsed.size, sha256: parsed.sha256! };
 }
 
+function resolvedRefMimeType(ref: string): string | undefined {
+  const parsed = parseAttachmentOssRef(ref) ?? parsePeerAttachmentRef(ref);
+  return typeof parsed?.mimeType === 'string' && parsed.mimeType ? parsed.mimeType : undefined;
+}
+
 async function uploadAttachment(
   src: AttachmentSource,
   batchContext?: BatchUploadContext,
@@ -467,10 +472,11 @@ async function rewriteMessage(
         : typeof raw.name === 'string' && raw.name
           ? raw.name
           : undefined;
+    const uploadedMimeType = resolvedRefMimeType(ref);
     content[index] = {
       type: raw.type,
       path: ref,
-      mimeType: raw.mimeType,
+      mimeType: uploadedMimeType ?? raw.mimeType,
       ...(originalName ? { originalName } : {}),
     };
   }
@@ -493,7 +499,15 @@ function rewritePersistedContent(json: string, refMap: Map<string, string>): str
         const ref = refMap.get(url);
         if (ref) {
           changed = true;
-          return { ...(im as object), url: ref, ...persistedIntegrityFields(ref) };
+          const uploadedMimeType = resolvedRefMimeType(ref);
+          return {
+            ...(im as object),
+            url: ref,
+            ...(uploadedMimeType && (im as { mimeType?: unknown }).mimeType !== undefined
+              ? { mimeType: uploadedMimeType }
+              : {}),
+            ...persistedIntegrityFields(ref),
+          };
         }
       }
       return im;
@@ -563,10 +577,12 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
   for (let i = 0; i < uploadEntries.length; i++) {
     const { index, raw } = uploadEntries[i]!;
     const ref = refs[i]!;
+    const uploadedMimeType = resolvedRefMimeType(ref);
     files[index] = {
       ...raw,
       url: ref,
       path: ref,
+      ...(uploadedMimeType ? { mimeType: uploadedMimeType } : {}),
       base64: undefined,
       ...persistedIntegrityFields(ref),
     };
@@ -600,8 +616,10 @@ export async function rewriteOutboundMedia(channel: string, args: unknown[], exi
             originalName: src.originalName,
             mimeType: src.mimeType,
           });
+          const uploadedMimeType = resolvedRefMimeType(ref);
           const nextAtt: Record<string, unknown> = {
             ...src,
+            ...(uploadedMimeType ? { mimeType: uploadedMimeType } : {}),
             remoteRef: ref,
           };
           delete nextAtt.mediaUrl;

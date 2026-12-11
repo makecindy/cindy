@@ -1363,6 +1363,95 @@ describe('putPresignedToOss — 慢速探测与 30 分钟加速路由记忆', ()
     expect(opened).toHaveLength(2);
     expect(opened[0]!.destroyed).toBe(true);
   });
+
+  it('已记住加速路由时加速 PUT 持续挂起 → 超时清偏好并回退主路成功，用户取消仍直接中止', async () => {
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    const warmup = uploadLocalFile('/fixture/warmup-acc.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await warmup;
+
+    calledUrls.length = 0;
+    const userAbort = new AbortController();
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      return new Promise((_, reject) => {
+        init.signal?.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError')),
+        );
+      });
+    });
+    const cancelled = uploadLocalFile('/fixture/user-cancel-acc.png', { signal: userAbort.signal });
+    await vi.waitFor(() => expect(calledUrls).toEqual([ACCELERATE_URL]), { interval: 1 });
+    userAbort.abort();
+    await expect(cancelled).rejects.toThrow('UPLOAD_CANCELLED');
+    expect(calledUrls).toEqual([ACCELERATE_URL]);
+
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === ACCELERATE_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    const stalled = uploadLocalFile('/fixture/stalled-acc.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([ACCELERATE_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await expect(stalled).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([ACCELERATE_URL, PRIMARY_URL]);
+
+    calledUrls.length = 0;
+    await expect(uploadLocalFile('/fixture/after-acc-stall.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([PRIMARY_URL]);
+  });
+
+  it('同批并发时早启晚完的主路 PUT 不会覆盖后续探测刚写入的加速偏好', async () => {
+    const primaryA = Promise.withResolvers<{ ok: boolean; status: number; text: () => Promise<string> }>();
+    let primaryCallCount = 0;
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        primaryCallCount += 1;
+        if (primaryCallCount === 1) return primaryA.promise;
+        return Promise.reject(new TypeError('fetch failed'));
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    netFetchMock.mockImplementation((url: string) => {
+      if (url === PRIMARY_URL) return Promise.reject(new TypeError('fetch failed'));
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+
+    const uploadA = uploadLocalFile('/fixture/concurrent-a.png');
+    await vi.waitFor(() => expect(primaryCallCount).toBe(1), { interval: 1 });
+
+    const uploadB = uploadLocalFile('/fixture/concurrent-b.png');
+    await expect(uploadB).resolves.toMatchObject({ key: KEY });
+
+    primaryA.resolve({ ok: true, status: 200, text: async () => '' });
+    await expect(uploadA).resolves.toMatchObject({ key: KEY });
+
+    calledUrls.length = 0;
+    await expect(uploadLocalFile('/fixture/concurrent-c.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([ACCELERATE_URL]);
+  });
 });
 
 describe('uploadLocalFile — presignPut 与本地读盘并行及 exactArrayBuffer 零拷贝', () => {

@@ -24,6 +24,7 @@ export { DirectMediaRouteState } from '@cindy/agent-net-protocol';
 export { mimeOf } from './mediaMime';
 
 export const MAX_MEDIA_BYTES = 2 * 1024 * 1024 * 1024;
+const routeDecisionEpochs = new WeakMap<DirectMediaRouteState, number>();
 
 export interface UploadResult {
   key: string;
@@ -337,49 +338,16 @@ interface OssPutRouteOptions {
   setProgressSink?: (sink: ((bytesSent: number) => void) | undefined) => void;
 }
 
-async function putPresignedToOss(
-  presigned: Pick<PresignPutResponse, 'putUrl' | 'accelerateUrl'>,
+type ProbeAttemptResult =
+  | { ok: true; elapsedMs: number }
+  | { ok: false; timedOut: boolean; error: unknown };
+
+async function putWithStallTimeout(
+  url: string,
   bodySource: OssPutBodySource,
   contentType: string,
   opts: OssPutRouteOptions,
-): Promise<void> {
-  let accelerateUrl: string | undefined;
-  if (typeof presigned.accelerateUrl === 'string' && presigned.accelerateUrl !== presigned.putUrl) {
-    try {
-      const parsed = new URL(presigned.accelerateUrl);
-      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname) {
-        accelerateUrl = presigned.accelerateUrl;
-      }
-    } catch { }
-  }
-  if (!accelerateUrl) {
-    await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
-    return;
-  }
-
-  const route = ports.mediaRouteForUpload(opts.sharedTaskId);
-  const routeGeneration = route.generation;
-  const updateRoute = (update: () => void) => {
-    if (route.generation === routeGeneration) update();
-  };
-
-  if (route.prefersAccelerate()) {
-    try {
-      await putBytesToOss(accelerateUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
-      updateRoute(() => route.noteAccelerateHealthy());
-      return;
-    } catch (err) {
-      if (opts.signal?.aborted || !isAccelerateFallbackError(err)) throw err;
-      updateRoute(() => route.clearAccelerate());
-      opts.assertCurrent?.();
-      log.warn(`OSS PUT preferred accelerate route failed host=${hostOf(accelerateUrl)}; falling back to default host=${hostOf(presigned.putUrl)}`);
-      await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
-      updateRoute(() => route.notePrimaryHealthy());
-      log.info(`OSS PUT recovered via default host=${hostOf(presigned.putUrl)}`);
-      return;
-    }
-  }
-
+): Promise<ProbeAttemptResult> {
   const probeController = new AbortController();
   const onParentAbort = () => probeController.abort(opts.signal?.reason);
   if (opts.signal?.aborted) onParentAbort();
@@ -423,20 +391,12 @@ async function putPresignedToOss(
     cutoffTimer = setTimeout(triggerProbeTimeout, cutoffMs);
   }
 
-  let primaryFailureKind: 'probe-timeout' | 'network-unavailable' | null = null;
   try {
-    await putBytesToOss(presigned.putUrl, bodySource, contentType, probeController.signal, opts.assertCurrent);
-    updateRoute(() => route.notePrimaryUploadOutcome(opts.sizeBytes, Math.max(0, Date.now() - startedAt), true));
-    return;
-  } catch (err) {
+    await putBytesToOss(url, bodySource, contentType, probeController.signal, opts.assertCurrent);
+    return { ok: true, elapsedMs: Math.max(0, Date.now() - startedAt) };
+  } catch (error) {
     if (opts.signal?.aborted) throw new Error('UPLOAD_CANCELLED');
-    if (timedOutByProbe) {
-      primaryFailureKind = 'probe-timeout';
-    } else if (err instanceof OssPutNetworkUnavailableError) {
-      primaryFailureKind = 'network-unavailable';
-    } else {
-      throw err;
-    }
+    return { ok: false, timedOut: timedOutByProbe, error };
   } finally {
     settled = true;
     clearTimeout(cutoffTimer);
@@ -445,6 +405,79 @@ async function putPresignedToOss(
     opts.setProgressSink?.(undefined);
     opts.signal?.removeEventListener('abort', onParentAbort);
   }
+}
+
+async function putPresignedToOss(
+  presigned: Pick<PresignPutResponse, 'putUrl' | 'accelerateUrl'>,
+  bodySource: OssPutBodySource,
+  contentType: string,
+  opts: OssPutRouteOptions,
+): Promise<void> {
+  let accelerateUrl: string | undefined;
+  if (typeof presigned.accelerateUrl === 'string' && presigned.accelerateUrl !== presigned.putUrl) {
+    try {
+      const parsed = new URL(presigned.accelerateUrl);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname) {
+        accelerateUrl = presigned.accelerateUrl;
+      }
+    } catch { }
+  }
+  if (!accelerateUrl) {
+    await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+    return;
+  }
+
+  const route = ports.mediaRouteForUpload(opts.sharedTaskId);
+  const routeGeneration = route.generation;
+  let routeEpoch = routeDecisionEpochs.get(route) ?? 0;
+  const isRouteUnchanged = () =>
+    route.generation === routeGeneration && (routeDecisionEpochs.get(route) ?? 0) === routeEpoch;
+  const commitRouteDecision = (update: () => void, markTransition: boolean) => {
+    if (!isRouteUnchanged()) return;
+    const before = route.prefersAccelerate();
+    update();
+    if (markTransition || route.prefersAccelerate() !== before) {
+      routeEpoch += 1;
+      routeDecisionEpochs.set(route, routeEpoch);
+    }
+  };
+
+  if (route.prefersAccelerate()) {
+    const preferred = await putWithStallTimeout(accelerateUrl, bodySource, contentType, opts);
+    if (preferred.ok) {
+      commitRouteDecision(() => route.noteAccelerateHealthy(), false);
+      return;
+    }
+    if (!preferred.timedOut && !isAccelerateFallbackError(preferred.error)) {
+      throw preferred.error;
+    }
+    commitRouteDecision(() => route.clearAccelerate(), true);
+    opts.assertCurrent?.();
+    log.warn(
+      preferred.timedOut
+        ? `OSS PUT preferred accelerate route stalled host=${hostOf(accelerateUrl)}; falling back to default host=${hostOf(presigned.putUrl)}`
+        : `OSS PUT preferred accelerate route failed host=${hostOf(accelerateUrl)}; falling back to default host=${hostOf(presigned.putUrl)}`,
+    );
+    await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+    commitRouteDecision(() => route.notePrimaryHealthy(), false);
+    log.info(`OSS PUT recovered via default host=${hostOf(presigned.putUrl)}`);
+    return;
+  }
+
+  const primary = await putWithStallTimeout(presigned.putUrl, bodySource, contentType, opts);
+  if (primary.ok) {
+    commitRouteDecision(
+      () => route.notePrimaryUploadOutcome(opts.sizeBytes, primary.elapsedMs, true),
+      false,
+    );
+    return;
+  }
+  if (!primary.timedOut && !(primary.error instanceof OssPutNetworkUnavailableError)) {
+    throw primary.error;
+  }
+  const primaryFailureKind: 'probe-timeout' | 'network-unavailable' = primary.timedOut
+    ? 'probe-timeout'
+    : 'network-unavailable';
 
   opts.assertCurrent?.();
   log.warn(
@@ -454,16 +487,16 @@ async function putPresignedToOss(
   );
   try {
     await putBytesToOss(accelerateUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
-    updateRoute(() => route.preferAccelerate());
+    commitRouteDecision(() => route.preferAccelerate(), true);
     log.info(`OSS PUT recovered via accelerate host=${hostOf(accelerateUrl)}`);
   } catch (accErr) {
     if (opts.signal?.aborted || !isAccelerateFallbackError(accErr)) throw accErr;
-    updateRoute(() => route.clearAccelerate());
+    commitRouteDecision(() => route.clearAccelerate(), true);
     if (primaryFailureKind !== 'probe-timeout') throw accErr;
     opts.assertCurrent?.();
     log.warn(`OSS PUT accelerate route failed after slow probe host=${hostOf(accelerateUrl)}; retrying default host=${hostOf(presigned.putUrl)}`);
     await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
-    updateRoute(() => route.notePrimaryHealthy());
+    commitRouteDecision(() => route.notePrimaryHealthy(), false);
     log.info(`OSS PUT recovered via default host=${hostOf(presigned.putUrl)}`);
   }
 }

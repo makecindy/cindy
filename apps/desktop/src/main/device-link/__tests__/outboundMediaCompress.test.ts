@@ -85,8 +85,78 @@ describe('base64 来源', () => {
       ext: 'jpg',
       contentType: 'image/jpeg',
     });
-    const block = (out[1] as { content: Array<{ path?: string }> }).content[0];
+    const block = (out[1] as { content: Array<{ path?: string; mimeType?: string }> }).content[0];
     expect(isAttachmentOssRef(block.path!)).toBe(true);
+    expect(block.mimeType).toBe('image/jpeg');
+  });
+
+  it('PNG 转为 JPEG 后同步更新消息块、队列附件、持久内容与草稿附件的 mimeType', async () => {
+    const compressedBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    compressOutboundImage.mockResolvedValue({
+      bytes: compressedBytes,
+      contentType: 'image/jpeg',
+      ext: 'jpg',
+    });
+    resolveSafe.mockReturnValue({ absPath: '/cache/shot.png', mimeType: 'image/png' });
+    readFile.mockResolvedValue(Buffer.alloc(64, 5));
+
+    const sendOut = await rewriteOutboundMedia('maker:send', [
+      'sess',
+      {
+        type: 'user',
+        content: [{ type: 'image', path: 'xdt-image://s/shot.png', mimeType: 'image/png' }],
+      },
+      undefined,
+      {
+        persistUserMessage: {
+          clientId: 'c1',
+          content: JSON.stringify({
+            text: '',
+            images: [{ url: 'xdt-image://s/shot.png', mimeType: 'image/png' }],
+            files: [],
+          }),
+        },
+      },
+    ]);
+    const sendBlock = (sendOut[1] as { content: Array<{ path: string; mimeType?: string }> }).content[0];
+    expect(sendBlock.mimeType).toBe('image/jpeg');
+    const sendPersisted = JSON.parse(
+      (sendOut[3] as { persistUserMessage: { content: string } }).persistUserMessage.content,
+    ) as { images: Array<{ url: string; mimeType?: string }> };
+    expect(sendPersisted.images[0]).toMatchObject({ url: sendBlock.path, mimeType: 'image/jpeg' });
+
+    const queueOut = await rewriteOutboundMedia('maker:input:enqueue', [
+      'sess',
+      {
+        text: '',
+        files: [
+          {
+            id: '1',
+            name: 'shot.png',
+            category: 'image',
+            mimeType: 'image/png',
+            url: 'xdt-image://s/shot.png',
+          },
+        ],
+        persistedContent: JSON.stringify({
+          text: '',
+          images: [{ url: 'xdt-image://s/shot.png', mimeType: 'image/png' }],
+          files: [],
+        }),
+      },
+    ]);
+    const queued = queueOut[1] as {
+      files: Array<{ url: string; mimeType?: string }>;
+      persistedContent: string;
+    };
+    expect(queued.files[0].mimeType).toBe('image/jpeg');
+    const queuedPersisted = JSON.parse(queued.persistedContent) as {
+      images: Array<{ url: string; mimeType?: string }>;
+    };
+    expect(queuedPersisted.images[0]).toMatchObject({
+      url: queued.files[0].url,
+      mimeType: 'image/jpeg',
+    });
   });
 
   it('压缩回退(null)→ uploadBuffer 收到原字节与原 mime', async () => {

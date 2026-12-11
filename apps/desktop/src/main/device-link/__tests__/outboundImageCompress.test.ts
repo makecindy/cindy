@@ -178,6 +178,25 @@ describe('compressOutboundImage', () => {
     expect(transparentPng.byteLength).toBeGreaterThan(OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES);
     expect(await compressOutboundImage(transparentPng, 'image/png')).toBeNull();
 
+    const raw16 = new Uint16Array(320 * 320 * 4);
+    let seed16 = 0x12345678;
+    for (let i = 0; i < 320 * 320; i++) {
+      seed16 = (Math.imul(seed16, 1664525) + 1013904223) >>> 0;
+      const base = i * 4;
+      raw16[base] = (seed16 >>> 16) & 65535;
+      raw16[base + 1] = seed16 & 65535;
+      raw16[base + 2] = ((seed16 >>> 8) ^ seed16) & 65535;
+      raw16[base + 3] = 255;
+    }
+    const semiTransparent16BitPng = await sharp(raw16, {
+      raw: { width: 320, height: 320, channels: 4 },
+    })
+      .toColourspace('rgb16')
+      .png({ compressionLevel: 1 })
+      .toBuffer();
+    expect(semiTransparent16BitPng.byteLength).toBeGreaterThan(OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES);
+    expect(await compressOutboundImage(semiTransparent16BitPng, 'image/png')).toBeNull();
+
     const oversizedTransparentPng = await makeNoisyPng(2400, 1200, 4, true);
     const resizedTransparent = await compressOutboundImage(oversizedTransparentPng, 'image/png');
     expect(resizedTransparent).not.toBeNull();

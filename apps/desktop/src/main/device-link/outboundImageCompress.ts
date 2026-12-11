@@ -158,11 +158,13 @@ function loadSharp(): SharpModule | null {
 async function isOpaquePng(
   image: ReturnType<SharpModule>,
   hasAlpha: boolean | undefined,
+  depth: string | undefined,
 ): Promise<boolean> {
   if (hasAlpha === false) return true;
   if (hasAlpha !== true) return false;
   const stats = await image.clone().stats();
-  if (stats.isOpaque === true) return true;
+  if (typeof stats.isOpaque === 'boolean') return stats.isOpaque;
+  if (depth !== 'uchar') return false;
   const alphaChannel = stats.channels.at(-1);
   return alphaChannel !== undefined && alphaChannel.min === 255 && alphaChannel.max === 255;
 }
@@ -187,7 +189,7 @@ async function transformSharp(
   if (!resizeTarget && input.skipWithoutResize) return null;
   let outputFormat: 'jpeg' | 'png' = input.format;
   if (input.format === 'png' && input.convertOpaquePngToJpeg) {
-    if (await isOpaquePng(image, meta.hasAlpha)) {
+    if (await isOpaquePng(image, meta.hasAlpha, meta.depth)) {
       outputFormat = 'jpeg';
     } else if (!resizeTarget) {
       return null;
