@@ -1428,7 +1428,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const locateMention = useCallback((entry: GroupMaskMention) => {
     pauseMentionReading();
     if (entry.threadRootId) onOpenThread(entry.threadRootId, entry.messageId, true);
-    else void actionsRef.current.locateQuoted({ messageId: entry.messageId, sequence: null }, true);
+    else {
+      const sequence = Number(entry.sequence);
+      void actionsRef.current.locateQuoted({ messageId: entry.messageId, sequence: Number.isSafeInteger(sequence) && sequence > 0 ? sequence : null }, true);
+    }
   }, [onOpenThread, pauseMentionReading]);
   const threadsLabel = t('bots.groupChat.server.thread.openIndex');
   const hasUnreadThreads = hasActionableGroupThreads(group?.threads, effectiveThreadRootId);
@@ -1700,12 +1703,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     try {
       let hasMore = timelineHasMoreBefore(base);
       let before: number | undefined;
-      for (let page = 0; hasMore && page < QUOTE_LOCATE_MAX_PAGES; page += 1) {
+      for (let page = 0; hasMore && (personalMention || page < QUOTE_LOCATE_MAX_PAGES); page += 1) {
         const read = await loadOlder(before);
         if (!read || generation !== quoteLocateGeneration.current) return false;
         const original = find(read.messages);
         if (original) return settle(original);
-        hasMore = read.nextBefore !== null && (quote.sequence === null || read.nextBefore > quote.sequence);
+        hasMore = read.nextBefore !== null && (before === undefined || read.nextBefore < before)
+          && (quote.sequence === null || read.nextBefore > quote.sequence);
         before = read.nextBefore ?? undefined;
       }
       return settle(undefined);

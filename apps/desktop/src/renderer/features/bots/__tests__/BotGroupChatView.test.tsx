@@ -691,6 +691,32 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
   });
 
+  it('locates a selected personal mention beyond the ordinary quote page limit', async () => {
+    const original = msg({ id: 'old-mention', sequence: 1, authorKind: 'user', authorBotId: 'nana', authorName: 'Nana', content: '@Me old original' });
+    const latest = msg({ id: 'latest', sequence: 70, content: 'Newest message' });
+    const base = detail({ serverBacked: true, hasMoreBefore: true, messages: [latest], pageOldestSequence: 70 });
+    mocks.getBotGroup.mockImplementation(async (_id: string, options?: { beforeSequence?: number }) => {
+      if (!options?.beforeSequence) return { ok: true, group: base };
+      const sequence = options.beforeSequence > 10 ? options.beforeSequence - 10 : 1;
+      return { ok: true, group: { ...base, pageOldestSequence: sequence, hasMoreBefore: sequence > 1,
+        messages: [sequence === 1 ? original : msg({ id: 'page-' + sequence, sequence, content: 'History ' + sequence })] } };
+    });
+    const mask = { groupId: 'g1', status: 'off', self: { id: 'self', name: 'Me' }, companions: [], attributions: {},
+      settings: { companionId: null, enabled: false, trigger: 'manual', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 30, collectTodos: false, digest: 'manual' },
+      unreadMentions: [{ messageId: original.id, sequence: '1', authorName: 'Nana', text: original.content }],
+      markMentionsRead: vi.fn(), saving: false } as unknown as GroupMaskPresentation;
+    render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><GroupMaskContext.Provider value={mask}>
+      <HeaderSlot /><BotGroupChatView />
+    </GroupMaskContext.Provider></FeatureSidebarSlotProvider></Tooltip.Provider>);
+    await screen.findByTestId('bot-group-timeline');
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    fireEvent.click(document.querySelector('[data-mention-message="old-mention"]')!);
+    await waitFor(() => expect(document.querySelector('[data-bot-group-message-id="old-mention"]')).not.toBeNull());
+    expect(mocks.getBotGroup.mock.calls.filter(([, options]) => options?.beforeSequence).map(([, options]) => options!.beforeSequence))
+      .toEqual([70, 60, 50, 40, 30, 20, 10]);
+    expect(mocks.toastInfo).not.toHaveBeenCalledWith('bots.groupChat.quote.unavailable');
+  });
+
   it('offers jump to bottom while scrolling down through read history', async () => {
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail() });
     const mask = {

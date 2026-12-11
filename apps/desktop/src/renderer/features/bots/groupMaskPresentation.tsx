@@ -3,6 +3,7 @@ import { GROUP_MENTION_READ_MS, GROUP_MENTION_VISIBLE_FRACTION, hasReadableGroup
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { hasOpenLightboxLayer, subscribeLightboxLayerPresence } from '@/lib/lightboxLayer';
 import type { BotAvatarProps } from './BotAvatar';
 
 export type GroupMaskTrigger = 'scheduled' | 'manual' | 'always';
@@ -25,6 +26,7 @@ export const maskIdentity = (value: { id: string; name: string; avatarUrl: strin
 
 export interface GroupMaskMention {
   messageId: string;
+  sequence?: string;
   threadRootId?: string;
   authorName: string;
   text: string;
@@ -92,7 +94,7 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
     const viewport = element.closest<HTMLElement>('[data-group-mention-viewport]');
     const viewHeight = () => viewport?.clientHeight || document.documentElement.clientHeight || window.innerHeight;
     const foreground = () => active && !hidden && document.visibilityState === 'visible' && document.hasFocus()
-      && isDataOwnerGenerationCurrent(owner);
+      && !hasOpenLightboxLayer() && isDataOwnerGenerationCurrent(owner);
     const exposed = () => element.isConnected && !element.closest('[aria-hidden="true"], [inert], [hidden]')
       && getComputedStyle(element).visibility === 'visible';
     const observe = () => {
@@ -129,6 +131,7 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
       visibility.observe(ancestor, { attributes: true, attributeFilter: ['aria-hidden', 'inert', 'hidden'] });
     }
     const offHidden = window.electronAPI?.onWindowHiddenChange?.(value => { hidden = value; observe(); });
+    const offLightbox = subscribeLightboxLayerPresence(observe);
     window.addEventListener('focus', observe);
     window.addEventListener('blur', observe);
     document.addEventListener('visibilitychange', observe);
@@ -140,6 +143,7 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
       observer?.disconnect();
       visibility.disconnect();
       offHidden?.();
+      offLightbox();
       window.removeEventListener('focus', observe);
       window.removeEventListener('blur', observe);
       document.removeEventListener('visibilitychange', observe);

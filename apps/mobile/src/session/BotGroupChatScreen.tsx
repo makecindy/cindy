@@ -908,13 +908,28 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const modalPresented = useHasActiveNativeModal();
   const timelineCovered = drawerCoveringChat || modalPresented || settings || threadsOpen || maskSettings || !!catchup || (diagramAvailable && diagram?.owner === viewportOwner);
   useEffect(() => { if (timelineCovered || imageSelectionActive) pauseMentionReading(); }, [timelineCovered, imageSelectionActive, pauseMentionReading]);
+  const mentionDwell = useRef(new Map<string, () => void>());
+  const markMentionRead = useRef(mask.markRead);
+  markMentionRead.current = mask.markRead;
   useEffect(() => {
-    if (!mentionReading || !focused || !foreground || timelineCovered || imageSelectionActive || mask.error || !group) return;
-    const ids = new Set(group.messages.filter(message => !message.deleted && message.kind === 'message'
-      && (!message.threadRootId ? !threadRootId || message.id === threadRootId : message.threadRootId === threadRootId)).map(message => message.id));
-    const subscriptions = mask.mentions.filter(mention => ids.has(mention.messageId)
-      && (mention.threadRootId ?? '') === (mention.messageId === threadRootId ? '' : threadRootId ?? '')).map(mention => {
-      const key = personalMentionVisibilityKey(mention.messageId);
+    const dwell = mentionDwell.current;
+    return () => {
+      for (const dispose of dwell.values()) dispose();
+      dwell.clear();
+    };
+  }, [viewportOwner, previewVisibility]);
+  useEffect(() => {
+    const eligible = mentionReading && focused && foreground && !timelineCovered && !imageSelectionActive && !mask.error && group;
+    const ids = new Set(eligible && group ? group.messages.filter(message => !message.deleted && message.kind === 'message'
+      && (!message.threadRootId ? !threadRootId || message.id === threadRootId : message.threadRootId === threadRootId)).map(message => message.id) : []);
+    const unread = new Set(mask.mentions.filter(mention => ids.has(mention.messageId)
+      && (mention.threadRootId ?? '') === (mention.messageId === threadRootId ? '' : threadRootId ?? '')).map(mention => mention.messageId));
+    for (const [id, dispose] of mentionDwell.current) {
+      if (!unread.has(id)) { dispose(); mentionDwell.current.delete(id); }
+    }
+    for (const id of unread) {
+      if (mentionDwell.current.has(id)) continue;
+      const key = personalMentionVisibilityKey(id);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let read = false;
       const cancel = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
@@ -926,15 +941,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           timer = undefined;
           if (!visible()) return;
           read = true;
-          mask.markRead([mention.messageId]);
+          markMentionRead.current([id]);
         }, GROUP_MENTION_READ_MS);
       };
       const unsubscribe = previewVisibility.subscribeReadable(key, update);
+      mentionDwell.current.set(id, () => { cancel(); unsubscribe(); });
       update();
-      return () => { cancel(); unsubscribe(); };
-    });
-    return () => subscriptions.forEach(unsubscribe => unsubscribe());
-  }, [mentionReading, focused, foreground, timelineCovered, imageSelectionActive, mask.error, mask.mentions, mask.markRead, group, threadRootId, previewVisibility]);
+    }
+  }, [mentionReading, focused, foreground, timelineCovered, imageSelectionActive, mask.error, mask.mentions, group, threadRootId, previewVisibility, viewportOwner]);
 
   const loadForJump = useRef(false);
   useEffect(() => {

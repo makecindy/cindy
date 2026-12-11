@@ -17,6 +17,7 @@ import { GroupMaskSettings } from '../GroupMaskSettings';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { GroupMaskContext, useGroupMask, useGroupMentionHistory, useReadVisibleMention, type GroupMaskPresentation } from '../groupMaskPresentation';
 import { claimGroupMentionPaneReading, useGroupMentionPaneFocus } from '../useGroupMentionPaneFocus';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -505,9 +506,16 @@ describe('chat interaction controls', () => {
       { messageId: 'question' }, { messageId: 'offscreen' }, { messageId: 'reply', threadRootId: 'thread' },
       { messageId: 'other', threadRootId: 'other-topic' },
     ], markMentionsRead: read } as unknown as GroupMaskPresentation;
+    function Preview() {
+      const [open, setOpen] = useState(false);
+      useLightboxLayerPresence(open);
+      return <><button onClick={() => setOpen(value => !value)}>Toggle preview</button>
+        {open && <div data-lightbox-layer=""><Original id="offscreen" /></div>}</>;
+    }
     render(<GroupMaskContext.Provider value={mask}>
       <Original id="question" /><Original id="offscreen" /><Original id="reply" />
       <Original id="reply" topic="thread" /><Original id="other" topic="other-topic" active={false} />
+      <Preview />
     </GroupMaskContext.Provider>);
     const main = screen.getByTestId('questionmain'), offscreen = screen.getByTestId('offscreenmain'), reply = screen.getByTestId('replythread');
     const intersect = (target: Element, callback: IntersectionObserverCallback, ...visibility: boolean[]) => act(() => callback(
@@ -545,7 +553,16 @@ describe('chat interaction controls', () => {
     visibility.mockReturnValue('visible');
     fireEvent(document, new Event('visibilitychange'));
     intersect(reply, observers.get(reply)!, true);
+    act(() => { vi.advanceTimersByTime(400); });
+    fireEvent.click(screen.getByText('Toggle preview'));
+    expect(observers.size).toBe(0);
     act(() => { vi.advanceTimersByTime(800); });
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Toggle preview'));
+    intersect(reply, observers.get(reply)!, true);
+    act(() => { vi.advanceTimersByTime(799); });
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => { vi.advanceTimersByTime(1); });
     expect(read.mock.calls).toEqual([[['question']], [['reply']]]);
     intersect(offscreen, observers.get(offscreen)!, false);
     expect(read).toHaveBeenCalledTimes(2);

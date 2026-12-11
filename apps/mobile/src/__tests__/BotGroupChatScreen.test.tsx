@@ -2684,7 +2684,9 @@ describe('group settings', () => {
     expect(byId('botGroup.mentionHint')).toBeNull();
     expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
     await act(async () => { h.scroll.onTouchStart(); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(799); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    await render({ ...data, messages: [...data.messages], updatedAt: data.updatedAt + 1 }, 'ready', undefined, 'mac', room);
+    await act(async () => { await vi.advanceTimersByTimeAsync(399); });
     expect(readBatches).toEqual([]);
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(readBatches).toEqual([[first.id]]);
