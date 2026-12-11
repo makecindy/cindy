@@ -527,9 +527,53 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     });
 
     expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+    expect(hasRemoteSessionActivityToReconcile(DEVICE)).toBe(true);
 
     receipt?.(true);
     expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+  });
+
+  it('补出来的错误已读后，下一轮报错那帧晚到时仍是未读，并留着重试对账', async () => {
+    const now = Date.now();
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [{
+            ...hostActiveRow('remote-task', 'error', true),
+            activityLastActivityAtMs: now - 60_000,
+            activityStartedAtMs: now - 90_000,
+          }],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-task', phase: 'running', attention: false, compactDetail: '' });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('error');
+
+    const receipt = acknowledgeRemoteSessionActivity('remote-task', DEVICE, 'explicit');
+    expect(receipt).toBeDefined();
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'error',
+      attention: true,
+      compactDetail: '新一轮的报错',
+      lastActivityAtMs: now,
+    });
+
+    const activity = getRemoteSessionActivity('remote-task', DEVICE);
+    expect(activity?.phase).toBe('error');
+    expect(activity?.attention).toBe(true);
+    expect(activity?.errorAttention?.occurredAtMs).toBe(now);
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.attention).toBe(true);
   });
 
   it('归档刷新不用活跃列表留下的可见范围，被可见性过滤掉的会话不被删掉', async () => {

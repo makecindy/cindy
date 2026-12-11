@@ -411,15 +411,21 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
     activityByDevice.set(deviceId, activityMap);
   }
   const suppression = suppressedByDevice.get(deviceId)?.get(sessionId);
+  const newerPushedError = next.phase === 'error' && current?.recovered === true
+    && isNewerRemoteErrorTurn({
+      lastActivityAtMs: typeof p.lastActivityAtMs === 'number' ? p.lastActivityAtMs : undefined,
+      startedAtMs: typeof turnStartedAtMs === 'number' ? turnStartedAtMs : undefined,
+    }, current.errorAttention);
   if (next.phase === 'running' || next.phase === 'needs-interaction' || !next.attention) {
     clearSuppressionEntry(deviceId, sessionId);
   } else if (suppression) {
     if (isRemoteActivitySuppressed(next, suppression)) {
       next.attention = false;
-    } else if (current?.recovered && !suppression.confirmed && suppression.phase === next.phase) {
+    } else if (current?.recovered && !suppression.confirmed && suppression.phase === next.phase && !newerPushedError) {
       suppression.completionToken = next.completionToken;
       suppression.compactDetail = next.compactDetail;
       next.attention = false;
+      next.recovered = true;
       next.terminalTurnStartedAtMs = current.terminalTurnStartedAtMs;
     } else {
       clearSuppressionEntry(deviceId, sessionId);
@@ -452,7 +458,7 @@ export interface RemoteHostActivityPhase {
 }
 
 function isNewerRemoteErrorTurn(
-  host: RemoteHostActivityPhase,
+  host: Pick<RemoteHostActivityPhase, 'startedAtMs' | 'lastActivityAtMs'>,
   previous: SessionErrorAttentionDeadline | undefined,
 ): boolean {
   if (!previous) return false;
