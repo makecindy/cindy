@@ -20,6 +20,7 @@ export function createOwnedProxy(ports: {
   const states = new Map<string, AgentProxyTunnelState>();
   const queued = new Map<string, Promise<void>>();
   const resumable = new Map<string, { host: RemoteHost; key: string }>();
+  const deferred = new Map<string, RemoteHost>();
   function serialize<T>(id: string, work: () => Promise<T>) {
     const next = (queued.get(id) ?? Promise.resolve()).then(work);
     const done = next.then(() => {}, () => {});
@@ -29,6 +30,7 @@ export function createOwnedProxy(ports: {
   }
   async function clear(id: string) {
     resumable.delete(id);
+    deferred.delete(id);
     const tunnel = tunnels.get(id);
     tunnels.delete(id);
     states.delete(id);
@@ -86,15 +88,25 @@ export function createOwnedProxy(ports: {
     if (previousPhase !== states.get(host.id)?.phase) ports.changed(host);
     return url;
   }
-  return {
+  const proxy = {
     state: (id: string) => states.get(id) ?? null,
     invalidate: (id: string) => serialize(id, () => clear(id)),
     suspend: (id: string) => serialize(id, () => suspend(id)),
+    async retryDeferred(): Promise<void> {
+      const retries = [];
+      for (const [id, host] of deferred) {
+        if (host.getStatus() !== 'ready' || ports.live(id)) continue;
+        deferred.delete(id);
+        retries.push(ports.capture(host).then(check => proxy.reconcile(host, check, ports.retirement)));
+      }
+      await Promise.allSettled(retries);
+    },
     async close() {
       await Promise.allSettled([...queued.values()]);
       await Promise.allSettled([...tunnels.keys()].map(clear));
       states.clear();
       resumable.clear();
+      deferred.clear();
     },
     env: (host: RemoteHost, check: () => void) => serialize(host.id, async () => {
       const url = await ready(host, check);
@@ -117,15 +129,20 @@ export function createOwnedProxy(ports: {
       const resume = resumable.get(host.id);
       const resuming = !previous && resume?.host === host && resume.key === key;
       if ((markerChanged || (wantsTunnel && !previous && !resuming) || (previous && previous.key !== key)) && ports.live(host.id)) {
+        deferred.set(host.id, host);
         if (states.get(host.id)?.phase === 'active') {
           states.set(host.id, { ...states.get(host.id), phase: 'paused' });
           ports.changed(host);
         }
         return { markerChanged: false, daemonRestarted: false, deferredForLiveTurn: true };
       }
+      deferred.delete(host.id);
       if (markerChanged) {
         await writeRemoteMarker(io, desired);
-        const stopped = await stopProxyCodexDaemon(io);
+        const stopped = await stopProxyCodexDaemon(io).catch(async error => {
+          await writeRemoteMarker(io, original).catch(() => {});
+          throw error;
+        });
         if (stopped.exitCode !== 0) {
           await writeRemoteMarker(io, original);
           return { markerChanged, daemonRestarted: false };
@@ -135,4 +152,5 @@ export function createOwnedProxy(ports: {
       return { markerChanged, daemonRestarted: markerChanged };
     }),
   };
+  return proxy;
 }

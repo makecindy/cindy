@@ -9,18 +9,19 @@ import { buildAgentProxyMarkerContent } from '../../../desktop/src/main/remote-s
 import { sshHostPrefsPath } from '../../../desktop/src/main/remote-ssh/sshHostPrefsCore.ts';
 import { createOwnedSshRuntime } from './owned-runtime.ts';
 
-async function ownedProxyFixture(t, { live = () => false } = {}) {
+async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => {} } = {}) {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'owned-ssh-proxy-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
   const config = { id: 'fixture', hostname: 'fixture.invalid' };
   const agentProxy = { enabled: true, mode: 'tunnel', localHost: '127.0.0.1', localPort: 7890, remotePort: 17893 };
   const writePrefs = proxy => writeFile(sshHostPrefsPath(profileDir), JSON.stringify({ [config.id]: { agentProxy: proxy } }));
   await writePrefs(agentProxy);
-  const marker = buildAgentProxyMarkerContent('http://127.0.0.1:17893');
+  let marker = buildAgentProxyMarkerContent('http://127.0.0.1:17893');
   const assertCurrent = () => {};
   const trace = [];
   const admissions = [];
   const statuses = [];
+  const markerWrites = [];
   let status = 'disconnected';
   let epoch = 0;
   let onStatus;
@@ -36,6 +37,11 @@ async function ownedProxyFixture(t, { live = () => false } = {}) {
       } };
     },
     async exec(_command, options) {
+      if (options.label === 'write-agent-proxy-marker') {
+        marker = options.input;
+        markerWrites.push(marker.trim());
+      }
+      if (options.label === 'kill-codex-daemon') stopDaemon();
       return { stdout: options.label === 'read-agent-proxy-marker' ? marker : '', stderr: '', exitCode: 0 };
     },
     async ensureRemoteForward({ admission }) {
@@ -61,7 +67,8 @@ async function ownedProxyFixture(t, { live = () => false } = {}) {
   }, { profile: realpathSync.native(profileDir), assertCurrent }, new AbortController().signal);
   t.after(() => runtime.close());
   return {
-    agentProxy, trace, admissions, statuses, writePrefs,
+    agentProxy, trace, admissions, statuses, markerWrites, writePrefs,
+    afterTurnSettled: runtime.afterTurnSettled,
     async connect() {
       status = 'ready';
       onStatus(host.snapshot());
@@ -107,4 +114,24 @@ test('owned SSH proxy restores an unchanged forward after reconnect during a liv
   await fixture.reconnect();
 
   assert.deepEqual([...fixture.trace], ['open', 'close', 'open', 'close']);
+
+  await fixture.afterTurnSettled();
+  assert.deepEqual([...fixture.trace], ['open', 'close', 'open', 'close']);
+
+  live = false;
+  await Promise.all([fixture.afterTurnSettled(), fixture.afterTurnSettled()]);
+  assert.deepEqual([...fixture.trace], ['open', 'close', 'open', 'close', 'open']);
+  fixture.admissions[2].assertCurrent();
+  assert.equal(fixture.statuses.at(-1).agentProxyTunnel?.phase, 'active');
+});
+
+test('owned SSH proxy rolls back its marker when stopping Codex throws', async t => {
+  const fixture = await ownedProxyFixture(t, { stopDaemon() { throw new Error('remote stop timed out'); } });
+  await fixture.writePrefs({ ...fixture.agentProxy, remotePort: 17894 });
+
+  await fixture.connect();
+
+  assert.deepEqual(fixture.markerWrites, [17894, 17893].map(port =>
+    buildAgentProxyMarkerContent('http://127.0.0.1:' + port).trim()));
+  assert.deepEqual(fixture.trace, []);
 });

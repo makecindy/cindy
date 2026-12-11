@@ -2415,6 +2415,7 @@ const inputQueue = createInputQueue({
     afterTurnSettled: () => {
       agentGraph?.gatewayRestart.onSessionSettled();
       agentGraph?.deferredCodexRestart.onSessionSettled();
+      void hostSsh?.management?.afterTurnSettled().catch(() => {});
     },
   }),
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,

@@ -177,6 +177,10 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
   }
   retirement.addEventListener('abort', close, { once: true });
   return {
+    async afterTurnSettled() {
+      try { current(); } catch { return; }
+      await proxy.retryDeferred();
+    },
     withCaller<T>(check: () => void, action: () => T) { return callers.run(check, action); },
     list: api.list, reload: api.reload, listPending: api.listPending, dismissPending: api.dismissPending,
     probe: (id: string, kind: Parameters<typeof api.probe>[1], request?: AbortSignal) => api.probe(id, kind, operation(request)),
