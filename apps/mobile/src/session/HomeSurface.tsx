@@ -113,6 +113,7 @@ import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
+import { useSidebarSessionId } from './sidebarSessionSelection';
 import {
   HomeActiveSelectionContext,
   isSessionRowActive,
@@ -622,15 +623,17 @@ function useHomeFilterClock(enabled: boolean): number {
 export function MobileHome(props: MobileHomeProps) {
   const screenFocused = useIsFocused();
   const { accountGeneration } = useAuth();
+  const sidebarSessionId = useSidebarSessionId(props.currentSessionId ?? '', props.currentDeviceId ?? '',
+    props.highlightSidebarSelection === true);
   const activeSelection = useMemo<HomeActiveSelection>(
     () => ({
       highlightSidebarSelection: props.highlightSidebarSelection,
-      sessionId: props.currentSessionId || undefined,
+      sessionId: sidebarSessionId || undefined,
       deviceId: props.currentDeviceId || undefined,
       botId: props.currentBotId || undefined,
       groupId: props.currentGroupId || undefined,
     }),
-    [props.currentSessionId, props.currentDeviceId, props.currentBotId, props.currentGroupId, props.highlightSidebarSelection],
+    [sidebarSessionId, props.currentDeviceId, props.currentBotId, props.currentGroupId, props.highlightSidebarSelection],
   );
   return <AnimationVisibilityProvider visible={screenFocused && props.active !== false}>
     <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
