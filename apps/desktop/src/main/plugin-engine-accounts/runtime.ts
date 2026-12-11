@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
+import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { createIpcError } from '../../shared/ipc-errors.js';
@@ -12,6 +13,7 @@ import {
   clearPluginEngineAccountCapacity,
   observePluginEngineCapacityQuota,
   readPluginEngineCapacityEstimates,
+  reconcilePluginCapacityPlan,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
   cancelPluginHarnessAccountLogin,
@@ -117,6 +119,7 @@ interface StatusSnapshot {
   failed: boolean;
   lastKnownSignedOut?: boolean;
   confirmedPlan?: { email: string; plan: string };
+  capacityPlan?: GoogleCapacityPlan;
   quotaLogin?: QuotaLogin;
   at: number;
   requestedAt: number;
@@ -598,11 +601,16 @@ async function readStatus(
     if (identityChanged && priorLogin) priorLogin.recent = undefined;
     state.status.set(key, snapshot);
     const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
+    if (!snapshot.failed && snapshot.confirmedPlan && poolAccount && signedInFor(snapshot, poolAccount)) {
+      const { email, plan } = snapshot.confirmedPlan;
+      snapshot.capacityPlan = reconcilePluginCapacityPlan(ref.engineKey, accountId, email, plan, snapshot.at);
+    }
     const admissibilityChanged = poolAccount
       ? admissibleFor(previous, poolAccount) !== admissibleFor(snapshot, poolAccount)
       : (previous ? previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed : snapshot.status?.state === 'signed-in');
     if (
       admissibilityChanged
+      || previous?.capacityPlan !== snapshot.capacityPlan
       || (previous !== undefined && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
       || needsVerification(previous) !== needsVerification(snapshot)
       || !sameReportedModels(previous?.status, snapshot.status)
@@ -674,10 +682,12 @@ async function readUsage(
   const flight = state.usageFlights.get(key);
   if (flight) return firstReading ? flight.firstReading : flight.complete;
   const firstPreview = Promise.withResolvers<GhostHarnessUsage>();
+  const planAtRequest = state.status.get(key)?.capacityPlan;
   const read = (async () => {
     let timedOut = false;
     let usage: GhostHarnessUsage | null = null;
     let probeResult: GhostHarnessUsage | null | undefined;
+    let probeStartedAtMs = 0;
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
@@ -690,7 +700,10 @@ async function readUsage(
           current.preview = value;
           firstPreview.resolve(value);
         },
-        onProbeResult: result => { probeResult = result; },
+        onProbeResult: (result, startedAtMs) => {
+          probeResult = result;
+          probeStartedAtMs = startedAtMs;
+        },
       });
     } catch {
       usage = cached?.usage ?? null;
@@ -720,7 +733,10 @@ async function readUsage(
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: readAt, timedOut });
-    if (usage) observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt);
+    if (usage && state.status.get(key)?.capacityPlan === planAtRequest
+      && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
+      observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
+    }
     if (!!cached?.timedOut !== timedOut || JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
     if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
     return usage;
