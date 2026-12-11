@@ -30,6 +30,7 @@ export interface RemoteSessionActivity {
   completionNotification?: 'pending' | 'teammate' | 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
   recovered?: boolean;
+  terminalTurnStartedAtMs?: number;
 }
 
 export function isRemoteSessionActivityActive(
@@ -459,6 +460,20 @@ function isNewerRemoteErrorTurn(
   return false;
 }
 
+function remoteTurnStartedAtMs(host: RemoteHostActivityPhase): number | undefined {
+  return host.startedAtMs ?? host.lastActivityAtMs;
+}
+
+function isNewerRemoteCompletedTurn(
+  host: RemoteHostActivityPhase,
+  previousTurnStartedAtMs: number | undefined,
+): boolean {
+  if (previousTurnStartedAtMs === undefined) return false;
+  const current = remoteTurnStartedAtMs(host);
+  if (current === undefined) return false;
+  return current > previousTurnStartedAtMs;
+}
+
 export function reconcileRemoteSessionActivityWithHostPhase(
   deviceId: string,
   hostActivityBySessionId: ReadonlyMap<string, RemoteHostActivityPhase | undefined>,
@@ -516,15 +531,17 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       )
       : undefined;
     if (activity.phase === host.phase) {
-      const newerTurn = host.phase === 'error'
-        && host.attention
-        && isNewerRemoteErrorTurn(host, previousErrorAttention);
+      const newerTurn = host.attention && (
+        (host.phase === 'error' && isNewerRemoteErrorTurn(host, previousErrorAttention))
+        || (host.phase === 'completed' && isNewerRemoteCompletedTurn(host, activity.terminalTurnStartedAtMs))
+      );
       if (newerTurn) clearSuppressionEntry(deviceId, sessionId);
       const attention = newerTurn ? true : activity.attention;
       if (attention !== activity.attention || errorAttention !== previousErrorAttention) {
         writeRemoteSessionActivityEntry(sessionId, deviceId, {
           ...rest,
           attention,
+          ...(newerTurn ? { terminalTurnStartedAtMs: remoteTurnStartedAtMs(host) } : {}),
           ...(errorAttention ? { errorAttention } : {}),
         });
       }
@@ -539,6 +556,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       workingPhase: undefined,
       interactionKind: undefined,
       completionToken: undefined,
+      terminalTurnStartedAtMs: remoteTurnStartedAtMs(host),
       ...(errorAttention ? { errorAttention } : {}),
     });
   }
