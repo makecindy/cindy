@@ -4,6 +4,9 @@ import './personalLaunchCwd.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
 import { app, dialog, utilityProcess } from 'electron';
+import { existsSync } from 'node:fs';
+import { t } from './i18n.desktop.js';
+import { readWindowsMachineId, windowsMachineIdBinary, WindowsMachineIdUnavailable } from './windowsMachineId.js';
 import { configureGhostSnapshotProcess } from './cindy-brain/ghostSnapshotCapability.js';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -225,7 +228,11 @@ if (isPackagedNativeAbiSmoke()) {
     let isolatedDeviceId: string;
     try {
       const hashBudget = 60 - nameSegment.length;
-      isolatedDeviceId = `dev-${nameSegment}${machineIdSync().slice(0, hashBudget)}`;
+      const binary = windowsMachineIdBinary(path.join(app.getAppPath(), 'resources'));
+      const machineId = process.platform === 'win32' && existsSync(binary)
+        ? readWindowsMachineId(binary)
+        : machineIdSync();
+      isolatedDeviceId = `dev-${nameSegment}${machineId.slice(0, hashBudget)}`;
     } catch {
       isolatedDeviceId = `isolated-dev${devFlags.isolationName ? `-${devFlags.isolationName}` : ''}`;
     }
@@ -346,6 +353,7 @@ if (isPackagedNativeAbiSmoke()) {
 
   dispatch().catch((err) => {
     stderr.write(`[cindy] fatal: ${(err as Error).stack ?? err}\n`);
+    if (err instanceof WindowsMachineIdUnavailable) dialog.showErrorBox(app.getName(), t('common.windowsMachineIdUnavailable'));
     exit(1);
   });
 }

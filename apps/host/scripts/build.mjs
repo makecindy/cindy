@@ -207,13 +207,15 @@ try {
     const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : process.arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
     if (!target) throw new Error(`Unsupported Windows atomic rename architecture: ${process.arch}`);
     const rustc = path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe');
-    const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
-    await fs.mkdir(helperRoot, { recursive: true });
-    execFileSync(syncFs.existsSync(rustc) ? rustc : 'rustc', [
-      path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'), '--edition=2021',
-      '-C', 'opt-level=s', '-C', 'panic=abort', '--target', target,
-      '-o', path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
-    ], { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
+    for (const name of ['windows-atomic-rename', 'windows-machine-id']) {
+      const helperRoot = path.join(resources, 'tools', name);
+      await fs.mkdir(helperRoot, { recursive: true });
+      execFileSync(syncFs.existsSync(rustc) ? rustc : 'rustc', [
+        path.join(desktop, 'native', name, 'main.rs'), '--edition=2021',
+        '-C', 'opt-level=s', '-C', 'panic=abort', '--target', target,
+        '-o', path.join(helperRoot, `cindy-${name}.exe`),
+      ], { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
+    }
   }
   const browserExecutable = chromium.executablePath();
   const browserRoot = process.platform === 'darwin'

@@ -24,6 +24,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { machineIdSync } from 'node-machine-id';
+import { readWindowsMachineId, windowsMachineIdBinary } from './windowsMachineId.js';
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
 import {
   cloudGuestAuthorization,
@@ -341,7 +342,11 @@ const deviceId = deviceIdentity.deviceId;
 
 function resolveDesktopDeviceIdentity() {
   const profileDir = profileDirForDeviceIdentity();
-  return resolveRuntimeDeviceIdentity(machineIdSync, undefined, profileDir, {
+  const binary = windowsMachineIdBinary(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'));
+  const readMachineId = process.platform === 'win32' && (app.isPackaged || fs.existsSync(binary))
+    ? () => readWindowsMachineId(binary)
+    : machineIdSync;
+  return resolveRuntimeDeviceIdentity(readMachineId, undefined, profileDir, {
     shouldProvisionReplacement: () =>
       Boolean(profileDir) && !isPassiveSharedUserDataInstance() && isFreshCloudDesktopProfile(profileDir!),
   });

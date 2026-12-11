@@ -15704,6 +15704,7 @@
     }
   },
   "common": {
+    "windowsMachineIdUnavailable": "Cindy 无法读取 Windows 设备标识。请检查 MachineGuid 的读取权限，然后重新启动 Cindy。",
     "dismiss": "关闭"
   },
   "commonUi": {
