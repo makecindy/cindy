@@ -10,20 +10,22 @@ function isElectron(specifier) {
   return typeof specifier === 'string' && (specifier === 'electron' || specifier.startsWith('electron/'));
 }
 
-function electronImportError(specifier, parentURL) {
+function refuseElectronImport(specifier, parentURL) {
   const chain = [specifier];
   const seen = new Set();
   for (let at = parentURL; at && !seen.has(at); at = parents.get(at)) {
     seen.add(at);
     chain.push(short(at));
   }
-  return new Error(`ELECTRON_IMPORT: ${chain.reverse().join(' -> ')}`);
+  refusedError = new Error(`ELECTRON_IMPORT: ${chain.reverse().join(' -> ')}`);
+  throw refusedError;
 }
 
 export function registerCommonJsGuard() {
   const require = Module.prototype.require;
   Module.prototype.require = function (specifier) {
-    if (isElectron(specifier)) throw electronImportError(specifier, this.filename ? pathToFileURL(this.filename).href : undefined);
+    if (refusedError) throw refusedError;
+    if (isElectron(specifier)) refuseElectronImport(specifier, this.filename ? pathToFileURL(this.filename).href : undefined);
     return require.apply(this, arguments);
   };
 }
@@ -35,10 +37,7 @@ function rememberParent(result, parentURL) {
 
 export function resolve(specifier, context, next) {
   if (refusedError) throw refusedError;
-  if (isElectron(specifier)) {
-    refusedError = electronImportError(specifier, context.parentURL);
-    throw refusedError;
-  }
+  if (isElectron(specifier)) refuseElectronImport(specifier, context.parentURL);
   const result = next(specifier, context);
   return typeof result.then === 'function'
     ? result.then(resolved => rememberParent(resolved, context.parentURL))
