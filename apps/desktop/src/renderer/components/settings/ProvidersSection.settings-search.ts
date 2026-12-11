@@ -83,6 +83,7 @@ export const providersSettings = defineSettings({
       'settings.providers.models.priceOverride.currency',
       'settings.providers.models.priceOverride.resetShort',
       'settings.providers.models.priceOverride.referenceDetails',
+      'settings.providers.models.priceOverride.subscriptionEstimateHint',
     ],
   },
   sharing: {
