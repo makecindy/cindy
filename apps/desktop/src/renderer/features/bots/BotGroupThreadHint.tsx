@@ -36,6 +36,8 @@ interface AttentionSegment {
 }
 
 const EMPTY_DISMISSAL: SessionDismissal = { threads: new Map(), mentions: new Set(), readError: false };
+const EMPTY_THREADS: readonly BotGroupThreadSummary[] = [];
+const EMPTY_MENTIONS: readonly GroupMaskMention[] = [];
 const MAX_SESSION_DISMISSALS = 200;
 const sessionDismissals = new Map<string, SessionDismissal>();
 
@@ -128,11 +130,11 @@ function HintSection({ title, displayTitle = title, icon, count, children, testI
 
 export function BotGroupThreadHint({
   groupId,
-  threads,
+  threads = EMPTY_THREADS,
   openRootId,
   threadListOpen = false,
   onOpen,
-  mentions = [],
+  mentions = EMPTY_MENTIONS,
   onLocateMention,
   onReadMentions,
   onMentionListOpenChange,
@@ -141,7 +143,7 @@ export function BotGroupThreadHint({
   suppressed = false,
 }: {
   groupId?: string;
-  threads: readonly BotGroupThreadSummary[];
+  threads?: readonly BotGroupThreadSummary[];
   openRootId: string | null;
   threadListOpen?: boolean;
   onOpen: (rootId: string, focusMessageId?: string) => void;

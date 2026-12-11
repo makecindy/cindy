@@ -4,7 +4,7 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -32,7 +32,7 @@ import { clearBotGroupDetails, preloadBotGroupDetail } from '../botGroupDetailCa
 import { BotGroupChatView } from '../BotGroupChatView';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
-import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
+import { GroupMaskContext, GroupMentionContext, useGroupMentionHistory, type GroupMaskPresentation } from '../groupMaskPresentation';
 import { _resetComposerSendShortcutPreferenceForTests, COMPOSER_SEND_SHORTCUT_STORAGE_KEY, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { BotGroupProcess } from '../BotGroupProcess';
 import type {
@@ -742,6 +742,41 @@ describe('BotGroupChatView', () => {
       scroll.scrollTop = 1500; fireEvent.scroll(scroll);
       expect(jump.parentElement?.className).toContain('opacity-0');
     } finally { view.unmount(); vi.useRealTimers(); }
+  });
+
+  it('keeps the attention list mounted when opening clears the last mention context without threads', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ threads: [] }) });
+    const markRead = vi.fn();
+    function Wrapper() {
+      const [cleared, setCleared] = useState(false);
+      const history: ReturnType<typeof useGroupMentionHistory> = cleared ? null : {
+        groupId: 'g1',
+        unreadMentions: [{ messageId: 'm1', authorName: 'Peer', text: '@Me check this' }],
+        markMentionsRead: (ids) => { markRead(ids); setCleared(true); },
+        saving: false,
+      };
+      return (
+        <Tooltip.Provider>
+          <FeatureSidebarSlotProvider isCollapsed={false}>
+            <GroupMentionContext.Provider value={history}>
+              <HeaderSlot />
+              <BotGroupChatView />
+            </GroupMentionContext.Provider>
+          </FeatureSidebarSlotProvider>
+        </Tooltip.Provider>
+      );
+    }
+    render(<Wrapper />);
+    const trigger = await screen.findByTestId('group-attention-hint');
+    fireEvent.click(trigger);
+    expect(markRead).toHaveBeenCalledExactlyOnceWith(['m1']);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByText('@Me check this')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('group-attention-hint'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.thread.hintDismiss' }));
+    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
   });
 
   it.each([false, true])('tracks a growing tail during a jump unless the user takes over (%s)', async (takeOver) => {

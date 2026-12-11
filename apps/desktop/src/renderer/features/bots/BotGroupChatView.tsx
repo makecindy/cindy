@@ -2300,7 +2300,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       <div className="relative shrink-0">
         <div data-group-bottom-bubbles inert={sharing || messageNavigationVisible}
           className={cn('shrink-0', (sharing || messageNavigationVisible) && 'invisible')}>
-          {(group.threads?.length || mentionHistory) && !group.archived ? (
+          {!group.archived ? (
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
                 <BotGroupThreadHint
@@ -2308,7 +2308,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   suppressed={sharing || messageNavigationVisible}
                   threadListOpen={effectiveThreadListOpen}
                   key={group.id}
-                  threads={group.threads ?? []}
+                  threads={group.threads}
                   openRootId={effectiveThreadRootId}
                   onOpen={(rootId, focusMessageId) => onOpenThread(rootId, focusMessageId)}
                   mentions={mentionHistory?.unreadMentions}
