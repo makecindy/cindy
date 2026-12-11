@@ -598,11 +598,13 @@ async function probeMissingSessionStatuses(
 
 const phaseReadSeqByDevice = new Map<string, number>();
 
-const visibleSessionIdsByDevice = new Map<string, ReadonlySet<string>>();
+const EMPTY_SESSION_IDS: ReadonlySet<string> = new Set();
 
-const NO_VISIBLE_SESSION_IDS: ReadonlySet<string> = new Set();
-
-async function reconcileRemoteSessionActivity(deviceId: string, isCurrent: () => boolean): Promise<void> {
+async function reconcileRemoteSessionActivity(
+  deviceId: string,
+  isCurrent: () => boolean,
+  visibleSessionIds?: ReadonlySet<string>,
+): Promise<void> {
   if (!hasRemoteSessionActivityToReconcile(deviceId)) return;
   const readSeq = (phaseReadSeqByDevice.get(deviceId) ?? 0) + 1;
   phaseReadSeqByDevice.set(deviceId, readSeq);
@@ -651,9 +653,8 @@ async function reconcileRemoteSessionActivity(deviceId: string, isCurrent: () =>
   }
   const absentMeansInactive = completeSnapshot && (hostActivity.size === 0 || phasedRows > 0);
   if (hostActivity.size === 0 && !absentMeansInactive) return;
-  const coveredSessionIds = visibleSessionIdsByDevice.get(deviceId) ?? NO_VISIBLE_SESSION_IDS;
   reconcileRemoteSessionActivityWithHostPhase(
-    deviceId, hostActivity, pushSeqsAtRequest, absentMeansInactive, coveredSessionIds,
+    deviceId, hostActivity, pushSeqsAtRequest, absentMeansInactive, visibleSessionIds,
   );
 }
 
@@ -691,9 +692,6 @@ async function runRefreshRemoteDeviceSessions(
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
-        if (status === 'active') {
-          visibleSessionIdsByDevice.set(deviceId, new Set(ordinary.map((session) => session.id)));
-        }
         remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
         if (status === 'active') {
           for (const session of ordinary) reconcileRemoteLegacyErrorTurn(deviceId, session);
@@ -730,8 +728,11 @@ async function runRefreshRemoteDeviceSessions(
           remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
-        await reconcileRemoteSessionActivity(deviceId, () =>
-          remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status));
+        await reconcileRemoteSessionActivity(
+          deviceId,
+          () => remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status),
+          status === 'active' ? new Set(ordinary.map((session) => session.id)) : EMPTY_SESSION_IDS,
+        );
       }
       return remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)
         ? 'ok'

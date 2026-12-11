@@ -497,6 +497,68 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     expect(getRemoteSessionActivity('remote-task', DEVICE)?.attention).toBe(true);
   });
 
+  it('补出来的终态已读后，真实那帧晚到时不再把未读位拉回来', async () => {
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [hostActiveRow('remote-task', 'completed', true)],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-task', phase: 'running', attention: false, compactDetail: '' });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.recovered).toBe(true);
+
+    const receipt = acknowledgeRemoteSessionActivity('remote-task', DEVICE, 'explicit');
+    expect(receipt).toBeDefined();
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'turn-1',
+    });
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+
+    receipt?.(true);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+  });
+
+  it('归档刷新不用活跃列表留下的可见范围，被可见性过滤掉的会话不被删掉', async () => {
+    let hidden = false;
+    invoke.mockImplementation((_device: string, channel: string, args?: unknown[]) => {
+      if (channel === 'local-db:sessions:list') {
+        const status = args?.[1] === 'archived' ? 'archived' : 'active';
+        return Promise.resolve(status === 'active' ? [session('remote-task')] : []);
+      }
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: hidden ? [] : [hostActiveRow('remote-task', 'running')],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-task', phase: 'running', attention: false, compactDetail: '' });
+
+    await refreshRemoteDeviceSessions(DEVICE, undefined, { status: 'active' });
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
+
+    hidden = true;
+    await refreshRemoteDeviceSessions(DEVICE, undefined, { status: 'archived' });
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
+  });
+
   it('新一轮完成的时间戳变了、未读位没变时也要记住新的一轮', async () => {
     const now = Date.now();
     let phaseReads = 0;

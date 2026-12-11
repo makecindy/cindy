@@ -416,6 +416,11 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
   } else if (suppression) {
     if (isRemoteActivitySuppressed(next, suppression)) {
       next.attention = false;
+    } else if (current?.recovered && !suppression.confirmed && suppression.phase === next.phase) {
+      suppression.completionToken = next.completionToken;
+      suppression.compactDetail = next.compactDetail;
+      next.attention = false;
+      next.terminalTurnStartedAtMs = current.terminalTurnStartedAtMs;
     } else {
       clearSuppressionEntry(deviceId, sessionId);
     }
