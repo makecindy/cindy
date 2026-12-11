@@ -228,10 +228,14 @@ import {
 import {
   fromOutboxAttachments,
   hasPendingRemoteCreation,
+  hasPersistedRemoteOutboxMessage,
+  hasPersistedRemoteOutboxSession,
+  isDesktopRemoteOutboxHydrated,
   persistRemoteOutboxMessage,
   removeRemoteOutboxMessage,
   removeRemoteOutboxSession,
   toOutboxAttachments,
+  trackPersistedRemoteOutboxMessage,
   updateRemoteOutboxMessageAttachments,
 } from '@/lib/desktopRemoteOutbox';
 import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
@@ -406,8 +410,16 @@ export function decodeRemoteErrorMessage(msg: string): string {
     : msg;
 }
 
+function maintenanceInputRefused(error: unknown): boolean {
+  const ipc = extractIpcError(error);
+  if (!ipc) return false;
+  const prefix = `[${ipc.code}]`;
+  return remoteInputRefusal(ipc.message.startsWith(prefix) ? ipc.message : `${prefix} ${ipc.message}`) === 'maintenanceRetry';
+}
+
 export function remoteErrorMessageForBanner(error: unknown): string {
   const msg = error instanceof Error ? error.message : String(error);
+  if (maintenanceInputRefused(error)) return i18n.t('newChat.remoteOutbox.maintenanceRetry');
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return i18n.t(held);
   if (localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
@@ -555,6 +567,7 @@ export interface ChatMessage {
     | 'cmd'
     | 'goal-complete'
     | 'goal-resumed'
+    | 'orca-team-enable'
     | 'cindy-make-complete'
     | 'learn'
     | 'review'
@@ -1826,7 +1839,7 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
 function clearRemoteOptimisticSend(
   sessionId: string,
   clientId: string,
-  opts?: { keepPersisted?: boolean },
+  opts?: { keepPersisted?: boolean; forceRemovePersisted?: boolean },
 ): void {
   const records = remoteOptimisticSends.get(sessionId);
   const deleted = records?.delete(clientId) === true;
@@ -1836,13 +1849,22 @@ function clearRemoteOptimisticSend(
   removed?.delete(clientId);
   if (removed?.size === 0) remoteOptimisticLocallyRemoved.delete(sessionId);
   remoteOptimisticSettlingChecks.delete(`${sessionId}\u0000${clientId}`);
-  if (!opts?.keepPersisted) removeRemoteOutboxMessage(sessionId, clientId);
+  if (
+    !opts?.keepPersisted &&
+    (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxMessage(sessionId, clientId))
+  ) {
+    removeRemoteOutboxMessage(
+      sessionId,
+      clientId,
+      opts?.forceRemovePersisted ? { force: true } : undefined,
+    );
+  }
   if (deleted) syncRemoteOptimisticAttachmentUrls();
 }
 
 function clearRemoteOptimisticSendsForSession(
   sessionId: string,
-  opts?: { keepPersisted?: boolean },
+  opts?: { keepPersisted?: boolean; forceRemovePersisted?: boolean },
 ): void {
   const deleted = remoteOptimisticSends.delete(sessionId);
   remoteInputProjectionRequests.delete(sessionId);
@@ -1858,7 +1880,15 @@ function clearRemoteOptimisticSendsForSession(
     if (key.startsWith(`${sessionId}\u0000`)) remoteOptimisticSettlingChecks.delete(key);
   }
   remoteOptimisticLocallyRemoved.delete(sessionId);
-  if (!opts?.keepPersisted) removeRemoteOutboxSession(sessionId);
+  if (
+    !opts?.keepPersisted &&
+    (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxSession(sessionId))
+  ) {
+    removeRemoteOutboxSession(
+      sessionId,
+      opts?.forceRemovePersisted ? { force: true } : undefined,
+    );
+  }
   if (deleted) syncRemoteOptimisticAttachmentUrls();
 }
 
@@ -2008,7 +2038,10 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   resetRemoteDataOwnerPushFence();
 }
 
-function cancelRemoteOptimisticSendsForSessionPurge(sessionId: string): void {
+function cancelRemoteOptimisticSendsForSessionPurge(
+  sessionId: string,
+  opts?: { keepPersisted?: boolean; remoteSession?: boolean },
+): void {
   bumpInteractionReconcileEpoch(sessionId);
   clearRemoteClearFence(sessionId, { pump: false });
   const recoveries: Array<{
@@ -2059,7 +2092,12 @@ function cancelRemoteOptimisticSendsForSessionPurge(sessionId: string): void {
     }
   }
 
-  clearRemoteOptimisticSendsForSession(sessionId);
+  clearRemoteOptimisticSendsForSession(sessionId, {
+    keepPersisted: opts?.keepPersisted,
+    forceRemovePersisted:
+      !opts?.keepPersisted &&
+      (opts?.remoteSession === true || getStickySessionDeviceId(sessionId) !== undefined),
+  });
 }
 
 function cancelRemoteOptimisticSendsForRemoteClear(
@@ -2408,10 +2446,53 @@ export type SessionChatLightState = Pick<
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
+  failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
 };
 
 const EMPTY_WINDOW_ISLANDS: readonly LoadedWindowIsland[] = [];
+
+const windowSystemCards = new Map<string, Map<string, ChatMessage>>();
+
+function projectWindowSystemCards(
+  sessionId: string,
+  messages: ChatMessage[],
+  rows: readonly { createdAt?: string }[],
+  { atBeginning, atEnd, before, replace, work = [] }: {
+    atBeginning?: boolean;
+    atEnd?: boolean;
+    before?: string;
+    replace?: boolean;
+    work?: readonly { startedAtMs: number; endedAtMs: number }[];
+  } = {},
+): ChatMessage[] {
+  const cards = windowSystemCards.get(sessionId);
+  if (!cards?.size) return messages;
+  const boundary = Date.parse(before ?? '');
+  let start = atBeginning ? -Infinity : Infinity;
+  let end = atEnd ? Infinity : Number.isFinite(boundary) ? boundary : -Infinity;
+  for (const row of rows) {
+    const time = Date.parse(row.createdAt ?? '');
+    if (!Number.isFinite(time)) continue;
+    start = Math.min(start, time);
+    end = Math.max(end, time);
+  }
+  for (const summary of work) {
+    start = Math.min(start, summary.startedAtMs);
+    end = Math.max(end, summary.endedAtMs);
+  }
+  const eligible = new Map<string, ChatMessage>();
+  for (const [id, card] of cards) {
+    const time = Date.parse(card.createdAt ?? '');
+    if (time >= start && time <= end) eligible.set(id, card);
+  }
+  const outsideRange = (message: ChatMessage) => cards.has(message.clientId) && !eligible.has(message.clientId);
+  const retained = replace && messages.some(outsideRange) ? messages.filter(message => !outsideRange(message)) : messages;
+  for (const message of retained) eligible.delete(message.clientId);
+  return eligible.size > 0
+    ? mergeMessages([...eligible.values()], retained)
+    : retained;
+}
 
 function createInitialState(): SessionChatState {
   return {
@@ -3029,7 +3110,11 @@ function isBeforeOrAtRendererClearBoundary(sessionId: string, createdAt: string)
   return Number.isFinite(parsed) && parsed <= boundary;
 }
 
-function _purgeSession(sessionId: string): void {
+function _purgeSession(
+  sessionId: string,
+  opts?: { keepPersistedOutbox?: boolean; remoteSession?: boolean; keepWindowCards?: boolean },
+): void {
+  if (!opts?.keepWindowCards) windowSystemCards.delete(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
   clearIssueConfirmDraftsForSession(sessionId);
@@ -3041,7 +3126,10 @@ function _purgeSession(sessionId: string): void {
   invalidateMessageHistoryWindow(sessionId);
   invalidateInputProjectionRequests(sessionId);
   bumpRendererClearGeneration(sessionId);
-  cancelRemoteOptimisticSendsForSessionPurge(sessionId);
+  cancelRemoteOptimisticSendsForSessionPurge(sessionId, {
+    keepPersisted: opts?.keepPersistedOutbox,
+    remoteSession: opts?.remoteSession,
+  });
   clearWakeBridgeReconcileTimer(sessionId);
   cancelIdlePlanDiscovery(sessionId);
   cancelRemoteMessageRepair(sessionId);
@@ -3086,7 +3174,7 @@ function _evictLruIfNeeded(protectSessionId?: string): void {
       );
     });
     if (!candidate) break;
-    _purgeSession(candidate);
+    _purgeSession(candidate, { keepPersistedOutbox: true, keepWindowCards: true });
   }
 }
 
@@ -3132,6 +3220,13 @@ function oldestMessageOfMainContiguousRun(
   islands: readonly LoadedWindowIsland[],
 ): ChatMessage | null {
   return messages[mainContiguousRunStartIndex(messages, islands)] ?? null;
+}
+
+function historyPageBoundaryTime(state: SessionChatState): string | undefined {
+  const cursor = state.oldestMessageId;
+  const boundary = cursor ? state.messages.find(row => messageMatchesHistoryCursor(row, cursor))
+    : oldestMessageOfMainContiguousRun(state.messages, state.historyWindowIslands);
+  return boundary?.createdAt;
 }
 
 function absorbIslandsCrossedByPaging(
@@ -4113,15 +4208,21 @@ function _softEvictIdleSessions(): void {
   const candidates: Candidate[] = [];
   const selfHeal: Candidate[] = [];
   for (const [sessionId, state] of sessions) {
+    const cards = windowSystemCards.get(sessionId);
+    let count = 0;
     let size = 0;
-    for (const message of state.messages) size += _messageCharacters(message);
-    messageCount += state.messages.length;
+    for (const message of state.messages) {
+      if (cards?.has(message.clientId)) continue;
+      count++;
+      size += _messageCharacters(message);
+    }
+    messageCount += count;
     characters += size;
-    if (!_isSoftEvictionCandidate(sessionId, state)) continue;
+    if (count === 0 || !_isSoftEvictionCandidate(sessionId, state)) continue;
     const candidate = {
       sessionId,
       lastViewed: _lastViewedAt.get(sessionId) ?? now,
-      messages: state.messages.length,
+      messages: count,
       characters: size,
     };
     if (_needsRemoteTaskSelfHeal(sessionId, state, now)) selfHeal.push(candidate);
@@ -8443,9 +8544,24 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (!mapped) return;
     if (mapped.role === 'tool_use' || mapped.role === 'tool_result') durableToolRows.add(mapped);
     traceRemoteSendEcho(mapped.clientId, mapped.role);
-    const ownedQueueInput = mapped.role === 'user' &&
-      remoteOptimisticSendRecords(sessionId)?.get(mapped.clientId)?.deliveryMode === 'queue';
-    clearRemoteOptimisticSend(sessionId, mapped.clientId);
+    const optimisticRecord = mapped.clientId
+      ? remoteOptimisticSendRecords(sessionId)?.get(mapped.clientId)
+      : undefined;
+    const ownedQueueInput = mapped.role === 'user' && optimisticRecord?.deliveryMode === 'queue';
+    const shouldCheckPreHydrationRemoteOutbox =
+      mapped.role === 'user' &&
+      !isDesktopRemoteOutboxHydrated() &&
+      (Boolean(ingress.remoteDeviceId) || getStickySessionDeviceId(sessionId) !== undefined);
+    if (
+      mapped.clientId &&
+      (optimisticRecord !== undefined ||
+        hasPersistedRemoteOutboxMessage(sessionId, mapped.clientId) ||
+        shouldCheckPreHydrationRemoteOutbox)
+    ) {
+      clearRemoteOptimisticSend(sessionId, mapped.clientId, {
+        forceRemovePersisted: shouldCheckPreHydrationRemoteOutbox,
+      });
+    }
     if (ownedQueueInput) pumpRemoteOptimisticSendsAfterCurrent(sessionId);
     const current = getOrCreateState(sessionId);
     const existing = current.messages.find((candidate) => candidate.clientId === mapped.clientId);
@@ -8881,7 +8997,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             remoteProjectsStore.applyPatch(push.deviceId, p.sessionId, p.patch);
             if (terminal && ownsSession) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
-              _purgeSession(p.sessionId);
+              _purgeSession(p.sessionId, { remoteSession: true });
               break;
             }
             if (sessions.has(p.sessionId)) {
@@ -8894,7 +9010,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           break;
         }
         case 'local-db:sessions:activity': {
-          if (push.deviceId) applyRemoteSessionActivity(push.deviceId, push.payload);
+          if (push.deviceId) {
+            const p = push.payload as { sessionId?: string; phase?: string; lastActivityAtMs?: number } | null;
+            const turnStartedAtMs = p?.phase === 'error' && p.lastActivityAtMs === undefined
+              ? remoteProjectsStore.getDeviceSessions(push.deviceId).find(row => row.id === p.sessionId)?.activeTurnStartedAt
+              : undefined;
+            applyRemoteSessionActivity(push.deviceId, push.payload, turnStartedAtMs);
+          }
           break;
         }
         case 'local-db:sessions:created':
@@ -9509,6 +9631,8 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     errorRetryText: state.errorRetryText,
     inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId,
+    failedLocalCodexProviderId: state.inputRecovery?.kind === 'queue-head' && queueHead?.clientId === state.inputRecovery.clientId
+      ? state.inputRecovery.failedLocalCodexProviderId : undefined,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
@@ -9577,6 +9701,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
     a.inputNotDispatched === b.inputNotDispatched &&
+    a.failedLocalCodexProviderId === b.failedLocalCodexProviderId &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
@@ -11015,6 +11140,8 @@ async function dispatchRemoteOptimisticSend(
         ? ipcError.message.startsWith(`[${ipcError.code}]`) ? ipcError.message : `[${ipcError.code}] ${ipcError.message}`
         : formatRemoteError(error).replace(/^Error invoking remote method .*?: Error: /, '');
       const refusal = remoteInputRefusal(message.replace(/^\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\]/, '[CHANNEL_NOT_ALLOWED]'));
+      if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
+          && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
         showRemoteQueueDelivery(sessionId, record, { state: 'failed', refusal });
         if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
@@ -11258,6 +11385,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   if (!dataOwner.dataOwnerId) return;
   const sessionId = record.sessionId;
   if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
+  trackPersistedRemoteOutboxMessage(record);
   remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
   const files = fromOutboxAttachments(record.queued.attachments);
   const queuedOpts = {
@@ -11671,6 +11799,10 @@ function createRemoteHistoryView(sessionId: string) {
         new Set(available.filter((message) => message.role === 'user').map((message) => message.clientId)),
         new Set(available.map(message => message.clientId)),
       );
+      const work = windowSystemCards.has(sessionId) ? historyWorkSummaries(snapshot.items) : [];
+      messages = projectWindowSystemCards(sessionId, messages, available, {
+        atBeginning: !snapshot.hasMore, atEnd: true, replace: true, work,
+      });
       if (!snapshot.stale && !snapshot.error) {
         const availableIds = new Set(available.map(row => row.clientId));
         const running = historyWorkSummaries(snapshot.items).some(summary => summary.isStreaming);
@@ -11972,9 +12104,9 @@ function ensureInitialMessages(sessionId: string): void {
         if (!isCurrentHistoryLoad()) return;
         setState(sessionId, (s) => ({
           ...s,
-          messages: s.messages.some((m) => m.cacheHydrated === true)
+          messages: projectWindowSystemCards(sessionId, s.messages.some((m) => m.cacheHydrated === true)
             ? s.messages.filter((m) => m.cacheHydrated !== true)
-            : s.messages,
+            : s.messages, [], { atBeginning: true, atEnd: true }),
           historyLoaded: true,
           historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
@@ -12030,13 +12162,18 @@ function ensureInitialMessages(sessionId: string): void {
         setState(sessionId, (s) => ({
           ...s,
           historyLoaded: false,
-          messages: mergeMessages(
-            initialMapped,
-            s.messages.some((m) => m.cacheHydrated === true)
-              ? s.messages.filter((m) => m.cacheHydrated !== true)
-              : s.messages,
-            {},
-            'newest-first',
+          messages: projectWindowSystemCards(
+            sessionId,
+            mergeMessages(
+              initialMapped,
+              s.messages.some((m) => m.cacheHydrated === true)
+                ? s.messages.filter((m) => m.cacheHydrated !== true)
+                : s.messages,
+              {},
+              'newest-first',
+            ),
+            existing,
+            { atBeginning: !hasMore, atEnd: true, replace: s.historyWindowIslands.length === 0 },
           ),
           isFirstMessage: false,
           oldestMessageId:
@@ -12125,13 +12262,18 @@ function ensureInitialMessages(sessionId: string): void {
       settleCacheHydration(sessionId);
       if (!isCurrentHistoryLoad()) return;
       setState(sessionId, (s) => {
-        const messages = mergeMessages(
-          mapped,
-          s.messages.some((m) => m.cacheHydrated === true)
-            ? s.messages.filter((m) => m.cacheHydrated !== true)
-            : s.messages,
-          {},
-          'newest-first',
+        const messages = projectWindowSystemCards(
+          sessionId,
+          mergeMessages(
+            mapped,
+            s.messages.some((m) => m.cacheHydrated === true)
+              ? s.messages.filter((m) => m.cacheHydrated !== true)
+              : s.messages,
+            {},
+            'newest-first',
+          ),
+          merged,
+          { atBeginning: !hasMore, atEnd: true, replace: s.historyWindowIslands.length === 0 },
         );
         return {
           ...s,
@@ -12893,6 +13035,7 @@ function loadOlderMessages(
   } else {
     return Promise.resolve(false);
   }
+  const before = historyPageBoundaryTime(state);
 
   setState(sessionId, (s) => ({ ...s, isLoadingMore: true }));
 
@@ -12934,6 +13077,7 @@ function loadOlderMessages(
       if (collected.length === 0) {
         setState(sessionId, (s) => ({
           ...s,
+          messages: projectWindowSystemCards(sessionId, s.messages, [], { atBeginning: !hasMore, before }),
           hasMoreMessages: hasMore ? s.hasMoreMessages : false,
           isLoadingMore: false,
         }));
@@ -12943,7 +13087,9 @@ function loadOlderMessages(
       const mapped = mapServerMessages(collected);
       let didAdvanceWindow = false;
       setState(sessionId, (s) => {
-        const messages = mergeMessages(mapped, s.messages, {}, 'newest-first');
+        const messages = projectWindowSystemCards(
+          sessionId, mergeMessages(mapped, s.messages, {}, 'newest-first'), collected, { atBeginning: !hasMore, before },
+        );
         const nextOldestMessageId = oldestId ?? s.oldestMessageId;
         didAdvanceWindow =
           messages.length > s.messages.length || nextOldestMessageId !== s.oldestMessageId;
@@ -13007,13 +13153,26 @@ async function backfillHistoryUntil(
   const collected: Message[] = [];
   const collectedIds = new Set<string>();
   let cursorId: string | null = getOrCreateState(sessionId).oldestMessageId;
+  const before = cursorId ? historyPageBoundaryTime(stateBeforeFetch) : undefined;
   let hasMoreAtEnd = true;
 
   const publishCollected = (): void => {
-    if (collected.length === 0) return;
+    if (collected.length === 0) {
+      if (!hasMoreAtEnd) {
+        setState(sessionId, (s) => ({
+          ...s,
+          messages: projectWindowSystemCards(sessionId, s.messages, [], { before, atBeginning: true }),
+          hasMoreMessages: false,
+        }));
+      }
+      return;
+    }
     const mapped = mapServerMessages(collected);
     setState(sessionId, (s) => {
-      const messages = mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first');
+      const messages = projectWindowSystemCards(
+        sessionId, mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first'),
+        collected, { before, atBeginning: !hasMoreAtEnd },
+      );
       return {
         ...s,
         messages,
@@ -13048,7 +13207,6 @@ async function backfillHistoryUntil(
       if (rows.length === 0) {
         hasMoreAtEnd = false;
         publishCollected();
-        setState(sessionId, (s) => ({ ...s, hasMoreMessages: false }));
         return { outcome: 'exhausted', ownsPagingLock: true };
       }
 
@@ -13105,7 +13263,7 @@ function commitAroundWindow(
   hydrateClientId: string | null,
 ): void {
   setState(sessionId, (s) => {
-    const messages = mergeMessages(
+    const merged = mergeMessages(
       mapped,
       s.messages,
       {
@@ -13114,6 +13272,7 @@ function commitAroundWindow(
       },
       'oldest-first',
     );
+    const messages = projectWindowSystemCards(sessionId, merged, rows);
     if (!ownsPagingLock) {
       if (outcome === 'covered') {
         return messages === s.messages ? s : { ...s, messages };
@@ -13631,7 +13790,11 @@ function removeFromQueue(sessionId: string, clientId: string): void {
       ? input.remove(sessionId, clientId, boundaryOpts)
       : input.remove(sessionId, clientId),
   )
-    .then(() => clearRemoteOptimisticSend(sessionId, clientId))
+    .then(() =>
+      clearRemoteOptimisticSend(sessionId, clientId, {
+        forceRemovePersisted: getStickySessionDeviceId(sessionId) !== undefined,
+      }),
+    )
     .catch((err) => {
       unmarkRemoteOptimisticLocallyRemoved(sessionId, clientId);
       log.warn('removeFromQueue failed:', err);
@@ -15474,6 +15637,7 @@ async function clearSessionAfterGuard(sessionId: string, clearedAt: string): Pro
 
 async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string): Promise<void> {
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
+  windowSystemCards.delete(sessionId);
   noteRendererClearBoundary(sessionId, clearedAt);
   invalidateMessageHistoryWindow(sessionId);
   bumpInteractionReconcileEpoch(sessionId);
@@ -15485,7 +15649,9 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     preserveComposerTransitions: true,
     markComposerTransitionsPurged: true,
   });
-  clearRemoteOptimisticSendsForSession(sessionId);
+  clearRemoteOptimisticSendsForSession(sessionId, {
+    forceRemovePersisted: Boolean(remoteDeviceId),
+  });
   invalidateRemoteMessageCache(sessionId, remoteDeviceId);
   let guardTimeoutId: ReturnType<typeof setTimeout> | undefined;
   let guardResult:
@@ -15555,11 +15721,13 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       .map((record) => record.queued.clientId),
   );
 
+  const cardsAddedAfterClear = windowSystemCards.get(sessionId);
   setState(sessionId, (s) => {
     return {
       ...s,
       messages: s.messages.filter(
-        (message) => message.isPendingPersist && postClearOptimisticClientIds.has(message.clientId),
+        (message) => cardsAddedAfterClear?.has(message.clientId)
+          || (message.isPendingPersist && postClearOptimisticClientIds.has(message.clientId)),
       ),
       taskUpdates: new Map(),
       pendingTaskWake: 0,
@@ -15643,11 +15811,13 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
 function insertSystemCard(
   sessionId: string,
   cardType:
-    | 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'compact' | 'cmd' | 'learn' | 'cindy-make-doctor' | 'cindy-make',
+    | 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'compact' | 'cmd' | 'learn' | 'cindy-make-doctor' | 'cindy-make' | 'orca-team-enable',
   data?: Record<string, unknown>,
+  windowPlacement?: { clientId: string; createdAt: string },
 ): string | null {
   if (!sessionId) return null;
-  const clientId = crypto.randomUUID();
+  const placement = cardType === 'orca-team-enable' ? windowPlacement : undefined;
+  const clientId = placement?.clientId ?? crypto.randomUUID();
   setState(sessionId, (s) => {
     if (cardType === 'learn' && data?.runId != null) {
       const exists = s.messages.some(
@@ -15655,22 +15825,23 @@ function insertSystemCard(
       );
       if (exists) return s;
     }
-    return {
-      ...s,
-      messages: [
-        ...s.messages,
-        {
-          clientId,
-          role: 'assistant' as const,
-          content: '',
-          isStreaming: false,
-          systemCardType: cardType,
-          systemCardData: data,
-          isLocalSystemCard: cardType !== 'cindy-make' && cardType !== 'cindy-make-doctor',
-          createdAt: new Date().toISOString(),
-        },
-      ],
+    if (placement && s.messages.some((message) => message.clientId === clientId)) return s;
+    const message: ChatMessage = {
+      clientId,
+      role: 'assistant',
+      content: '',
+      isStreaming: false,
+      systemCardType: cardType,
+      systemCardData: data,
+      isLocalSystemCard: cardType !== 'cindy-make' && cardType !== 'cindy-make-doctor',
+      createdAt: placement?.createdAt ?? new Date().toISOString(),
     };
+    if (placement) {
+      const cards = windowSystemCards.get(sessionId) ?? new Map<string, ChatMessage>();
+      cards.set(clientId, message);
+      windowSystemCards.set(sessionId, cards);
+    }
+    return { ...s, messages: [...s.messages, message] };
   });
   if (
     (cardType === 'cindy-make' || cardType === 'cindy-make-doctor') &&
@@ -15679,6 +15850,16 @@ function insertSystemCard(
     enqueueCindyMakeCardPersistence(sessionId, clientId, cardType, data ?? {}, true);
   }
   return clientId;
+}
+
+function forgetWindowSystemCard(sessionId: string, clientId: string): void {
+  const cards = windowSystemCards.get(sessionId);
+  if (!cards?.delete(clientId)) return;
+  if (cards.size === 0) windowSystemCards.delete(sessionId);
+  if (!sessions.has(sessionId)) return;
+  setState(sessionId, (state) => state.messages.some((message) => message.clientId === clientId)
+    ? { ...state, messages: state.messages.filter((message) => message.clientId !== clientId) }
+    : state);
 }
 
 const CINDY_MAKE_CARD_MARKER = '__cindyMakeCard';
@@ -17451,7 +17632,7 @@ export const makerChatStore = {
   continueAfterSilentStop,
   dismissErrorTailMessage,
   closeSessionQuery,
-  purgeSession: _purgeSession,
+  purgeSession: (sessionId: string) => _purgeSession(sessionId),
   releaseRemoteArchivedTombstone,
   setSessionRuntime,
   noteAgentSwitched,
@@ -17465,6 +17646,7 @@ export const makerChatStore = {
   leaveView,
   pinVisibleSurfaceSession,
   insertSystemCard,
+  forgetWindowSystemCard,
   moveLearnCardToEnd,
   updateLastSystemCardData,
   updateSystemCardData,

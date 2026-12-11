@@ -838,10 +838,11 @@ it('reconnects the relay at once when the network changes during its backoff', a
     .mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
     .mockImplementation(() => new Promise((resolve) => { pending = resolve; }));
   const networkChanged = vi.fn();
+  const refreshLocalCandidates = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
     client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local, connect },
     userId: bootstrap.ownerCertificate.subject,
-    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, networkChanged, close: async () => undefined,
+    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, networkChanged, refreshLocalCandidates, close: async () => undefined,
       connect: async () => { throw new Error('No peer dial needed'); } }) },
   });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -851,6 +852,10 @@ it('reconnects the relay at once when the network changes during its backoff', a
     expect(connect).toHaveBeenCalledOnce();
     first.emit('close', 1006);
     await vi.advanceTimersByTimeAsync(500 + 1000 + 2000);
+    expect(connect).toHaveBeenCalledTimes(4);
+    socket.refreshLocalCandidates();
+    expect(refreshLocalCandidates).toHaveBeenCalledOnce();
+    expect(networkChanged).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledTimes(4);
     socket.networkChanged();
     expect(connect).toHaveBeenCalledTimes(5);

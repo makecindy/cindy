@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 import {
   SettingsBlock,
   SettingsCard,
@@ -82,7 +83,11 @@ import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, s
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import { remoteProviderGroupOf } from '../../../shared/remoteProviderGroups';
 import { useProvidersPageApi } from './providersPageApi';
+import { useProviderTaskHeader } from './ProviderTasksInUse';
+import { providerTaskKey, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { useRouteProviderTasks } from './useProviderTasksInUse';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
 
@@ -739,16 +744,45 @@ export function WholeProviderAddRow({ options, taken, onAdd }: {
   );
 }
 
-export function SourceRouteDetail({ route, config, options, localProvidersLoaded = false, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: {
+interface SourceRouteDetailProps {
   route: ModelGroupSourceRoute;
   config: ModelGroupsConfig;
   options: readonly SourceOption[];
   localProvidersLoaded?: boolean;
+  taskRouteIndex?: ProviderTaskRouteIndex;
   save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit): Promise<boolean>;
   onBack(): void;
   onSwitchToModel?: (fromKeyboard: boolean) => void;
   switchingKind?: boolean;
   focusType?: boolean;
+}
+
+export function SourceRouteDetail(props: SourceRouteDetailProps) {
+  return props.route.auto && props.taskRouteIndex
+    ? <SourceRouteDetailWithTasks {...props} taskRouteIndex={props.taskRouteIndex} />
+    : <SourceRouteDetailBody {...props} />;
+}
+
+function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
+  const tasksByProvider = useRouteProviderTasks(props.route.id, props.taskRouteIndex);
+  return <SourceRouteDetailBody {...props} tasksByProvider={tasksByProvider} />;
+}
+
+const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
+
+function SourceRouteProviderTasks({ provider, name, usage }: {
+  provider?: Provider;
+  name: string;
+  usage?: ProviderTaskUsage;
+}) {
+  const { rootRef, usageStatus, dialog } = useProviderTaskHeader(usage ?? EMPTY_PROVIDER_TASK_USAGE, {
+    provider, providerName: name, routeScoped: true,
+  });
+  return <div ref={rootRef} className="contents">{usageStatus}{dialog}</div>;
+}
+
+function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksByProvider, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
+  tasksByProvider?: ReadonlyMap<string, ProviderTaskUsage>;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -941,8 +975,17 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                 ].filter(Boolean).join(' · ') || null;
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
+                const offHint = !route.auto ? null
+                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !wholeSourceStatus(options, other, t, localProvidersLoaded))
+                    ? t('modelGroups.settings.sourceOffHint')
+                    : t('modelGroups.settings.sourceOffHintNoAlternative');
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
+                const taskKey = providerTaskKey(source.agentDeviceId ?? null, source.providerId);
+                const showTasks = !source.accountId && !option?.pluginEngine
+                  && !pluginEngineKeyFromProviderId(source.providerId)
+                  && !taskRouteIndex?.groupMembers.has(taskKey) && !localGroup
+                  && !(source.agentDeviceId && option?.provider && remoteProviderGroupOf(option.provider));
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
                   : null;
@@ -970,7 +1013,10 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                     {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
                     className={sourceRowClassName(source.off, !!reason)}
                     trailing={
-                      <span className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1">
+                        {tasksByProvider && showTasks && (
+                          <SourceRouteProviderTasks provider={option?.provider} name={rowTitle} usage={tasksByProvider.get(taskKey)} />
+                        )}
                         {route.strategy === 'expiring' && (
                           <span className="mr-2 flex items-center" data-model-group-source-tier={tier}>
                             <TierSelect
@@ -998,18 +1044,21 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                           <RowIconButton label={t('modelGroups.sources.removeAria', { name: label })}
                             onClick={() => void setSources((sources) => sources.filter((item) => optionKey(item) !== key))}><X size={15} /></RowIconButton>
                         )}
-                        <Switch
-                          data-settings-search-action="Turns one source of this route on or off"
-                          className="ml-2"
-                          checked={!source.off}
-                          aria-label={t('modelGroups.settings.useSource', { name: label })}
-                          onCheckedChange={(on) => void patchSource(key, 'off', (item) => {
-                            const { off: _off, ...rest } = item;
-                            void _off;
-                            return on ? rest : { ...rest, off: true };
-                          })}
-                        />
-                      </span>
+                        <Tip text={offHint}>
+                          <span className="ml-2 inline-flex">
+                            <Switch
+                              data-settings-search-action="Turns one source of this route on or off"
+                              checked={!source.off}
+                              aria-label={t('modelGroups.settings.useSource', { name: label })}
+                              onCheckedChange={(on) => void patchSource(key, 'off', (item) => {
+                                const { off: _off, ...rest } = item;
+                                void _off;
+                                return on ? rest : { ...rest, off: true };
+                              })}
+                            />
+                          </span>
+                        </Tip>
+                      </div>
                     }
                   />
                   )}

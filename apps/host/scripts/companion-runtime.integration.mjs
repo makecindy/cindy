@@ -365,6 +365,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     restoreArchivedSessionForSend: async () => {},
     getManagedWorktreeReadinessForSession: async (_id, dir) =>
       lstat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     listProviders: async () => [],
     agents: () => ['pi'],
     quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
@@ -810,6 +811,19 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   };
   await refused(historyTask, 'non-canonical-input');
   await refused(canonical, 'other-owner-input', guest, providerShareHostPeer('fixture-share', 'node-fixture'));
+
+  const hiddenAt = Date.now();
+  const setProfileHidden = opened.db.prepare('UPDATE bot_profiles SET hidden_at=? WHERE id=?');
+  setProfileHidden.run(hiddenAt, actor.externalId);
+  assert.equal(await readSession(canonical, { forHandoff: true }), null);
+  await input.closeRuntime(canonical);
+  const hiddenInput = { clientId: 'hidden-companion-input', text: 'Reply to this hidden companion input' };
+  await enqueue(canonical, hiddenInput);
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'The hidden companion did not receive its input');
+  await finishInput(hiddenInput.clientId, 'Reply from the hidden companion');
+  assert.equal(opened.db.prepare('SELECT hidden_at FROM bot_profiles WHERE id=?').get(actor.externalId).hidden_at, hiddenAt);
+  await refused(historyTask, 'hidden-companion-history-input');
+  setProfileHidden.run(null, actor.externalId);
 
   const authorization = await runtime.captureHome(actor.externalId);
   assert.ok(authorization);

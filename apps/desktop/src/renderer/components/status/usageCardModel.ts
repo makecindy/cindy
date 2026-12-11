@@ -150,33 +150,34 @@ export function buildClaudeUsageCard(
   };
 }
 
+export function formatDeepSeekBalanceAmount(value: string, currency: string, locale?: string): string {
+  try {
+    const fractionLength = value.split('.')[1]?.replace(/0+$/, '').length ?? 0;
+    const defaultDigits =
+      new Intl.NumberFormat(locale, { style: 'currency', currency }).resolvedOptions()
+        .minimumFractionDigits ?? 0;
+    const formatter = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: Math.max(defaultDigits, fractionLength),
+    });
+    return (formatter.format as unknown as (input: string) => string)(value);
+  } catch {
+    return `${value} ${currency}`;
+  }
+}
+
 export function buildDeepSeekUsageCard(
   snapshot: DeepSeekAccountUsageSnapshot | null,
   t: TFunction,
   locale?: string,
 ): UsageCardAccount {
   if (!snapshot) return { title: 'DeepSeek', windows: [], emptyText: t('quotaCard.waiting') };
-  const format = (value: string, currency: string): string => {
-    try {
-      const fractionLength = value.split('.')[1]?.replace(/0+$/, '').length ?? 0;
-      const defaultDigits =
-        new Intl.NumberFormat(locale, { style: 'currency', currency }).resolvedOptions()
-          .minimumFractionDigits ?? 0;
-      const formatter = new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency,
-        maximumFractionDigits: Math.max(defaultDigits, fractionLength),
-      });
-      return (formatter.format as unknown as (input: string) => string)(value);
-    } catch {
-      return `${value} ${currency}`;
-    }
-  };
   const details = snapshot.balances.map((balance) =>
     t('providerAccountUsage.deepSeek.balanceLine', {
-      total: format(balance.totalBalance, balance.currency),
-      granted: format(balance.grantedBalance, balance.currency),
-      toppedUp: format(balance.toppedUpBalance, balance.currency),
+      total: formatDeepSeekBalanceAmount(balance.totalBalance, balance.currency, locale),
+      granted: formatDeepSeekBalanceAmount(balance.grantedBalance, balance.currency, locale),
+      toppedUp: formatDeepSeekBalanceAmount(balance.toppedUpBalance, balance.currency, locale),
     }),
   );
   if (!snapshot.isAvailable || snapshot.balances.length === 0) {

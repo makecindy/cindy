@@ -16,6 +16,7 @@ import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
 import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } from '../src/release-region.mjs';
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
+import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
@@ -126,24 +127,22 @@ async function copyPackage(source, parent, ancestors = new Map()) {
 }
 
 function createNodePlugins(dependencies) { return [
-  { name: 'runtime-dependencies', setup(builder) {
-    builder.onResolve({ filter: /^[^./]/ }, args => {
-      if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
-      if (isBuiltin(args.path)) return { path: args.path, external: true };
-      if (isElectronPackage(args.path)) {
-        throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
-      }
-      const name = packageName(args.path);
-      if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
-      if (name === 'esbuild') return { path: args.path, external: true };
-      const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
-      if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
-          && !source.split(path.sep).includes('node_modules')) return;
-      if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
-      dependencies.set(name, source);
-      return { path: args.path, external: true };
-    });
-  } },
+  runtimeDependencyPlugin(args => {
+    if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
+    if (isBuiltin(args.path)) return { path: args.path, external: true };
+    if (isElectronPackage(args.path)) {
+      throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
+    }
+    const name = packageName(args.path);
+    if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
+    if (name === 'esbuild') return { path: args.path, external: true };
+    const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
+    if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
+        && !source.split(path.sep).includes('node_modules')) return;
+    if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
+    dependencies.set(name, source);
+    return { path: args.path, external: true };
+  }),
   { name: 'raw-assets', setup(builder) {
     builder.onResolve({ filter: /\?raw$/ }, async args => {
       const bare = args.path.slice(0, -4);
@@ -167,11 +166,15 @@ try {
     ...(devEndpoints && { environment: 'dev' }),
     platform: process.platform, arch: process.arch, modules: process.versions.modules,
     nodeVersion: process.versions.node,
+    ...(process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' && {
+      commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
+    }),
   };
   const resources = path.join(staging, 'resources');
   const bin = path.join(staging, 'bin');
   await fs.mkdir(bin, { recursive: true });
   await fs.mkdir(resources);
+  if (process.platform === 'darwin') await fs.copyFile(path.join(host, 'app.cindy.host.plist'), path.join(resources, 'app.cindy.host.plist'));
   await fs.cp(web, path.join(resources, 'web'), { recursive: true, dereference: true });
   await fs.cp(path.join(desktop, 'drizzle'), path.join(resources, 'drizzle'), {
     recursive: true, filter: file => !/[/\\]meta[/\\]\d+_snapshot\.json$/.test(file),

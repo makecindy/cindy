@@ -1,12 +1,12 @@
 import {
   DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
-  InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, acceptedPushDeflateDictionaries,
+  InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, StallDiagnostics, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
   isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
   type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
   type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type OutboundSendGuard, type PresenceSnapshot,
-  type PushPayload, diagnosticChannel, invokeIntendedHoldMs, shortDeviceRef,
+  type PushPayload, diagnosticChannel, diagnosticRef, invokeIntendedHoldMs, shortDeviceRef,
 } from '@cindy/device-link';
 import { SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
 import type { SessionLane } from './lanes.js';
@@ -141,6 +141,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private readonly progressHandlers = new Set<(peer: string) => void>();
   private readonly remoteControlDisabled = new Set<string>();
   private readonly pushDeflateRejected = new Set<string>();
+  private readonly stallDiagnostics: StallDiagnostics;
   private readonly scheduler: InvokeScheduler;
   private readonly listingReadCoalescer = new RemoteListingReadCoalescer(() => performance.now());
   private readonly retiredReadInvokes = new RetiredInvokeTracker();
@@ -154,10 +155,27 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private readonly reopenWaiters = new Map<string, Set<() => void>>();
   private readonly streamIds = new WeakMap<SessionHandle, string>();
   private streamCounter = 0;
+  private diagnosticCounter = 0;
   private stopped = false;
 
   constructor(private readonly options: AgentNetSessionLinksOptions) {
-    this.scheduler = new InvokeScheduler((peer) => (this.live(peer)?.bufferedAmount ?? 0) > SEND_BACKLOG_LIMIT_BYTES / 4);
+    this.stallDiagnostics = new StallDiagnostics(message => options.log.info(message));
+    this.scheduler = new InvokeScheduler(
+      (peer) => (this.live(peer)?.bufferedAmount ?? 0) > SEND_BACKLOG_LIMIT_BYTES / 4,
+      (dst, reason, snapshot) => {
+        this.stallDiagnostics.record('admission', {
+          dst: diagnosticRef(dst),
+          reason,
+          ...snapshot,
+          transport: {
+            session: this.sessionStreamId(dst),
+            path: this.options.path?.(dst) ?? null,
+            rttMs: this.options.rttMs?.(dst) ?? null,
+            bufferedBytes: this.live(dst)?.bufferedAmount ?? 0,
+          },
+        });
+      },
+    );
     this.invokeResultCache = new InvokeResultCache(options.transferCodec);
   }
 
@@ -265,14 +283,21 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   private connectFirst(deviceId: string): Promise<void> {
-    const initialGraceMs = this.sessionCapablePeers.has(deviceId) ? RELAY_SESSION_GRACE_MAX_MS : SESSION_GRACE_MAX_MS;
+    const initialGraceMs = this.sessionCapablePeers.has(deviceId) || this.options.path?.(deviceId) === 'relay'
+      ? RELAY_SESSION_GRACE_MAX_MS
+      : SESSION_GRACE_MAX_MS;
     const wait = this.awaitSession(deviceId, initialGraceMs);
     const current = this.sessionWaits.get(deviceId)!;
     if (current.dialing) return wait;
     current.dialing = true;
     void this.options.connect!(deviceId).then((connected) => {
-      const pending = connected ? this.sessionPendingMs(deviceId) : 0;
       if (this.sessionWaits.get(deviceId) !== current) return;
+      if (!connected || this.available(deviceId)) {
+        current.release();
+        return;
+      }
+      if (this.options.connectedAt?.(deviceId) == null) return;
+      const pending = this.sessionPendingMs(deviceId);
       if (pending > 0) current.until(pending); else current.release();
     }, current.release);
     return wait;
@@ -536,6 +561,13 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       if (!('result' in outcome)) throw outcome.error;
       return outcome.result;
     };
+    const logAdmissionError = (error: unknown): never => {
+      if (error instanceof DeviceLinkError && error.code === 'BACKPRESSURE' && !error.inFlight) {
+        this.options.log.debug(`agent-net session invoke admission failed dst=${shortDeviceRef(dst)} channel=${diagnosticChannel(payload.channel)} priority=${priority} elapsedMs=${Math.round(performance.now() - queuedAt)} reason=${error.message}`);
+      }
+      throw error;
+    };
+    const diagnosticRequest = this.nextDiagnosticRequestId();
     if (!bypassInvokeScheduling(payload)) {
       const scopeKey = this.sessionStreamId(dst) ?? 'session';
       const coalesced = this.listingReadCoalescer.run(
@@ -550,12 +582,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           flightPriority,
           flightSlotBudgetMs,
           exec,
-          { channel: payload.channel, request: `session-${Math.round(queuedAt)}`, source: options?.diagnosticSource ?? 'client' },
+          { channel: payload.channel, request: diagnosticRequest, source: options?.diagnosticSource ?? 'client' },
         ),
         (ctx) => executeWire(ctx.payload, ctx.timeoutMs, () => {}, ctx.recheckBeforeRetry,
           () => ctx.recheckBeforeRetry({ preSendOnly: true }), ctx.setUnderlyingControls),
       );
-      if (coalesced) return coalesced;
+      if (coalesced) return coalesced.catch(logAdmissionError);
     }
     const directGuards = () => {
       options?.preSend?.();
@@ -563,7 +595,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     };
     const send = () => executeWire(payload, timeoutMs, directGuards, directGuards, () => options?.preSend?.());
     return (bypassInvokeScheduling(payload) ? send() : this.scheduler.run(dst, priority, slotBudgetMs, send,
-      { channel: payload.channel, request: `session-${Math.round(queuedAt)}`, source: options?.diagnosticSource ?? 'client' }));
+      { channel: payload.channel, request: diagnosticRequest, source: options?.diagnosticSource ?? 'client' })).catch(logAdmissionError);
   }
 
   isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }
@@ -671,6 +703,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   stop(options?: { retainResultCache?: boolean }): void {
     this.stopped = true;
+    this.stallDiagnostics.flush();
     for (const wait of [...this.sessionWaits.values()]) wait.release();
     const stoppedError = new DeviceLinkError('NOT_CONNECTED', 'Agent-Net sessions stopped');
     this.listingReadCoalescer.clear(stoppedError);
@@ -1053,6 +1086,11 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     let id = this.streamIds.get(session);
     if (!id) { id = `agent-net-session-${++this.streamCounter}`; this.streamIds.set(session, id); }
     return id;
+  }
+
+  private nextDiagnosticRequestId(): string {
+    const uuid = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto?.randomUUID?.();
+    return uuid ?? `r${(++this.diagnosticCounter).toString(36).padStart(7, '0')}`;
   }
 
   private live(deviceId: string): SessionHandle | null {

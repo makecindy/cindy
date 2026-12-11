@@ -61,8 +61,8 @@ const deviceInvokes = [
     'Host 已注册此名称，未找到产品端按此名称发起请求；手机 listWorkers 使用另一条 local-db 路由。底层成员查询有实际调用。',
     'apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:323、apps/host/src/main.ts:5261'],
   ['local-db:orca-workflows:get-by-lead',
-    '窗口预载和远端 transport 都有包装，未找到本机调用 getByLeadSession 的产品动作。Host 注册到当前编排 store。',
-    'apps/host/src/agent/orca.ts:907、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261'],
+    '窗口核对空名单的活动团队时走 Host 合同，设备互联也使用同一个编排 store。',
+    'apps/host/src/assembly/orca-worker-index.ts、apps/host/src/agent/orca.ts:909', { localContract: true }],
   ['maker:orca:remote-worker:bridge',
     '编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。',
     'apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951'],
@@ -79,7 +79,7 @@ const deviceInvokes = [
 
 export const invokeOwnership = [
   ...legacyInvokes.map(([key, reason, sites]) => ({ key, owner: 'legacy', reason, sites })),
-  ...deviceInvokes.map(([key, reason, sites]) => ({ key, owner: 'C', sub: 'device-link', reason, sites })),
+  ...deviceInvokes.map(([key, reason, sites, options]) => ({ key, owner: 'C', sub: 'device-link', reason, sites, ...options })),
 ].map(({ key, reason, sites, ...ownership }) => ({
   ...ownership, key, kind: 'invoke', channel: new RegExp(`^${key}$`), reason: `${reason} 见 ${sites}。`,
 }));
@@ -106,7 +106,7 @@ function ancestor(node, match) {
   for (let current = node.parent; current; current = current.parent) if (match(current)) return current;
 }
 
-export function localInvokeUses(ts, source, checker, constValues, methods) {
+export function localInvokeUses(ts, source, checker, constValues, methods, localContracts = new Set()) {
   const issues = [];
   function visit(node) {
     if (ts.isTypeNode(node)) return;
@@ -141,7 +141,7 @@ export function localInvokeUses(ts, source, checker, constValues, methods) {
     }
     if (member === 'idleWorker' && ts.isCallExpression(node.parent) && ts.isStringLiteralLike(node.parent.arguments[2] ?? node)
       && node.parent.arguments[2].text === 'done') key = undefined;
-    if (key) issues.push(`${key}: 本机使用 ${source.fileName.split('/src/renderer/').pop()}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
+    if (key && !localContracts.has(key)) issues.push(`${key}: 本机使用 ${source.fileName.split('/src/renderer/').pop()}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
     ts.forEachChild(node, visit);
   }
   visit(source);
@@ -240,9 +240,15 @@ export function connectedDeviceInvokes(ts, file, constValues) {
 export function checkInvokeOwnership(ts, rows, file, renderer, checker, constValues, remoteAllowlist) {
   const issues = [];
   const connected = connectedDeviceInvokes(ts, file, constValues);
-  for (const { key, owner, sub } of invokeOwnership) {
+  const localContracts = new Set();
+  for (const { key, owner, sub, localContract } of invokeOwnership) {
     const row = rows.find(r => r.kind === 'invoke' && r.channel === key);
-    if (row?.category !== owner || row?.sub !== sub) issues.push(`invoke:${key}: 归属登记与清单不符`);
+    if (localContract) {
+      if (row?.category === 'contract') localContracts.add(key);
+      else issues.push(`invoke:${key}: 本机使用需要 Host 合同`);
+    } else if (row?.category !== owner || row?.sub !== sub) {
+      issues.push(`invoke:${key}: 归属登记与清单不符`);
+    }
     if (owner === 'legacy' && key !== 'maker:bot-delegation:cancel' && remoteAllowlist.has(key))
       issues.push(`invoke:${key}: 设备白名单允许旧桥，须复核远端处理器`);
     if (sub === 'device-link' && !(remoteAllowlist.has(key) && connected.has(key))) issues.push(`invoke:${key}: 缺少 Host 设备注册、实际处理器或生产装配`);
@@ -265,6 +271,6 @@ export function checkInvokeOwnership(ts, rows, file, renderer, checker, constVal
   if (!acknowledgesDone) issues.push('maker:worker:idle: 请核对 Desktop 的 done 分支是否仍然发送 acknowledge-done');
   const sidebar = file('apps/desktop/src/preload/sidebarWindowPreload.ts');
   const methods = preloadOwnershipMethods(ts, [preload, sidebar], constValues);
-  for (const source of renderer) issues.push(...localInvokeUses(ts, source, checker, constValues, methods));
+  for (const source of renderer) issues.push(...localInvokeUses(ts, source, checker, constValues, methods, localContracts));
   return issues;
 }
