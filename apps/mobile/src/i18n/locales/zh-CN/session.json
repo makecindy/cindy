@@ -701,6 +701,8 @@
       "taskCost": "本任务费用",
       "actualCost": "实际费用",
       "estimatedValue": "估算价值",
+      "partialEstimate": "部分用量暂无估值",
+      "estimateUnavailable": "暂无估值",
       "tokenUnit": "token",
       "totalTokens": "累计 Token",
       "seeDetails": "查看拆分",

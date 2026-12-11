@@ -701,6 +701,8 @@
       "taskCost": "Session cost",
       "actualCost": "Actual cost",
       "estimatedValue": "Estimated value",
+      "partialEstimate": "Some usage has no estimate",
+      "estimateUnavailable": "No estimate",
       "tokenUnit": "tokens",
       "totalTokens": "Total tokens",
       "seeDetails": "View breakdown",
