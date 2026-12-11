@@ -639,6 +639,14 @@ function directoryFor(provider: SubscriptionProvider, id: string): string {
     ? getCodexHome()
     : accountDirectory(provider, id);
 }
+function isolatedCodexHistoryDir(provider: SubscriptionProvider, id: string, authDir: string): string | undefined {
+  if (provider !== 'openai') return undefined;
+  const external = (id === 'default' && !legacyCodexDefault(provider))
+    || Boolean(readPool(provider)?.accounts.find(account => account.id === id)?.linkedLogin);
+  if (!external) return undefined;
+  const appHome = getCodexHome();
+  return path.resolve(appHome) !== path.resolve(authDir) ? appHome : undefined;
+}
 
 export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'): Promise<void> {
   const target = pooledCodexResetTarget(scope);
@@ -3376,6 +3384,10 @@ export async function acquireSubscriptionAccount(
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account does not offer this model');
     return currentModel;
   } : undefined;
+  const accountConfigDir = api ? undefined : directoryFor(provider, selected);
+  const accountHistoryDir = accountConfigDir
+    ? isolatedCodexHistoryDir(provider, selected, accountConfigDir)
+    : undefined;
   return {
     logicalModel,
     ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
@@ -3468,7 +3480,8 @@ export async function acquireSubscriptionAccount(
     ...(api ? { apiConnectionId: api.connectionId } : { account: {
       id: `${accountOwnerPrefix()}:${provider}:${selected}`,
       ...(provider === 'anthropic' ? { contextProviderId: ref.providerId } : {}),
-      configDir: directoryFor(provider, selected),
+      configDir: accountConfigDir!,
+      ...(accountHistoryDir ? { historyDir: accountHistoryDir } : {}),
       defaultProfile: selected === 'default',
       assertCurrent,
       readState: async () => {

@@ -1,0 +1,176 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createServer, type Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { CodexAgent } from '../index.js';
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../../interfaces/auth-adapter.js';
+import type { AgentDeps } from '../../base-agent.js';
+import type { Logger } from '../../../interfaces/logger.js';
+
+const binaryPath = process.env.CINDY_CODEX_TEST_BINARY;
+const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+const roots: string[] = [];
+const servers: Server[] = [];
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+    server.closeAllConnections();
+  })));
+  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
+});
+
+function syntheticAccessToken(account: string): string {
+  const payload = Buffer.from(JSON.stringify({
+    email: `${account}@example.invalid`,
+    exp: 4102444800,
+    'https://api.openai.com/auth': { chatgpt_account_id: account, chatgpt_plan_type: 'pro' },
+  })).toString('base64url');
+  return `test.${payload}.not-a-signature`;
+}
+
+describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolation (native)', () => {
+  it('writes new session rollouts and sqlite state to historyDir and never touches external ~/.codex', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-history-iso-'));
+    roots.push(root);
+    const externalHome = path.join(root, '.codex');
+    const cindyHome = path.join(root, 'cindy-codex-home');
+    const workDir = path.join(root, 'workspace');
+    await fs.mkdir(externalHome, { recursive: true });
+    await fs.mkdir(workDir, { recursive: true });
+
+    const token = syntheticAccessToken('external-acct');
+    const authPath = path.join(externalHome, 'auth.json');
+    const authBody = JSON.stringify({
+      auth_mode: 'chatgpt',
+      OPENAI_API_KEY: null,
+      tokens: { id_token: token, access_token: token, refresh_token: 'synthetic-refresh', account_id: 'external-acct' },
+      last_refresh: new Date().toISOString(),
+    });
+    await fs.writeFile(authPath, authBody, { mode: 0o600 });
+    const authStatBefore = await fs.stat(authPath);
+
+    const wireAuthHeaders: string[] = [];
+    const server = createServer((req, res) => {
+      const authHeader = String(req.headers.authorization ?? '');
+      if (authHeader) wireAuthHeaders.push(authHeader);
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end([
+          `event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { id: 'resp_iso_1' } })}\n\n`,
+          `event: response.output_item.done\ndata: ${JSON.stringify({
+            type: 'response.output_item.done',
+            item: {
+              id: 'msg_iso_1',
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'ISOLATION_OK' }],
+            },
+          })}\n\n`,
+          `event: response.completed\ndata: ${JSON.stringify({
+            type: 'response.completed',
+            response: {
+              id: 'resp_iso_1',
+              usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 },
+            },
+          })}\n\n`,
+        ].join(''));
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback address');
+
+    const indexed = new Map<string, { historyHome: string; sqliteHome: string; rolloutPath?: string }>();
+    const profile: NativeSubscriptionAccount = {
+      id: 'owner:openai:default',
+      configDir: externalHome,
+      historyDir: cindyHome,
+      defaultProfile: true,
+      assertCurrent() {},
+      readState: async () => ({ authenticated: true, authSource: 'oauth', identity: 'external-acct@example.invalid' }),
+      readCodexTokens: async () => ({ accessToken: token, chatgptAccountId: 'external-acct' }),
+    };
+
+    const deps: AgentDeps = {
+      logger,
+      binaryPath: binaryPath!,
+      auth: {
+        getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+        triggerLogin: async () => ({ authenticated: true, authSource: 'oauth' }),
+        logout: async () => {},
+        getAuthEnv: async (opts) => ({
+          HOME: root,
+          USERPROFILE: root,
+          CODEX_HOME: opts?.nativeSubscriptionAccount?.configDir ?? cindyHome,
+          OPENAI_API_KEY: '',
+          CODEX_API_KEY: '',
+          NO_PROXY: '127.0.0.1,localhost',
+        }),
+      },
+      runtimeConfig: {},
+      prepareCodexExtraSpawnConfig: async () => ({
+        extraArgs: [
+          '-c', 'model_provider="cindy_openai"',
+          '-c', `model_providers.cindy_openai={name="OpenAI",base_url="http://127.0.0.1:${address.port}/v1",wire_api="responses",requires_openai_auth=true,request_max_retries=0,supports_websockets=false}`,
+        ],
+        extraEnv: {},
+        codexProxyActive: true,
+        codexDefaultModelProviderId: 'cindy_openai',
+        codexRemoteCompactionProviderId: 'cindy_openai',
+      }),
+      resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+      recordCodexThreadLocation: async (threadId, home, rolloutPath) => {
+        indexed.set(threadId, { historyHome: home, sqliteHome: home, rolloutPath });
+      },
+    };
+
+    const agent = new CodexAgent(deps);
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'native-history-iso-1',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: workDir,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+
+      const done = (async () => {
+        for await (const event of handle.events()) {
+          if (event.type === 'error') {
+            const msg = typeof (event.data as { message?: unknown } | undefined)?.message === 'string'
+              ? (event.data as { message: string }).message
+              : 'Codex turn failed';
+            throw new Error(msg);
+          }
+          if (event.type === 'done') return;
+        }
+        throw new Error('Codex stream ended before done');
+      })();
+      await handle.send({ type: 'user', content: 'Say ISOLATION_OK' });
+      await done;
+
+      const recorded = indexed.get(handle.id);
+      const realCindyHome = await fs.realpath(cindyHome);
+      expect(recorded?.historyHome).toBe(cindyHome);
+      expect(recorded?.sqliteHome).toBe(cindyHome);
+      expect(recorded?.rolloutPath && (await fs.realpath(recorded.rolloutPath)).startsWith(realCindyHome + path.sep)).toBe(true);
+      await handle.close();
+
+      expect(wireAuthHeaders).toContain(`Bearer ${token}`);
+      expect(await fs.readdir(externalHome)).toEqual(['auth.json']);
+      expect(await fs.readFile(authPath, 'utf8')).toBe(authBody);
+      expect((await fs.stat(authPath)).mtimeMs).toBe(authStatBefore.mtimeMs);
+
+      const cindyEntries = await fs.readdir(cindyHome);
+      expect(cindyEntries).toContain('sessions');
+      expect(cindyEntries.some((entry) => /^state_.*\.sqlite/.test(entry))).toBe(true);
+    } finally {
+      await agent.dispose();
+    }
+  }, 45_000);
+});

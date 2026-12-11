@@ -10527,6 +10527,56 @@ it('does not lock out the sole unpaused subscription account with cooling when s
   failover?.release();
 });
 
+it('sets isolated historyDir to Cindy codex-home only for external OpenAI subscription profiles', async () => {
+  h.pools.openai = {
+    strategy: 'order',
+    accounts: [account('default')],
+  };
+  const externalDefault = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(externalDefault?.account?.configDir).toBe('openai/default');
+  expect(externalDefault?.account?.historyDir).toBe('/existing-cindy/codex-home');
+  externalDefault?.release();
+
+  h.pools.openai = {
+    strategy: 'order',
+    legacyCodexDefault: true,
+    accounts: [account('default')],
+  };
+  const legacyDefault = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(legacyDefault?.account?.configDir).toBe('/existing-cindy/codex-home');
+  expect(legacyDefault?.account?.historyDir).toBeUndefined();
+  legacyDefault?.release();
+
+  h.pools.openai = {
+    strategy: 'order',
+    accounts: [{
+      ...account('linked'),
+      linkedLogin: { directory: '/external/.codex-work', identity: 'linked@example.test' },
+    }],
+  };
+  h.read.mockResolvedValue({ authenticated: true, identity: 'linked@example.test', planType: 'plus' });
+  const linkedExternal = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(linkedExternal?.account?.historyDir).toBe('/existing-cindy/codex-home');
+  linkedExternal?.release();
+
+  h.pools.openai = {
+    strategy: 'order',
+    accounts: [account('second')],
+  };
+  const managedPool = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(managedPool?.account?.configDir).toBe('openai/second');
+  expect(managedPool?.account?.historyDir).toBeUndefined();
+  managedPool?.release();
+
+  h.pools.anthropic = {
+    strategy: 'order',
+    accounts: [account('default')],
+  };
+  const claudeDefault = await acquireSubscriptionAccount('anthropic', 'claude-sonnet-4-6', []);
+  expect(claudeDefault?.account?.historyDir).toBeUndefined();
+  claudeDefault?.release();
+});
+
 describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switching', () => {
   it.each([
     ['100% allowed window', { status: 'allowed', rateLimitType: 'five_hour', utilization: 1 }],

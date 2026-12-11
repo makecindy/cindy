@@ -4852,13 +4852,19 @@ assertRouteCurrent();
       ? path.join(hosted.guestHome, 'codex')
       : undefined;
     if (guestCodexHome) await fs.mkdir(guestCodexHome, { recursive: true, mode: 0o700 });
+    const subscriptionHistoryHome = !opts.remoteHostId ? nativeSubscriptionAccount?.historyDir : undefined;
+    if (subscriptionHistoryHome) await fs.mkdir(subscriptionHistoryHome, { recursive: true, mode: 0o700 });
+    const resolvedResumeStorage = !opts.remoteHostId && !localApplicationHome && !guestCodexHome && opts.resumeSessionId
+      ? await this.deps.resolveCodexThreadStorage?.(opts.resumeSessionId)
+      : undefined;
     const sessionStorage = localApplicationHome
       ? {historyHome:localApplicationHome,sqliteHome:localApplicationHome}
       : guestCodexHome
       ? { historyHome: guestCodexHome, sqliteHome: guestCodexHome }
-      : !opts.remoteHostId && opts.resumeSessionId
-        ? await this.deps.resolveCodexThreadStorage?.(opts.resumeSessionId)
-        : undefined;
+      : resolvedResumeStorage
+      ?? (subscriptionHistoryHome
+        ? { historyHome: subscriptionHistoryHome, sqliteHome: subscriptionHistoryHome }
+        : undefined);
     const sessionSqliteHome = sessionStorage?.sqliteHome;
     const companionEnvironment = opts.botRuntimeProfile && !opts.remoteHostId && sid
       ? await this.deps.resolveSessionEnvironment?.(sid) : undefined;
@@ -14269,6 +14275,9 @@ assertRouteCurrent();
       const companionEnvironment = opts.sessionId
         ? await this.deps.resolveSessionEnvironment?.(opts.sessionId) : undefined;
       const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const effectiveStorage = storage ?? (subscriptionAccount?.historyDir
+        ? { historyHome: subscriptionAccount.historyDir, sqliteHome: subscriptionAccount.historyDir }
+        : undefined);
       const baseIdentity = {
         sessionId: opts.sessionId ?? '', accountProviderId,
         accountSessionHost: subscriptionAccount !== undefined || accountProviderId !== undefined
@@ -14278,7 +14287,7 @@ assertRouteCurrent();
         policy: selection.policy, environmentIdentity: companionEnvironment?.identity,
       };
       const subscriptionSuffix = subscriptionAccount ? `:subscription:${subscriptionAccount.id}` : '';
-      const targetKey = localSessionHostIdentity({ ...baseIdentity, storage }) + subscriptionSuffix;
+      const targetKey = localSessionHostIdentity({ ...baseIdentity, storage: effectiveStorage }) + subscriptionSuffix;
       const freshLiveKey = storage ? localSessionHostIdentity(baseIdentity) + subscriptionSuffix : targetKey;
       if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
       for (const [key, host] of hosts) {
@@ -14365,20 +14374,31 @@ assertRouteCurrent();
     try {
       const guestCodexHome = opts.hostedGuestHome ? path.join(opts.hostedGuestHome, 'codex') : undefined;
       if (guestCodexHome && !opts.providerId) throw new Error('shared-provider Codex fork requires the shared provider');
+      const subscriptionHistoryHome = nativeSubscriptionAccount?.historyDir;
+      const resolvedForkStorage = guestCodexHome
+        ? undefined
+        : await this.deps.resolveCodexThreadStorage?.(opts.sourceSdkSessionId);
+      if (!guestCodexHome && !resolvedForkStorage && subscriptionHistoryHome) {
+        await fs.mkdir(subscriptionHistoryHome, { recursive: true, mode: 0o700 });
+      }
       const forkStorage = guestCodexHome
         ? { historyHome: guestCodexHome, sqliteHome: guestCodexHome }
-        : await this.deps.resolveCodexThreadStorage?.(opts.sourceSdkSessionId);
+        : resolvedForkStorage
+        ?? (subscriptionHistoryHome
+          ? { historyHome: subscriptionHistoryHome, sqliteHome: subscriptionHistoryHome }
+          : undefined);
       if (forkStorage?.rolloutPath && !(await fs.lstat(forkStorage.rolloutPath)).isFile()) {
         throw new CodexResumePreparationBlockedError('Codex fork history is unavailable');
       }
+      const forkFallbackCodexHome = forkStorage?.historyHome ?? nativeSubscriptionAccount?.configDir;
       let preparedSourcePath = opts.stripEncryptedReasoning && !guestCodexHome
         ? nativeSubscriptionAccount
-          ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, { codexHome: nativeSubscriptionAccount.configDir })
+          ? await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId, { codexHome: forkFallbackCodexHome! })
           : await this.deps.prepareCodexResumeSession?.(opts.sourceSdkSessionId)
         : undefined;
       let historyChecked = false;
       if (opts.stripEncryptedReasoning && (preparedSourcePath || this.codexHome)) {
-        await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, nativeSubscriptionAccount?.configDir));
+        await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, forkFallbackCodexHome));
         historyChecked = true;
       }
       const forkSqliteHome = forkStorage?.sqliteHome;

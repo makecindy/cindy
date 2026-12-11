@@ -2013,6 +2013,10 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (options?.nativeSubscriptionAccount) {
       const account = options.nativeSubscriptionAccount;
       account.assertCurrent();
+      if (account.historyDir && path.resolve(account.historyDir) === path.resolve(this.codexHome)) {
+        await this.ensureGlobalCodexAssets();
+        account.assertCurrent();
+      }
       return { CODEX_HOME: account.configDir };
     }
     this.ensureInvalidationMarkerLoaded();

@@ -10117,6 +10117,152 @@ describe('CodexAgent MCP thread context hooks', () => {
     },
   );
 
+  it('isolates new Codex sessions and unindexed resumes/forks into subscription historyDir while preserving indexed external resumes', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-history-dir-'));
+    const externalHome = path.join(tmpRoot, '.codex');
+    const cindyHome = path.join(tmpRoot, 'cindy-codex-home');
+    const legacyRollout = path.join(externalHome, 'sessions', '2026', '12', '10', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a847.jsonl');
+    await fs.mkdir(path.dirname(legacyRollout), { recursive: true });
+    await fs.writeFile(legacyRollout, '{}\n');
+    const tokens = { accessToken: 'test-external-token', chatgptAccountId: 'acct-ext' };
+    const readCodexTokens = vi.fn(async () => tokens);
+    const profile: NativeSubscriptionAccount = {
+      id: 'owner:openai:default',
+      configDir: externalHome,
+      historyDir: cindyHome,
+      defaultProfile: true,
+      assertCurrent() {},
+      readState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      readCodexTokens,
+    };
+    const indexed = new Map<string, { historyHome: string; sqliteHome: string; rolloutPath?: string }>();
+    const recorded: Array<[string, string, string | undefined]> = [];
+    const prepare = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => ({
+      extraArgs: [],
+      extraEnv: {},
+      codexProxyActive: true,
+    }));
+    const deps = createDeps({}, {
+      prepareCodexExtraSpawnConfig: prepare,
+      resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+      recordCodexThreadLocation: async (threadId, home, rollout) => {
+        recorded.push([threadId, home, rollout]);
+        indexed.set(threadId, { historyHome: home, sqliteHome: home, rolloutPath: rollout });
+      },
+    });
+    deps.auth.getAuthEnv = async (options) => ({
+      CODEX_HOME: options?.nativeSubscriptionAccount?.configDir ?? cindyHome,
+    });
+    MockCodexTransport.onCreate = (transport) => {
+      const idx = createdTransports.length;
+      const spawnedHome = createdStdioOptions[idx]?.env?.CODEX_HOME ?? cindyHome;
+      transport.setMockResponse('initialize', { result: { userAgent: 'mock-codex', codexHome: spawnedHome } });
+      transport.setMockResponse('config/read', { result: { config: { cli_auth_credentials_store: 'ephemeral' } } });
+      transport.setMockResponse('account/login/start', { result: { type: 'chatgptAuthTokens' } });
+      transport.setMockResponse('thread/start', {
+        result: {
+          thread: {
+            id: '0199ae4e-d6b0-7755-a755-66754cd7a900',
+            path: path.join(spawnedHome, 'sessions', '2026', '12', '12', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a900.jsonl'),
+          },
+          model: 'gpt-5.4',
+        },
+      });
+      transport.setMockResponse('thread/resume', {
+        result: {
+          thread: {
+            id: '0199ae4e-d6b0-7755-a755-66754cd7a847',
+            path: legacyRollout,
+          },
+          model: 'gpt-5.4',
+        },
+      });
+      transport.setMockResponse('thread/read', {
+        result: {
+          thread: {
+            id: '0199ae4e-d6b0-7755-a755-66754cd7a847',
+            model: 'gpt-5.4',
+          },
+        },
+      });
+      transport.setMockResponse('thread/fork', {
+        result: {
+          thread: {
+            id: '0199ae4e-d6b0-7755-a755-66754cd7a901',
+            path: path.join(spawnedHome, 'sessions', '2026', '12', '12', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a901.jsonl'),
+          },
+        },
+      });
+    };
+    const agent = new CodexAgent(deps);
+    try {
+      const fresh = await agent.startSession({
+        sessionId: 'isolated-new',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(createdStdioOptions[0].env?.CODEX_HOME).toBe(cindyHome);
+      expect(createdStdioOptions[0].extraArgs).toContain(`sqlite_home=${JSON.stringify(cindyHome)}`);
+      expect(createdStdioOptions[0].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+      expect(prepare.mock.calls[0][1]).toMatchObject({ codexHome: externalHome, runtimeCodexHome: cindyHome });
+      expect(readCodexTokens).toHaveBeenCalledTimes(1);
+      expect(recorded).toContainEqual([
+        fresh.id,
+        cindyHome,
+        path.join(cindyHome, 'sessions', '2026', '12', '12', 'rollout-0199ae4e-d6b0-7755-a755-66754cd7a900.jsonl'),
+      ]);
+      createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [fresh.id], nextCursor: null } });
+      expect(await agent.requiresCodexThreadHostTransfer({
+        sessionId: 'isolated-new',
+        threadId: fresh.id,
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      })).toBe(false);
+      indexed.delete(fresh.id);
+      expect(await agent.requiresCodexThreadHostTransfer({
+        sessionId: 'isolated-new',
+        threadId: fresh.id,
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      })).toBe(false);
+      await fresh.close();
+
+      const legacyThreadId = '0199ae4e-d6b0-7755-a755-66754cd7a847';
+      indexed.set(legacyThreadId, { historyHome: externalHome, sqliteHome: externalHome, rolloutPath: legacyRollout });
+      const resumedLegacy = await agent.startSession({
+        sessionId: 'legacy-resume',
+        resumeSessionId: legacyThreadId,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(createdStdioOptions[1].env?.CODEX_HOME).toBe(externalHome);
+      expect(createdStdioOptions[1].extraArgs).not.toContain('cli_auth_credentials_store="ephemeral"');
+      await resumedLegacy.close();
+
+      const forked = await agent.forkSdkSession({
+        sourceSdkSessionId: '0199ae4e-d6b0-7755-a755-66754cd7a999',
+        upToMessageId: undefined,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(forked.newSdkSessionId).toBe('0199ae4e-d6b0-7755-a755-66754cd7a901');
+      expect(createdStdioOptions[2].env?.CODEX_HOME).toBe(cindyHome);
+      expect(createdStdioOptions[2].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+    } finally {
+      MockCodexTransport.onCreate = null;
+      await agent.dispose();
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('still requires writer transfer after a fresh shared-host session closes with its thread retained', async () => {
     const indexed = new Map<string, { historyHome: string; sqliteHome: string }>();
     const agent = new CodexAgent(createDeps({}, {
