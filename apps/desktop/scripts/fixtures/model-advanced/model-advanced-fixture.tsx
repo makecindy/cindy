@@ -4,7 +4,7 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelAdvancedDrawer } from '../../../src/renderer/components/settings/ModelAdvancedDrawer';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import { buildUnionRows, UnifiedModelList } from '../../../src/renderer/components/settings/UnifiedModelList';
-import { BUNDLED_CATALOG, resolveModelMetadata, type CatalogModel, type ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import type { ModelPriceOverrideDesiredQuote, ModelPriceOverrideTarget } from '../../../src/shared/modelPriceOverride';
 import { thirdPartySpeedProvider } from './third-party-speed-provider';
@@ -97,6 +97,7 @@ void mountPage({
       maker: {
     listPluginEngines: async () => ctx.case.startsWith('byok-') ? [droidEngine(ctx.case === 'byok-plugin-only')] : [],
     onPluginEnginesChanged: subscription('pluginEnginesChanged'),
+    updateCustomProvider: async () => ({ ok: true }),
     getModelPriceOverride: async (target: ModelPriceOverrideTarget) => priceView(target),
     setModelPriceOverride: async (target: ModelPriceOverrideTarget, desired: ModelPriceOverrideDesiredQuote) => {
       priceOverride = desired;
@@ -141,6 +142,17 @@ void mountPage({
       return <MemoryRouter><ConfirmDialogProvider>
         <UnifiedModelList provider={provider} />
       </ConfirmDialogProvider></MemoryRouter>;
+    }
+    if (ctx.case === 'reasoning-custom') {
+      const provider = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+        pi: { baseUrl: 'https://api.example.invalid/v1', wireProtocol: 'openai-responses', models: [{
+          id: 'swe-2.1', name: 'swe-2.1', reasoning: true,
+          reasoningEfforts: ['low', 'medium', 'high'] as Array<'low' | 'medium' | 'high'>,
+        }] },
+      } }), connected: true } as ProviderView;
+      return <ModelAdvancedDrawer provider={provider} row={buildUnionRows(provider)[0]}
+        open onOpenChange={()=>{}} pricePresentationOf={()=>null} onDisable={()=>{}}
+        disabled={false} paymentRequired={false}/>;
     }
     if (ctx.case === 'third-party-speed') {
       const provider = thirdPartySpeedProvider();
