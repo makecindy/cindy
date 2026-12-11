@@ -119,7 +119,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
       ok: true;
       targetSessionId: string;
       agentKind: EngineKind;
-      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' | 'provisioning';
+      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' | 'provisioning' | 'steered';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       worktreePath?: string | null;
@@ -140,6 +140,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'LEAD_NOT_SUPPORTED'
         | 'WORKTREE_UNAVAILABLE'
         | 'DELIVERY_UNKNOWN'
+        | 'PERMISSION_DENIED'
         | 'INTERNAL';
       message: string;
     };
