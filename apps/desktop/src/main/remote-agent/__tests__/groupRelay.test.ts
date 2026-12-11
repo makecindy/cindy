@@ -3227,6 +3227,65 @@ describe('provider group "switch to another computer" for shared users', () => {
     },
   );
 
+  it.each(['relay to host', 'host to relay'] as const)(
+    'attributes the final startup and terminal logs when the first executor fails (%s)', async direction => {
+      const rows: Record<string, unknown>[] = [];
+      const relayOpens: string[] = [];
+      const localFallback = direction === 'relay to host';
+      const env = setup({
+        owner: {
+          relaySwitchLog: (_message, fields) => rows.push(fields),
+          beforeStart: async () => { if (!localFallback) throw new Error('first local startup stopped'); },
+        },
+        plans: [
+          { kind: 'member', ...MEMBER_MINI },
+          { kind: 'member', ...MEMBER_STUDIO },
+          localFallback ? { kind: 'member', ...MEMBER_STUDIO } : { kind: 'local' },
+          localFallback ? { kind: 'local' } : { kind: 'member', ...MEMBER_STUDIO },
+        ],
+        intercept: async (device, request, forward) => {
+          if (device === MEMBER_STUDIO.agentDeviceId && request.op === 'open') {
+            relayOpens.push(String(request.runId));
+            if (localFallback) throw new Error('first relay startup stopped');
+          }
+          return forward();
+        },
+      });
+      try {
+        const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+        env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
+        await waitFor(() => switchTokenIn(first.stream) !== undefined);
+        const token = switchTokenIn(first.stream)!;
+        await first.client.close('close', 'navigation');
+        const opened = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
+        try {
+          const runRef = opened.client.runId.slice(0, 13);
+          const startingTarget = localFallback ? 'other-device' : 'host-local';
+          const finalTarget = localFallback ? 'host-local' : 'other-device';
+          expect(relayOpens).toHaveLength(1);
+          expect(env.ownerStarted).toHaveLength(localFallback ? 1 : 0);
+          expect(env.memberStarted.studio).toHaveLength(localFallback ? 0 : 1);
+          expect(rows.filter(row => row.stage === 'redemption')).toEqual([
+            expect.objectContaining({ runRef, target: startingTarget }),
+          ]);
+          const executor = localFallback ? env.ownerStarted[0] : env.memberStarted.studio[0];
+          await opened.client.call('send', [{ type: 'user', content: 'finish on the fallback executor' }]);
+          executor.emit({ type: 'done', source: 'claude-code', data: {} });
+          await waitFor(() => opened.stream.some(item => item.t === 'event' && item.event.type === 'done'));
+          for (const [stage, outcome] of [['startup', 'started'], ['terminal', 'completed']] as const) {
+            const logged = rows.filter(row => row.stage === stage);
+            expect(logged).toEqual([expect.objectContaining({ runRef, target: finalTarget, outcome })]);
+            if (localFallback) expect(logged[0]).not.toHaveProperty('downstreamRunRef');
+            else expect(logged[0].downstreamRunRef).toBe(relayOpens[0].slice(0, 13));
+          }
+        } finally { await opened.client.close('close', 'navigation'); }
+      } finally {
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    },
+  );
+
   it('accepts a retried token only from the shared user and task it was sent to', async () => {
     const switched = vi.fn(async () => undefined);
     const env = setup({

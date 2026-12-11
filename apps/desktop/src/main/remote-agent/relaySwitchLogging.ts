@@ -70,6 +70,11 @@ export class RelaySwitchTrace {
     open.record('handoff', 'attempted');
   }
 
+  selectTarget(target: RelaySwitchTarget): void {
+    this.target = target;
+    this.downstreamRef = undefined;
+  }
+
   downstream(runId: string): void {
     this.downstreamRef = runRef(runId);
   }
