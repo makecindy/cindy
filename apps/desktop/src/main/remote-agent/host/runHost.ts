@@ -10,6 +10,7 @@ import { listRemoteHostedDecisions, runRemoteHostedDecision, type RemoteHostedDe
 import { unprefixDecisionModelId } from '../../cindy-evaluate/decisionModelExecution.js';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget.js';
 import { remoteAgentStartupTiming } from '../startupTiming';
+import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
 import {
   SHARED_TURN_STILL_ADMITTING,
@@ -84,6 +85,7 @@ import {
   relayKeyFor,
   relayMemberConnId,
   relayRunFailureOf,
+  isUnexpectedRelayClose,
   relaySessionIdFor,
   isRelaySessionId,
   reshareKeyForGuest,
@@ -92,7 +94,7 @@ import {
 import { PROVIDER_GROUP_LOCAL_MEMBER_KEY, type ProviderGroupUsageLimit } from '../../../shared/providerGroup';
 import { planGroupReplacement, sameRelayMember } from '../../provider-group/guestRelay';
 import { isClaudeSubscriptionStartupRejection, isKnownSubscriptionAccountError, isRemovedClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
-import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError } from '../../provider-group/failurePolicy';
+import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy';
 import { poolFailuresAfterOutput } from '../../subscription-accounts/session.js';
 import { isAccountUsageLimitError } from '../../maker-ipc/usageLimitAutoResume';
 import { projectPathText } from '../executor/workspace';
@@ -164,7 +166,6 @@ const GROUP_SWITCH_ROUND_MS = 30 * 60_000;
 const RELAY_CLOSE_WAIT_MS = 5_000;
 const RELAY_SLOW_PUSH_MS = 2_000;
 const FORGET_RETRY_MS = 10 * 60_000;
-const INTENTIONAL_RELAY_CLOSE_REASONS = new Set(['superseded', 'controller-disconnected']);
 const UPLOAD_IDLE_MS = 2 * 60_000;
 const MAX_STAGED_BYTES_PER_CONTROLLER = REMOTE_AGENT_MAX_PAYLOAD_BYTES * 2;
 const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
@@ -321,6 +322,7 @@ export interface RemoteAgentHostDeps {
   readMemory?: HostMemoryReader;
   idleResidentReclaim?: Partial<IdleResidentReclaimPolicy> | false;
   now?: () => number;
+  relaySwitchLog?: RelaySwitchLog;
   log?: {
     debug?(message: string, meta?: Record<string, unknown>): void;
     info(message: string, meta?: Record<string, unknown>): void;
@@ -391,6 +393,7 @@ interface GroupSwitchOffer {
   exclude: string[];
   expiresAt: number;
   relayResumeSwitch?: RelayResumeSwitch;
+  trace?: { offer: RelaySwitchTrace; sourceDeviceId: string };
 }
 
 export interface RemoteAgentGroupRelayDeps {
@@ -444,6 +447,9 @@ interface PendingReverse {
 }
 
 interface Run {
+  switchOfferTrace?: RelaySwitchTrace;
+  switchTrace?: RelaySwitchTrace;
+  switchTraceSourceDeviceId?: string;
   reportingReceipt?: string;
   authorizedUsage?: CaptureCompanyUsage;
   turnUsage?: CaptureCompanyUsage;
@@ -1936,6 +1942,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'the task has ended');
       assertRelayResumeAuthority();
     });
+    run.switchTrace?.selectTarget('host-local');
+    run.switchTrace?.record('handoff', 'accepted');
     const applicationMcp = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? payload.options.localApplication?.mcpName : undefined;
     run.imageDeliveryEpoch = payload.imageDeliveryEpoch;
     const timing = remoteAgentStartupTiming(deps.log, {
@@ -2314,6 +2322,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       (run.stateTimer as { unref?: () => void }).unref?.();
       void pumpEvents(run, handle);
       status = 'ok';
+      run.switchTrace?.record('startup', 'started');
     } catch (error) {
       if (assertRelayResumeCurrent && run.providerId && !run.closing && isStoppedAgentStartup(error)) {
         noteRelayResumeTargetFailure(assertRelayResumeCurrent, run.providerId, localGroupMember(run.providerId), error, payload.options.model);
@@ -2324,6 +2333,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
         }
       }
+      run.switchTrace?.record('startup', 'failed');
+      run.switchTrace?.record('terminal', 'failed');
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
       await finishRun(run, 'start-failed', 'navigation', !!run.handle);
     } finally {
@@ -2341,7 +2352,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     deps.groupRelay?.noteStartFailure(providerId, member, error, model);
   }
 
-  async function offerSwitchAfterResumeFailure(run: Run, member: GroupRelayMember, error: unknown, model: string): Promise<void> {
+  async function offerSwitchAfterResumeFailure(
+    run: Run, member: GroupRelayMember, error: unknown, model: string, downstreamRunId?: string,
+  ): Promise<void> {
     if ((!run.acceptsGroupSwitch && !run.pluginAccountSwitch) || run.closing) return;
     const stopped = isStoppedAgentStartup(error);
     const failureInput = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? pluginEngineFailureCause(error) : error;
@@ -2349,9 +2362,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       && deps.groupRelay?.canSwitchMemberAccount && run.resumeSessionId && run.providerId && run.hostSessionId
       && model === run.authorizedModel && error instanceof RemoteAgentRemoteError && error.phase === 'start'
       && isClaudeSubscriptionStartupRejection(error.info);
+    if (run.groupResumed && run.kind === 'claude-code') {
+      const info = error instanceof RemoteAgentRemoteError ? error.info : remoteAgentErrorInfo(error);
+      run.switchOfferTrace = new RelaySwitchTrace('host', run.id, relaySwitchReason(info, 'start'), deps.relaySwitchLog);
+      if (downstreamRunId) run.switchOfferTrace.downstream(downstreamRunId);
+      run.switchOfferTrace.record('rejection', isClaudeSubscriptionStartupRejection(info) ? 'classified' : 'ignored');
+    }
+    const trace = run.switchOfferTrace;
     const token = await (relayedAccountError
       ? offerRelayResumeSwitch(run, member, model, error.info)
       : groupSwitchOfferFor(run, member, providerGroupFailureSignals(failureInput), model, 'start', stopped)).catch(() => null);
+    trace?.record('credential', token ? 'issued' : 'abandoned');
     if (token && !run.closing) append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: token } });
   }
 
@@ -2372,6 +2393,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       reshareKey: reshareKeyForGuest(run.controller),
     }).catch(() => null);
     if (next?.kind === 'unavailable' && (next.full || next.usageLimit) && !run.closing) {
+      run.switchTrace?.record('startup', 'failed');
+      run.switchTrace?.record('terminal', 'failed');
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(groupUnavailableAfterStartup(next, error)) });
       await finishRun(run, 'start-failed', 'navigation', false);
       return true;
@@ -2433,6 +2456,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (currentTerminal) {
           run.activeTurn = false;
           run.abortRequested = false;
+          run.switchTrace?.record('terminal', event.type === 'done' ? 'completed' : 'failed');
         }
         meterRunUsage(run, handle.model, event);
         if (currentTerminal) run.turnUsage = undefined;
@@ -2513,7 +2537,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (run.acceptsGroupSwitch && !run.closing && midTurn && !groupTurnFailed && !run.accountFailure) {
       const info = streamFailed ? remoteAgentErrorInfo(streamError) : RELAY_UNAVAILABLE_ERROR;
       const token = await groupSwitchOfferFor(run, localGroupMember(run.providerId!), {
-        reason: 'remote_agent_closed',
+        reason: REMOTE_AGENT_CLOSED_REASON,
         message: info.message,
       }, handle.model).catch(() => null);
       if (!run.closing) {
@@ -2690,6 +2714,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const { providerId, hostSessionId, resumeSessionId: nativeId, sessionId, controller } = run;
     const relayDeps = deps.groupRelay;
     if (!relayDeps || !providerId || !hostSessionId || !nativeId || !sessionId || !run.acceptsGroupSwitch) return null;
+    const trace = run.switchOfferTrace;
     const replacement: RelayResumeSwitch = { providerId, member, nativeId, model, owner: run.owner, failure };
     const roundKey = key(controller, hostSessionId);
     const isCurrent = () => !run.closing && !run.abortRequested
@@ -2707,14 +2732,27 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       controller, isCurrent, sameDevice: relayedAccountReplacement(controller, sessionId, replacement),
       beforeOtherMembers: () => quotaFailure || relayDeps.noteStartFailure(providerId, member, failure, model),
     });
-    if (!isCurrent() || groupSwitchRounds.get(roundKey) !== round || round.relayResumeSwitch
-      || !(candidate?.kind === 'member' || (candidate?.kind === 'local' && deps.isAgentAvailable('claude-code')))) return null;
+    const candidateCurrent = isCurrent() && groupSwitchRounds.get(roundKey) === round && !round.relayResumeSwitch;
+    if (!candidateCurrent || !(candidate?.kind === 'member' || (candidate?.kind === 'local' && deps.isAgentAvailable('claude-code')))) {
+      if (trace) {
+        trace.target = 'none';
+        trace.record('candidate', 'unavailable', candidateCurrent ? 'no-candidate' : 'cancelled');
+        trace.record('credential', 'abandoned', candidateCurrent ? 'no-candidate' : 'cancelled');
+      }
+      return null;
+    }
+    if (trace) {
+      trace.target = candidate.kind === 'local' ? 'host-local'
+        : sameRelayMember(candidate, member) ? 'same-device' : 'other-device';
+      trace.record('candidate', 'selected');
+    }
     round.relayResumeSwitch = replacement;
     deps.log?.info('remote agent relay resume switch offered', {
       runRef: run.id.slice(0, 8),
       choice: candidate.kind === 'member' && sameRelayMember(candidate, member) ? 'same-device-account' : 'other-member',
     });
-    return issueGroupSwitchTokenFor(controller, hostSessionId, exclude, replacement);
+    return issueGroupSwitchTokenFor(controller, hostSessionId, exclude, replacement,
+      trace && { offer: trace, sourceDeviceId: member.agentDeviceId });
   }
 
   async function groupSwitchOfferFor(
@@ -2735,11 +2773,26 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       ...(failureDescription.code ? { code: failureDescription.code } : {}),
       ...(failureDescription.errorStatus !== undefined ? { errorStatus: failureDescription.errorStatus } : {}),
     };
+    if (run.groupRouted && run.kind === 'claude-code' && !run.switchOfferTrace) {
+      const reason = relaySwitchReason(failure, phase);
+      run.switchOfferTrace = new RelaySwitchTrace('host', run.id, reason, deps.relaySwitchLog);
+      if (run.relay) run.switchOfferTrace.downstream(run.relay.client.runId);
+      run.switchOfferTrace.record('rejection', reason === 'member-unavailable'
+        || (reason === 'other' && decision.action !== 'switch') ? 'ignored' : 'classified');
+    }
+    const trace = run.switchOfferTrace;
     const logDecision = (outcome: 'issued' | 'not-issued', reason: string, localSwitch?: string): void => {
       const details = { runId: run.id, phase, outcome, reason, ...failureDetails,
         ...(localSwitch ? { localSwitch } : {}) };
       if (outcome === 'issued') deps.log?.info('remote agent group switch decision', details);
       else deps.log?.warn('remote agent group switch decision', details);
+      if (trace) {
+        trace.target = outcome === 'issued' ? (reason === 'switchAvailable' ? 'host-local' : trace.target) : 'none';
+        const failureReason = reason === 'no-replacement' ? 'no-candidate'
+          : reason === 'run-closing' || reason === 'probe-invalidated' ? 'cancelled' : trace.reason;
+        trace.record('candidate', outcome === 'issued' ? 'selected' : 'unavailable', failureReason);
+        trace.record('credential', outcome === 'issued' ? 'issued' : 'abandoned', failureReason);
+      }
     };
     const isPlugin = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
     const acceptsSwitch = isPlugin ? run.pluginAccountSwitch === true : run.acceptsGroupSwitch === true;
@@ -2796,7 +2849,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const exclude = noteGroupSwitchTried(run, member);
         exclude.delete(member.memberKey);
         logDecision('issued', 'switchAvailable');
-        return issueGroupSwitchToken(run, exclude);
+        return issueGroupSwitchToken(run, exclude, member, trace);
       }
       unavailableReason = probeTimedOut ? 'probe-timeout' : 'blocked';
     }
@@ -2835,8 +2888,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       from: member.memberKey,
       tried: exclude.size,
     });
+    if (trace) trace.target = next?.kind === 'local' ? 'host-local' : 'other-device';
     logDecision('issued', 'replacement-available', unavailableReason);
-    return issueGroupSwitchToken(run, exclude);
+    return issueGroupSwitchToken(run, exclude, member, trace);
   }
 
   function deliverAccountFailure(
@@ -2890,6 +2944,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       run.abortRequested = false;
       run.activeTurn = true;
       run.accountFailure = undefined;
+      run.switchOfferTrace = undefined;
       run.lastSendCallId = callId;
     }
     const opts = args[1];
@@ -2904,7 +2959,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   function issueGroupSwitchTokenFor(
-    controller: string, hostSessionId: string, exclude: ReadonlySet<string>, relayResumeSwitch?: RelayResumeSwitch,
+    controller: string, hostSessionId: string, exclude: ReadonlySet<string>, relayResumeSwitch?: RelayResumeSwitch, trace?: GroupSwitchOffer['trace'],
   ): string {
     const at = now();
     for (const [token, entry] of groupSwitchTokens) {
@@ -2916,13 +2971,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       hostSessionId,
       exclude: [...exclude],
       expiresAt: at + GROUP_SWITCH_TOKEN_TTL_MS,
+      ...(trace ? { trace } : {}),
       ...(relayResumeSwitch ? { relayResumeSwitch } : {}),
     });
     return token;
   }
 
-  function issueGroupSwitchToken(run: Run, exclude: ReadonlySet<string>): string {
-    return issueGroupSwitchTokenFor(run.controller, run.hostSessionId!, exclude);
+  function issueGroupSwitchToken(run: Run, exclude: ReadonlySet<string>, member: GroupRelayMember, trace?: RelaySwitchTrace): string {
+    return issueGroupSwitchTokenFor(run.controller, run.hostSessionId!, exclude, undefined,
+      trace && { offer: trace, sourceDeviceId: member.agentDeviceId });
   }
 
   function takeGroupSwitchToken(controller: string, hostSessionId: string, token: string | undefined): string[] | undefined {
@@ -2988,9 +3045,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let member: GroupRelayMember | null = first;
     let reserved: GroupRelayLoad | undefined = options.load;
     let lastError: unknown = null;
+    let startupObserved = false;
     for (let attempt = 1; member && !run.closing; attempt += 1) {
       const current: GroupRelayMember = member;
       member = null;
+      const trace = run.switchTrace;
+      trace?.selectTarget(current.agentDeviceId === run.switchTraceSourceDeviceId ? 'same-device' : 'other-device');
       const connection = relayDeps.connect(current.agentDeviceId);
       const load = reserved ?? relayDeps.trackRun(groupProviderId, current.memberKey);
       reserved = undefined;
@@ -3034,7 +3094,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             for (const fn of queue) fn();
           });
       };
+      let reportedCloseOutcome: 'failed' | 'closed' | undefined;
       const relayClosed = (reason: string, error?: RemoteAgentErrorInfo, idleReclaimed = false) => {
+        trace?.record('terminal', reportedCloseOutcome ?? 'unconfirmed');
         const finish = () => {
           if (run.closing) return;
           if (idleReclaimed) run.idleReclaimed = true;
@@ -3051,9 +3113,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           return;
         }
         const unexpected = run.activeTurn === true
-          && !INTENTIONAL_RELAY_CLOSE_REASONS.has(reason);
+          && isUnexpectedRelayClose(reason);
         if (unexpected && !held) {
-          holdForGroupSwitch({ reason: 'remote_agent_closed', ...(error?.message ? { message: error.message } : {}) }, finish);
+          holdForGroupSwitch({ reason: REMOTE_AGENT_CLOSED_REASON, ...(error?.message ? { message: error.message } : {}) }, finish);
           return;
         }
         emit(finish);
@@ -3078,6 +3140,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (currentTerminal) {
             run.activeTurn = false;
             run.abortRequested = false;
+            run.switchTrace?.record('terminal', typed.type === 'done' ? 'completed' : 'failed');
           }
           if (failure) {
             turnFailed = true;
@@ -3143,6 +3206,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (!run.closing) append(run, { ...item, connId });
           });
         },
+        onRemoteClosed: ({ error }) => {
+          reportedCloseOutcome = error ? 'failed' : 'closed';
+        },
         onClosed: (reason, error, idleReclaimed) => {
           if (run.relay !== backend || run.closing) return;
           if (!backend.started) {
@@ -3188,7 +3254,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'the task has ended');
           assertRelayResumeCurrent();
         });
-        const started = await backend.client.open(run.kind, relayed, requireActive, undefined, !!requireActive);
+        const started = await backend.client.open(run.kind, relayed, requireActive, trace && (() => {
+          trace.downstream(backend.client.runId);
+          trace.record('handoff', 'attempted');
+        }), !!requireActive);
+        run.switchTrace?.record('startup', 'started');
         options.assertRelayResumeCurrent?.();
         if (run.closing) {
           await backend.client.close('close', 'navigation').catch(() => undefined);
@@ -3204,6 +3274,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       } catch (error) {
         lastError = error;
+        startupObserved = error instanceof RemoteAgentRemoteError && error.phase === 'start';
         run.relay = undefined;
         if (openSent && !backend.client.isClosed) {
           await Promise.race([
@@ -3229,7 +3300,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           break;
         }
         if (!options.fresh) {
-          await offerSwitchAfterResumeFailure(run, current, error, backend.model ?? payload.options.model);
+          await offerSwitchAfterResumeFailure(run, current, error, backend.model ?? payload.options.model, backend.client.runId);
           break;
         }
         tried.add(current.memberKey);
@@ -3266,6 +3337,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
     reserved?.release();
     if (run.closing) return;
+    run.switchTrace?.record('startup', startupObserved ? 'failed' : 'unconfirmed');
+    if (startupObserved) run.switchTrace?.record('terminal', 'failed');
     append(run, { t: 'start-failed', error: relayErrorInfoFrom(lastError ?? new Error('[REMOTE_AGENT_UNAVAILABLE] no computer can run this task right now')) });
     await finishRun(run, 'start-failed', 'navigation', false);
   }
@@ -3353,6 +3426,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   ): Promise<void> {
     const pending = runFinishes.get(run);
     if (pending) return pending;
+    run.switchTrace?.record('terminal', run.relay || reason === 'start-failed' ? 'unconfirmed' : 'closed');
     run.closing = true;
     const finishing = Promise.resolve().then(() => finishRunOnce(run, reason, teardown, closeHandle, skipClosedEvent, mode));
     runFinishes.set(run, finishing);
@@ -5007,6 +5081,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         let avoid: string[] = [];
         let reserved: GroupRelayLoad | undefined;
         let assertRelayResumeCurrent: (() => void) | undefined;
+        let switchTrace: RelaySwitchTrace | undefined;
+        let switchTraceSourceDeviceId: string | undefined;
         const relayResumeToken = payload.groupSwitchToken?.startsWith(RELAY_RESUME_SWITCH_PREFIX) ? payload.groupSwitchToken : undefined;
         if (relayResumeToken && (!groupRouted || !providerId || payload.options.resumeSessionId
           || request.agentKind !== 'claude-code' || payload.requireGroupSwitchToken)) {
@@ -5040,8 +5116,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 fail('REMOTE_AGENT_INVALID', 'the standby task handoff could not be confirmed');
               }
             }
+            const credential = payload.groupSwitchToken ? groupSwitchTokens.get(payload.groupSwitchToken) : undefined;
+            if (credential && (switchExclusion || relayResumeToken)
+              && credential.controller === controller && credential.hostSessionId === hostSessionIdFor(controller, payload.sessionId)) {
+              switchTrace = credential.trace?.offer.forOpen(request.runId);
+              switchTraceSourceDeviceId = credential.trace?.sourceDeviceId;
+            }
             const relayResume = relayResumeToken
               ? await redeemRelayResumeSwitch(controller, payload.sessionId, relayResumeToken, providerId, payload.options.model, signal)
+                .catch(error => {
+                  switchTrace?.record('redemption', 'rejected', 'invalid-offer');
+                  throw error;
+                })
               : undefined;
             assertRelayResumeCurrent = relayResume?.assertCurrent;
             const plan = relayResume?.plan ?? await deps.groupRelay.plan({
@@ -5052,6 +5138,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               reserve: true,
               reshareKey: reshareKeyForGuest(controller),
             });
+            if (switchTrace) {
+              switchTrace.target = plan?.kind === 'member'
+                ? plan.agentDeviceId === switchTraceSourceDeviceId ? 'same-device' : 'other-device'
+                : plan?.kind === 'unavailable' ? 'none' : 'host-local';
+              switchTrace.record('redemption', 'accepted');
+            }
             if (plan?.kind === 'unavailable') {
               if (plan.full || plan.usageLimit) throw providerGroupUnavailableError(plan);
               fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this task right now');
@@ -5148,6 +5240,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!pluginEngine && trust === 'guest' && deps.groupRelay && providerId ? { groupProviderId: providerId } : {}),
           ...(groupRouted ? { groupRouted: true } : {}),
           id: request.runId,
+          ...(switchTrace ? { switchTrace, switchTraceSourceDeviceId } : {}),
           sessionId: payload.sessionId,
           ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
           authorizedModel: payload.options.model,
