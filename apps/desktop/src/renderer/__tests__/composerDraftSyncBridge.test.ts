@@ -316,6 +316,30 @@ describe('composerDraftSyncBridge', () => {
       ]);
     });
 
+    it.each(['before-unmount', 'after-unmount'] as const)('drains a closing local draft behind an outstanding write %s', async (replyOrder) => {
+      const draftKey = 'local-ime-closing';
+      const token = {};
+      const bridge = createEditorBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      let acknowledgeWrite!: (value: unknown) => void;
+      localMutate.mockImplementationOnce(() => new Promise(resolve => { acknowledgeWrite = resolve; }));
+      const earlierWrite = bridge.pushText(draftKey, doc(typedText));
+      activeText.set(draftKey, doc(typedText));
+      editorText.set(draftKey, doc(typedText));
+      bridge.setImeComposing(true, draftKey, 'confirmed', undefined, token);
+      activeText.set(draftKey, doc(committedText));
+      editorText.set(draftKey, doc(committedText));
+      bridge.flushImeDeferredText();
+      expect(localMutate).toHaveBeenCalledTimes(1);
+
+      if (replyOrder === 'after-unmount') bridge.setImeComposing(false, draftKey, 'cancelled', undefined, token);
+      acknowledgeWrite({ applied: true, draft: null, revision: 2 });
+      await earlierWrite;
+
+      expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual([typedText, committedText]);
+      if (replyOrder === 'before-unmount') bridge.setImeComposing(false, draftKey, 'cancelled', undefined, token);
+    });
+
     it('keeps syncing committed words, never pinyin, while the user keeps typing through the IME', async () => {
       const bridge = await startComposing();
       type(committedText);
