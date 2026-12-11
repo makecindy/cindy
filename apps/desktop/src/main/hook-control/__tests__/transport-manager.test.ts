@@ -3926,6 +3926,59 @@ function discordLaneHarness(
 }
 
 describe('官方 Discord provider lane', () => {
+  it.each(['connecting', 'error', 'standby'] as const)('失租后的 %s 只清理连接，不推进绑定', (status) => {
+    let admitted = true;
+    const dispatcher = stubDispatcher();
+    const notifyStatus = vi.fn();
+    const { manager, transports, sent } = discordLaneHarness({
+      dispatcher, notifyStatus, explicitDiscordBinding: true, isAvailable: () => admitted,
+    }, { discordEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'discord-hook', features: DISCORD_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(DISCORD_PENDING), () => true);
+    const before = manager.snapshot().discord.binding;
+    expect(before?.state).toBe('pending');
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    notifyStatus.mockClear();
+    const sentBefore = sent.length;
+
+    admitted = false;
+    opts.onStatus(status, null);
+    opts.onStatus('connected', null);
+
+    expect(manager.snapshot().discord.status).not.toBe('connected');
+    expect(manager.snapshot().discord.binding).toEqual(before);
+    expect(notifyStatus).not.toHaveBeenCalled();
+    expect(dispatcher.onDisconnected).toHaveBeenCalledOnce();
+    expect(dispatcher.onConnected).toHaveBeenCalledOnce();
+    expect(sent).toHaveLength(sentBefore);
+  });
+
+  it('官方 Discord 绑定计时器在失租后不改变绑定状态', () => {
+    vi.useFakeTimers();
+    try {
+      let admitted = true;
+      const { manager, transports } = discordLaneHarness({
+        explicitDiscordBinding: true, isAvailable: () => admitted,
+      }, { discordEnabled: true });
+      manager.sync();
+      const opts = transports[0]!;
+      opts.onWelcome?.({ serverName: 'discord-hook', features: DISCORD_FEATURES });
+      opts.onStatus('connected', null);
+      opts.onMessage(makeProviderBindState({ ...DISCORD_PENDING, expiresAt: Date.now() + 100 }), () => true);
+      expect(manager.snapshot().discord.binding?.state).toBe('pending');
+
+      admitted = false;
+      vi.advanceTimersByTime(100);
+
+      expect(manager.snapshot().discord.binding?.state).toBe('pending');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hello 只声明三项基础能力; 服务端未宣告 provider:discord 时显示不可用并拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = discordLaneHarness({ dispatcher }, { discordEnabled: true });

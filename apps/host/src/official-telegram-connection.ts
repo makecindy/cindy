@@ -129,10 +129,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         onWelcome(payload) {
           if (acceptsSharedFrame()) options.onWelcome?.(payload);
         },
-        onStatus(status, lastError) {
-          if (status === 'connected' && !acceptsSharedFrame()) return;
-          options.onStatus(status, lastError);
-        },
         onIdentityRejected(failure) {
           if (acceptsSharedFrame()) options.onIdentityRejected?.(failure);
         },

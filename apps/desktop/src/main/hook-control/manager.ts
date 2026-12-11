@@ -1357,6 +1357,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     const delay = Math.min(DEFAULT_PROVIDER_BIND_TIMEOUT_MS, Math.max(0, expiresAt - Date.now()));
     lane.bindWatchdog = setTimeout(() => {
       lane.bindWatchdog = null;
+      if (!isAvailable()) return;
       if (lane.binding?.state !== 'pending' && lane.binding?.state !== 'awaiting_confirmation') {
         return;
       }
@@ -2878,6 +2879,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || transport !== created) return;
+        const admitted = isAvailable();
+        if (!admitted && s === 'connected') return;
         status = s;
         lastError = err;
         if (s !== 'connected') {
@@ -2890,7 +2893,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           const t = created;
           dispatcher?.onConnected(dispatchId('slack'), (m) => t.send(m), serverFeatures);
         }
-        notifyStatus(toView());
+        if (admitted) notifyStatus(toView());
       },
       log,
     });
@@ -2972,8 +2975,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || lane.transport !== created) return;
+        const admitted = isAvailable();
+        if (!admitted && s === 'connected') return;
         const explicitDiscord = provider === 'discord' && explicitDiscordBinding;
-        if (s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord || (provider === 'feishu' && explicitFeishuBinding))) {
+        if (admitted && s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord || (provider === 'feishu' && explicitFeishuBinding))) {
           invalidateLaneBindAttempt(lane, explicitDiscord || s === 'connecting' || s === 'error');
         }
         lane.status = s;
@@ -2988,7 +2993,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures);
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
-        notifyStatus(toView());
+        if (admitted) notifyStatus(toView());
       },
       log,
     });
