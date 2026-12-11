@@ -17,7 +17,6 @@ import { wecomGroupNotificationService } from '../wecomGroupNotification.js';
 import { nativeWorkspaceSettings } from './additionalWorkspaces.js';
 
 type Values = Record<string, SettingsEditableValue>;
-/** Assembly of native lifecycle services; no new renderer or remote invoke surface. */
 export const nativeSettingsOperations = {
   imWorkspaceProviders: nativeWorkspaceProviderSettings,
   workspaceTools: nativeProjectToolSettings,
@@ -55,8 +54,6 @@ export const nativeSettingsOperations = {
       options.assertCurrent?.();
       return { ...receipt, applicationFailed: false };
     } catch (error) {
-      // The receipt is produced at persistence. Later runtime failures must never
-      // invite the caller to retry a write that already happened.
       if (receipt) return { ...receipt, applicationFailed: true };
       throw error;
     }

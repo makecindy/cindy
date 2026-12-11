@@ -63,9 +63,6 @@ function sanitizeError(code: unknown): Error {
   );
 }
 
-/** Persistent, lazy GNOME (Mutter) RemoteDesktop clipboard helper client.
- * Never starts during capability probes; retires on idle, lock, stop or quit
- * so GNOME's remote-control indicator is not left active after disconnect. */
 export class GnomeClipboardClient {
   private session: Session | null = null;
   private sequence = 0;
@@ -135,7 +132,7 @@ export class GnomeClipboardClient {
       if (!started) rejectReady(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
       this.retire(session);
     };
-    child.stderr.resume(); // never log helper diagnostics
+    child.stderr.resume();
     child.once('error', fail);
     child.once('exit', fail);
     child.stdin.on('error', fail);
@@ -255,8 +252,6 @@ export class GnomeClipboardClient {
   }
 
   async read(primary = false): Promise<{ formats: string[]; content: RemoteClipboardContent }> {
-    // Mutter's RemoteDesktop API exposes CLIPBOARD only (no PRIMARY selection).
-    // Verify the session is unlocked, then return empty so copy falls back to CLIPBOARD.
     if (primary) {
       await this.version();
       return { formats: [], content: {} };
@@ -302,12 +297,10 @@ const client = new GnomeClipboardClient();
 let ready = false;
 let probing: Promise<boolean> | null = null;
 
-/** Synchronous view of the last probe, matching gnomeDesktopReady(). */
 export function gnomeClipboardReady(): boolean {
   return ready && isGnomeWaylandSession();
 }
 
-/** Probe Mutter RemoteDesktop + GNOME ScreenSaver without creating a session. */
 export function readGnomeClipboardSupport(): Promise<boolean> {
   if (!isGnomeWaylandSession()) return Promise.resolve(false);
   if (process.env.XDG_SESSION_ID?.length && !supportsLinuxLock()) return Promise.resolve(false);

@@ -11,7 +11,6 @@ export function configureCodexCatalogBinary(resolve: () => string | undefined): 
   cached = undefined;
 }
 
-/** Managed packages install into versioned directories and can update ahead of Cindy. */
 export function codexCatalogVersion(): string {
   const binary = selectedBinary();
   if (!binary || path.basename(path.dirname(binary)) !== 'bin') return codexPackage.version;
@@ -25,7 +24,6 @@ export function codexCatalogVersion(): string {
       return version;
     }
   } catch {
-    // A standalone binary or incomplete installation has no usable package manifest.
   }
   return codexPackage.version;
 }

@@ -5,11 +5,6 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 
 const ENGINE = 'acp-plugin:antigravity:agy';
 
-// 2026-11-27 regression: adjusting effort on a pending switch to a plugin engine on another computer
-// called local admitPluginEngineTarget and failed on computers without that plugin installed.
-// Coverage gap: sessionRuntimeAxisSettings had no direct unit coverage for remote plugin engine
-// pending intents. Minimal failing input: pending intent with targetAgentKind 'acp',
-// targetAgentDeviceId 'studio', and no local admitPluginEngineTarget. Tier: unit.
 describe('createStagePendingUserRuntimeAxis (plugin engine remote target)', () => {
   function setup(overrides: Partial<MakerSessionAgentSwitchHandlerDeps> = {}, registry?: PendingAgentSwitchRegistry) {
     const pending = new Map<string, PendingAgentSwitchIntent>();
@@ -82,8 +77,6 @@ describe('createStagePendingUserRuntimeAxis (plugin engine remote target)', () =
     expect(onPendingSwitchChanged).toHaveBeenCalledOnce();
   });
 
-  // #14225: editing a restored remote pick must replace the saved revision.
-  // The in-memory fixture did not exercise restore or a stale write.
   it('keeps revised remote effort on restart and rejects an outdated edit', async () => {
     const store = testModelChoiceStore(() => 'owner');
     const registry = createPendingAgentSwitchRegistry(store);

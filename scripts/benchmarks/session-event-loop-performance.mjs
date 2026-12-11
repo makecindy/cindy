@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Opt-in, synthetic event-loop measurement; never runs in the unit-test tier.
-// Compare real Session implementations, with identical dependencies and inputs.
-// Usage: node scripts/benchmarks/session-event-loop-performance.mjs <result.json> [base-ref]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -179,7 +176,6 @@ async function run(
   await session.send("synthetic prompt; stable input");
   const n = audit ? 25 : count;
   const feed = async () => {
-    // Bounded queue depth avoids benchmarking Array.shift on a huge backlog.
     for (let offset = 0; offset < n; offset += 64) {
       for (let i = offset; i < Math.min(n, offset + 64); i++) {
         const event = eventAt(i, agentKind, mixed);

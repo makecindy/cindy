@@ -73,6 +73,8 @@
       "saveFailed": "Couldn’t save the wallpaper setting.",
       "static": "Static",
       "dynamic": "Dynamic",
+      "visibilityLabel": "Wallpaper Visibility",
+      "blurLabel": "Wallpaper Blur",
       "motionLabel": "Display",
       "options": {
         "none": "None",
@@ -189,7 +191,7 @@
     "checking": "Checking…",
     "checkingAccessibility": "Checking for updates",
     "testFlightCheckingAccessibility": "Checking for content updates",
-    "testFlightUpdateManaged": "Install new test builds from TestFlight.",
+    "testFlightUpdateManaged": "Install new test builds from TestFlight. Turn on Automatic Updates in TestFlight to update quietly in the background.",
     "testFlightNoContentUpdate": "No content update available.",
     "testFlightContentUpdateUnavailable": "This build can’t check for content updates.",
     "googlePlayUpdateManaged": "Update to new versions from Google Play.",
@@ -204,7 +206,10 @@
     "checkFailedDetail": "Update check failed: {{detail}}",
     "checkFailed": "Update check failed. Try again later.",
     "currentLabel": "Current version",
-    "pairedDesktopLabel": "Paired desktop version"
+    "pairedDesktopLabel": "Paired desktop version",
+    "tryBetaHint": "Want to try preview builds? Visit our website ›",
+    "tryBetaHintAccessibility": "Open the Cindy download page in your browser for preview builds",
+    "releaseNotesAction": "Release Notes"
   },
   "betaChannel": {
     "title": "Beta channel",
@@ -215,8 +220,8 @@
   },
   "notifications": {
     "sectionTitle": "Notifications",
-    "taskDone": "Message and task notifications",
-    "taskDoneHint": "Get notified about chat messages and tasks that finish, fail, or need your reply.",
+    "taskDone": "Message and session notifications",
+    "taskDoneHint": "Get notified about chat messages and sessions that finish, fail, or need your reply.",
     "permissionDenied": "Allow Cindy notifications in your system settings.",
     "unregisterQueued": "Turned off. Unregistering will finish once you’re back online.",
     "preview": "Show chat previews",
@@ -233,7 +238,15 @@
     "actionReplyPlaceholder": "Message",
     "actionNotDelivered": "This didn’t reach your computer. Open Cindy to respond.",
     "actionReplyNotDelivered": "Your reply wasn’t sent. Open Cindy to send it again: {{text}}",
-    "actionRequestEnded": "This request was already answered or has expired."
+    "actionRequestEnded": "This request was already answered or has expired.",
+    "liveActivity": "Live Activities",
+    "liveActivityHint": "Show sessions in progress on the Lock Screen and in the Dynamic Island. This is separate from notifications; turning one off doesn’t affect the other.",
+    "liveActivitySystemOff": "Live Activities for {{appName}} are turned off in iOS Settings. Turn them on there to see sessions.",
+    "liveActivityOpenSystem": "Open Settings",
+    "liveActivitySaveFailed": "Applied for now, but it couldn’t be saved.",
+    "liveUpdates": "Live Updates",
+    "liveUpdatesHint": "Show ongoing sessions on the Lock Screen and in the status bar. This is separate from notifications; turning one off doesn’t affect the other.",
+    "liveUpdatesSystemOff": "Live Updates for {{appName}} are turned off in Android Settings. Turn them on there to see sessions."
   },
   "about": {
     "sectionTitle": "About This Phone",
@@ -326,7 +339,7 @@
   "voiceDictionary": {
     "sectionTitle": "Voice dictionary",
     "label": "View dictionary",
-    "hint": "Edit the dictionary on a computer; it syncs automatically. Read-only on this phone.",
+    "hint": "Add or edit terms while online; changes sync automatically with your computer. Browse cached entries offline.",
     "openAccessibility": "View voice dictionary",
     "screenTitle": "Voice dictionary",
     "entryCount": "{{count}} terms",
@@ -366,7 +379,7 @@
     "title": "Recognize my voice",
     "sectionTitle": "Voiceprint filter",
     "label": "Recognize my voice",
-    "entryHint": "Mutes other people during voice input. Your voiceprint stays on this phone.",
+    "entryHint": "Mutes other people during voice conversation and voice input. Your voiceprint stays on this phone.",
     "openAccessibility": "Open “Recognize my voice” settings",
     "on": "On",
     "off": "Off",
@@ -481,7 +494,7 @@
     "reset": "Reset to default",
     "voiceKey": {
       "title": "Voice key",
-      "hint": "Hold this key to talk and release it to stop. Your words stay in the message box. Holding it on the home screen starts a new task. Choosing A, B, L1 or R1 replaces what that button normally does.",
+      "hint": "Hold this key to talk and release it to stop. Your words stay in the message box. Holding it on the home screen starts a new session. Choosing A, B, L1 or R1 replaces what that button normally does.",
       "capture": "Press a controller button to set",
       "capturing": "Press the button you want to use…"
     },
@@ -551,10 +564,35 @@
     "keepEditing": "Keep editing",
     "discard": "Discard",
     "colors": {
-      "default": "Default (follow theme)"
+      "default": "Default (follow theme)",
+      "soft": "Soft",
+      "vivid": "Vivid",
+      "gradient": "Gradient",
+      "peach": "Peach",
+      "apricot": "Apricot",
+      "butter": "Butter",
+      "lime": "Lime",
+      "mint": "Mint",
+      "aqua": "Aqua",
+      "sky": "Sky",
+      "periwinkle": "Periwinkle",
+      "lilac": "Lilac",
+      "orchid": "Orchid",
+      "sakura": "Sakura",
+      "rosy": "Rosy",
+      "gradient-sunset": "Sunset",
+      "gradient-glow": "Afterglow",
+      "gradient-grape": "Grape",
+      "gradient-ocean": "Ocean",
+      "gradient-forest": "Forest",
+      "gradient-lime": "Lime",
+      "gradient-rainbow": "Rainbow",
+      "gradient-holo": "Holographic",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Project directories",
-    "directoriesHint": "Applies to all tasks in this project from their next turn. Existing task-specific directories are kept.",
+    "directoriesHint": "Applies to all sessions in this project from their next turn. Existing session-specific directories are kept.",
     "removeDirectory": "Remove directory",
     "directoryPath": "Full directory path",
     "addDirectory": "Add directory",
@@ -582,12 +620,22 @@
     "sourceShort_blank": "Blank",
     "sourceShort_existing": "Folder",
     "sourceShort_repository": "Repository",
-    "automaticMain": "Primary · Automatic",
+    "folderExists": "Folder already exists",
+    "pathOccupied": "Name already in use",
+    "useExistingFolder": "Use existing folder",
+    "createNamedFolder": "Create {{name}}",
+    "checkLocationFailed": "Couldn’t check the folder name. Try again.",
+    "automaticMain": "Expected location. If the folder already exists, Cindy adds -2, -3, and so on.",
     "source_local": "Local folder",
     "sourceShort_local": "Local folder",
     "sourceHint_local": "Enter a name to create a folder, or choose an existing one.",
     "chooseExistingFolder": "Choose existing folder",
-    "changeMainDirectory": "Change"
+    "changeMainDirectory": "Change",
+    "muteNotifications": "Mute notifications",
+    "unmuteNotifications": "Allow notifications",
+    "muteNotificationsHint": "Sessions in this project stay silent by default: normal completions send no notifications, show no unread dot, and stay out of Pending. Errors and requests needing your input still alert as usual.",
+    "muteFailed": "Could not update project notification setting. Try again.",
+    "mutedBadge": "Muted"
   },
   "navigation": {
     "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."
@@ -600,5 +648,90 @@
     "grantCamera": "Allow camera",
     "openSettings": "Open Settings",
     "wrongCode": "This isn't a Cindy sign-in code"
+  },
+  "voice": {
+    "sectionTitle": "Voice",
+    "label": "Voice conversation & recognition",
+    "screenTitle": "Voice",
+    "entryHint": "Manage global voice mode, models, and voices, plus personal voice dictionary and voiceprint filter.",
+    "openAccessibility": "Open voice settings",
+    "hostSection": "Synced computer",
+    "hostHint": "Voice conversation settings are stored on the selected computer and stay in sync.",
+    "hostOnline": "Online",
+    "hostOffline": "Offline",
+    "noOnlineHost": "No computer is online right now. Reconnect to configure voice models and voices.",
+    "conversationModeTitle": "Default conversation mode",
+    "conversationModeHint": "Realtime voice offers the lowest latency; speech synthesis uses the session chat model with TTS playback.",
+    "realtimeModelTitle": "Realtime voice model",
+    "speechModelTitle": "Speech synthesis model",
+    "speechModelHint": "Used for speech synthesis voice calls and desktop read-aloud.",
+    "speedTitle": "Playback speed",
+    "sentencePlayback": "Sentence-by-sentence playback",
+    "sentencePlaybackHint": "Starts speaking each finished sentence immediately to reduce waiting.",
+    "callPromptsTitle": "Call prompts",
+    "callPromptsHint": "Play a short entry cue when recording starts, then a brief spoken greeting so you know you can speak. On phones with VoiceOver or TalkBack enabled, the spoken greeting pauses automatically.",
+    "interactionSound": "Sound cues",
+    "openingGreeting": "Opening greeting",
+    "secondaryModeHint": "Optionally configure fallback model and voice for the other mode.",
+    "configureSpeechFallback": "Configure fallback speech synthesis",
+    "configureRealtimeFallback": "Configure fallback realtime voice",
+    "restoreDefaults": "Restore default voice settings",
+    "sharedSectionTitle": "Shared recognition",
+    "sharedSectionHint": "Personal voice dictionary and voiceprint filter apply to both voice conversation and voice input.",
+    "realtimeTierStandard": "Default (Standard)",
+    "realtimeTierPro": "High quality (Pro)",
+    "realtimeTierCustom": "Custom",
+    "realtimeTierCustomHint": "Pick any compatible Cindy AI or BYOK realtime voice model",
+    "realtimeTierOptionWithPrice": "{{model}} · About {{price}} / min",
+    "realtimeCustomModelTitle": "Custom realtime voice model"
+  },
+  "connection": {
+    "title": "Connection"
+  },
+  "aboutCindy": {
+    "title": "About {{appName}}"
+  },
+  "sharing": {
+    "title": "Sharing & Gift Cards"
+  },
+  "community": {
+    "sectionTitle": "Community",
+    "officialGroupLabel": "Cindy Community",
+    "officialGroupHint": "Join the official group chat to share feedback and tips with the team and other users."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnostics & feedback",
+    "toggle": "Send crash and error diagnostics",
+    "footer": "Off by default in store releases and on by default in TestFlight, Beta and Canary builds. You can turn it off anytime. Only redacted error types, error codes and counts are sent—never your chats, attachments or the detailed debug logs on this phone.",
+    "unconfigured": "Diagnostic upload is unavailable in this build.",
+    "status": {
+      "idle": "No diagnostics waiting",
+      "uploading": "Sending…",
+      "pending": "{{n}} waiting",
+      "lastUpload": "Last sent {{time}}",
+      "lastUploadCode": "Last sent {{time}} · #{{code}}",
+      "waitingNetwork": "Will resend when back online"
+    },
+    "snapshot": "Send status snapshot",
+    "upload": "Upload diagnostics",
+    "sending": "Sending…",
+    "enabledFeedback": "On. Crashes and errors will send diagnostics automatically.",
+    "disabledFeedback": "Off. Diagnostics waiting on this phone were cleared.",
+    "saveFailed": "Couldn’t save this setting. It may revert after a restart.",
+    "result": {
+      "uploaded": "Sent. Reference #{{code}}",
+      "uploadedCopied": "Sent. Reference #{{code}} copied",
+      "uploadedNoCode": "Sent",
+      "queuedOffline": "No connection. It will be sent when you’re back online.",
+      "queuedRetry": "Not sent yet. It will retry automatically.",
+      "offline": "No connection. Try again when you’re online.",
+      "unconfigured": "Diagnostic upload is unavailable in this build.",
+      "consentRequired": "Accept the Privacy Policy before uploading diagnostics.",
+      "consentUnknown": "Couldn’t confirm your privacy consent. Try again shortly.",
+      "authPending": "Still confirming your sign-in. Try again shortly.",
+      "busy": "Already sending. Try again in a moment.",
+      "disabled": "Turn on crash and error diagnostics first.",
+      "failed": "Couldn’t send. Try again later."
+    }
   }
 }

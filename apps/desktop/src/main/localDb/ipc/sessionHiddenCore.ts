@@ -4,18 +4,6 @@ import { getCurrentDbClientSnapshot, getDbClient } from '../client/current.js';
 import { sessions } from '../schema.js';
 import { noteSessionHidden } from '../sessionFlagRegistry.js';
 
-/**
- * `sessions.hidden_at` 的唯一宿主写入口（插件 setHidden、详情页「显示到任务列表」、
- * 卸载时恢复显示共用）。创建时直接带 hidden_at 落库的路径见 createPluginTaskSession。
- *
- * - 隐藏：只写 hidden_at，不改 updatedAt；广播 `sessions:patched {hiddenAt}`，
- *   renderer 据此把任务移出列表，灵动岛同步收起该任务。
- * - 显示：清 hidden_at 并刷新 updatedAt（让任务落在列表前部、不被 1000 条上限截掉），
- *   广播 patched 后再发一次「新建」推送，复用侧栏与远端控制端的整体重拉。
- *
- * 已删除任务不处理；状态未变化时返回 false 且不广播。调用方负责归属与权限校验，
- * `assertCurrent` 在写入前同步执行，用于复核账号与插件授权。
- */
 export interface SetSessionHiddenInput {
   sessionId: string;
   hidden: boolean;
@@ -42,7 +30,6 @@ export function createSetSessionHidden(
       .returning({ id: sessions.id, status: sessions.status });
     if (!updated.length) return false;
     noteSessionHidden(input.sessionId, input.hidden, client);
-    // 账号已切换时不向新账号的窗口广播旧账号的任务变化。
     if (getCurrentDbClientSnapshot()?.client !== client) return true;
     const iso = new Date(now).toISOString();
     publish(input.sessionId, input.hidden, iso, updated[0]!.status);

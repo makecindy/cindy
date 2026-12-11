@@ -1,12 +1,3 @@
-/**
- * inspectPdfPages 的真文件测试:手搓最小 PDF → 真 pdfjs 解析 → 断言结构判定。
- *
- * 用手写 PDF 而不是二进制 fixture,是为了让「这份 PDF 里到底有什么」在测试里
- * 一眼可读 —— 第 2 页确实一个绘制指令都没有,所以它必须被判成 blank。
- * 这条判定是 cindy_docs 产出自检的地基:整页空白的 PDF 字节数完全正常,
- * 除了回读结构没有别的办法发现。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -15,10 +6,6 @@ import {
   selectPdfPageNumbers,
 } from '../reviewPdfUtilityProcess.js';
 
-/**
- * 生成一份合法的最小 PDF。
- * pageSpecs 里每项要么是一段文字(该页画这段文字),要么 null(完全空白页)。
- */
 function buildPdf(
   pageSpecs: Array<string | null | { raw: string }>,
   mediaBox = '[0 0 595.28 841.89]',
@@ -26,12 +13,11 @@ function buildPdf(
   const objs: string[] = [];
   const push = (body: string): number => {
     objs.push(body);
-    return objs.length; // 1-based object number
+    return objs.length;
   };
 
   const pageNums: number[] = [];
 
-  // 先占掉 1(Catalog)与 2(Pages),内容最后回填 —— 它们要引用后面对象的编号。
   push('');
   push('');
   const font = push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
@@ -97,7 +83,6 @@ describe('inspectPdfPages', () => {
     expect(first!.textPreview).toContain('Hello Cindy Docs');
     expect(first!.blank).toBe(false);
 
-    // 第 2 页没有 Contents,任何绘制指令都没有 —— 这就是「打开是白的」那种页。
     expect(second!.textChars).toBe(0);
     expect(second!.drawOps).toBe(0);
     expect(second!.imageOps).toBe(0);
@@ -108,7 +93,6 @@ describe('inspectPdfPages', () => {
     const pdf = buildPdf(['one', 'two', 'three']);
     const result = await inspectPdfPages(pdf, [3, 1, 99], 10, 400);
     expect(result.numPages).toBe(3);
-    // 去重 + 升序,越界的 99 被丢弃
     expect(result.pages.map((p) => p.page)).toEqual([1, 3]);
     expect(result.pages[1]!.textPreview).toContain('three');
   });
@@ -137,7 +121,6 @@ describe('inspectPdfPages', () => {
     const pdf = buildPdf(['abcdefghijklmnop']);
     const result = await inspectPdfPages(pdf, [], 10, 5);
     expect(result.pages[0]!.textPreview).toHaveLength(5);
-    // 截断的是预览,字符总数仍然是真实值
     expect(result.pages[0]!.textChars).toBe(16);
   });
 
@@ -149,9 +132,6 @@ describe('inspectPdfPages', () => {
   });
 
   it('单页文字提取失败只把该页标为未验证,其余页照常检查', async () => {
-    // pdf.js 5.7/6.4 在内容流里第一次显示文字前若尚无字体、且先设字号 0(Aspose 等工具写入的
-    // 隐形水印即此形态),getTextContent 会抛 "Cannot read properties of null (reading 'name')"。
-    // 文件本身完好(MuPDF 正常渲染),不能让这一页拖垮整份检查,也不能把它判成空白。
     const pdf = buildPdf(['before', { raw: 'BT /F1 0 Tf (mark) Tj ET' }, 'after']);
     const result = await inspectPdfPages(pdf, [], 10, 100);
     expect(result.pages.map((p) => p.page)).toEqual([1, 2, 3]);

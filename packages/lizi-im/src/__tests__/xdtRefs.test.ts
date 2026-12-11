@@ -1,9 +1,3 @@
-/**
- * xdtRefs.test.ts — IM 正文托管图片引用双协议回归。
- * 钉死:cindy-media://(媒体总仓新地址)与老 xdt-image:// 在收集/占位/分类
- * 三个纯函数里同等对待——只认老协议会让 IM 卡片露裸 markdown(review P1)。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -83,9 +77,6 @@ describe('linear managed-media parser', () => {
   });
 
   it('大量嵌套未闭合候选 + 单个尾括号仍是线性(#1856 review 第三轮: 畸形恢复曾退化成 Θ(n²))', () => {
-    // 每次恢复把 cursor 挪到下一个 '[', 无缓存实现让 N 个候选各自重扫同一个
-    // 尾括号。实测(本机, N=200k / 3.2MB): 平方实现 ~4.8s, 线性实现 ~31ms ——
-    // 靠本用例 2s 的超时预算把回归钉死, 而不是脆弱的墙钟断言。
     const nested = '[a](xdt-file://x'.repeat(200_000) + ')';
 
     expect(collectXdtFileRefs(nested)).toEqual([
@@ -115,8 +106,6 @@ describe('linear managed-media parser', () => {
   });
 
   it('未闭合 file 引用在前不吞后续合法 image(#1856 review P2 回归)', () => {
-    // 畸形候选一路扫到 image 的右括号, 修复前 good 图整段被吞:
-    // 收集为 0、transform 把含合法引用的整段错误改写。
     const text = `[bad](xdt-file://unterminated ![good](${BLOB}) 尾巴`;
 
     expect(collectXdtImageUrls(text)).toEqual([BLOB]);
@@ -137,11 +126,9 @@ describe('linear managed-media parser', () => {
   });
 
   it('URL 里的方括号文件名保留(#1856 review P1: 畸形恢复判据收窄到"真引用起点")', () => {
-    // 早先"URL 段出现任意 '[' 即放弃"过宽, 把这类合法文件名静默丢掉。
     expect(collectXdtFileLinks('[f](xdt-file:///tmp/a[1].txt)')).toEqual([
       { alt: 'f', absPath: '/tmp/a[1].txt' },
     ]);
-    // %5B 编码写法继续可用。
     expect(collectXdtFileLinks('[f](xdt-file:///tmp/a%5B1%5D.txt)')).toEqual([
       { alt: 'f', absPath: '/tmp/a[1].txt' },
     ]);
@@ -158,7 +145,6 @@ describe('linear managed-media parser', () => {
   });
 
   it('URL 段先出现非起点方括号、后跟真引用: 仍在真起点处恢复', () => {
-    // 两类边界不互相回归: 非起点的 '[note]' 不触发放弃, 真引用起点仍要救回来。
     const text = `[bad](xdt-file://unterminated [note] ![good](${BLOB})`;
 
     expect(collectXdtImageUrls(text)).toEqual([BLOB]);
@@ -166,9 +152,6 @@ describe('linear managed-media parser', () => {
     expect(stripXdtImageLinks(text)).toBe('[bad](xdt-file://unterminated [note] ');
   });
 
-  // 测试价值：cindy-ui 降级出的图片采用 CommonMark 尖括号目标 `![alt](<cindy-media://...>)`；
-  // 既有测试只盖裸目标，漏掉尖括号会导致飞书/Discord 无法抽取 cindy-ui 图片。
-  // 最小失败输入：`![pic](<cindy-media://...>)`；tier：unit。
   it('supports CommonMark angle-bracketed destinations from rich answer image projection', () => {
     const file = 'xdt-file:///tmp/report(1).pdf';
     const chart = 'cindy-media://blobs/chart(1).png';

@@ -1,8 +1,10 @@
 import { useContext, useRef, useState, useSyncExternalStore } from 'react';
 import { MAIN_VIEW_ICONS, mainViewIconName } from '@/cindy-brain/mainViewIcons';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import { useBotProfiles } from '@/features/bots/botStore';
+import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { findBotProfileForSession } from '@/features/bots/botSessionOwners';
 import { DetachedBotMenuOwnerContext } from '../botMenuOwnerContext';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
@@ -25,6 +27,11 @@ const BOT_SECONDARY_KINDS = new Set<TabKindId>([
   'terminal',
 ]);
 
+const GROUP_CHAT_ALLOWED_KINDS = new Set<TabKindId>([
+  'group-thread-list',
+  'web-browser',
+]);
+
 export interface TabCreationSelectionOptions {
   groupId?: TabGroupId;
   onGlobalTabSelected?: (tabId: string, existed: boolean) => void;
@@ -32,12 +39,11 @@ export interface TabCreationSelectionOptions {
 
 export interface TabCreationMenu {
   items: Array<TabKindMenuMeta & {
-    disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
+    navIconDataUrl?: string; navIconStaticDataUrl?: string; disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
   }>;
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
 
-/** Both entry surfaces share the registry, eligibility, pending state and open actions. */
 export function useTabCreationMenu({
   sessionId,
   subagentsAvailable,
@@ -90,8 +96,11 @@ export function useTabCreationMenu({
   const session = remoteSessions.find(row => row.id === sessionId) ?? localSession;
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const pending = useRef<string | null>(null);
+  const isGroupSession = isBotGroupSidebarSessionId(sessionId);
   const items = listTabKindMenuMetas().filter(item => {
     if (item.kind.startsWith('ghost:')) return false;
+    if (isGroupSession) return GROUP_CHAT_ALLOWED_KINDS.has(item.kind);
+    if (item.kind === 'group-thread-list') return false;
     if (item.kind === 'subagents' && !subagentsAvailable) return false;
     if (item.kind === 'review' && !reviewAvailable) return false;
     if (item.kind === 'side-chat' && (isBotSession || !canOpenSideChat(session))) return false;
@@ -118,6 +127,7 @@ export function useTabCreationMenu({
       if (tab) {
         options?.onGlobalTabSelected?.(tab.id, plugin.open);
         setActiveGlobalTabId(tab.id);
+        acceptPluginViewIntent(capturePluginViewIntent(plugin.instanceId, 'panel'), plugin.ghost);
       }
       return;
     }
@@ -138,12 +148,11 @@ export function useTabCreationMenu({
     onSelect(kind);
   };
 
-  // Keep unavailable future entries last on both surfaces.
   return { items: [
     ...items.filter(item => item.enabled),
     ...pluginEntries.map(entry => ({
       kind: entry.kind, labelKey: 'rightSidebar.tabs.menu.pluginsLabel', labelText: entry.title,
-      descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, order: 0,
+      descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, navIconDataUrl: entry.ghost.navIconDataUrl, navIconStaticDataUrl: entry.ghost.navIconStaticDataUrl, order: 0,
       enabled: true, disabled: false, busy: false, group: 'plugins' as const, alreadyOpen: entry.open,
     })),
     ...items.filter(item => !item.enabled),

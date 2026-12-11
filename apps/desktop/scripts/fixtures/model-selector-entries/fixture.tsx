@@ -4,8 +4,6 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelSelector, type ModelSelectorPurpose } from '../../../src/renderer/components/new-chat/ModelSelector';
 import type { Effort, ProviderView } from '@cindy/model-providers';
 
-// Every entry purpose side by side (model-selector-unified §1.2 入口表): one width rule, the narrow
-// row layout, the follow-default first row and the row-end depth menu on full-config purposes.
 const model = (id: string, name: string, efforts: Effort[], defaultEffort: Effort, extra: Record<string, unknown> = {}) => ({
   id, name, group: 'gpt', sortOrder: 1, contextWindow: 272000, efforts, defaultEffort, ...extra,
 });
@@ -27,20 +25,27 @@ const providers = [
   },
 ] as unknown as ProviderView[];
 const ready = { status: 'ready' as const, refresh: () => {} };
+const stabilityProviders = [
+  { ...providers[0]!, models: { codex: [model('gpt-6-astra', 'GPT-6 Astra', ['low', 'medium'], 'medium')] } },
+  { ...providers[0]!, id: 'xai', name: 'xAI', models: { codex: [model('grok-4.7', 'Grok 4.7', ['low', 'medium'], 'medium')] } },
+  {
+    ...providers[0]!, id: 'hidden-provider', name: 'Hidden provider', hidden: true,
+    models: { codex: [model('research-preview', 'Extended Context Research Model Preview', ['low', 'medium'], 'medium')] },
+  },
+] as ProviderView[];
 
 interface EntrySpec {
   id: string;
   label: string;
   purpose: ModelSelectorPurpose;
   width: number;
-  /** i18n keys, resolved in the page language. */
   follow?: { label: string; badge?: string };
   placeholder?: string;
   modelOnly?: boolean;
   routeSource?: boolean;
 }
 
-function Entry({ spec }: { spec: EntrySpec }) {
+function Entry({ spec, catalog }: { spec: EntrySpec; catalog: ProviderView[] }) {
   const { t } = useTranslation();
   const [state, setState] = useState({
     following: !!spec.follow,
@@ -81,7 +86,7 @@ function Entry({ spec }: { spec: EntrySpec }) {
             return true;
           }}
           onNavigateToProviders={() => {}}
-          providersOverride={providers}
+          providersOverride={catalog}
           providersOverrideState={ready}
         />
       </div>
@@ -89,10 +94,10 @@ function Entry({ spec }: { spec: EntrySpec }) {
   );
 }
 
-function Fixture({ entries }: { entries: EntrySpec[] }) {
+function Fixture({ entries, catalog }: { entries: EntrySpec[]; catalog: ProviderView[] }) {
   return (
     <main className="flex min-h-screen flex-col gap-3 p-6">
-      {entries.map((spec) => <Entry key={spec.id} spec={spec} />)}
+      {entries.map((spec) => <Entry key={spec.id} spec={spec} catalog={catalog} />)}
     </main>
   );
 }
@@ -107,5 +112,5 @@ void mountPage({
         permissionModes: [{ id: 'default', displayName: 'Default' }] }),
     },
   }),
-  render: (ctx) => <Fixture entries={ctx.data.entries as EntrySpec[]} />,
+  render: (ctx) => <Fixture entries={ctx.data.entries as EntrySpec[]} catalog={ctx.case === 'filter-stability' ? stabilityProviders : providers} />,
 });

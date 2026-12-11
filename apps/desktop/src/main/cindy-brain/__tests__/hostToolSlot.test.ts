@@ -6,8 +6,8 @@ import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+import type { ModelPriceOverridesSnapshot } from '../../usage/modelPriceOverrideStore.js';
 
-// One registry for every temp directory this file creates, removed once at the end.
 const tempDirs: string[] = [];
 const tempDir = (prefix: string) => {
   const created = mkdtempSync(join(tmpdir(), prefix));
@@ -17,13 +17,15 @@ const tempDir = (prefix: string) => {
 afterAll(() => {
   for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
 });
-import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
+import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, runPluginHostToolCall, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { findGhostTargetForInstanceIdIn } from '../ghostAvailability.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
+import { createLiziMcpProviders } from '../../../../../../packages/lizi-mcps/src/providers.js';
 import { createSchedulerMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerMcpServer.js';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 import { createBrowserMcpServer } from '../../../../../../packages/lizi-mcps/src/browser/server.js';
@@ -44,7 +46,7 @@ const uiPipe = createGhostProductionCallbacks<{
 }>({ variables: ['executionPipe'], callbacks: { send: ['ipcMain.handle', 'ghost-pipe:send'] } });
 const production = createGhostProductionCallbacks<{
   requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-}>({ functions: ['requestPluginHostToolCall'] });
+}>({ functions: ['requestPluginHostToolCall', 'requestCurrentPluginHostToolCall'] });
 
 const lifecycle = createGhostProductionCallbacks<{ getGhostRuntime(): GhostRuntime }>({
   functions: ['getGhostRuntime', 'disposePluginRuntimeHostServices'], initialize: 'let runtimeSingleton = null;',
@@ -54,9 +56,6 @@ const hostLifecycle = createGhostProductionCallbacks<{ runtime: GhostRuntime }>(
   variables: ['disposeRuntimeHostServices', 'chromiumFailure', 'runtime'],
 });
 
-// Test value: the production gateway must preserve raw tool results and enforce §1.2/§3
-// approval and owner/install fences for a caller without a Session. Existing taskSlot tests
-// cover plugin-owned tasks, not arbitrary Host tools. Unit; minimal single approved plugin.
 function fixture() {
   let ghost: InstalledGhost | null = {
     enabled: true, dir: '/fixture/dashboard', approval: { state: 'approved', revision: 'r1' },
@@ -90,10 +89,6 @@ function fixture() {
   return { ports, invoke, result, call, closePage: () => { pageLive = false; }, get ghost() { return ghost!; }, remove: () => { ghost = null; }, changeOwner: () => { generation++; } };
 }
 
-// Unit with isolated input files: exercise each registered service handler
-// through the plugin gateway. Only backend effects are replaced. A regression
-// requiring a current task in any handler must fail despite correct admission.
-// Isolated file run: 7.02 s total, including 6.12 s of collection.
 const serviceGroups = ['scheduler', 'browser', 'computer', 'ssh', 'docs'] as const;
 const noEffect = async () => {};
 const schedule = { id: 'fixture', name: 'Fixture', status: 'active', executionMode: 'agent' } as const;
@@ -235,9 +230,6 @@ it.each(serviceGroups)('enforces declared %s group admission and executes every 
 
 const code = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) => JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}').errorCode;
 
-// Unit / whole-install Host tool permissions: the real registry and gateway
-// must admit GitHub only for enabled, approved installs that declare it.
-// Existing non-GitHub groups cannot prove that this new group reaches the handler.
 it('admits GitHub through the current whole-install approval and denies missing or revoked grants', async () => {
   const f = fixture();
   const call = vi.fn(async () => ({ ok: true, state: 'open' }));
@@ -265,8 +257,6 @@ it('admits GitHub through the current whole-install approval and denies missing 
   expect(call).toHaveBeenCalledTimes(1);
 });
 
-// Unit: the quota endpoint is new; existing history tests cannot prove that settings
-// permission alone cannot read it. Exercise the actual helper registry through the plugin gateway.
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['settings'];
@@ -293,7 +283,6 @@ it('requires usage permission and suppresses a quota result after plugin revocat
   expect(JSON.stringify(late)).not.toContain('only-owner-account');
 });
 
-// Unit / #11274: existing usage-only approval admits the new method without history.
 it('admits session quota under the existing usage group only', async () => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['history'];
@@ -314,9 +303,6 @@ it('admits session quota under the existing usage group only', async () => {
   expect(readSession).toHaveBeenCalledOnce();
 });
 
-// Unit / #10794 P1: raw provider reads must use the declared usage group. The
-// existing quota test covers only get_subscription_usage, not these registry
-// entries. One approved plugin declaring settings is the minimal failing input.
 it.each(['get_provider_usage_history', 'get_provider_group'])('requires usage instead of settings for %s', async tool => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['settings'];
@@ -339,9 +325,6 @@ it.each(['get_provider_usage_history', 'get_provider_group'])('requires usage in
   expect(call).toHaveBeenCalledOnce();
 });
 
-// Unit, plugin installation authority: the real gateway previously asked the Agent
-// policy again after group approval, including a model patch retaining ask. Existing
-// cases expected that extra prompt. One installed group must dispatch without any UI.
 describe('installed group approval', () => {
   it.each([
     { server: 'cindy_helper', tool: 'list_sessions', group: 'history', args: { limit: 10 } },
@@ -405,11 +388,9 @@ describe('installed group approval', () => {
 
 const desktopEntry = createGhostProductionCallbacks<{
   requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-}>({ functions: ['requestPluginHostToolCall'] });
+}>({ functions: ['requestPluginHostToolCall', 'requestCurrentPluginHostToolCall'] });
 
 describe('plugin Host tool entry', () => {
-  // Unit, §1.2: runtime.close is asynchronous too. The old last check ran
-  // before cleanup, so an owner switch during close could return old data.
   it.each(['owner', 'approval'] as const)('rechecks %s after asynchronous runtime cleanup before returning tool data', async change => {
     const f = fixture(), create = f.ports.createRuntime;
     const close = vi.fn(async () => {
@@ -421,11 +402,6 @@ describe('plugin Host tool entry', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  // Unit performance regression: the new service admission constructed a runtime
-  // for undeclared groups, and Desktop created directories before approval. The
-  // existing policy cases asserted only the final error, missing these side effects.
-  // Include Node's shared browser/computer providers: an undeclared request must
-  // not probe a provider, ask for approval or reach a confirmation before returning.
   it.each([
     ['cindy_docs', 'read_sheet'], ['cindy_browser', 'browser'], ['cindy_computer', 'status'],
   ])('rejects undeclared %s before constructing its runtime', async (server, tool) => {
@@ -457,12 +433,6 @@ describe('plugin Host tool entry', () => {
     expect(mkdirSync).not.toHaveBeenCalled();
     expect(mkdir).toHaveBeenCalledExactlyOnceWith('/fixture/private', { recursive: true });
   });
-  // Item 28, unit: the real sandbox lifecycle and production exit callback must
-  // close the native service scope. Node stop coverage missed the logic-page
-  // stop/crash/update path added for computer connections in item 26.
-  // #9825 review: resident Node resources can predate the first logic page.
-  // Prior stop/crash/update coverage opened connections only after starting.
-  // Execute both production callbacks with the real GhostRuntime transitions.
   it.each([
     ['desktop', 'stop'], ['desktop', 'crash'], ['desktop', 'update'],
     ['host', 'stop'], ['host', 'crash'], ['host', 'update'],
@@ -478,7 +448,9 @@ describe('plugin Host tool entry', () => {
     } }], owner);
     const handles: Array<SandboxHandle & { gone(): void }> = [];
     const noop = () => {};
-    const deps = { GhostRuntime,
+    const retire = vi.fn(async () => {});
+    const gate = { admit: () => null, retire };
+    const deps = { GhostRuntime, pluginRetirement: gate,
       electronSandboxAdapter: { create() {
         let onGone: ((details: { reason: string }) => void) | null = null;
         const handle = { load: async () => {}, destroy: noop, onGone: (fn: (details: { reason: string }) => void) => { onGone = fn; },
@@ -495,11 +467,11 @@ describe('plugin Host tool entry', () => {
       invocationRuntimeGenerations: new Map(), broadcastGhostRuntimeStates: noop,
     };
     const runtime = environment === 'desktop' ? lifecycle(deps).getGhostRuntime() : hostLifecycle({
-      GhostRuntime, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
+      GhostRuntime, retirement: gate, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
-      profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
+      isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
     }).runtime;
     const ghost = fixture().ghost;
     try {
@@ -510,6 +482,7 @@ describe('plugin Host tool entry', () => {
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
+      expect(retire).not.toHaveBeenCalled();
       await expect(old.call('status')).rejects.toThrow('CONNECTION_CLOSED');
       if (action !== 'update') await runtime.spawn(ghost);
       expect((await createHostToolRuntime('cindy_computer', caller)!.call('status')).content[0]).toMatchObject({ text: '1' });
@@ -535,7 +508,6 @@ describe('plugin Host tool entry', () => {
       call: async () => ({ content: [{ type: 'text' as const, text: String(++count) }] }), close,
     }; });
     setHostToolProviders([{ name: 'cindy_computer', isEnabled: () => enabled, toClaudeSdkConfig: () => null, toHostTools: create }], owner);
-    // Catalog inspection closes its own detached descriptor before active calls.
     create.mockClear(); close.mockClear();
     try {
       const first = createHostToolRuntime('cindy_computer', caller)!;
@@ -556,8 +528,6 @@ describe('plugin Host tool entry', () => {
     } finally { setHostToolProviders([], { ...owner, ownerGeneration: 6 }); }
   });
 
-  // Item 26: these existing services were inaccessible from the public plugin entry.
-  // One approved plugin is enough to expose group/category confusion and risky calls.
   it.each([
     ['cindy_browser', 'browser', 'browser', { action: 'status' }],
     ['cindy_browser', 'browser', 'browser', { action: 'setBackend', backend: 'user-browser' }],
@@ -615,7 +585,6 @@ describe('plugin Host tool entry', () => {
       return f.result;
     });
     expect(await f.call('archive_sessions')).toBe(f.result);
-    // Captured write/delivery fences outlive the temporary caller context.
     expect(beforeWrite).not.toThrow();
     await expect(beforeDelivery!()).resolves.toBeUndefined();
     f.changeOwner();
@@ -623,8 +592,6 @@ describe('plugin Host tool entry', () => {
     await expect(beforeDelivery!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
   });
 
-  // Unit #9801/622jIH: real Host admission + existing queued-input guard.
-  // Prior gateway tests kept the page alive; only normal page retirement changes here.
   it.each(['none', 'owner', 'disabled', 'removed', 'directory', 'revision', 'group', 'target', 'body', 'client'] as const)(
     'keeps accepted delivery after page close while rejecting real change: %s', async change => {
       const f = fixture();
@@ -710,8 +677,6 @@ describe('plugin Host tool entry', () => {
   });
 });
 
-// Unit, #9801 security: use the production UI/Node gateway and real scheduler
-// registry. Earlier tests covered group approval but never shell-bearing inputs.
 describe('plugin scheduler command boundary', () => {
   const command = "printf 'complete command'";
   function schedulerFixture(node = false, allow = true, script = true) {
@@ -761,7 +726,6 @@ describe('plugin scheduler command boundary', () => {
       setHook: () => { Object.assign(schedule, { preRunHook: { command } }); } };
   }
 
-  // Unit, #9801: removing the declaration must still stop ordinary non-shell schedules.
   it('rechecks revocation between separate calls', async () => {
     const f = schedulerFixture(false, true, false);
     await f.call('schedule_run_now', { id: 'automation' });
@@ -818,9 +782,6 @@ describe('plugin scheduler command boundary', () => {
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
-  // Unit, #9801 / Greptile 4535245940: a real engine must reject an ordinary
-  // schedule changed to a script after schedule_get, before writes or runner fire.
-  // Prior tests only rejected a definition already containing a command.
   it.each(['schedule_update', 'schedule_run_now', 'schedule_resume'] as const)('rejects a concurrent script change at the existing engine guard for %s', async tool => {
     const f = schedulerFixture(false, true, false);
     let stored: Schedule = { id: 'automation', name: 'Automation', prompt: 'run', kind: 'cron',
@@ -843,8 +804,6 @@ describe('plugin scheduler command boundary', () => {
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
-  // Unit, same boundary on the existing remote wire: schedule_get adds view
-  // metadata and qualified task IDs that must not enter the persisted comparison.
   it.each(['schedule_update', 'schedule_run_now', 'schedule_resume'] as const)('passes the original remote definition to the existing %s guard', async tool => {
     const f = schedulerFixture(false, true, false);
     const definition = { id: 'automation', name: 'Automation', executionMode: 'agent', targetSessionId: 'task', sessionId: 'bound' };
@@ -874,10 +833,6 @@ describe('plugin scheduler command boundary', () => {
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
-  // 回归(飞书 follow_card(finish=true) 收尾中断 + Greptile P1 / Codex P2 手动停止回归):
-  // 1) 工具调用内收尾(显式 callId 或存量插件未传 callId 且无手动交互)豁免本轮 run;
-  // 2) 工具尚未返回时用户从卡片(card-action)或面板(userGesture)手动停止 → 不得豁免,立即 abort;
-  // 3) 显式 callId 无效/不属于当前在途调用时不回退、立即 abort;无在途调用时照常 abort。
   it.each(['schedule_delete', 'schedule_pause'] as const)(
     'exempts self-cleanup during %s and still aborts on manual card/panel stop even while a plugin tool call is pending',
     async (tool) => {
@@ -935,7 +890,6 @@ describe('plugin scheduler command boundary', () => {
           isSessionCardActionBusy: (sid) => activity.isSessionBusy(sid),
         }));
 
-      // 场景 1:存量插件(不传 callId)在定时轮次内收尾 → 豁免本轮 run,自然跑完
       const run1 = scheduler.runNow('automation');
       await new Promise((r) => setTimeout(r, 5));
       const tool1 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
@@ -953,7 +907,6 @@ describe('plugin scheduler command boundary', () => {
       await run1;
       expect(scheduler.getInflightCount('automation')).toBe(0);
 
-      // 场景 2(Greptile P1 / Codex P2):工具尚未返回时,用户点卡片手动停止(card-action 活跃) → 必须 abort 本轮
       stored = freshSchedule();
       aborted = false;
       pendingCallId = '';
@@ -970,7 +923,6 @@ describe('plugin scheduler command boundary', () => {
       dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
       await tool2;
 
-      // 场景 3(Codex P2):工具尚未返回时,用户在插件面板点击手动停止(userGesture 活跃) → 必须 abort 本轮
       stored = freshSchedule();
       aborted = false;
       pendingCallId = '';
@@ -983,11 +935,10 @@ describe('plugin scheduler command boundary', () => {
       expect(stop3.isError).not.toBe(true);
       await run3;
       expect(aborted).toBe(true);
-      now += 10_000; // gesture expires
+      now += 10_000;
       dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
       await tool3;
 
-      // 场景 4:显式 callId 精确绑定 — 有效 callId 豁免本轮,无效 callId 不回退、照常 abort
       stored = freshSchedule();
       aborted = false;
       pendingCallId = '';
@@ -995,11 +946,10 @@ describe('plugin scheduler command boundary', () => {
       await new Promise((r) => setTimeout(r, 5));
       const tool4 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
       await new Promise((r) => setTimeout(r, 5));
-      errandSlot.noteUserGesture('dashboard'); // 即使有无关面板点击,显式 callId 仍精确识别本条在途调用
+      errandSlot.noteUserGesture('dashboard');
       const stop4 = await f.call(tool, { id: 'automation' }, pendingCallId) as { isError?: boolean };
       expect(stop4.isError).not.toBe(true);
       expect(aborted).toBe(false);
-      // 传入未知 callId 时绝不回退到兜底豁免,立即 abort
       stored = freshSchedule();
       const stop5 = await f.call(tool, { id: 'automation' }, 'unknown-call-id') as { isError?: boolean };
       expect(stop5.isError).not.toBe(true);
@@ -1011,14 +961,10 @@ describe('plugin scheduler command boundary', () => {
   );
 });
 
-// Unit, plugin rules「工具结果大载荷」: only a plugin that declared and was approved for
-// `did-tool-result` may page an oversized result back out of Host memory, and an
-// out-of-range read answers with an empty page instead of an error.
 describe('retained tool result readback', () => {
   const TOKEN = 'aaaaaaaaaaaaaaaa';
   const dir = tempDir('cindy-lifecycle-');
   let seq = 0;
-  // The Host keeps only the handle; the original is the bridge-written utf16le file.
   const keepFile = (text: string) => {
     const file = join(dir, `keep-${++seq}.txt`);
     writeFileSync(file, Buffer.from(text, 'utf16le'));
@@ -1047,9 +993,37 @@ describe('retained tool result readback', () => {
     f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
     expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
 
-    // Declaring `did-tool-result` alone does not grant access to another task's retained output.
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'original', false))).toBe('PERMISSION_DENIED');
+  });
+
+  it('checks the companion grant on each retained model-request page', async () => {
+    const f = fixture();
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
+    const store = createToolResultRetention();
+    let granted = true;
+    store.put(TOKEN, {
+      sessionId: 'companion-chat', toolUseId: '', file: keepFile('marker'), chars: 6,
+      point: 'will-model-request',
+    });
+    const page = (token: string, offset: number) =>
+      lifecycleCall(f, store, { token, offset, limit: 3 }, 'original', false);
+    const alias = store.bindCompanionReader(TOKEN, {
+      grant: 'first', pluginId: 'dashboard', isCurrent: async () => granted,
+    })!;
+    expect(alias).not.toBe(TOKEN);
+    expect(code(await page(TOKEN, 0))).toBe('PERMISSION_DENIED');
+    expect(body(await page(alias, 0))).toEqual({ ok: true, text: 'mar', nextOffset: 3, chars: 6 });
+    granted = false;
+    expect(code(await page(alias, 3))).toBe('PERMISSION_DENIED');
+
+    const nextAlias = store.bindCompanionReader(TOKEN, {
+      grant: 'second', pluginId: 'dashboard', isCurrent: async () => true,
+    })!;
+    expect(nextAlias).not.toBe(alias);
+    expect(body(await page(alias, 3))).toMatchObject({ text: '', nextOffset: null });
+    expect(body(await page(nextAlias, 3))).toMatchObject({ text: 'ker', nextOffset: null });
+    expect(body(await lifecycleCall(f, store))).toMatchObject({ text: 'marker' });
   });
 
   it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
@@ -1073,7 +1047,6 @@ describe('retained tool result readback', () => {
       chars: 15,
     });
 
-    // Cross-owner entry returns an empty page without leaking handle existence.
     const OTHER = 'cccccccccccccccc';
     store.put(OTHER, {
       sessionId: 'session-2',
@@ -1105,8 +1078,6 @@ describe('retained tool result readback', () => {
     expect(body(tail)).toMatchObject({ ok: true, nextOffset: null, chars: 25_000 });
     expect((body(tail) as { text: string }).text).toHaveLength(5_000);
 
-    // Out of range and evicted handles are not errors: the plugin tells the model
-    // what it already saw instead of retrying.
     const past = await lifecycleCall(f, store, { token: TOKEN, offset: 999_999 });
     expect(body(past)).toEqual({ ok: true, text: '', nextOffset: null, chars: 25_000 });
     expect(body(await lifecycleCall(f, store, { token: 'bbbbbbbbbbbbbbbb' })))
@@ -1119,5 +1090,536 @@ describe('retained tool result readback', () => {
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
+  });
+
+  it('invalidates cached cindy_helper provider hostTools on account switch and clearHostToolProviders', async () => {
+    const makeProviders = (label: string) => createLiziMcpProviders({
+      xdtHelper: {
+        storage: {
+          call: async () => ({ ok: true, value: label }),
+        },
+      },
+    });
+    const owner1 = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    const owner2 = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+    const caller1 = { kind: 'plugin' as const, pluginId: 'p1', ...owner1 };
+    const caller2 = { kind: 'plugin' as const, pluginId: 'p1', ...owner2 };
+    onTestFinished(() => clearHostToolProviders());
+
+    setHostToolProviders(makeProviders('from-owner-1'), owner1);
+    const rt1 = createHostToolRuntime('cindy_helper', caller1);
+    expect(rt1).not.toBeNull();
+    expect(payload(await rt1!.call('storage_request', { op: 'providers' }))).toMatchObject({ ok: true, value: 'from-owner-1' });
+    await rt1!.close();
+
+    setHostToolProviders(makeProviders('from-owner-2'), owner2);
+    expect(createHostToolRuntime('cindy_helper', caller1)).toBeNull();
+    const rt2 = createHostToolRuntime('cindy_helper', caller2);
+    expect(rt2).not.toBeNull();
+    expect(payload(await rt2!.call('storage_request', { op: 'providers' }))).toMatchObject({ ok: true, value: 'from-owner-2' });
+    await rt2!.close();
+
+    clearHostToolProviders();
+    expect(createHostToolRuntime('cindy_helper', caller2)).toBeNull();
+  });
+});
+
+describe('plugin Host tool authorization read budget and boundary rechecks', () => {
+  it('bounds getGhost reads per call across cindy_helper and cindy_scheduler while rechecking across async boundaries', async () => {
+    const f = fixture();
+    let reads = 0;
+    let createRuntimeReads = 0;
+    const countingGetGhost = () => {
+      reads++;
+      return f.ghost;
+    };
+    const commonAuthorize = createTaskToolCallAuthorizer({
+      getDb: () => ({} as never),
+      isScopeCurrent: () => true,
+      authorizePluginCall: authorizePluginHostToolCall,
+    });
+    const api = production({
+      handlePluginHostToolRequest,
+      withPluginSchedulerApproval,
+      findGhostHostToolTargetForInstanceId: countingGetGhost,
+      findGhostForInstanceId: countingGetGhost,
+      getActiveDataOwnerPushStamp: f.ports.owner,
+      ghostInstallApprovalToken: () => 'r1',
+      ownerScopedUserDataPath: () => '/fixture/private',
+      createHostToolRuntime: (server: string, caller: Extract<HostToolCaller, { kind: 'plugin' }>, _root: string, revision: string) => {
+        createRuntimeReads = reads;
+        if (server === 'cindy_computer') {
+          expect(revision).toBe('r1');
+        }
+        return {
+          describe: (name: string) => ({ name, category: server === 'cindy_scheduler' ? 'scheduler' : 'history' }),
+          call: async (name: string, args: Record<string, unknown>) => {
+            const decision = await commonAuthorize({
+              sessionId: undefined,
+              caller,
+              server: server as 'cindy_helper' | 'cindy_scheduler',
+              tool: name,
+              args,
+            });
+            if (!decision.ok) throw new Error(decision.errorCode);
+            return decision.run ? decision.run(() => f.invoke(name, args)) : f.invoke(name, args);
+          },
+          close: async () => {},
+        };
+      },
+      log: { info: vi.fn() },
+    });
+
+    reads = 0;
+    const helperRes = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool: 'list_sessions', args: {},
+    }, () => true);
+    expect(helperRes).toBe(f.result);
+    expect(createRuntimeReads).toBe(1);
+    expect(reads).toBeLessThanOrEqual(5);
+
+    reads = 0;
+    const schedRes = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_scheduler', tool: 'schedule_list', args: {},
+    }, () => true);
+    expect(schedRes).toBe(f.result);
+    expect(createRuntimeReads).toBe(1);
+    expect(reads).toBeLessThanOrEqual(5);
+
+    f.invoke.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      f.ghost.enabled = false;
+      return f.result;
+    });
+    const revoked = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool: 'list_sessions', args: {},
+    }, () => true);
+    expect(code(revoked as never)).toBe('PERMISSION_DENIED');
+  });
+
+  it('re-establishes caller scope and post-check when authorizePluginHostToolCall decision.run executes detached', async () => {
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    const caller = { kind: 'plugin' as const, pluginId: 'dashboard', ...owner };
+    let active = true;
+    const assertCurrent = vi.fn(() => {
+      if (!active) throw new Error('PERMISSION_DENIED');
+    });
+    const call = {
+      sessionId: undefined,
+      caller,
+      server: 'cindy_helper' as const,
+      tool: 'list_sessions',
+      args: {},
+    };
+    let decision!: Awaited<ReturnType<typeof authorizePluginHostToolCall>>;
+    await runPluginHostToolCall(
+      { caller, server: 'cindy_helper', tool: 'list_sessions', argsJson: '{}', assertCurrent },
+      async () => {
+        decision = await authorizePluginHostToolCall(call);
+      },
+    );
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    await expect(decision.run!(async () => {
+      expect(getPluginHostToolCaller()?.caller).toEqual(caller);
+      active = false;
+      return 'late-secret';
+    })).rejects.toThrow('PERMISSION_DENIED');
+  });
+
+  it('fails closed without calling findGhostForInstanceId when readInstalledInstanceTarget returns null', () => {
+    const f = fixture();
+    const fallback = vi.fn(() => f.ghost);
+    expect(findGhostTargetForInstanceIdIn({
+      getGhostManager: () => ({ readInstalledInstanceTarget: () => null }),
+      findGhostForInstanceId: fallback,
+    }, 'dashboard')).toBeNull();
+    expect(fallback).not.toHaveBeenCalled();
+
+    expect(findGhostTargetForInstanceIdIn({
+      getGhostManager: () => ({ readInstalledInstanceTarget: () => undefined }),
+      findGhostForInstanceId: fallback,
+    }, 'dashboard')).toBe(f.ghost);
+    expect(fallback).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('plugin model price quotes', () => {
+  const price = (inputPerMtok: number) => ({
+    currency: 'USD' as const, variant: 'standard' as const, inputPerMtok,
+    outputPerMtok: inputPerMtok * 3, effectiveFrom: '2026-01-01',
+    source: { kind: 'provider-official' as const, url: 'https://example.test/prices', verifiedAt: '2026-09-11' },
+  });
+  const registry = () => ({
+    schemaVersion: 5,
+    models: [{
+      routes: [
+        { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['pi'], referencePrices: [price(0.15)] },
+        { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['pi'], referencePrices: [price(0.15)] },
+        { providerId: 'deepseek', modelId: 'deepseek-v4.1-flash', agents: ['pi'], referencePrices: [price(0.3)] },
+        { providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code', 'codex'], referencePrices: [price(3)] },
+      ],
+    }],
+  });
+  const pricesCall = (
+    f: ReturnType<typeof fixture>,
+    models: unknown,
+    tool = 'quote',
+    registryOverride?: unknown,
+    overrides?: () => ModelPriceOverridesSnapshot,
+    displayProvider: (id: string) => undefined = () => undefined,
+  ) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'model-prices', tool, args: { models },
+  }, () => true, {
+    ...f.ports,
+    ...(registryOverride === undefined ? {} : { modelRegistry: () => registryOverride as import('@cindy/model-providers').ModelRegistry | null }),
+    modelPriceOverrides: overrides ? { read: overrides, displayProvider } : undefined,
+  });
+  const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
+    JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
+
+  it('projects public registry quotes with prefix stripping and case-insensitive names', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(f, ['GLM-5.3-Flash', 'z-ai/glm-5.3-flash', 'deepseek-v4.1-flash', 'step-5'], 'quote', registry()));
+    expect(answer.ok).toBe(true);
+    expect(answer.at).toEqual(expect.any(String));
+    expect(answer.source).toBe('model-registry');
+    const entries = Object.fromEntries(answer.quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry]));
+    expect(entries['glm-5.3-flash'].quotes).toHaveLength(1);
+    expect(entries['glm-5.3-flash'].quotes[0]).toMatchObject({ providerId: 'z-ai', modelId: 'glm-5.3-flash', inputPerMtok: 0.15, agents: ['pi'] });
+    expect(entries['z-ai/glm-5.3-flash'].quotes).toHaveLength(1);
+    expect(entries['z-ai/glm-5.3-flash'].quotes[0].modelId).toBe('glm-5.3-flash');
+    expect(entries['deepseek-v4.1-flash'].quotes[0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
+    expect(entries['step-5'].quotes).toEqual([]);
+    expect(entries['glm-5.3-flash'].quotes[0].cacheReadPerMtok).toBeNull();
+  });
+
+  it('appends matching local overrides alongside unchanged reference quotes for approved usage callers', async () => {
+    const f = fixture();
+    const displayProvider = vi.fn(() => undefined);
+    const overrides = vi.fn((): ModelPriceOverridesSnapshot => ({
+      [JSON.stringify(['anthropic', 'claude-code', 'claude-sonnet-4-6'])]: {
+        providerId: 'anthropic', agent: 'claude-code', modelId: 'claude-sonnet-4-6',
+        values: { inputPerMtok: 2 }, baseReference: { currency: 'USD',
+          inputPerMtok: 3, outputPerMtok: 9, cacheReadPerMtok: null, cacheCreatePerMtok: null },
+        updatedAt: '2026-01-01',
+      },
+      [JSON.stringify(['custom:gateway', 'codex', 'private-model'])]: {
+        providerId: 'custom:gateway', agent: 'codex', modelId: 'private-model',
+        values: { currency: 'CNY', inputPerMtok: 4, outputPerMtok: 0, cacheReadPerMtok: null },
+        baseReference: null, updatedAt: '2026-01-01',
+      },
+    }));
+    const models = ['anthropic/sonnet', 'CUSTOM:GATEWAY/PRIVATE-MODEL', 'private-model', 'anthropic/private-model', 'missing'];
+    const publicResult = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
+    expect(overrides).not.toHaveBeenCalled();
+    expect(displayProvider).not.toHaveBeenCalled();
+    expect(publicResult.capabilities).toBeUndefined();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    const answer = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
+    expect(overrides).toHaveBeenCalledOnce();
+    expect(displayProvider.mock.calls).toEqual([['anthropic'], ['custom:gateway']]);
+    expect(answer.capabilities).toEqual({ userOverrides: true });
+    expect(answer.source).toBe('model-registry');
+    expect(answer.quotes[0].quotes[0]).toEqual(publicResult.quotes[0].quotes[0]);
+    expect(answer.quotes[0].quotes[1]).toMatchObject({
+      providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], source: 'user-override',
+      inputPerMtok: 2, outputPerMtok: 9,
+    });
+    for (const index of [1, 2]) {
+      expect(answer.quotes[index].quotes).toEqual([expect.objectContaining({
+        providerId: 'custom:gateway', modelId: 'private-model', agents: ['codex'], source: 'user-override',
+        currency: 'CNY', inputPerMtok: 4, outputPerMtok: 0, cacheReadPerMtok: null,
+      })]);
+      expect(answer.quotes[index].quotes[0]).not.toHaveProperty('updatedAt');
+      expect(answer.quotes[index].quotes[0]).not.toHaveProperty('baseReference');
+    }
+    expect(answer.quotes.slice(3)).toEqual(publicResult.quotes.slice(3));
+    f.ghost.approval = { state: 'invalid' };
+    expect(code(await pricesCall(f, models, 'quote', registry(), overrides))).toBe('PERMISSION_DENIED');
+    expect(overrides).toHaveBeenCalledOnce();
+  });
+
+  it('advertises override support for an approved usage caller with an empty local store', async () => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    const answer = body(await pricesCall(f, ['missing'], 'quote', registry(), () => ({})));
+    expect(answer.capabilities).toEqual({ userOverrides: true });
+    expect(answer.quotes).toEqual([{ model: 'missing', quotes: [] }]);
+  });
+
+  it('normalizes dated anthropic wire ids and bare family aliases', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(
+      f,
+      ['anthropic/claude-sonnet-4-6-20260701', 'claude-sonnet-4-6-20260701', 'sonnet'],
+      'quote',
+      registry(),
+    ));
+    const entries = Object.fromEntries(
+      (answer.quotes as Array<{ model: string; quotes: Array<{ inputPerMtok: number }> }>).map(
+        (entry) => [entry.model, entry.quotes],
+      ),
+    );
+    expect(entries['anthropic/claude-sonnet-4-6-20260701'].map((q) => q.inputPerMtok)).toEqual([3]);
+    expect(entries['claude-sonnet-4-6-20260701'].map((q) => q.inputPerMtok)).toEqual([3]);
+    expect(entries['sonnet'].map((q) => q.inputPerMtok)).toEqual([3]);
+  });
+
+  it('keeps dated non-Claude ids unlisted and prefers the hinted provider for family aliases', async () => {
+    const f = fixture();
+    const registry = () => ({
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'gateway-x', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], referencePrices: [price(9)] },
+          { providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], referencePrices: [price(3)] },
+          { providerId: 'vendor', modelId: 'foo', agents: ['pi'], referencePrices: [price(1)] },
+        ],
+      }],
+    });
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['vendor/foo-20260701', 'anthropic/sonnet', 'sonnet'], 'quote', registry()))
+        .quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry.quotes]),
+    );
+    expect(entries['vendor/foo-20260701']).toEqual([]);
+    expect(entries['anthropic/sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
+    expect(entries['sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
+  });
+
+  it('returns each quote once when a provider-prefixed name and its bare form both resolve', async () => {
+    const f = fixture();
+    const withOpenai = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['chatgpt/gpt-5.5', 'gpt-5.5'], 'quote', withOpenai))
+        .quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry.quotes]),
+    );
+    expect(entries['chatgpt/gpt-5.5']).toHaveLength(1);
+    expect(entries['chatgpt/gpt-5.5'][0]).toMatchObject({ providerId: 'openai', modelId: 'gpt-5.5', inputPerMtok: 1.25 });
+    expect(entries['gpt-5.5']).toHaveLength(1);
+  });
+
+  it('keeps identical tariffs from different providers on an unqualified lookup', async () => {
+    const f = fixture();
+    const withTwo = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+          { providerId: 'gateway-x', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['gpt-5.5'], 'quote', withTwo))
+        .quotes.map((entry: { model: string; quotes: Array<{ providerId: string }> }) => [entry.model, entry.quotes]),
+    );
+    expect(entries['gpt-5.5']).toHaveLength(2);
+    expect(entries['gpt-5.5'].map((quote: { providerId: string }) => quote.providerId).sort())
+      .toEqual(['gateway-x', 'openai']);
+  });
+
+  it('keeps the engine dimension when engines carry different tariffs', async () => {
+    const f = fixture();
+    const split = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'anthropic', modelId: 'claude-opus-5', agents: ['claude-code'], referencePrices: [price(15)] },
+          { providerId: 'anthropic', modelId: 'claude-opus-5', agents: ['codex'], referencePrices: [price(12)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['claude-opus-5'], 'quote', split));
+    const quotes = answer.quotes[0].quotes as Array<{ agents: string[]; inputPerMtok: number }>;
+    const byInput = Object.fromEntries(quotes.map((quote) => [quote.inputPerMtok, quote.agents]));
+    expect(byInput[15]).toEqual(['claude-code', 'pi']);
+    expect(byInput[12]).toEqual(['codex']);
+  });
+
+  it('merges identical tariffs across engines and strips only one prefix segment', async () => {
+    const f = fixture();
+    const same = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['claude-code', 'codex'], referencePrices: [price(0.15)] },
+          { providerId: 'vendor', modelId: 'vendor/glm-5.3-flash', agents: ['codex'], referencePrices: [price(0.2)] },
+        ],
+      }],
+    };
+    const merged = body(await pricesCall(f, ['glm-5.3-flash'], 'quote', same));
+    expect(merged.quotes[0].quotes).toHaveLength(1);
+    expect(merged.quotes[0].quotes[0].agents).toEqual(['claude-code', 'codex', 'pi']);
+    const nested = body(await pricesCall(f, ['x/vendor/glm-5.3-flash'], 'quote', same));
+    expect(nested.quotes[0].quotes).toHaveLength(1);
+    expect(nested.quotes[0].quotes[0]).toMatchObject({ providerId: 'vendor', modelId: 'vendor/glm-5.3-flash' });
+  });
+
+  it('does not stack stripped-key quotes on top of an exact match for the same provider', async () => {
+    const f = fixture();
+    const slashIds = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'siliconflow-cn', modelId: 'Pro/Qwen/Qwen2.5-7B-Instruct', agents: ['claude-code', 'codex'], referencePrices: [price(0.35)] },
+          { providerId: 'siliconflow-cn', modelId: 'Qwen/Qwen2.5-7B-Instruct', agents: ['claude-code', 'codex'], referencePrices: [price(0)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['Pro/Qwen/Qwen2.5-7B-Instruct'], 'quote', slashIds));
+    expect(answer.quotes[0].quotes).toHaveLength(1);
+    expect(answer.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'Pro/Qwen/Qwen2.5-7B-Instruct',
+    });
+    const miss = body(await pricesCall(f, ['x/Qwen/Qwen2.5-7B-Instruct'], 'quote', slashIds));
+    expect(miss.quotes[0].quotes).toHaveLength(1);
+    expect(miss.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'Qwen/Qwen2.5-7B-Instruct',
+    });
+  });
+
+  it('keeps an unpriced exact route unpriced instead of inheriting a sibling tariff', async () => {
+    const f = fixture();
+    const futurePrice = { ...price(0.35), effectiveFrom: '2099-01-01' };
+    const unpricedExact = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'siliconflow-cn', modelId: 'Pro/ModelX', agents: ['claude-code', 'codex'], referencePrices: [futurePrice] },
+          { providerId: 'siliconflow-cn', modelId: 'ModelX', agents: ['claude-code', 'codex'], referencePrices: [price(0.35)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['Pro/ModelX'], 'quote', unpricedExact));
+    expect(answer.quotes[0].quotes).toHaveLength(0);
+    const sibling = body(await pricesCall(f, ['ModelX'], 'quote', unpricedExact));
+    expect(sibling.quotes[0].quotes).toHaveLength(1);
+    expect(sibling.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'ModelX',
+    });
+  });
+
+  it('keeps an excluded-provider route unpriced instead of falling through to a sibling provider', async () => {
+    const f = fixture();
+    const xdBlocked = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'xd', modelId: 'gpt-5.5', agents: ['claude-code'], referencePrices: [price(2)] },
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['xd/gpt-5.5'], 'quote', xdBlocked));
+    expect(answer.quotes[0].quotes).toHaveLength(0);
+    const bare = body(await pricesCall(f, ['gpt-5.5'], 'quote', xdBlocked));
+    expect(bare.quotes[0].quotes).toHaveLength(1);
+    expect(bare.quotes[0].quotes[0]).toMatchObject({ providerId: 'openai', modelId: 'gpt-5.5' });
+  });
+
+  it('answers unknown tools, truncates oversized batches, and skips non-string names', async () => {
+    const f = fixture();
+    expect(code(await pricesCall(f, ['x'], 'list', registry()))).toBe('UNKNOWN_TOOL');
+    const many = Array.from({ length: 80 }, (_, i) => `m${i}`);
+    const answer = body(await pricesCall(f, many, 'quote', registry()));
+    expect(answer.quotes).toHaveLength(64);
+    const messy = body(await pricesCall(f, ['ok-model', 42, null], 'quote', registry()));
+    expect(messy.quotes.map((entry: { model: string }) => entry.model)).toEqual(['ok-model']);
+    const none = body(await pricesCall(f, undefined, 'quote', registry()));
+    expect(none.quotes).toEqual([]);
+  });
+
+  it('reports an unwired pricing directory instead of an empty success', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(f, ['glm-5.3-flash'], 'quote', null));
+    expect(answer.ok).toBe(false);
+    expect(answer.message).toBe('pricing_directory_unavailable');
+  });
+
+  it('carries tier and priority price structures into the projection', async () => {
+    const f = fixture();
+    const tiered = {
+      schemaVersion: 5,
+      models: [{
+        routes: [{
+          providerId: 'z-ai',
+          modelId: 'glm-5.4',
+          agents: ['pi'],
+          referencePrices: [
+            price(0.6),
+            { ...price(1.2), minInputTokens: 200_000 },
+            { ...price(1.5), variant: 'fast' as const },
+          ],
+        }],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['glm-5.4'], 'quote', tiered));
+    const quote = answer.quotes[0].quotes[0];
+    expect(quote.inputTokenPriceBands.map((band: { minInputTokens: number; inputPerMtok: number }) => [band.minInputTokens, band.inputPerMtok]))
+      .toEqual([[0, 0.6], [200_000, 1.2]]);
+    expect(quote.priority).toMatchObject({ inputPerMtok: 1.5 });
+  });
+
+  it('still requires an approved, enabled plugin', async () => {
+    const f = fixture();
+    f.ghost.enabled = false;
+    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
+    f.ghost.enabled = true;
+    f.ghost.approval = { state: 'invalid' };
+    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
+  });
+});
+
+describe('provider-info host tool', () => {
+  const call = (f: ReturnType<typeof fixture>, args: Record<string, unknown> = { providerId: 'openai' }) =>
+    handlePluginHostToolRequest('dashboard', { type: 'host-tool-request', server: 'provider-info', tool: 'inspect', args },
+      () => true, f.ports);
+
+  it('requires approved usage before resolving any route', async () => {
+    const f = fixture();
+    f.ports.providerInfo = vi.fn();
+    expect(code(await call(f))).toBe('PERMISSION_DENIED');
+    expect(f.ports.providerInfo).not.toHaveBeenCalled();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    expect(code(await call(f, { providerId: 'openai', sessionId: null }))).toBe('INVALID_PARAMS');
+    expect(f.ports.providerInfo).not.toHaveBeenCalled();
+  });
+
+  it('passes the validated session through the real host slot and redacts errors', async () => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    f.ports.providerInfo = vi.fn(async () => ({
+      connected: true, topology: 'local', accessKind: 'api', billingMode: 'metered',
+    } as const));
+    const args = { providerId: 'openai', sessionId: 'owned-task', agentKind: 'codex' };
+    const result = await call(f, args);
+    expect(f.ports.providerInfo).toHaveBeenCalledWith(args);
+    const response = result.content[0];
+    expect(JSON.parse(response.type === 'text' ? response.text : '{}')).toMatchObject({ connected: true, billingMode: 'metered', quota: null });
+    f.ports.providerInfo = vi.fn(async () => { throw new Error('PERMISSION_DENIED'); });
+    expect(code(await call(f, args))).toBe('PERMISSION_DENIED');
+  });
+
+  it.each(['owner', 'approval', 'uninstall'])('drops results when %s changes during lookup', async change => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    f.ports.providerInfo = vi.fn(async () => {
+      if (change === 'owner') f.changeOwner();
+      else if (change === 'approval') f.ghost.approval = { state: 'approved', revision: 'r2' };
+      else f.remove();
+      return { connected: true, topology: 'local', accessKind: 'api', billingMode: 'metered' } as const;
+    });
+    expect(code(await call(f))).toBe('PERMISSION_DENIED');
   });
 });

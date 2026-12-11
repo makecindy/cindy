@@ -116,8 +116,6 @@ it.each(['onContentProcessDidTerminate', 'onRenderProcessGone'])('recreates peer
   expect(state.install).toHaveBeenCalledTimes(2);
 });
 
-// Production bridge lifecycle, separate from file transfers: a backgrounded/crashed
-// data-only WebView must immediately release paths and reject old document callbacks.
 it.each(['onContentProcessDidTerminate', 'onRenderProcessGone'])('releases the LAN path after %s with bounded restarts', async event => {
   const bridge = createDirectRuntimeBridge(), closed = vi.fn();
   root = createRoot(document.createElement('div'));
@@ -139,8 +137,6 @@ it.each(['onContentProcessDidTerminate', 'onRenderProcessGone'])('releases the L
   expect(() => bridge.runtime.create('three', { closed, open() {}, message() {}, drained() {} })).toThrow('UNAVAILABLE');
 });
 
-// #12456, unit tier: drive the production V1 bridge through the controlled
-// WebView port. Existing lifecycle cases cover disposal, but not iOS interruptions.
 it('keeps the same open LAN path through inactive and still handles network loss', () => {
   const bridge = createDirectRuntimeBridge();
   const events = { closed: vi.fn(), open() {}, message: vi.fn(), drained() {} };
@@ -186,7 +182,6 @@ it('does not accept LAN bridge callbacks across backgrounding, owner changes or 
   act(() => vi.advanceTimersByTime(3000));
   expect(closed).not.toHaveBeenCalled();
   act(() => { for (const fn of state.appStateListeners) fn('background'); });
-  // The WebView can suspend before timers fire, so background detaches immediately.
   expect(closed).toHaveBeenCalledExactlyOnceWith('runtime-unavailable');
   act(() => { for (const fn of state.appStateListeners) fn('active'); });
   act(() => old.onMessage(ready));
@@ -205,8 +200,6 @@ it('does not accept LAN bridge callbacks across backgrounding, owner changes or 
   expect(() => bridge.runtime.create('three', events)).toThrow('UNAVAILABLE');
 });
 
-// Unit regression: native suspension skips JS timers; eviction during grace must
-// release the live transport without spending a foreground restart attempt.
 it.each(['data', 'file'])('recovers the %s transport from suspension and background eviction', kind => {
   vi.useFakeTimers();
   const bridge = createDirectRuntimeBridge();
@@ -313,8 +306,6 @@ it('starts a new native history for a refreshed snapshot and ignores navigation 
 });
 
 const hidden = () => [(state.props as Record<string, unknown>).style].flat(Infinity).some((style: any) => style?.opacity === 0);
-// Unit regression: cached preparation and WebView loading used to mount two separate
-// loading views. Keep one delayed indicator across both phases, with no flash on a fast open.
 it('keeps one loading lifetime from preparation through the first document paint', () => {
   vi.useFakeTimers();
   const container = document.createElement('div');
@@ -335,8 +326,6 @@ it('keeps one loading lifetime from preparation through the first document paint
   expect(hidden()).toBe(false);
 });
 
-// Unit regression: a duplicate foreground event must not discard a readable page.
-// Actual background/foreground transitions must still release and recreate the native server.
 it('keeps the page on duplicate active events and rebuilds only after suspension', async () => {
   root = createRoot(document.createElement('div'));
   const close = vi.fn().mockResolvedValue(undefined);
@@ -379,8 +368,6 @@ it('hides each snapshot until its first document loads, then reveals it', () => 
   expect(hidden()).toBe(false);
 });
 
-// Unit: real hook + loading component, covering the formerly invisible transfer
-// and late progress/error callbacks after switching files. No native network needed.
 it('shows known bytes and speed, hides unknown percentages, and ignores retired progress', async () => {
   const container = document.createElement('div');
   root = createRoot(container);
@@ -421,9 +408,6 @@ it('ignores late failure events from a replaced preview', () => {
   expect(onError).toHaveBeenCalledOnce();
 });
 
-// Unit regression for PR #6323: real hook + reader navigation followed by a delayed
-// update must preserve the current inner page. Existing update cases had no navigation.
-// Minimal input: cached entry -> sibling document -> background update resolves.
 it.each(['sibling', 'entry', 'returned'] as const)('applies background updates only at the entry document (%s)', async (destination) => {
   root = createRoot(document.createElement('div'));
   let finishCheck!: (preview: MobileHtmlPreview) => void;
@@ -454,8 +438,6 @@ it.each(['sibling', 'entry', 'returned'] as const)('applies background updates o
   expect(initial.close).toHaveBeenCalledOnce();
 });
 
-// Unit: the real hook must retain usable content during automatic replacement and
-// ignore late work after leaving. These timings were absent from manual-retry coverage.
 it.each(['changed', 'same', 'failed', 'left'] as const)('replaces a stale snapshot at most once and preserves its owner (%s)', async (outcome) => {
   root = createRoot(document.createElement('div'));
   let finishCheck!: (preview: MobileHtmlPreview | null) => void;

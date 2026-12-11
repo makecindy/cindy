@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   canOfferCodexHistoryRecovery,
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
   isResponsesLiteParallelToolCallsError,
+  isSafetyRefusalStopReason,
   matchesDeterministicUsageExhaustionText,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
@@ -16,11 +18,10 @@ import {
   parseAgentErrorCode,
   requiresAgentErrorConfigurationChange,
   parseGeminiInputRateLimit,
+  pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
 
-// #7356 follow-up, unit: fixed Host causes must survive presentation without
-// promoting arbitrary reviewer text (or a known sentence embedded in it).
 describe('MCP automatic review cause presentation', () => {
   const prefix = '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received. ';
   it.each([
@@ -65,9 +66,6 @@ describe('MCP automatic review cause presentation', () => {
   });
 });
 
-// #10187: unit coverage for the host's explicit guest resume refusal. Existing
-// code-only cases cannot distinguish it from other REMOTE_AGENT_INVALID errors.
-// Pi's casing/punctuation variant shares presentation only, never automatic replay.
 describe('guest resume rejection guidance', () => {
   const refusal = '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
   it.each([
@@ -157,9 +155,6 @@ describe('matchesDeterministicUsageExhaustionText', () => {
   });
 });
 
-// Desktop and Mobile showed only "reply failed" for a subscription usage limit, so the cause
-// was hidden behind the details toggle. Entry: the shared predicate both summaries call.
-// Balance, budget and transient rate limits have a different next step and must stay out.
 describe('isAccountUsageLimitReachedText', () => {
   it.each([
     "You've hit your session limit · resets 1:20am (Asia/Shanghai)",
@@ -173,6 +168,8 @@ describe('isAccountUsageLimitReachedText', () => {
     '{"error":{"type":"usage_limit_reached","resets_at":1790000000}}',
     'usageLimitExceeded',
     'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.',
+    'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.',
+    'Third party quota exhausted',
     'The plugin engine account has reached its usage limit.',
     'You have exhausted your quota. Resets in 1h.',
   ])('recognizes an account usage limit: %s', (message) => {
@@ -183,7 +180,6 @@ describe('isAccountUsageLimitReachedText', () => {
     '',
     'HTTP 429 Too Many Requests',
     'Rate limit reached for gpt-5.5',
-    // PR #11526: the "hit your" form used the same branch as periodic limits.
     "You've hit your rate limit",
     "You've hit your session limit: budget_exceeded",
     'insufficient_quota: usage limit reached',
@@ -191,6 +187,7 @@ describe('isAccountUsageLimitReachedText', () => {
     'HTTP 402: Usage limit reached',
     '402: Usage limit reached',
     'upstream error (402): Individual quota reached',
+    'HTTP 402: Third-party quota reached',
     '402 Payment Required: usage limit reached',
     '{"error":{"code":"credit_balance_exhausted","message":"Usage limit reached"}}',
     'You hit your spend cap set by the owner of your workspace.',
@@ -246,7 +243,6 @@ describe('redactSensitiveText', () => {
     expect(output).not.toContain('dXNlcjpwYXNz');
   });
 
-  // #9836: provider 403 must survive redaction; opaque credential digits must not become routing signals.
   it.each([
     ['HTTP 403: The caller does not have permission', 403],
     ['{"status":403,"message":"Forbidden"}', 403],
@@ -338,8 +334,6 @@ describe('redactSensitiveText', () => {
   });
 
   it('keeps gateway principal redaction idempotent (review 反馈)', () => {
-    // 没有 negative lookahead 时第二遍会匹配 `aigw:[REDACTED`(`]` 在排除集里),
-    // 每跑一遍多长出一个 `]`;多路径重复调用 redactSensitiveText 是常态。
     const once = redactSensitiveText('aigw:v1:cindy:usr_a1b2c3');
     expect(once).toBe('aigw:[REDACTED]');
     expect(redactSensitiveText(once)).toBe('aigw:[REDACTED]');
@@ -355,8 +349,6 @@ describe('redactSensitiveText', () => {
     expect(extractNonSecretErrorSignals('{"code":"ExceededBudget"}')).toEqual({
       usageLimit: true,
     });
-    // 网关结构化错误也常用 error / message 字段承载额度码(review 反馈:只认
-    // code|type 会把 {"error":"ExceededBudget"} 判成普通错误进 blocked)。
     expect(extractNonSecretErrorSignals('{"error":"ExceededBudget","spend":12.3}')).toEqual({
       usageLimit: true,
     });
@@ -367,10 +359,24 @@ describe('redactSensitiveText', () => {
       errorStatus: 429,
       usageLimit: true,
     });
-    // A 504 gateway timeout is not a quota signal and carries no supported status.
     expect(
       extractNonSecretErrorSignals('{"code":"origin_gateway_timeout","status":504}'),
     ).toEqual({ usageLimit: false });
+  });
+
+  it('extracts parenthesized 404 status without matching token fragments', () => {
+    expect(
+      extractNonSecretErrorSignals(
+        'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      ),
+    ).toEqual({ errorStatus: 404, usageLimit: false });
+    expect(extractNonSecretErrorSignals('{"status":404,"error":"NOT_FOUND"}')).toEqual({
+      errorStatus: 404,
+      usageLimit: false,
+    });
+    expect(extractNonSecretErrorSignals('Authorization: Bearer tok-404-x')).toEqual({
+      usageLimit: false,
+    });
   });
 
   it('keeps redaction idempotent for existing placeholders', () => {
@@ -403,7 +409,6 @@ describe('redactSensitiveTextDeep', () => {
       reason: 'principal aigw:[REDACTED] rejected',
       sibling: 'plain diagnostic text',
     });
-    // 顶层字符串本身也走同一条规则。
     expect(redactSensitiveTextDeep(SK)).toBe('[REDACTED_KEY]');
   });
 
@@ -416,8 +421,6 @@ describe('redactSensitiveTextDeep', () => {
   });
 
   it('returns non-string leaves untouched', () => {
-    // 不要用 new Date() 当样本:deep 走 Object.entries, Date 没有自有可枚举属性,
-    // 会被重建成空对象 {}。用 number / boolean / null / undefined。
     const output = redactSensitiveTextDeep({
       code: 42,
       ok: true,
@@ -454,7 +457,6 @@ describe('redactSensitiveTextDeep', () => {
 
     expect(second).toEqual(first);
     const serialized = JSON.stringify(second);
-    // 占位符不能被第二轮再吃一遍(撑成 [REDACTED]])。
     expect(serialized).not.toContain('[REDACTED]]');
     expect(serialized).not.toContain('abcdef123456');
     expect(serialized).not.toContain('hunter2');
@@ -514,14 +516,10 @@ describe('agent error envelopes shared by desktop and mobile', () => {
   });
 });
 
-// Unit regression: startup envelopes previously fell back to "reply failed".
-// The public presenter must preserve cause and trusted time across IPC wrappers.
 describe('subscription account startup guidance', () => {
   beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(1899999999000); });
   afterEach(() => { vi.restoreAllMocks(); });
   const t = (key: string, options?: { resetAt: string }) => key + (options ? ` ${options.resetAt}` : '');
-  // Unit: reopening a saved error at/after reset must not present an expired
-  // timestamp as a future wait, regardless of which client renders it.
   it.each([-1, 0])('omits a reset timestamp %i ms from now', offset => {
     const message = `[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic\nresetAtMs=${Date.now() + offset}`;
     expect(localizeSubscriptionAccountError(message, t, 'zh-CN')).toBe('chat.subscriptionAccountError.limited');
@@ -536,7 +534,17 @@ describe('subscription account startup guidance', () => {
     'does not invent a reset time for %s', metadata => {
       expect(localizeSubscriptionAccountError(`[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic${metadata}`, t)).toBe('chat.subscriptionAccountError.limited');
     });
+  it.each(['login', 'verification', 'quota', 'cooling'] as const)('keeps the old pool fallback readable for %s', reason => {
+    const raw = 'LAZY_CREATE_FAILED: ' + pluginPoolUnavailableMessage(reason);
+    expect(raw).toMatch(/(?:^|: Error: )No subscription account is available$/);
+    expect(parseAgentErrorCode(raw)?.code).toBe('PLUGIN_ENGINE_POOL_UNAVAILABLE');
+  });
   it('keeps old ambiguous failures cause-neutral and rejects unrelated messages', () => {
+    const pool = 'LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] ';
+    expect(localizeSubscriptionAccountError(pool + 'quota\nresetAtMs=100', t)).toBe('chat.subscriptionAccountError.poolModelLimited');
+    expect(localizeSubscriptionAccountError(pool + 'login', t)).toBe('chat.subscriptionAccountError.loginRequired');
+    expect(localizeSubscriptionAccountError(pool + 'verification', t)).toBe('chat.subscriptionAccountError.poolVerification');
+    expect(localizeSubscriptionAccountError(pool + 'some upstream text', t)).toBe('chat.subscriptionAccountError.poolUnavailable');
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: The task subscription account requires login or quota reset', t)).toBe('chat.subscriptionAccountError.legacy');
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: No subscription account is available', t)).toBe('chat.subscriptionAccountError.poolUnavailable');
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: [SUBSCRIPTION_POOL_MODEL_LIMITED] diagnostic\nresetAtMs=1900000000000\notherAccountSignedOut=true', t, 'zh-CN'))
@@ -546,10 +554,26 @@ describe('subscription account startup guidance', () => {
     expect(localizeSubscriptionAccountError('An upstream diagnostic mentions quota reset', t)).toBeNull();
     expect(localizeSubscriptionAccountError('[REMOTE_FUTURE] quota reset', t)).toBeNull();
   });
+
+  it.each(['', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: '])(
+    'localizes provider-group member blocked errors distinctly from subscription account errors (%s)',
+    prefix => {
+      expect(localizeSubscriptionAccountError(
+        `${prefix}[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available`, t,
+      )).toBe('chat.subscriptionAccountError.providerGroupMemberPaused');
+      expect(localizeSubscriptionAccountError(
+        `${prefix}[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member was removed from the group and no replacement is available`, t,
+      )).toBe('chat.subscriptionAccountError.providerGroupMemberRemoved');
+      expect(localizeSubscriptionAccountError(
+        `${prefix}[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the assigned provider group member is paused or no longer available`, t,
+      )).toBe('chat.subscriptionAccountError.providerGroupMemberUnavailable');
+      expect(localizeSubscriptionAccountError(
+        `${prefix}[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable`, t,
+      )).toBe('chat.subscriptionAccountError.unavailable');
+    },
+  );
 });
 
-// #10187: released hosts reject an unowned native resume before starting an
-// Agent. Presentation must offer a route change, not an endless resend (unit).
 describe('remote native resume rejection', () => {
   it.each([
     '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer',
@@ -593,9 +617,6 @@ describe('Gemini minute-limit retry advice', () => {
   });
 });
 
-// 测试价值：依据供应商安全拦截准确解释且不换号换模型绕过的产品要求；此前缺少跨引擎共享的精确安全拦截识别器，
-// 既漏识 JSON/流式拦截又可能误把本地插件或权限文本当成上游安全拦截；失效后果是把安全拦截当普通故障切号重发或把插件报错说成安全违规；
-// 生产入口 isProviderSafetyRefusalError / extractNonSecretErrorSignals；最小失败输入为 OpenAI/Anthropic/Gemini 安全拦截负载与本地插件伪例；tier: unit。
 describe('isProviderSafetyRefusalError', () => {
   it.each([
     ['stable reason', 'opaque error', PROVIDER_SAFETY_REFUSAL_REASON],
@@ -619,7 +640,21 @@ describe('isProviderSafetyRefusalError', () => {
     ['Codex flattened output stream block', "OpenAI's safety system blocked the output stream (safety_violation).", undefined],
     ['OpenAI usage policy refusal', 'Invalid prompt: your prompt was flagged as potentially violating our usage policy.', undefined],
     ['Anthropic content filtering policy', 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}', undefined],
+    ['Anthropic Opus 5.5 safeguards flagged with reasoning_extraction', "API Error: Opus 5.5's safeguards flagged this message. This may be a false positive. Try rephrasing or starting a new session. Details: [reasoning_extraction]", undefined],
+    ['Claude model_refusal_no_fallback JSON', JSON.stringify({ type: 'system', subtype: 'model_refusal_no_fallback', api_refusal_category: 'reasoning_extraction' }), undefined],
+    ['Anthropic stop_details refusal JSON', JSON.stringify({ stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber' } }), undefined],
+    ['Azure OpenAI ResponsibleAIPolicyViolation', '400 {"error":{"code":"content_filter","innererror":{"code":"ResponsibleAIPolicyViolation","content_filter_result":{"jailbreak":{"filtered":true}}}}}', undefined],
+    ['Azure OpenAI content management policy text', 'Error: The response was filtered due to the prompt triggering Azure OpenAI\'s content management policy.', undefined],
     ['Gemini safety finish reason', '{"candidates":[{"finishReason":"PROHIBITED_CONTENT"}]}', undefined],
+    ['Gemini promptFeedback blockReason', '{"promptFeedback":{"blockReason":"SAFETY"}}', undefined],
+    ['Gemini Vertex FinishReason text', 'GoogleGenerativeAI Error: Candidate was blocked due to FinishReason.PROHIBITED_CONTENT', undefined],
+    ['Gemini bracketed SDK wrapper text', '[GoogleGenerativeAI Error]: Candidate was blocked due to SAFETY', undefined],
+    ['OpenAI/Azure choices content_filter finish_reason', '{"choices":[{"finish_reason":"content_filter"}]}', undefined],
+    ['Bedrock guardrail intervened JSON', '{"stopReason":"guardrail_intervened","message":"Guardrail blocked output"}', undefined],
+    ['DeepSeek Content Exists Risk', 'API Error: 400 {"error":{"message":"Content Exists Risk","type":"invalid_request_error"}}', undefined],
+    ['Qwen DataInspectionFailed', '400 {"code":"DataInspectionFailed","message":"Input data may contain inappropriate content."}', undefined],
+    ['GLM 1301 safety refusal', 'API Error: 400 {"error":{"code":"1301","message":"系统检测到输入或生成内容可能包含不安全或敏感内容，请您避免输入易产生敏感内容的提示语，感谢您的配合。"}}', undefined],
+    ['Doubao SensitiveContentDetected', '400 {"error":{"code":"SensitiveContentDetected","message":"The request failed because the input text may contain sensitive information."}}', undefined],
   ] as const)('matches upstream provider safety block: %s', (_label, message, reason) => {
     expect(isProviderSafetyRefusalError(message, reason)).toBe(true);
     expect(extractNonSecretErrorSignals(message).usageLimit).toBe(false);
@@ -630,6 +665,7 @@ describe('isProviderSafetyRefusalError', () => {
     'Local plugin hook failed while scanning log: "This request was flagged for possible cybersecurity risk."',
     'Tool execution failed: grep matched {"error":{"code":"safety_violation"}} in fixture.json',
     'User note: why did someone say This request was flagged for possible cybersecurity risk.?',
+    'User note: Opus 5.5\'s safeguards flagged this message is just a quote in markdown.',
     JSON.stringify({
       error: {
         type: 'invalid_request_error',
@@ -637,11 +673,68 @@ describe('isProviderSafetyRefusalError', () => {
         message: 'Synthetic plugin blocked the output stream.',
       },
     }),
+    JSON.stringify({
+      choices: [{ finish_reason: 'stop', content_filter_results: { hate: { filtered: false }, violence: { filtered: false } } }],
+    }),
     'Permission denied by user',
     '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call.',
     "You've hit your usage limit. Try again at 3:05 PM.",
     'HTTP 429 Too Many Requests: rate_limit_exceeded',
   ])('does not misclassify ordinary chat quotes, plugin/tool errors, or quota errors: %s', (message) => {
     expect(isProviderSafetyRefusalError(message)).toBe(false);
+  });
+
+  it('recognizes normalized stop reasons across mainstream harnesses and providers', () => {
+    for (const reason of [
+      'refusal',
+      'content_filter',
+      'CONTENT_FILTER',
+      'safety',
+      'PROHIBITED_CONTENT',
+      'BLOCKLIST',
+      'SPII',
+      'IMAGE_SAFETY',
+      'IMAGE_PROHIBITED_CONTENT',
+      'MODEL_ARMOR',
+      'JAILBREAK',
+      'guardrail_intervened',
+      'sensitive',
+    ]) {
+      expect(isSafetyRefusalStopReason(reason)).toBe(true);
+    }
+    for (const nonRefusal of ['end_turn', 'stop', 'max_tokens', 'tool_use', 'cancelled', '', null, undefined]) {
+      expect(isSafetyRefusalStopReason(nonRefusal)).toBe(false);
+    }
+  });
+
+  it('extracts bounded safety refusal categories without leaking free-form text', () => {
+    expect(
+      extractProviderSafetyRefusalCategory(
+        "API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+      ),
+    ).toBe('reasoning_extraction');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ stop_details: { type: 'refusal', category: 'cyber' } }),
+      ),
+    ).toBe('cyber');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ subtype: 'model_refusal_no_fallback', api_refusal_category: 'reasoning_extraction' }),
+      ),
+    ).toBe('reasoning_extraction');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ stopReason: 'guardrail_intervened' }),
+      ),
+    ).toBe('guardrail_intervened');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ choices: [{ finish_reason: 'content_filter' }] }),
+      ),
+    ).toBe('content_filter');
+    expect(
+      extractProviderSafetyRefusalCategory('Details: [not a safe category with spaces]'),
+    ).toBeUndefined();
   });
 });

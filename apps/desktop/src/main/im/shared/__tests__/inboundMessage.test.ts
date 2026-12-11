@@ -17,7 +17,6 @@ describe('attached IM delivery context', () => {
     expect(deliveryBlock).toContain('bot, webhook, or outbound integration');
     expect(deliveryBlock).toContain('transport-independent');
     expect(deliveryBlock).not.toMatch(/Discord|Feishu|Slack|source=/);
-    // 顺序：投递规则 → 本条渠道说明 → 渠道原文。
     expect(content.endsWith(`</cindy_delivery_context>\n\n${NOTE}\n\n测试discord`)).toBe(true);
   });
 

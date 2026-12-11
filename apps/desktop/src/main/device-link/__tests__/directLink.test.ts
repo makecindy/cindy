@@ -1,31 +1,53 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DirectRuntimeCommand, DirectRuntimeEvents } from '@cindy/device-link';
+import { DIRECT_LINK_LOCAL } from '../../../shared/directLink';
+type CaptureContents = { mainFrame: object; isDestroyed(): boolean; send(name: string, command: DirectRuntimeCommand): void };
 const fake = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(), commands: [] as DirectRuntimeCommand[],
   starts: 0, closes: 0, failed: undefined as (() => void) | undefined,
   ready: undefined as Promise<void> | undefined,
+  sender: undefined as CaptureContents | undefined, scope: 'initial',
 }));
+const trustedEvent = () => ({ trusted: true, sender: fake.sender, senderFrame: fake.sender?.mainFrame });
 vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => fake.handlers.set(name, fn) } }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {} }) }));
+vi.mock('../../appSessionState', () => ({
+  activeOwnerScopeKey: () => fake.scope,
+  getActiveAppSession: () => ({ dataOwnerId: null }),
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: class {
   constructor(failed: () => void) { fake.failed = failed; }
-  contents = { isDestroyed: () => false, send: (name: string, c: DirectRuntimeCommand) => {
-    fake.commands.push(c);
-    if (c.action === 'offer' || c.action === 'answer' || c.action === 'accept') {
-      const eventChannel = name === 'agent-net-rtc:host:command' ? 'agent-net-rtc:host:event' : 'direct-link:host:event';
-      fake.handlers.get(eventChannel)!({ trusted: true }, { type: 'reply', id: c.id, ok: true, value: 'fixture-sdp' });
-    }
-  } };
-  async start() { fake.starts++; await fake.ready; }
-  dispose() { fake.closes++; }
+  get contents() { return fake.sender; }
+  async start() {
+    fake.starts++;
+    const sender: CaptureContents = {
+      mainFrame: {},
+      isDestroyed: () => fake.sender !== sender,
+      send(name, command) {
+        fake.commands.push(command);
+        if (command.action === 'offer' || command.action === 'answer' || command.action === 'accept') {
+          const eventChannel = name === 'agent-net-rtc:host:command' ? 'agent-net-rtc:host:event' : DIRECT_LINK_LOCAL.EVENT;
+          fake.handlers.get(eventChannel)!(trustedEvent(), { type: 'reply', id: command.id, ok: true, value: 'fixture-sdp' });
+        }
+      },
+    };
+    fake.sender = sender;
+    await fake.ready;
+    if (!sender.isDestroyed()) fake.handlers.get(DIRECT_LINK_LOCAL.REGISTER)!(trustedEvent());
+  }
+  dispose(finish?: (sender: CaptureContents, destroy: () => void) => void) {
+    const sender = fake.sender;
+    fake.sender = undefined;
+    fake.closes++;
+    if (sender) finish?.(sender, () => {});
+  }
   registered(event: { trusted: boolean }) { this.assertSender(event); }
   assertSender(event: { trusted: boolean }) { if (!event.trusted) throw new Error('PERMISSION_DENIED'); }
 } }));
 import { desktopAgentNetRtcRuntime, desktopDirectRuntime } from '../directLink';
 
-// Native startup and sender/lifetime boundary cannot be exercised by the browser-only
-// transport tests. No real windows, sockets, credentials or module resets in unit tier.
-afterEach(() => { desktopDirectRuntime.suspend?.(); fake.commands = []; fake.ready = undefined; vi.useRealTimers(); });
+afterEach(() => { desktopDirectRuntime.suspend?.(); fake.commands = []; fake.ready = undefined; fake.scope = 'initial'; vi.useRealTimers(); });
 const events = (): DirectRuntimeEvents => ({ open: vi.fn(), closed: vi.fn(), message: vi.fn(), drained: vi.fn() });
 
 it('starts one isolated process lazily and routes authorized native frames to their registered peer', async () => {
@@ -35,9 +57,9 @@ it('starts one isolated process lazily and routes authorized native frames to th
   expect(await a.offer()).toBe('fixture-sdp'); expect(await b.offer()).toBe('fixture-sdp');
   expect(fake.starts).toBe(before + 1);
   const receive = fake.handlers.get('direct-link:host:event')!;
-  receive({ trusted: true }, { type: 'open', connection: 'one' });
-  receive({ trusted: true }, { type: 'message', connection: 'unknown', text: 'foreign' });
-  receive({ trusted: true }, { type: 'message', connection: 'one', text: 'authorized' });
+  receive(trustedEvent(), { type: 'open', connection: 'one' });
+  receive(trustedEvent(), { type: 'message', connection: 'unknown', text: 'foreign' });
+  receive(trustedEvent(), { type: 'message', connection: 'one', text: 'authorized' });
   expect(observer.open).toHaveBeenCalledOnce(); expect(observer.message).toHaveBeenCalledExactlyOnceWith('authorized');
   a.send('outbound'); expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'one', text: 'outbound' });
 });
@@ -46,6 +68,15 @@ it('rejects foreign senders before processing any bridge event', async () => {
   const observer = events(), session = desktopDirectRuntime.create('one', observer);
   await session.offer();
   expect(() => fake.handlers.get('direct-link:host:event')!({ trusted: false }, { type: 'open', connection: 'one' })).toThrow('PERMISSION_DENIED');
+  expect(observer.open).not.toHaveBeenCalled();
+});
+
+it('rejects bridge events from a capture window registered to a previous account scope', async () => {
+  const observer = events(), session = desktopDirectRuntime.create('one', observer);
+  await session.offer();
+  const receive = fake.handlers.get(DIRECT_LINK_LOCAL.EVENT)!;
+  fake.scope = 'changed';
+  expect(() => receive(trustedEvent(), { type: 'open', connection: 'one' })).toThrow('TRANSPORT_OWNER_CHANGED');
   expect(observer.open).not.toHaveBeenCalled();
 });
 
@@ -58,9 +89,6 @@ it('does not create a late session after the authenticated owner was suspended d
   expect(fake.commands).toHaveLength(0);
 });
 
-// Capacity regression, unit tier: the lazy Desktop adapter must expose one shared
-// pool and claim a released slot synchronously when an admission callback runs.
-// The shared-package bridge tests cannot catch a wrapper dropping those hooks.
 it('uses the desktop budget and synchronously claims a released native slot', async () => {
   const before = fake.starts, sessions = [];
   let replacement: ReturnType<typeof desktopDirectRuntime.create> | undefined;
@@ -84,9 +112,6 @@ it('uses the desktop budget and synchronously claims a released native slot', as
   } finally { cancel?.(); replacement?.close(); sessions.forEach(session => session.close()); }
 });
 
-// Regression: two transient renderer failures must not disable every peer's direct
-// path until the app restarts. The bridge tests do not cover this native startup
-// gate. Fake time covers cooldown, shared startup and healthy recovery in unit tier.
 it('bounds crash-loop restarts but lets authorized demand recover after a cooldown', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
   const observer = events(), session = desktopDirectRuntime.create('one', observer);
@@ -100,18 +125,17 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
   cancelled.close();
   desktopDirectRuntime.suspend?.();
   await expect(desktopDirectRuntime.create('three', events()).offer()).rejects.toThrow('UNAVAILABLE');
-  vi.setSystemTime(Date.now() - 60 * 60_000); // Clock correction cannot prolong an elapsed cooldown.
+  vi.setSystemTime(Date.now() - 60 * 60_000);
   await vi.advanceTimersByTimeAsync(60_000);
   await expect(stale.offer()).rejects.toThrow('CLOSED');
   await expect(cancelled.offer()).rejects.toThrow('CLOSED');
-  expect(fake.starts).toBe(before); // Cooling down never launches a process by itself.
+  expect(fake.starts).toBe(before);
   await Promise.all([
     desktopDirectRuntime.create('recovered-a', events()).offer(),
     desktopDirectRuntime.create('recovered-b', events()).offer(),
   ]);
   expect(fake.starts).toBe(before + 1);
 
-  // A third rapid crash extends the shared cooldown instead of starting a loop.
   fake.failed!();
   await vi.advanceTimersByTimeAsync(60_000);
   await expect(desktopDirectRuntime.create('still-cooling', events()).offer()).rejects.toThrow('UNAVAILABLE');
@@ -120,7 +144,6 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
   await desktopDirectRuntime.create('stable', events()).offer();
   expect(fake.starts).toBe(before + 2);
 
-  // Continued failures back off to a bounded five minutes, not permanent denial.
   for (const cooldownMs of [240_000, 300_000, 300_000]) {
     fake.failed!();
     const attempts = fake.starts;
@@ -132,7 +155,6 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
     expect(fake.starts).toBe(attempts + 1);
   }
 
-  // A healthy process clears old failures; a later isolated crash gets its retry.
   const stableStarts = fake.starts;
   await vi.advanceTimersByTimeAsync(60_000);
   fake.failed!();
@@ -152,9 +174,9 @@ it('routes Agent-Net WebRTC datagrams on the shared isolated capture process and
   expect(() => receive({ trusted: false }, { type: 'open', connection: 'rtc-1' })).toThrow('PERMISSION_DENIED');
   expect(open).not.toHaveBeenCalled();
 
-  receive({ trusted: true }, { type: 'open', connection: 'rtc-1' });
+  receive(trustedEvent(), { type: 'open', connection: 'rtc-1' });
   expect(open).toHaveBeenCalledOnce();
-  receive({ trusted: true }, { type: 'datagram', connection: 'rtc-1', frame: Uint8Array.of(0, 7, 8) });
+  receive(trustedEvent(), { type: 'datagram', connection: 'rtc-1', frame: Uint8Array.of(0, 7, 8) });
   expect(datagram).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(0, 7, 8));
   expect(session.send(Uint8Array.of(0, 9, 10))).toBe(true);
   expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'rtc-1' });

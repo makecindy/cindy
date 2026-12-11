@@ -1,8 +1,3 @@
-/**
- * IssueConfirmBridge 单测 —— broadcast payload 形状、resolve 命中/未命中、
- * 非法 decision 兜底、超时、按会话清理。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { IssueConfirmBridge } from '../issueConfirmBridge';
@@ -91,7 +86,6 @@ describe('IssueConfirmBridge', () => {
       submissionIdentity: GITHUB_IDENTITY,
       uiLanguage: 'ja',
     });
-    // 多窗口同会话:resolve 后必须广播 DISMISSED 让其它窗口收掉僵尸卡片。
     expect(broadcast).toHaveBeenCalledWith(MAKER_PUSH.INTERACTION_DISMISSED, {
       sessionId: 'sess-1',
       requestId,
@@ -210,7 +204,6 @@ describe('IssueConfirmBridge', () => {
       reason: 'resolved',
       resolvedAs: 'deny',
     });
-    // 已 settle 后重复 resolve 不再命中,也不再重复广播
     const dismissedCount = broadcast.mock.calls.filter(
       ([c]) => c === MAKER_PUSH.INTERACTION_DISMISSED,
     ).length;
@@ -273,7 +266,6 @@ describe('IssueConfirmBridge', () => {
     );
     expect(dismissed).toHaveLength(1);
     expect(dismissed[0][1]).toMatchObject({ sessionId: 'sess-1', reason: 'session_aborted' });
-    // sess-2 仍 pending,resolve 仍可命中
     const req2 = (broadcast.mock.calls[1][1] as { request: { requestId: string } }).request
       .requestId;
     expect(bridge.resolve(req2, { confirmed: false })).toBe(true);
@@ -304,7 +296,7 @@ describe('onDesktopOnlyConfirmPending(#926)', () => {
       { platform: { kind: 'platform', login: 'cindy' } },
     );
     expect(onPending).toHaveBeenCalledWith('feishu_bot_ou_1');
-    await p; // 超时收口,不留挂起 promise
+    await p;
   });
 
   it('未注入回调时行为不变(可选依赖)', async () => {

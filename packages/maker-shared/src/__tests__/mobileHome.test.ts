@@ -29,7 +29,6 @@ function session(id: string, patch: Partial<MobileHomeSessionLike> = {}): Mobile
 }
 
 describe('mobileHome', () => {
-  // Unit: home cards and their drill-down must agree when project != execution cwd.
   it('groups temporary execution directories into their explicit project and filters consistently', () => {
     const tasks = ['/tmp/checkout', '/repo/.cindy-worktrees/branch'].map((workingDir, i) => session(String(i), {
       workingDir, projectDir: '/product', deviceLinkDeviceId: 'mac',
@@ -55,8 +54,6 @@ describe('mobileHome', () => {
     expect(aliases.size).toBe(1);
     expect(() => parseHostProjectAliases('pc:one', {})).toThrow();
   });
-  // #6916: existing grouping tests only exercised directory names. A host alias must
-  // change visible titles/search, without changing project identity (unit tier).
   it('uses device-scoped project aliases for titles and search, and falls back after clearing', () => {
     const sessions = ['mac-a', 'mac-b'].map((deviceLinkDeviceId) => session(deviceLinkDeviceId, {
       deviceLinkDeviceId,
@@ -196,8 +193,6 @@ describe('mobileHome', () => {
   });
 
   it('groups worktree sessions into the base repo project instead of a random worktree card', () => {
-    // Slack / 定时任务这类自动建 worktree 的会话,workingDir 是 `<主仓>/.cindy-worktrees/<随机名>`。
-    // 不折叠的话首页会多出「serene-lovelace」这种随机名项目卡(与桌面侧栏口径不一致)。
     const home = buildMobileHomePresentation({
       devices: [{ canOpen: true, deviceId: 'mac-a', name: 'Mac A' }],
       sessions: [
@@ -238,8 +233,6 @@ describe('mobileHome', () => {
   });
 
   it('keeps the Windows drive-root separator so C:\\ and c:/ merge into one card', () => {
-    // 盘符根特例:去尾分隔符不能把 C:\ / c:/ 削成 drive-relative 的 C: —— 否则丢掉 Windows 路径特征、
-    // 盘符大小写无法归一,两条盘符根会话又会拆成两张卡。
     const home = buildMobileHomePresentation({
       devices: [{ canOpen: true, deviceId: 'pc-a', name: 'PC A' }],
       sessions: [
@@ -307,8 +300,6 @@ describe('mobileHome', () => {
   });
 
   it('claims a stale-device session into the selected current device instead of dropping it before grouping', () => {
-    // 归并必须贯穿到 matchesSelectedDevice / 概览:选中当前设备时,带旧 deviceId 但设备名唯一匹配的
-    // 会话不能在分组前按原始 id 被过滤掉(否则本 PR 的归并在「选中具体设备」这个最常见视图里无效)。
     const home = buildMobileHomePresentation({
       devices: [{ canOpen: true, deviceId: 'current-mac', name: 'Lizi Mac', state: 'ready' }],
       selectedDeviceId: 'current-mac',
@@ -331,13 +322,10 @@ describe('mobileHome', () => {
     expect(home.projects.map((project) => [project.key, project.deviceId, project.sessions.map((item) => item.session.id)])).toEqual([
       ['device:current-mac:/repo/app', 'current-mac', ['current', 'stale']],
     ]);
-    // 概览按归一化后的设备统计:两条会话都归到当前设备,只算 1 台设备、2 条会话。
     expect([home.overview.all, home.overview.devices]).toEqual([2, 1]);
   });
 
   it('routes the merged project card to the current deviceId even when the newest session is stale', () => {
-    // 卡片 deviceId 取自归一化后的会话:最新一条是旧 deviceId 会话时,deviceId 仍必须是当前设备,
-    // 否则首页「查看全部」会带着已不存在的旧 deviceId 跳转到一台空设备。
     const home = buildMobileHomePresentation({
       devices: [{ canOpen: true, deviceId: 'current-mac', name: 'Lizi Mac', state: 'ready' }],
       sessions: [
@@ -362,8 +350,6 @@ describe('mobileHome', () => {
   });
 
   it('does not merge two unknown same-name devices into one project card', () => {
-    // 只在设备名唯一匹配「当前设备」时才认领;两台都不在当前设备列表、但同名的历史 / 离线设备,
-    // 不能仅凭设备名合并,否则会把两台设备的同名工程错并成一张卡,破坏按设备维度的分组。
     const home = buildMobileHomePresentation({
       devices: [],
       sessions: [
@@ -389,8 +375,6 @@ describe('mobileHome', () => {
   });
 
   it('does not claim stale sessions when two stale devices share a name matching one current device', () => {
-    // stale 侧同名歧义:两台旧机都叫 MacBook Pro、当前也有一台 MacBook Pro —— 无法判断该并到哪台,
-    // 保守不认领,各自保留物理 id,避免把两台不同机器错并成一张卡。
     const home = buildMobileHomePresentation({
       devices: [{ canOpen: true, deviceId: 'current-mbp', name: 'MacBook Pro', state: 'ready' }],
       sessions: [
@@ -412,7 +396,6 @@ describe('mobileHome', () => {
         session('u', { deviceLinkDeviceId: 'stale-x', deviceLinkDeviceName: 'unknown', workingDir: '/repo/app' }),
       ],
     });
-    // placeholder 名不参与设备身份匹配 —— 不能把两台「未命名」设备当同一台并起来。
     expect(home.projects.map((project) => [project.key, project.deviceId])).toEqual([
       ['device:stale-x:/repo/app', 'stale-x'],
     ]);
@@ -482,8 +465,6 @@ describe('mobileHome', () => {
   });
 
   it('falls back to the device-link preview when no loaded message preview exists', () => {
-    // 首页 idle 会话消息未 load(messagePreviewIndex 无值),改用 device-link 带的 session.preview。
-    // dialogue 会话进 chats,其 item.messagePreview 应等于该预览。
     const home = buildMobileHomePresentation({
       now: Date.parse('2026-01-01T00:10:00.000Z'),
       sessions: [
@@ -519,7 +500,6 @@ describe('mobileHome', () => {
   });
 
   it('searches the device-link preview so idle rows are not filtered out', () => {
-    // 首页 idle 行显示的是 session.preview;搜索同一段可见文字必须命中(haystack 与展示同源)。
     const sessions = [
       session('chat-1', {
         deviceLinkDeviceId: 'mac-a',
@@ -541,8 +521,6 @@ describe('mobileHome', () => {
     expect(home.chats.map((item) => item.session.id)).toEqual(['chat-1']);
   });
 
-  // 首页与设备详情页两条列表管线是对称的:任何一侧只改展示不改 haystack,
-  // 都会留下「搜得到的 ≠ 看得到的」(PR #1031 review P1)。
   it('搜索按行上显示的标题匹配,内部哨兵不进 haystack', () => {
     const sessions = [
       session('s-sentinel', { title: 'New Maker', workspaceKind: 'dialogue', workingDir: null }),
@@ -589,15 +567,12 @@ describe('mobileHome', () => {
 
     expect(home.projects).toHaveLength(1);
     const rows = home.projects[0].sessions;
-    // 3 次 run 折叠成 1 个组行,组行出现在组内最新一条(run-3)的位置,即 manual 之前。
-    // 项目侧折叠 scope 用项目分桶键(设备 + 归一化路径),组 key 带该前缀。
     expect(rows.map((item) => item.automationGroup?.key ?? item.session.id))
       .toEqual(['device:mac-a:/repo/app|schedule:sched-1', 'manual']);
     const group = rows[0].automationGroup;
     expect(group?.sessionCount).toBe(3);
     expect(group?.items.map((item) => item.session.id)).toEqual(['run-3', 'run-2', 'run-1']);
     expect(rows[0].title).toBe('每日巡检');
-    // 项目卡的会话数按真实会话数聚合,不按折叠后的行数。
     expect(home.projects[0].sessionCount).toBe(4);
   });
 
@@ -618,14 +593,11 @@ describe('mobileHome', () => {
       ],
     });
 
-    // 置顶行不参与折叠;单次运行的任务不成组,保持普通会话行。
     expect(home.pinned.map((item) => [item.session.id, item.automationGroup])).toEqual([['pinned-run', undefined]]);
     expect(home.projects[0].sessions.map((item) => [item.session.id, item.automationGroup])).toEqual([['solo-run', undefined]]);
   });
 
   it('keeps the latest run as primary when an older successful run is unread', () => {
-    // 旧 run 未读(primary 选中它)+ 新 run 已读:组行与项目卡的活动时间必须跟最新一条,
-    // 否则该项目卡会按旧时间排到别的项目后面(P2 回归)。
     const scheduleInfo = (latestRunAt: number, unread: boolean) => ({
       scheduleId: 'sched-1',
       scheduleName: '每日巡检',
@@ -648,14 +620,12 @@ describe('mobileHome', () => {
     });
 
     const row = home.projects[0].sessions[0];
-    // 成功未读不改变组头代理，展开子行仍能看到旧运行。
     expect(row.automationGroup?.primarySessionId).toBe('new-read');
     expect(row.lastActivityAt).toBe('2026-01-01T12:00:00.000Z');
     expect(home.projects[0].latestActivityAt).toBe('2026-01-01T12:00:00.000Z');
   });
 
   it('keeps the latest primary when an older run waits for interaction, matching desktop', () => {
-    // 与 Desktop 一致，旧运行的待处理交互保留在展开子行。
     const scheduleInfo = (latestRunAt: number) => ({
       scheduleId: 'sched-1',
       scheduleName: '每日巡检',
@@ -679,13 +649,10 @@ describe('mobileHome', () => {
 
     const row = home.projects[0].sessions[0];
     expect(row.automationGroup?.primarySessionId).toBe('new-idle');
-    // 组行活动时间仍取组内最新,不因 primary 是旧 run 而回退。
     expect(row.lastActivityAt).toBe('2026-01-01T12:00:00.000Z');
   });
 
   it('partitions the same schedule by project so runs in a previous workingDir stay on that project card', () => {
-    // 任务改过项目目录:同 scheduleId 的 run 分布在两个 workingDir,必须各项目内各自成组,
-    // 原项目不丢行、计数不漂移(P2 回归)。
     const scheduleInfo = (latestRunAt: number) => ({
       scheduleId: 'sched-1',
       scheduleName: '每日巡检',
@@ -721,8 +688,6 @@ describe('mobileHome', () => {
   });
 
   it('scopes legacy fallback automation grouping by device so same-named tasks on two devices stay apart', () => {
-    // 无 scheduleIndex 的 legacy 会话只能靠 [Schedule] 标题 + workingDir 兜底分组;
-    // 两台设备同路径同任务名时必须各自成组,不能跨设备错并。
     const legacy = (id: string, deviceId: string, deviceName: string, updatedAt: string) => session(id, {
       deviceLinkDeviceId: deviceId,
       deviceLinkDeviceName: deviceName,
@@ -743,7 +708,6 @@ describe('mobileHome', () => {
       ],
     });
 
-    // 同 workingDir 但不同设备 → 两张项目卡,各自折叠成一个组,互不混入。
     const groupsByProject = home.projects.map((project) =>
       project.sessions.map((item) => item.automationGroup?.items.map((child) => child.session.id)));
     expect(groupsByProject).toEqual([
@@ -753,8 +717,6 @@ describe('mobileHome', () => {
   });
 
   it('marks the no-device empty state as the remote-access onboarding kind', () => {
-    // 无可用设备是「首次使用 / 产品模式说明」级空态:客户端按 emptyKind=noDevice
-    // 渲染连接引导,文案讲清手机版当前是电脑端 Cindy 的远程入口。
     const home = buildMobileHomePresentation({ devices: [], sessions: [] });
 
     expect(home.emptyKind).toBe('noDevice');
@@ -784,7 +746,6 @@ describe('mobileHome', () => {
       ...patch,
     });
 
-    // 全部离线 → offline 引导(打开电脑上的 Cindy)。
     const offline = buildMobileHomePresentation({
       devices: [device('mac-a', 'offline', { statusDetail: '3 小时前在线' })],
       sessions: [],
@@ -795,7 +756,6 @@ describe('mobileHome', () => {
     });
     expect(offline.emptyTitle).toBe('打开电脑上的 Cindy');
 
-    // 在线但没开远程控制 → 精确到开关的一步引导,copy 指名设备。
     const remoteDisabled = buildMobileHomePresentation({
       devices: [device('mac-a', 'offline'), device('Mac Studio', 'remote_disabled')],
       sessions: [],
@@ -805,7 +765,6 @@ describe('mobileHome', () => {
     expect(remoteDisabled.emptyTitle).toBe('在电脑上允许远程控制');
     expect(remoteDisabled.emptyCopy).toContain('「Mac Studio」');
 
-    // 被撤销访问优先于其它一切(用户显式动作需正面回应)。
     const revoked = buildMobileHomePresentation({
       devices: [device('mac-a', 'remote_disabled'), device('MacBook', 'access_revoked')],
       sessions: [],
@@ -817,8 +776,6 @@ describe('mobileHome', () => {
   });
 });
 
-// Unit: the actual phone home entry and project drill-down must agree for old
-// dialogue lanes and project/worktree lanes. Previous coverage only used cwd/projectDir.
 it.each(['dialogue', 'project'] as const)('uses group display membership on the actual home pipeline (%s)', workspaceKind => {
   const lane = session('group-lane', { source: 'bot', workspaceKind,
     workingDir: '/legacy/execution', projectDir: '/legacy/execution', deviceLinkDeviceId: 'mac',

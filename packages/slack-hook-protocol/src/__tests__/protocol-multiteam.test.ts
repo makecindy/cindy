@@ -1,14 +1,3 @@
-/**
- * slack-hook-protocol 多 workspace 绑定(multi-team)增量测试:
- *   1. 新帧 bind.state 构造 -> 序列化 -> 解析 round-trip 与形状约束
- *   2. bind.revoke 放宽: 空对象(老语义)与 { teamId }(按 team)都合法,
- *      多余键仍拒收
- *   3. hello.features / bind.start.teamId / bind.update.teamId /
- *      prefs.set.teamId / prefs.state 条目 teamId / tool.request.teamId /
- *      TaskSource.teamId+teamName 的可选字段校验
- *   4. 兼容回归: 不带任何新字段的老帧全部照常通过(老端行为不变)
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -115,7 +104,6 @@ describe('可选 teamId 字段族', () => {
         features: [HOOK_FEATURE_MULTI_TEAM],
       }),
     );
-    // 缺省 = 老客户端, 照常通过
     roundTrip(
       makeHello({ deviceId: 'd-1', deviceName: 'dev', workspaces: [], agents: ['claude-code'] }),
     );
@@ -133,7 +121,6 @@ describe('可选 teamId 字段族', () => {
         defaultWorkspace: 'cindy',
       }),
     );
-    // 缺省 / 显式 null = 无默认, 都照常通过(旧 desktop 不发本字段)
     roundTrip(
       makeHello({ deviceId: 'd-1', deviceName: 'dev', workspaces: ['chat'], agents: ['cc'] }),
     );
@@ -152,8 +139,6 @@ describe('可选 teamId 字段族', () => {
       workspaces: ['chat'],
       agents: ['cc'],
     });
-    // 清单外的别名必须拒收: server 只能派发 workspaces 内的别名, 默认值若能
-    // 指向清单外, 就绕过了该约束(server 侧派发校验的唯一依据)。
     expectReject(
       { ...msg, payload: { ...msg.payload, defaultWorkspace: 'not-registered' } },
       'hello.defaultWorkspace',

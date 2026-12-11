@@ -105,7 +105,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'codex',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'gpt-6-astra',
     workspaceKind: 'project',
     useWorktree: false,
@@ -154,8 +153,6 @@ function createRunnerHarness(
     resolveDefaultModelRoute: opts.resolveDefaultModelRoute,
     projectForNewTask: opts.projectForNewTask,
   });
-  // 回退分支会把存量 project 形态任务的分类自愈写回 dialogue —— 用 fake
-  // scheduler 捕获 update 调用
   const schedulerUpdate = vi.fn(async () => ({}) as never);
   runner.attachScheduler({
     update: schedulerUpdate,
@@ -194,7 +191,6 @@ describe('MakerScheduleRunner workingDir fallback(未指定目录回退 dialogue
 
     await fireToCompletion(runner, baseSchedule({ workingDir: undefined }), h);
 
-    // 存量坏数据自愈:project 形态走了回退 → 分类落库改成 dialogue
     expect(schedulerUpdate).toHaveBeenCalledWith('schedule-1', {
       workspaceKind: 'dialogue',
     });
@@ -217,7 +213,6 @@ describe('MakerScheduleRunner workingDir fallback(未指定目录回退 dialogue
     );
   });
 
-  // Unit: a fresh PR follow-up runs in a checkout independent of its visible project.
   it.each(['/projects/cindy', null])('keeps checkout cwd and persists catalog membership %s', async projectDir => {
     const h = createSessionHarness();
     const workspaceKind = projectDir ? 'project' as const : 'dialogue' as const;

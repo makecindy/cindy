@@ -1,4 +1,3 @@
-/** Hooks 的格式兼容、路径转换与增量判据；检测和转换必须共用，避免反复提示或漏掉新增内容。 */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
@@ -9,7 +8,6 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** 兼容旧平铺 JSON，但顶层 description 是元数据，不能转换成事件。 */
 export function extractCodexEvents(root: Record<string, unknown>): Record<string, unknown> {
   if (isPlainObject(root.hooks)) return root.hooks;
   return Object.fromEntries(
@@ -17,7 +15,6 @@ export function extractCodexEvents(root: Record<string, unknown>): Record<string
   );
 }
 
-/** 保留 #7169 对存量 settings.hooks.hooks 的修复；已有外层事件优先。 */
 export function unwrapNestedClaudeHooks(hooks: Record<string, unknown>): Record<string, unknown> {
   if (!isPlainObject(hooks.hooks)) return hooks;
   const { hooks: nested, ...events } = hooks;
@@ -36,7 +33,6 @@ export async function readHookJson(file: string): Promise<Record<string, unknown
   }
 }
 
-/** TOML 只读：转换不重写用户的原生配置、注释或其它设置。语法错误交给调用方处理。 */
 export async function readCodexTomlHooks(codexDir: string, requireValidEvents = false): Promise<Record<string, unknown>> {
   try {
     const parsed = parseToml(await fs.readFile(path.join(codexDir, 'config.toml'), 'utf8'));
@@ -50,7 +46,6 @@ export async function readCodexTomlHooks(codexDir: string, requireValidEvents = 
       if (Array.isArray(groups) && groups.every(group => isPlainObject(group) && Array.isArray(group.hooks))) {
         events[name] = groups;
       } else if (requireValidEvents && /^[A-Z]/.test(name)) {
-        // Native options such as hooks.state are not lifecycle events.
         throw new Error('Invalid hook event in config.toml: ' + name);
       }
     }
@@ -76,10 +71,6 @@ function rewriteHookEntry(entry: unknown, direction: MigrationDirection): unknow
   return entry;
 }
 
-/**
- * 保留转换器原有的事件级“不覆盖”契约：JSON / TOML 任一来源已有同名事件即跳过。
- * 不比较或合并事件内部的 matcher / handler，避免重复安装语义等价的命令。
- */
 export function missingHookEvents(
   source: Record<string, unknown>,
   targets: Record<string, unknown>[],
@@ -92,7 +83,6 @@ export function missingHookEvents(
   );
 }
 
-/** 只添加缺失事件，已有事件整体保留，包括用户的 matcher 与 handler 数组。 */
 export function appendHookEvents(
   target: Record<string, unknown>,
   additions: Record<string, unknown>,
@@ -104,7 +94,6 @@ export function appendHookEvents(
   return result;
 }
 
-/** 和复制器保持一致：只检查平铺普通文件；空目录、子目录与已有同名目标都没有复制增量。 */
 export async function hasMissingHookScripts(source: string, target: string): Promise<boolean> {
   let entries;
   try {

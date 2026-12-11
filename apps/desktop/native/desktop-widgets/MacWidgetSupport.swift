@@ -2,10 +2,6 @@ import Foundation
 import SwiftUI
 import WidgetKit
 
-// The Mac desktop widgets: the phone's subscription quota and daily usage widgets
-// (`apps/mobile/plugins/usage-widgets`), fed by the Mac they run on. Everything that
-// differs from the phone lives here; build.mjs compiles it with the shared sources.
-
 @main
 struct CindyDesktopWidgetsBundle: WidgetBundle {
   var body: some Widget {
@@ -15,9 +11,6 @@ struct CindyDesktopWidgetsBundle: WidgetBundle {
 }
 
 extension WidgetStore {
-  /// The store the desktop app writes (`desktopWidgets.ts`): the same `UsageWidgetStore` shape
-  /// the phone app keeps, with this Mac as its only computer. The extension's sandbox only
-  /// opens this one folder, read-only, and the path inside it is home-relative.
   static var fileURL: URL? {
     guard let relative = Bundle.main.object(forInfoDictionaryKey: "CindyWidgetDataPath") as? String,
           let home = realHomeDirectory()
@@ -25,14 +18,12 @@ extension WidgetStore {
     return home.appendingPathComponent(relative).appendingPathComponent("usage-widget-snapshot.json")
   }
 
-  /// A sandboxed process's home is its container; the exception is relative to the real one.
   private static func realHomeDirectory() -> URL? {
     guard let entry = getpwuid(getuid()), let dir = entry.pointee.pw_dir else { return nil }
     return URL(fileURLWithPath: String(cString: dir), isDirectory: true)
   }
 }
 
-/// Mac wording where the phone's speaks of connecting to a computer.
 enum MacWidgetText {
   private static let table: [String: [String: String]] = [
     "zh-Hans": [

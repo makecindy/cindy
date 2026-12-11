@@ -171,7 +171,7 @@ describe('market installed location matching', () => {
       { ...local, name: 'Gws-Calendar', registryEntry: null },
       { ...local, name: 'Gws-Calendar', registrySkillName: 'other-market-skill' },
       { ...local, name: market.name, registrySkillName: 'other-market-skill' },
-      { ...local, name: 'Gws-Calendar' }, // Old scan without registry slug: exact match only.
+      { ...local, name: 'Gws-Calendar' },
     ];
     render(<MarketLocalSkills skill={{ ...market, isMine: true }} />);
     expect(screen.queryByRole('switch')).toBeNull();

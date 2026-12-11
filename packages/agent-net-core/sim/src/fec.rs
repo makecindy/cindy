@@ -1,19 +1,9 @@
-//! kcp-go / kcptun 的前向纠错层，只用来给 KCP 对比加上它最常见的部署方式，不进入产品。
-//!
-//! 格式照 kcp-go：每个包前加 `[分片号 4][类型 2]`，数据片再加 `[长度 2]`（含这两个字节本身）。
-//! 每凑够 `data` 个数据片，生成 `parity` 个 Reed-Solomon 校验片；同组收到任意 `data` 片就能还原其余数据片。
-//! kcptun 默认 10 + 3。和 kcp-go 一样，凑不满一组时不发校验片，也没有超时补发。
-//!
-//! 编码矩阵用 [单位阵; Cauchy 阵]，任意 `data` 行都可逆，和 kcp-go 用的 klauspost/reedsolomon 恢复能力相同。
-
 use std::collections::BTreeMap;
 
 const TYPE_DATA: u16 = 0xf1;
 const TYPE_PARITY: u16 = 0xf2;
 pub const HEADER_LEN: usize = 6;
-/// 数据片比校验片多两字节长度，KCP 的 MTU 要扣掉这么多。
 pub const DATA_HEADER_LEN: usize = HEADER_LEN + 2;
-/// 接收方保留最近这么多组，足够覆盖重排序，内存也有上限。
 const KEPT_GROUPS: u32 = 64;
 
 struct Field {
@@ -56,7 +46,6 @@ struct Codec {
 }
 
 impl Codec {
-    /// 编码矩阵第 `row` 行：前 `data` 行是单位阵，之后是 Cauchy 阵 `1 / (x ^ y)`，x 和 y 取不同的值。
     fn coefficient(&self, row: usize, column: usize) -> u8 {
         if row < self.data {
             return (row == column) as u8;
@@ -80,7 +69,6 @@ impl Codec {
             .collect()
     }
 
-    /// `present` 是已收到的分片（下标、内容），至少 `data` 个。返回缺失的数据片（下标、内容）。
     fn reconstruct(&self, present: &[(usize, &[u8])], length: usize) -> Vec<(usize, Vec<u8>)> {
         let chosen = &present[..self.data];
         let n = self.data;
@@ -147,7 +135,6 @@ impl Fec {
         (self.codec.data + self.codec.parity) as u32
     }
 
-    /// 给一个 KCP 包加头，凑满一组时附带校验片。
     pub fn encode(&mut self, packet: &[u8], out: &mut Vec<Vec<u8>>) {
         let mut shard = Vec::with_capacity(packet.len() + 2);
         shard.extend_from_slice(&((packet.len() + 2) as u16).to_le_bytes());
@@ -172,7 +159,6 @@ impl Fec {
         packet
     }
 
-    /// 处理一个收到的包，把能交给 KCP 的内容（原包或还原出的包）放进 `out`。
     pub fn decode(&mut self, packet: &[u8], out: &mut Vec<Vec<u8>>) {
         if packet.len() < HEADER_LEN {
             return;
@@ -183,7 +169,6 @@ impl Fec {
         let group_id = seq / self.group_size();
         let index = (seq % self.group_size()) as usize;
         if group_id + KEPT_GROUPS <= self.newest_group {
-            // 太旧的组已经丢弃，数据片照样交给 KCP。
             if kind == TYPE_DATA {
                 Self::unwrap_data(body, out);
             }
@@ -224,7 +209,6 @@ impl Fec {
         let present: Vec<(usize, &[u8])> = padded.iter().map(|(i, shard)| (*i, shard.as_slice())).collect();
         for (index, shard) in self.codec.reconstruct(&present, length) {
             Self::unwrap_data(&shard, out);
-            // 记下来，原片晚到时不再重复交给 KCP。
             group.shards.insert(index, shard);
         }
     }
@@ -244,7 +228,6 @@ impl Fec {
 mod tests {
     use super::*;
 
-    /// 一组 13 片里任意丢 3 片，都能还原出全部 10 个数据片。
     #[test]
     fn any_three_losses_recover() {
         let packets: Vec<Vec<u8>> = (0..10u8).map(|i| (0..(50 + i as usize * 37)).map(|j| (j as u8).wrapping_mul(i + 3)).collect()).collect();

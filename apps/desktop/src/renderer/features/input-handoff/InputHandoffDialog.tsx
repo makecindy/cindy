@@ -1,9 +1,3 @@
-/**
- * The 代输入 dialog, opened from the strip above the composer. The verified
- * source stays visible (lock + site, or the app) while the purpose, details
- * and fields scroll together. Closing it leaves the handoff strip until done.
- */
-
 import type { ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, AppWindow, Globe, Lock, QrCode, SquareTerminal } from 'lucide-react';
@@ -15,14 +9,10 @@ import { inputHandoffPlace, inputHandoffPlaceKind } from './inputHandoffModel';
 export interface InputHandoffDialogProps {
   open: boolean;
   snapshot: InputHandoffSnapshot;
-  /** This device cannot send input to the computer running the task. */
   inputBlocked: boolean;
   error: string | null;
-  /** The step itself: fields, the QR code, a sign-in code or the picture. */
   children: ReactNode;
-  /** Primary and Cancel; absent on steps whose own content holds the actions. */
   footer?: ReactNode;
-  /** Quiet links under the footer (see the window, live view). */
   links?: ReactNode;
   onClose: () => void;
 }
@@ -132,7 +122,6 @@ function InputHandoffDialogDetails({
   );
 }
 
-/** Lock + host for a secure site; otherwise the origin or the app, as the owner checks it. */
 export function InputHandoffPlace({ label, secure }: { label: string; secure: boolean }) {
   return (
     <p className="flex min-w-0 items-center gap-1 text-12 text-[var(--text-secondary)]">

@@ -234,7 +234,6 @@ it.each([
       else h.tick.mockRejectedValueOnce(new Error("CLIPBOARD_CONFLICT"));
       await act(async () => vi.advanceTimersByTimeAsync(1500));
       expect(latest.safetyNotice).toBe(notice);
-      // An idle tick accepts no new snapshot and must preserve its diagnosis.
       await act(async () => vi.advanceTimersByTimeAsync(1500));
       expect(latest.safetyNotice).toBe(notice);
       h.tick.mockImplementationOnce(async () => h.trace(stage));

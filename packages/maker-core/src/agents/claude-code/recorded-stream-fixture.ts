@@ -1,20 +1,8 @@
 import { countWideChars } from '../shared/calibrated-token-speed.js';
 
-/**
- * A real Claude Code stream reduced to what speed measurement reads: when each
- * main-thread event arrived, how many characters it carried, and the usage every
- * request reported. No text survives, so a recording can be kept in the
- * repository and replayed by tests and `scripts/token-speed-replay.ts`.
- *
- * Events are `[ms since the first event, code, ...]`:
- * `m` message_start · `b` index, block type · `d` index, delta kind, narrow chars, wide chars ·
- * `n` index, provider-estimated thinking tokens · `e` index · `u` output tokens, thinking tokens ·
- * `r` turn result.
- */
 export interface RecordedStream {
   format: 'claude-stream-timing/1';
   model: string;
-  /** How it was recorded: SDK version, thinking display, what the turn did. */
   note: string;
   events: RecordedEvent[];
 }
@@ -29,7 +17,6 @@ export type RecordedEvent =
   | [number, 'u', number, number]
   | [number, 'r'];
 
-/** One message as the Agent SDK delivers it, with its arrival time. */
 export interface TimedSdkMessage {
   t: number;
   msg: { type?: string; parent_tool_use_id?: string | null; event?: Record<string, unknown> };
@@ -44,7 +31,6 @@ interface StreamEventShape {
   usage?: { output_tokens?: number; output_tokens_details?: { thinking_tokens?: number } };
 }
 
-/** Strips a captured SDK stream down to timing and sizes. Subagent output is dropped. */
 export function compactRecordedStream(lines: TimedSdkMessage[], note: string): RecordedStream {
   const events: RecordedEvent[] = [];
   let model = '';
@@ -76,7 +62,6 @@ export function compactRecordedStream(lines: TimedSdkMessage[], note: string): R
         if (!kind || typeof text !== 'string' || text.length === 0) break;
         const wide = countWideChars(text);
         const last = events.at(-1);
-        // Deltas that arrived in the same millisecond measure the same as one.
         if (last && last[1] === 'd' && last[0] === at && last[2] === index && last[3] === kind) {
           last[4] += text.length - wide;
           last[5] += wide;
@@ -98,7 +83,6 @@ export function compactRecordedStream(lines: TimedSdkMessage[], note: string): R
   return { format: 'claude-stream-timing/1', model, note, events };
 }
 
-/** Rebuilds SDK messages that measure exactly like the recorded ones. */
 export function expandRecordedStream(stream: RecordedStream): TimedSdkMessage[] {
   let toolCalls = 0;
   const streamEvent = (t: number, event: Record<string, unknown>): TimedSdkMessage =>

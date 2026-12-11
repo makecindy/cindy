@@ -33,23 +33,9 @@ import {
 import { serializeSpeakerFilterStorage, speakerFilterPrefsKey as prefsKey, speakerProfileKey as profileKey } from './mobileSpeakerFilterStorage';
 import { logMobileVoice } from './mobileVoiceDiagnostics';
 
-/*
- * "Recognize my voice" on mobile. Same models, thresholds and gate as desktop;
- * inference runs through ONNX Runtime in the cindy-speaker-onnx module.
- *
- * Audio forwarding waits for saved preferences and the voiceprint before
- * choosing its gate; microphone capture may buffer locally meanwhile.
- * Model loading stays lazy; failures still pass through.
- *
- * The voiceprint is biometric data: it stays on this device, in the OS
- * keychain/keystore through SecureStore, one per account, and is never
- * synced, uploaded or logged.
- */
-
 export type MobileSpeakerModelState = 'missing' | 'downloading' | 'ready' | 'failed';
 
 export type MobileSpeakerFilterSnapshot = {
-  /** False on binaries built before the native module existed. */
   supported: boolean;
   hydrated: boolean;
   enabled: boolean;
@@ -129,10 +115,6 @@ function modelPath(asset: SpeakerModelAsset): string | null {
   return dir ? `${dir}${speakerModelLocalName(asset)}` : null;
 }
 
-/**
- * Loads this account's switch, voiceprint and model presence into memory.
- * Safe to call often; follows account switches by itself.
- */
 export function hydrateMobileSpeakerFilter(): Promise<void> {
   ownerSubscription ??= subscribeMobileAuthOwner(() => {
     void hydrateMobileSpeakerFilter();
@@ -190,8 +172,6 @@ export function hydrateMobileSpeakerFilter(): Promise<void> {
 }
 
 async function readPrefs(accountKey: string): Promise<{ enabled: boolean; strictnessOverride?: SpeakerGateStrictness }> {
-  // Storage failures must reach hydration so the next call retries. Only a
-  // missing or invalid record should count as successfully loaded defaults.
   const raw = await AsyncStorage.getItem(prefsKey(accountKey));
   if (!raw) return { enabled: false };
   try {
@@ -221,8 +201,6 @@ async function writePrefs(): Promise<void> {
 }
 
 function restoreSavedPrefs(): void {
-  // Overlapping optimistic edits can all fail. Only a completed write is a
-  // rollback baseline, including the other setting stored in the same record.
   update({
     enabled: savedPrefs.enabled,
     strictness: savedPrefs.strictnessOverride ?? DEFAULT_SPEAKER_GATE_STRICTNESS,
@@ -235,7 +213,6 @@ async function readProfile(accountKey: string): Promise<Profile | null> {
   if (!raw) return null;
   try {
     const stored = JSON.parse(raw) as Partial<StoredProfile>;
-    // A voiceprint from another embedding model cannot be compared: re-enroll.
     if (stored.version !== 1 || stored.modelSha256 !== speakerModelAsset('embedding').sha256) return null;
     if (typeof stored.embedding !== 'string') return null;
     const embedding = base64ToFloat32(stored.embedding);
@@ -260,13 +237,11 @@ export async function setMobileSpeakerFilterEnabled(enabled: boolean): Promise<v
     throw error;
   }
   if (!isMobileAuthOwnerCurrent(owner)) return;
-  // The models are fetched the first time the user turns the filter on.
   if (snapshot.enabled && (snapshot.modelState === 'missing' || snapshot.modelState === 'failed')) {
     void downloadMobileSpeakerModels();
   }
 }
 
-/** `null` restores the version default. */
 export async function setMobileSpeakerFilterStrictness(strictness: SpeakerGateStrictness | null): Promise<void> {
   const owner = getMobileAuthOwner();
   await hydrateMobileSpeakerFilter();
@@ -300,7 +275,6 @@ async function modelsInstalled(): Promise<boolean> {
   return true;
 }
 
-/** Starts (or joins) the one-time model download. */
 export function downloadMobileSpeakerModels(): Promise<void> {
   if (!snapshot.supported) return Promise.resolve();
   if (downloading) return downloading;
@@ -333,7 +307,6 @@ export function cancelMobileSpeakerModelDownload(): void {
 }
 
 class ModelDownloadError extends Error {
-  /** null = cancelled by the user. */
   constructor(readonly kind: MobileSpeakerFilterSnapshot['downloadError'] | null) {
     super(kind ?? 'cancelled');
   }
@@ -398,7 +371,6 @@ async function downloadOne(
       if (Date.now() - lastProgressAt > DOWNLOAD_STALL_MS) stop('network');
     }, 5_000);
   });
-  // Only the race observes this; once the download settled it may never fire.
   stopped.catch(() => undefined);
   try {
     const result = await Promise.race([task.downloadAsync(), stopped]);
@@ -407,13 +379,11 @@ async function downloadOne(
     if (result.status !== 200) throw new ModelDownloadError('network');
     const info = await FileSystem.getInfoAsync(partial);
     if (!info.exists || info.size !== asset.bytes) throw new ModelDownloadError('checksum');
-    // The file only becomes visible to the gate after its content hash matched.
     if ((await sha256File(partial)) !== asset.sha256) throw new ModelDownloadError('checksum');
     if (signal.aborted) throw new ModelDownloadError(null);
     await FileSystem.deleteAsync(target, { idempotent: true });
     await FileSystem.moveAsync({ from: partial, to: target });
   } catch (error) {
-    // Wait for native I/O to stop before deleting its destination or retrying.
     await cancelling;
     await FileSystem.deleteAsync(partial, { idempotent: true }).catch(() => undefined);
     if (error instanceof ModelDownloadError) throw error;
@@ -432,11 +402,9 @@ async function removeStaleModels(dir: string): Promise<void> {
       await FileSystem.deleteAsync(`${dir}${name}`, { idempotent: true }).catch(() => undefined);
     }
   } catch {
-    // Retried on the next download.
   }
 }
 
-/** Runner that loads both models on first use and reuses them afterwards. */
 const runner: SpeakerOnnxRunner = {
   async run(model, inputs) {
     await ensureModelsLoaded();
@@ -444,7 +412,6 @@ const runner: SpeakerOnnxRunner = {
   },
 };
 
-/** Enrollment also needs a deadline; the live gate's shorter deadline is not used there. */
 async function withInferenceTimeout<T>(operation: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -463,8 +430,6 @@ function ensureModelsLoaded(): Promise<void> {
   if (!vad || !embedding) return Promise.reject(new Error('speaker models are not installed'));
   const loading = withInferenceTimeout(loadSpeakerModels({ vad, embedding })).catch(async (error: unknown) => {
     if (modelsLoaded === loading) {
-      // The OS can purge cache after hydration. Repair on load failure without
-      // adding filesystem I/O to every inference call or microphone startup.
       const revision = downloadRevision;
       const installed = await modelsInstalled();
       if (modelsLoaded === loading) {
@@ -481,7 +446,6 @@ function ensureModelsLoaded(): Promise<void> {
   return loading;
 }
 
-/** Loads the models ahead of the first chunk (call from voice prewarm). */
 export function warmMobileSpeakerFilter(): void {
   void hydrateMobileSpeakerFilter().then(() => {
     if (snapshot.enabled && snapshot.enrolled && snapshot.modelState === 'ready') {
@@ -490,13 +454,6 @@ export function warmMobileSpeakerFilter(): void {
   });
 }
 
-/**
- * The gate for one dictation run. Await saved state so the first run after
- * launch/account switch uses the user's setting. Bound storage stalls without
- * waiting for model download or native model loading before opening the mic.
- * `onFiltered` runs each time a stretch of speech is muted, so the screen can
- * tell the user why those words are missing.
- */
 export async function createMobileSpeakerGate(onFiltered?: () => void): Promise<SpeakerGate | undefined> {
   const owner = getMobileAuthOwner();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -516,7 +473,6 @@ export async function createMobileSpeakerGate(onFiltered?: () => void): Promise<
   if (!isMobileAuthOwnerCurrent(owner)) return undefined;
   if (!snapshot.supported || !snapshot.enabled || hydratedFor !== owner.accountKey || !profile) return undefined;
   if (snapshot.modelState !== 'ready') {
-    // The OS may have purged the cached models; bring them back for next time.
     if (snapshot.modelState === 'missing') void downloadMobileSpeakerModels();
     return undefined;
   }
@@ -529,7 +485,6 @@ export async function createMobileSpeakerGate(onFiltered?: () => void): Promise<
     threshold: thresholds.threshold,
     continueThreshold: thresholds.continueThreshold,
     onDecision: (decision) => {
-      // Counts and scores only; never audio or the voiceprint.
       if (decision.accepted) accepted += 1;
       else rejected += 1;
       logMobileVoice('debug', 'speaker gate decision', {
@@ -548,7 +503,6 @@ export async function createMobileSpeakerGate(onFiltered?: () => void): Promise<
   });
 }
 
-/** Builds and stores this account's voiceprint from PCM16 16 kHz clips. */
 export async function enrollMobileSpeaker(clips: ArrayBuffer[]): Promise<MobileSpeakerEnrollResult> {
   const owner = getMobileAuthOwner();
   await hydrateMobileSpeakerFilter();

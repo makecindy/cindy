@@ -1,14 +1,3 @@
-/**
- * xAI Grok Imagine video provider backed by the existing SuperGrok OAuth login.
- *
- * The shared video runner owns parameter validation and polling cadence. This
- * adapter translates Cindy's normalized request into xAI's async video API and
- * keeps the originating account scope attached to the opaque in-memory handle,
- * so an account switch cannot continue or download another owner's task.
- * Classic and 1.5 aliases use separate providers because capabilities belong
- * to the provider, as with the existing Seedance generations.
- */
-
 import { Buffer } from 'node:buffer';
 
 import type {
@@ -37,17 +26,11 @@ const BASE_CAPABILITIES: Omit<
 > = {
   supportedDurations: SUPPORTED_DURATIONS,
   supportedResolutions: ['480p', '720p', '1080p'],
-  // xAI 还支持 3:2 / 2:3，但当前插件视频协议没有这两个枚举，不能公布
-  // 一个调用方永远传不进来的值。
   supportedRatios: ['16:9', '9:16', '1:1', '4:3', '3:4'],
-  // xAI API 没有 fps 入参；24 只用于现有统一能力面与结果回执。
   supportedFps: [24],
   maxImagesByRefMode: {
-    // xAI image-to-video 接收一张起始图，不支持现有协议里的尾帧语义。
     first_and_last_frame: 1,
   },
-  // Imagine 会生成同步音频，但当前 API 没有开关。显式传 audio 时应早拒，
-  // 不能让调用方以为自己控制了静音或出声。
   supportsAudio: false,
   audioDefault: true,
   defaults: {
@@ -86,10 +69,8 @@ export interface CreateXaiVideoProviderOptions {
   getOwnerScopeKey(): string;
   isOwnerBoundaryPending(): boolean;
   fetchImplementation?: typeof fetch;
-  /** 测试可收紧上限，但不能放宽生产硬顶。 */
   maxVideoDownloadBytes?: number;
   beforeDispatch?(model: string): void;
-  /** 当前 active catalog 里经类型发现／静态兜底确认可执行的 xAI alias。 */
   modelAliases?: readonly string[];
   onAuthRejected?(failure: {
     status: number;
@@ -376,13 +357,8 @@ export function createXaiVideoProvider(opts: CreateXaiVideoProviderOptions): Vid
       assertRequestScopeCurrent(opts, ownerScopeKey, credentialGeneration);
       if (response.ok) return parseJson<T>(text, phase);
 
-      // 只让第一次失败进入恢复器。轮询可在凭证刷新成功后补发一次同一个 GET；
-      // 第二次仍失败就如实抛出，不能形成内部重试环。submit 不打开此选项，
-      // 因而绝不会因认证恢复重复创建付费任务。
       const recovery =
         attempt === 0 ? await notifyAuthRejected(opts, response, text, token) : undefined;
-      // superseded 可能是同一登录的 token 已被并发请求先一步刷新；下面这道
-      // owner + credential generation 复核会先排除登出、换号与数据 owner 切换。
       assertRequestScopeCurrent(opts, ownerScopeKey, credentialGeneration);
       if (
         retryAfterAuthRefresh &&
@@ -427,9 +403,6 @@ export function createXaiVideoProvider(opts: CreateXaiVideoProviderOptions): Vid
     } else if (images[0]) {
       body.image = { url: images[0] };
       if (images[1]) body.last_frame = { url: images[1] };
-      // xAI preserves the source image's aspect ratio when this field is
-      // omitted. Do not turn Cindy's receipt/default value into a destructive
-      // 16:9 override unless the user actually selected a ratio.
       if (req.ratioWasExplicit !== false) body.aspect_ratio = req.ratio;
     } else {
       body.aspect_ratio = req.ratio;
@@ -501,7 +474,6 @@ export function createXaiVideoProvider(opts: CreateXaiVideoProviderOptions): Vid
     assertRequestScopeCurrent(opts, handle.ownerScopeKey, credentialGeneration);
     return {
       state: 'succeeded',
-      // 下载只接受本 provider 生成的内部引用，避免把上游自报 URL 变成任意出网入口。
       videoUrl: internalContentRef(
         handle.taskId,
         handle.ownerScopeKey,
@@ -526,8 +498,6 @@ export function createXaiVideoProvider(opts: CreateXaiVideoProviderOptions): Vid
     const assertStillCurrent = () =>
       assertRequestScopeCurrent(opts, ownerScopeKey, credentialGeneration);
     assertStillCurrent();
-    // 完成态给的是 xAI 临时托管 URL。下载及至多一跳重定向都必须重新验证
-    // 为可信 *.x.ai 目标；手动跟随确保任何不可信 Location 都会 fail closed。
     const response = await fetchXaiVideoDownload(doFetch, sourceUrl, signal, assertStillCurrent);
     assertStillCurrent();
     if (!response.ok) {
@@ -547,8 +517,6 @@ export function createXaiVideoProvider(opts: CreateXaiVideoProviderOptions): Vid
     if (!mimeType?.startsWith('video/')) {
       throw new Error('xAI 视频下载结果不是受支持的视频');
     }
-    // 流读取中的逐块检查覆盖下载过程；这里再封住最后一个分块读完到结果交给
-    // cindy-media 之间的同步窗口，旧账号产物绝不跨 owner 边界返回。
     assertStillCurrent();
     return { buffer, mimeType };
   }

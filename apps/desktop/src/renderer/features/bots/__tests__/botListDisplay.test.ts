@@ -61,19 +61,6 @@ describe('Bots list subtitle fallback chain', () => {
   });
 });
 
-/**
- * 伙伴侧栏与伙伴岛的第二行只该有两种内容:真实文案,或「开始对话」兑底。
- *
- * 测试价值
- * - 生产入口与可观察结果:`botListSubtitleText` 是 TeammatesSection 的本机/远程/多设备三支与
- *   `useCompanionIslandChats` 共用的取值;它返回什么,用户就在侧栏行和伙伴岛卡片上看到什么。
- * - Bug 依据:远程行曾直接写 `bot.preview || bot.description || t(...)`,纯空白或零宽字符串是
- *   truthy,会原样渲染成一条空行(2026-11 用户反馈;同机数据里预览有 140 字,不是取数问题)。
- * - 现有覆盖缺口:旧用例只测 `lastMessagePreview` 的 trim,没有覆盖远程 `preview` 字段、
- *   零宽字符,以及「属性缺失」这三条同样会渲染空行的输入。
- * - 最小失败输入:`{ preview: '\u200B' }` —— 修复前返回 `{ kind: 'message', text: '\u200B' }`,界面空白。
- * - tier:unit;纯函数,无 DOM。单独运行本文件约 0.4s。
- */
 describe('Bots list subtitle sources across computers', () => {
   it('reads the remote roster preview and collapses it to one line', () => {
     expect(
@@ -102,13 +89,6 @@ describe('Bots list subtitle sources across computers', () => {
   });
 });
 
-/**
- * 行时间要包含「正在干活」这件事。
- *
- * 委派与定时任务跑起来不产生消息,只看 lastMessageAt 的话,一个接了 20 分钟活的
- * 伙伴在列表里显示成「20 分钟前」——看着像闲着,而第二行同时写着「正在输入…」,
- * 两者自相矛盾。判据同 Hermes 名单行的 rowAgeTs(#90268)。
- */
 describe('botListTimestampAt', () => {
   const NOW = new Date('2026-08-24T14:30:00').getTime();
   const TWENTY_MIN_AGO = NOW - 20 * 60 * 1000;

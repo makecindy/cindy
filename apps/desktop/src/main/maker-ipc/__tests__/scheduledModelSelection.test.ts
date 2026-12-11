@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import {
   applyScheduledModelSelection,
   assertScheduledHarnessSupported,
+  assertScheduledCompanionModelSupported,
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
   reconcileScheduledModelRouteBeforeBaseline,
@@ -12,14 +17,28 @@ import {
   type ScheduledModelSelection,
   ScheduledModelSelectionBusyError,
 } from '../scheduledModelSelection';
+import { admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
+import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
 
 const selection: ScheduledModelSelection = {
   agentKind: 'pi', model: 'test-model', providerId: 'custom', effort: null, fastMode: false,
 };
 
-// User regression: an automation must not replace the next manually sent turn's
-// model/provider/effort/Fast. Existing selection tests only covered applying the
-// automation choice. Unit tier, including restart, failure and late cleanup.
+describe('ACP companion scheduled model admission', () => {
+  it.each(['codex', 'acp'] as const)('rejects an explicit %s route', (agentKind) => {
+    const target = { agentKind: 'acp' as const, source: 'bot', status: 'active', providerId: 'acp-plugin:fixture:engine' };
+    const route = { ...selection, agentKind, providerId: target.providerId };
+    expect(() => assertScheduledCompanionModelSupported(target, { modelAgentKind: route.agentKind, model: route.model }))
+      .toThrow('Clear the model override');
+  });
+
+  it('admits inherited companion models and explicit routes for ordinary ACP tasks', () => {
+    const target = { agentKind: 'acp' as const, source: 'bot', status: 'active' };
+    expect(() => assertScheduledCompanionModelSupported(target, { fastMode: false })).not.toThrow();
+    expect(() => assertScheduledCompanionModelSupported({ ...target, source: 'desktop' }, { fastMode: 'ultrafast' })).not.toThrow();
+  });
+});
+
 describe('one-run automation model preferences', () => {
   function scopeFixture(
     effort: ScheduledModelSelection['effort'] | '' = 'high',
@@ -64,8 +83,6 @@ describe('one-run automation model preferences', () => {
     await expect(scope.restore('task')).rejects.toThrow('changed');
     expect(h.state().baseline).not.toBeNull();
   });
-  // Unit regression: uncertainty must not invoke the recovery for a removed model
-  // and discard the owner's saved choice. Exercise real resolution through restore.
   it.each(['owner-provider', null])('keeps the saved baseline with source %s when its catalog cannot be confirmed', async providerId => {
     const h = scopeFixture();
     await h.deps.apply('task', { ...h.original, providerId });
@@ -92,9 +109,6 @@ describe('one-run automation model preferences', () => {
     await scope.restore('task');
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
   });
-  // Regression (unit): a deferred smart-route or persisted remote manual choice supersedes
-  // the pre-schedule baseline. Restoring the obsolete baseline first can fail on a limited
-  // account before the send transaction applies the user's newer choice.
   it.each([
     {
       label: 'deferred smart route',
@@ -145,7 +159,6 @@ describe('one-run automation model preferences', () => {
       expect(h.state()).toEqual({ profile: h.original, baseline: null });
     }
   });
-  // Unit: location is part of the durable restore record, including explicit local null.
   it.each([null, 'shared:owner'])('restores the original Agent location %j after restart', async (device) => {
     const h = scopeFixture('high', false, device);
     const scopeId = await h.scope.begin('task');
@@ -153,8 +166,6 @@ describe('one-run automation model preferences', () => {
     await createScheduledModelScope(h.deps).restore('task', scopeId);
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
   });
-  // Merge regression, unit: old baselines have no location. A repeated automation
-  // must capture that missing axis before moving the task, preserving the old model.
   it.each([
     { device: null, prepare: false }, { device: 'shared:owner', prepare: false },
     { device: 'shared:owner', prepare: true },
@@ -163,8 +174,6 @@ describe('one-run automation model preferences', () => {
     const { agentDeviceId: _location, ...legacy } = h.original;
     await h.deps.write('task', { ...legacy, scopeId: 'legacy-scope' });
     if (prepare) await h.deps.write('task', { ...legacy, scopeId: 'legacy-scope', pendingBotProfileVersion: 2 });
-    // Both the profile revision and the existing baseline must match for an
-    // upgrade, including a baseline returned by permanent-choice preparation.
     const scope = createScheduledModelScope({ ...h.deps,
       read: async () => ({ ...await h.deps.read(), profileRevision: 'A' }),
       prepareBaseline: prepare ? async () => {
@@ -181,9 +190,6 @@ describe('one-run automation model preferences', () => {
     await createScheduledModelScope(h.deps).restore('task', 'legacy-scope');
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
   });
-  // Merge regression, unit: a profile save can invalidate a legacy location
-  // upgrade after its read. A rejected durable write must stop the automation
-  // before it moves the task; earlier coverage only exercised successful writes.
   it('retries a legacy location upgrade when the profile changes before writing', async () => {
     const h = scopeFixture('high', false, 'shared:owner');
     const { agentDeviceId: _location, ...legacy } = h.original;
@@ -196,8 +202,6 @@ describe('one-run automation model preferences', () => {
     await expect(scope.begin('task')).rejects.toThrow(ScheduledModelSelectionBusyError);
     expect(h.state()).toEqual({ profile: h.original, baseline: saved });
   });
-  // #6895 unit regression: preparing a newly saved route may defer/fail. The
-  // stale session row must not become durable recovery state in that case.
   it('does not capture an old baseline when preparing the saved choice fails', async () => {
     const h = scopeFixture();
     const prepareBaseline = vi.fn(async () => { throw new ScheduledModelSelectionBusyError('waiting'); });
@@ -205,14 +209,9 @@ describe('one-run automation model preferences', () => {
     await expect(scope.begin('task')).rejects.toThrow(ScheduledModelSelectionBusyError);
     expect(h.state().baseline).toBeNull();
     await h.scope.begin('task');
-    // Existing scopes preserve the owner's original choice without switching
-    // away from the automation just to capture it again.
     expect(await scope.begin('task')).toBe('scope-1');
     expect(prepareBaseline).toHaveBeenCalledTimes(1);
   });
-  // #9642, PR #9680: unit coverage through begin/restore. Earlier preparation
-  // cases only injected errors; idle pending switches could still fail hard.
-  // Change both model and source to catch capturing the pre-switch profile.
   it('captures and restores the applied pending route instead of the old model and source', async () => {
     const h = scopeFixture();
     const switched = { ...h.original, agentKind: 'pi' as const,
@@ -288,8 +287,6 @@ describe('one-run automation model preferences', () => {
     await expect(scope.begin('task')).rejects.toBe(failure);
     expect(h.state().baseline).toBeNull();
   });
-  // #6895 unit regression: a lane outside the save's lock snapshot can see
-  // Profile B after preparation applied A. Do not stamp A with B's revision.
   it('retries capture when the profile changes during route preparation', async () => {
     const h = scopeFixture();
     let profileRevision = 'A';
@@ -302,8 +299,6 @@ describe('one-run automation model preferences', () => {
     expect(write).not.toHaveBeenCalled();
     expect(h.state().baseline).toBeNull();
   });
-  // Main's prepare hook and #6759's durable pending marker must agree before
-  // a new automation captures its restore. Failure/owner change must retain it.
   it.each(['failed', 'unaccepted', 'owner-changed'] as const)('retains a pending permanent choice when preparation is %s', async (mode) => {
     const h = scopeFixture();
     await h.deps.write('task', { ...h.original, scopeId: 'pending', pendingBotProfileVersion: 2 });
@@ -320,9 +315,6 @@ describe('one-run automation model preferences', () => {
     expect(write).not.toHaveBeenCalled();
     expect(h.state().baseline).toBe(before);
   });
-  // PR #6559 + #6579 integration: the persisted scope must restore an
-  // Ultrafast owner after automation/restart. Existing cases used booleans;
-  // minimal failure is baseline JSON with fastMode='ultrafast'. Unit tier.
   it('restores an Ultrafast owner after automation and restart', async () => {
     const h = scopeFixture('high', 'ultrafast');
     const scopeId = await h.scope.begin('task');
@@ -332,9 +324,6 @@ describe('one-run automation model preferences', () => {
     await restarted.restore('task', scopeId);
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
   });
-  // PR #6579 P1: prior coverage only saved valid effort tiers. The scope must
-  // restore a no-effort owner after automation, including persisted legacy ''.
-  // Unit tier: exercise begin/restore with the raw session sentinel and reload.
   it.each(['new-save', 'legacy-restart'])('restores a no-effort owner after %s', async (mode) => {
     const h = scopeFixture('');
     const scopeId = await h.scope.begin('task');
@@ -344,7 +333,6 @@ describe('one-run automation model preferences', () => {
     }
     h.automate();
     const scope = mode === 'legacy-restart' ? createScheduledModelScope(h.deps) : h.scope;
-    // Queue preparation must retain the original owner even for legacy records.
     expect(await scope.begin('task')).toBe(scopeId);
     await scope.restore('task', scopeId);
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
@@ -398,8 +386,6 @@ function fixture(agentKind: ScheduledModelSelection['agentKind'] = 'codex') {
 }
 
 describe('saved automation model selection at dispatch', () => {
-  // Unit: same-Harness source changes previously skipped history handoff. Exercise
-  // both directions plus legacy inheritance through the real selection entry point.
   it.each([
     { current: null, chosen: 'shared:owner', expected: 'shared:owner', switches: true },
     { current: 'shared:owner', chosen: null, expected: null, switches: true },
@@ -422,10 +408,6 @@ describe('saved automation model selection at dispatch', () => {
     expect(deps.switchHarness).not.toHaveBeenCalled();
     expect(deps.applyModel).not.toHaveBeenCalled();
   });
-  // PR #6830 Greptile P1, unit: the authorized remote catalog can retain a
-  // connected but suspended provider. Earlier cases only simulated read failures.
-  // The real apply/resolve entries must reject before switching or applying a
-  // model, without falling back to another provider offering the same model.
   it.each([null, 'office-pc'])('rejects a suspended remote source before applying to a task at %j', async (current) => {
     const selected = { ...provider('custom'), remoteInvocationEnabled: true, suspended: true };
     const providers = [selected, { ...provider('other'), remoteInvocationEnabled: true }];
@@ -442,10 +424,6 @@ describe('saved automation model selection at dispatch', () => {
     await expect(applyScheduledModelSelection(choice, deps)).resolves.toMatchObject(choice);
     expect(deps.applyModel).toHaveBeenCalledWith(expect.objectContaining(choice));
   });
-  // PR #6830 admission regression, unit: the old remote reader rejected model
-  // restrictions and unsupported engines even when the model remained in the
-  // catalog. Existing cases only covered provider-level failures. Inherit the
-  // target's remote location to exercise the real apply/resolve boundary.
   it.each([
     { model: { disabled: true } },
     { model: { status: 'retired' as const } },
@@ -485,9 +463,6 @@ describe('saved automation model selection at dispatch', () => {
     expect(deps.switchHarness).not.toHaveBeenCalled();
     expect(deps.applyModel).not.toHaveBeenCalled();
   });
-  // PR #6832: recovery must not depend on a dead target's catalog. The previous
-  // fixture only resolved successfully, hiding offline/revoked-share failures.
-  // Unit tier: unresolved saved preferences reach the runner without remote I/O.
   it.each(['missing', 'archived', 'deleted'])('preserves the saved choice for %s recovery without resolving the old catalog', async (status) => {
     const deps = fixture();
     deps.getTarget.mockResolvedValue(status === 'missing' ? null as never : { agentKind: 'codex', status });
@@ -504,8 +479,6 @@ describe('saved automation model selection at dispatch', () => {
     expect(deps.applyModel).not.toHaveBeenCalled();
   });
 
-  // 测试价值：定时任务跨 Harness 切换时若新引擎启动失败并带 bootstrapError，必须透传根因而非掩盖为 HARNESS_SWITCH_NOT_READY；
-  // retryPending 时保留 HARNESS_SWITCH_NOT_READY 恢复语义。生产入口 applyScheduledModelSelection；tier: unit。
   it('surfaces the harness bootstrap failure instead of masking it as HARNESS_SWITCH_NOT_READY', async () => {
     const deps = fixture();
     deps.switchHarness.mockResolvedValueOnce({
@@ -573,14 +546,11 @@ function provider(id: string, model: Partial<CatalogModel> = {}): ProviderView {
 }
 
 describe('saved effort uses the selected provider and Harness catalog copy', () => {
-  // PR #9900, unit: upgrading a saved source adds a display-only alias marker.
-  // Previous dispatch coverage had no aliases; the original source must still resolve.
   it('preserves an explicitly saved imported connection at dispatch', () => {
     const imported = { ...provider('custom'), subscriptionPoolAlias: true as const };
     expect(resolveScheduledModelSelection(selection, [provider('openai'), imported]))
       .toMatchObject({ providerId: 'custom', model: 'test-model' });
   });
-  // Main now applies new-route admission to both local and remote restores.
   it('rejects a disabled local model during scheduled resolution', () => {
     expect(() => resolveScheduledModelSelection({ ...selection, agentDeviceId: null, effort: 'high' }, [
       provider('custom', { disabled: true }),
@@ -626,11 +596,6 @@ describe('bound target Harness capability', () => {
       expect(() => assertScheduledHarnessSupported(target, undefined)).not.toThrow();
     },
   );
-  // Regression: ordinary Orca switching supports all three Harnesses, but the
-  // scheduled guard blocked both the override and the next manual send's restore.
-  // Merge regression, unit: also move the Agent with/without an engine change.
-  // Prior tests covered only Harness changes and could miss a location-only veto.
-  // The real scope/selection entries must restore both persisted axes after reload.
   it.each([
     { orcaRole: 'lead', agentKind: 'pi' as const },
     { orcaRole: 'worker', agentKind: 'pi' as const },
@@ -671,8 +636,6 @@ describe('bound target Harness capability', () => {
   });
 });
 
-// #6745: invoke the same production resolver wired into register.ts with the
-// real persisted-scope lifecycle; only catalog, storage and engine I/O are fakes.
 const remoteChoice: ScheduledModelSelection = {
   agentKind: 'codex', model: 'test-model', providerId: 'openai-shared', effort: 'high', fastMode: false,
 };
@@ -718,8 +681,6 @@ function remoteFixture(device: string | null = 'share:test', status = 'active') 
 }
 
 describe('automation restore uses the execution computer', () => {
-  // Merge regression, unit: the shared resolver previously only inspected the
-  // bound task. Explicit location changes must validate the destination catalog.
   it.each([
     { current: null, chosen: 'share:test', providerId: 'openai-shared' },
     { current: 'share:test', chosen: null, providerId: 'openai' },
@@ -810,8 +771,6 @@ describe('automation restore uses the execution computer', () => {
     expect(h.switchHarness).not.toHaveBeenCalled();
     expect(h.guard).not.toHaveBeenCalled();
   });
-  // #6759: the model can remain in the catalog after its Harness route is
-  // removed or disabled. Exercise the production resolver and persisted restore.
   it.each(['agent-removed', 'route-missing', 'route-disabled'] as const)(
     'preserves the baseline when the remote Harness is unavailable: %s', async reason => {
       const h = remoteFixture();
@@ -863,8 +822,6 @@ describe('automation restore uses the execution computer', () => {
   });
 });
 
-// Unit regression: a missing model in a stale subscription directory must recover
-// before automation dispatch, and uncertainty must not retire the owner's baseline.
 describe('scheduled model discovery recovery', () => {
   const missing = (): ProviderView => ({ ...provider('custom'), subscriptionAccountPool: 'openai',
     subscriptionReadUnavailable: true, models: { pi: [] } });
@@ -908,9 +865,6 @@ describe('scheduled model discovery recovery', () => {
   });
 });
 
-// Greptile P1 regression: a temporary switch to a plugin engine narrows permissionMode to a mode
-// that plugin supports (e.g. acceptEdits → default). The scheduled baseline must capture and
-// restore the owner's original permissionMode across both built-in and cross-plugin switches.
 describe('scheduled baseline permissionMode preservation', () => {
   it('captures permissionMode once and restores it after temporary plugin switches narrow the row', async () => {
     let profile: ScheduledModelSelection = {
@@ -954,7 +908,6 @@ describe('scheduled baseline permissionMode preservation', () => {
     });
 
     await scope.begin('task');
-    // Temporary switch to plugin engine narrows permissionMode to 'default'.
     await applyScheduledModelSelection({
       agentKind: 'acp',
       agentDeviceId: null,
@@ -970,11 +923,9 @@ describe('scheduled baseline permissionMode preservation', () => {
       applyModel,
     });
     expect(profile.permissionMode).toBe('default');
-    // A second automation reuses the original baseline without overwriting its saved permissionMode.
     await scope.begin('task');
     expect(JSON.parse(baseline!)).toMatchObject({ permissionMode: 'acceptEdits' });
 
-    // Restoring the original built-in engine passes permissionMode='acceptEdits' back through switchHarness.
     await scope.restore('task');
     expect(baseline).toBeNull();
     expect(switchHarness).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -984,10 +935,6 @@ describe('scheduled baseline permissionMode preservation', () => {
     expect(profile.permissionMode).toBe('acceptEdits');
   });
 
-  // 2026-11-26: a bound task on a remote plugin engine (e.g. Antigravity on Mac Studio) must be
-  // able to switch temporarily to a local built-in model (PR auto-follow) and restore back to the
-  // remote plugin engine with its agentDeviceId and permissionMode intact; temporary remote
-  // unreachability must preserve the baseline for retry, while raw wire peers stay refused.
   it('switches a remote plugin-engine task to local built-in and restores remote ACP with device and permissionMode', async () => {
     const REMOTE_ENGINE = 'acp-plugin:antigravity:agy';
     let profile: ScheduledModelSelection = {
@@ -1054,7 +1001,6 @@ describe('scheduled baseline permissionMode preservation', () => {
       permissionMode: 'bypassPermissions',
     });
 
-    // Temporary switch to local Codex override succeeds.
     await apply({
       agentKind: 'codex',
       agentDeviceId: null,
@@ -1065,13 +1011,11 @@ describe('scheduled baseline permissionMode preservation', () => {
     });
     expect(profile).toMatchObject({ agentKind: 'codex', agentDeviceId: null, model: 'gpt-5.4' });
 
-    // If the remote computer is temporarily unreachable on restore, retain the saved baseline.
     studioOnline = false;
     await expect(scope.restore('task')).rejects.toThrow('REMOTE_AGENT_DEVICE_UNREACHABLE');
     expect(baseline).not.toBeNull();
     expect(recoverUnavailableBaseline).not.toHaveBeenCalled();
 
-    // Once reachable again, restore switches back to the remote plugin engine with its device and mode.
     studioOnline = true;
     await scope.restore('task');
     expect(baseline).toBeNull();
@@ -1083,7 +1027,6 @@ describe('scheduled baseline permissionMode preservation', () => {
       permissionMode: 'bypassPermissions',
     });
 
-    // Raw wire peers remain refused for both target and destination plugin-engine locations.
     expect(() => assertScheduledHarnessSupported(
       { agentKind: 'acp', status: 'active', source: 'desktop', agentDeviceId: sharedTaskGuestPeer('task-1', 'member-1', 'peer-1') },
       'codex',
@@ -1095,8 +1038,6 @@ describe('scheduled baseline permissionMode preservation', () => {
       providerShareGuestPeer('share-1', 'member-1', 'peer-2'),
     )).toThrow('cannot be used for scheduled tasks');
 
-    // Scheduler, IM, collaboration, and teammate tasks can all switch to/from a plugin engine,
-    // while SSH targets remain refused.
     for (const target of [
       { agentKind: 'acp' as const, status: 'active', source: 'scheduler', providerId: REMOTE_ENGINE },
       { agentKind: 'acp' as const, status: 'active', source: 'feishu', providerId: REMOTE_ENGINE },
@@ -1118,5 +1059,732 @@ describe('scheduled baseline permissionMode preservation', () => {
       null,
       REMOTE_ENGINE,
     )).toThrow('SSH automation targets must keep their current Harness');
+  });
+});
+
+describe('maker:set-model while a temporary scheduledModelBaseline is active', () => {
+  async function setupSetModelHarness(
+    rowOverrides: {
+      agentKind: string;
+      model: string;
+      providerId: string | null;
+      effort?: string | null;
+      fastMode?: boolean;
+      scheduledModelBaseline: string | null;
+      remoteHostId?: string | null;
+      agentDeviceId?: string | null;
+    },
+    portOverrides: {
+      disableRemotePluginAdmission?: boolean;
+      disableRemoteProviders?: boolean;
+      remoteProviders?: unknown[];
+      choiceStore?: ReturnType<typeof testModelChoiceStore>;
+      subscriptionProvider?: ProviderView;
+    } = {},
+  ) {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding.js');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting.js');
+    const { createPendingAgentSwitchRegistry } = await import('../sessionAgentSwitchHandler.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
+    type SelectionPorts = import('../sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+
+    const id = 'scheduled-override-task';
+    const row = {
+      status: 'active',
+      source: 'desktop',
+      orcaRole: null,
+      orcaRemoteLead: null,
+      remoteHostId: null,
+      agentDeviceId: null,
+      sdkSessionId: 'sdk-temp',
+      effort: 'high',
+      fastMode: false,
+      updatedAt: 1,
+      workingDir: '/tmp/project',
+      contextTokens: 0,
+      contextWindow: 0,
+      ...rowOverrides,
+    };
+    const db = {
+      drizzle: {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => [row],
+            }),
+          }),
+        }),
+      },
+    };
+    setCurrentDbClient(db as never, 'fixture-owner');
+    const pending = createPendingAgentSwitchRegistry(portOverrides.choiceStore);
+    const persistSessionFields = vi.fn(async () => {});
+    const broadcastSessionPatched = vi.fn();
+    const broadcastSessionRuntimeProjection = vi.fn(async () => {});
+    const assertModelRouteUsable = vi.fn(async (agent: string, _model: string, pid: string | null) => {
+      if (pid?.startsWith('acp-plugin:')) {
+        throw new Error(`[INVALID_PARAMS] provider "${pid}" is unavailable; select an available provider before sending`);
+      }
+      if (agent === 'codex' && pid === 'anthropic') {
+        throw new Error('[INVALID_PARAMS] provider "anthropic" is unavailable for codex');
+      }
+      return undefined;
+    });
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      engineName: 'Antigravity',
+    }));
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      engineName: 'Remote Antigravity',
+    }));
+    const updateScheduledPreference = vi.fn(async (
+      _sessionId: string,
+      patch: Record<string, unknown> | null,
+      expectedBaseline?: string | null,
+    ) => {
+      if (expectedBaseline !== undefined && row.scheduledModelBaseline !== expectedBaseline) return false;
+      if (patch === null) {
+        row.scheduledModelBaseline = null;
+      } else if (row.scheduledModelBaseline) {
+        row.scheduledModelBaseline = JSON.stringify({ ...JSON.parse(row.scheduledModelBaseline), ...patch });
+      }
+      return true;
+    });
+    const runtimeSetModel = vi.fn();
+    const maker = {
+      requiresCodexThreadHostTransfer: async () => false,
+      getSession: () => ({
+        id,
+        agentKind: row.agentKind === 'cc' ? 'claude-code' : row.agentKind,
+        model: row.model,
+        isTurnRunning: () => false,
+        setModel: runtimeSetModel,
+        setEffort: vi.fn(),
+        setFastMode: vi.fn(),
+      }),
+      getSessionMeta: async () => ({
+        agentKind: row.agentKind === 'cc' ? 'claude-code' : row.agentKind,
+      }),
+      closeSession: vi.fn(),
+    };
+    const providers = [
+      ...(portOverrides.subscriptionProvider ? [portOverrides.subscriptionProvider] : []),
+      {
+        id: 'anthropic',
+        connected: true,
+        agents: ['claude-code'],
+        models: {
+          'claude-code': [
+            { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', mode: 'chat', efforts: ['low', 'high', 'max'], defaultEffort: 'high', supportsFastMode: false },
+          ],
+        },
+      },
+      {
+        id: 'openai',
+        connected: true,
+        agents: ['codex'],
+        models: {
+          codex: [
+            { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', mode: 'chat', efforts: ['low', 'high', 'max'], defaultEffort: 'high', supportsFastMode: false },
+          ],
+        },
+      },
+    ];
+    const readUsableAgentDeviceProviders = vi.fn(async () => (portOverrides.remoteProviders ?? providers));
+    const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow.js');
+    const resolveVerifiedContextWindowForSelection: SelectionPorts['resolveConfiguredContextWindow'] =
+      (catalog, agent, providerId, model, budget) => resolveVerifiedContextWindow(catalog, agent, providerId, model, budget);
+    const handleSetModel = createHandleSetModel(() => ({
+      maker,
+      agentSwitchPending: pending,
+      agentSwitchDeps: {
+        admitPluginEngineTarget,
+        ...(portOverrides.disableRemotePluginAdmission ? {} : { admitRemotePluginEngineTarget }),
+        onPendingSwitchChanged: vi.fn(),
+      },
+      broadcastSessionRuntimeProjection,
+      assertReviewSettingsUnlocked: async () => {},
+      canApplyAutomaticRuntimeSelection: () => true,
+      applyAgentDeviceRuntimeSelection: vi.fn(),
+      assertModelRouteUsable,
+      ...(portOverrides.disableRemoteProviders ? {} : { readUsableAgentDeviceProviders }),
+      resolvePendingRuntimeAxisPatch: vi.fn(),
+      rehydrateColdPiRuntimeForWindowVerification: vi.fn(),
+      updateScheduledPreference,
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
+      localModelWindowSwitchErrorCode: (code: string) => code,
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      pendingCredentialSwitchHolder: null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      isSessionInTurn: () => false,
+      contextOverflowRolloverHolder: null,
+      getPendingCredentialSwitchTarget: () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      registerPendingCredentialSwitchForSession: vi.fn(),
+      agentInputCoordinatorHolder: null,
+      getSessionDbAgentKind: () => (row.agentKind as 'cc' | 'codex' | 'pi'),
+      broadcastSessionPatched,
+      persistSessionFields,
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
+      getDesktopProviderService: () => ({ listProviders: async () => providers }),
+      resolveConfiguredContextWindow: resolveVerifiedContextWindowForSelection,
+      readStoredSessionContextWindowBudget: async () => null,
+      listSshCodexProviders: vi.fn(async () => []),
+      getCodexProxyAuthInjectionState: () => null,
+      recordSessionContextSnapshot: vi.fn(async () => {}),
+    } as unknown as SelectionPorts));
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        handleSetModel(sessionId, model, providerId, undefined, selection, options),
+    });
+    return {
+      id,
+      row,
+      pending,
+      handleSetModel,
+      selectSameAgentModel,
+      providers,
+      assertModelRouteUsable,
+      admitPluginEngineTarget,
+      admitRemotePluginEngineTarget,
+      readUsableAgentDeviceProviders,
+      updateScheduledPreference,
+      persistSessionFields,
+      broadcastSessionPatched,
+      runtimeSetModel,
+      cleanup: () => clearCurrentDbClient(),
+    };
+  }
+
+  it('sends the failed head once on the explicitly selected local runtime', async () => {
+    const { AgentInputCoordinator } = await import('../agent-input-coordinator.desktop');
+    const { applyPendingAgentSwitchIfIdle } = await import('../sessionAgentSwitchHandler');
+    const { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } = await import('../sessionControlRuntimeWriter');
+    const { createSessionControlService } = await import('../sessionControlService');
+    const { getSessionRuntimeControlSnapshot } = await import('../sessionRuntimeControl');
+    const { runModelGroupBeforeSend } = await import('../../model-groups/applyTurnRouting');
+    const store = testModelChoiceStore(() => 'fixture-owner');
+    const model = 'gpt-6.2-astra';
+    const h = await setupSetModelHarness({ agentKind: 'codex', model, providerId: 'openai', scheduledModelBaseline: null }, { choiceStore: store });
+    h.row.source = 'bot';
+    const profile = { agentKind: 'codex' as const, model, providerId: 'openai', agentDeviceId: null, effort: 'high' as const, fastMode: false };
+    const deps = {
+      getSessionRow: async () => ({ ...h.row, id: h.id }), getLiveSession: () => ({ isTurnRunning: () => false }),
+      pendingSwitches: h.pending, selectSameAgentModel: h.selectSameAgentModel,
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as import('../sessionAgentSwitchHandler').MakerSessionAgentSwitchHandlerDeps;
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: h.pending, agentSwitchDeps: deps, assertModelRouteUsable: async () => undefined,
+      getDesktopProviderService: () => ({ listProviders: async () => h.providers as never }),
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        updateScheduledPreference: h.updateScheduledPreference,
+        reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+      }), readSessionRuntimeProfiles: async () => ({
+        baseline: profile, effective: profile, control: getSessionRuntimeControlSnapshot(h.id), pendingMutation: null,
+      }), readUsableAgentDeviceProviders: async () => [], shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: (id, m, p, s, options) => h.handleSetModel(id, m, p, undefined, s, options),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    });
+    const control = createSessionControlService({
+      setSessionRuntime: writer,
+      sessionExists: async () => true,
+      isPluginEngineTask: async () => false,
+      getLiveSession: () => null,
+    } as never);
+    const staleSelection = vi.fn(async () => { throw new Error('fixture route unavailable'); });
+    const persisted = vi.fn();
+    const dispatched = vi.fn();
+    const accepted = vi.fn();
+    const botGroup = vi.fn(async () => ({ type: 'route' as const, id: 'bot-profile' }));
+    const { createMakerSendTransaction } = await import('../makerSendTransaction');
+    const { getMainClassicalStyle, getResolvedMainLocale } = await import('../../i18n.desktop');
+    const local: import('../makerSendTransaction').MakerSendTransactionSession = {
+      id: h.id, instanceId: 'local', agentKind: 'codex', workDir: '/repo', remoteHostId: null, isTurnRunning: () => false,
+      send: async (_input, options) => {
+        await options?.beforeProviderStart?.();
+        await options?.onAccepted?.();
+        options?.onDispatching?.();
+        dispatched(h.row.agentDeviceId, h.row.providerId, h.row.model);
+        return { accepted: true };
+      },
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale,
+      readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      getSession: () => local, getSessionMeta: async () => ({}), closeSession: vi.fn(), closeSessionIfCurrent: vi.fn(),
+      preflightBotRuntimeResources: vi.fn(), ensureRemoteReadyForSessionStart: vi.fn(),
+      statDirectory: async () => ({ isDirectory: () => true }), checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/repo',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/repo', model }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(), bootstrapSession: vi.fn(),
+      markOrcaRoleIfNeeded: vi.fn(), broadcastSessionCreated: vi.fn(), prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (_id, row) => { persisted(row.clientId); },
+      isSessionRunningError: () => false, log: { info: vi.fn(), warn: vi.fn() },
+      applyPendingAgentSwitch: async id => {
+        await applyPendingAgentSwitchIfIdle(deps, id);
+        await runModelGroupBeforeSend({
+          readSession: async () => h.row, readDeferredChoice: store.read,
+          resolveDeferredSelection: staleSelection, readBotProfileModelGroup: botGroup,
+          evaluateTurnRouting: async () => ({ action: 'keep' }),
+        } as never, id);
+      },
+    });
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, emitProjection: vi.fn(),
+      touchUserSend: vi.fn(async () => {}), createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
+      onAcceptedQueuedMessage: accepted,
+    });
+    const clientId = 'original';
+    const owner = await import('../../ownerContext');
+    const fixtureDir = await mkdtemp(join(tmpdir(), 'cindy-next-send-'));
+    const ownerId = vi.spyOn(owner, 'activeDataOwnerId').mockReturnValue('fixture-owner');
+    const ownerPath = vi.spyOn(owner, 'ownerScopedPath').mockImplementation((...parts) => join(fixtureDir, ...parts));
+    try {
+      const previous = await store.write(h.id, { kind: 'route', selection: { type: 'route', id: 'old' }, options: {} });
+      coordinator.enqueue(h.id, { clientId, text: 'fixture', persistedContent: 'fixture', workingDir: '/repo',
+        chatMessage: { clientId, role: 'user', content: 'fixture', createdAt: '2026-01-01', isStreaming: false },
+        createOpts: { agentKind: 'codex', workingDir: '/repo', model, permissionMode: 'default' },
+      } as Parameters<typeof coordinator.enqueue>[1]);
+      await vi.waitFor(() => expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId }));
+      expect(persisted).not.toHaveBeenCalled();
+      const selectLocal = (preserveModelGroupBinding: boolean) => control.setSessionRuntime({
+        targetSessionId: h.id, expectedGeneration: getSessionRuntimeControlSnapshot(h.id).generation, preserveModelGroupBinding,
+        patch: { harness: 'codex', model, providerId: 'openai', agentDeviceId: null },
+      });
+      expect(await selectLocal(true)).toMatchObject({ ok: true, effectiveBoundary: 'next_send' });
+      expect((await store.read(h.id))?.raw).toBe(previous);
+      const result = await selectLocal(false);
+      expect(result).toMatchObject({ ok: true, status: 'deferred', effectiveBoundary: 'next_send' });
+      coordinator.resume(h.id);
+      expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId });
+      await coordinator.retryLastError(h.id, clientId);
+      await vi.waitFor(() => expect(dispatched, coordinator.getProjection(h.id).error ?? '').toHaveBeenCalledOnce());
+      expect((await coordinator.retryLastErrorWithOutcome(h.id, clientId)).outcome).toBe('superseded');
+      expect(persisted).toHaveBeenCalledExactlyOnceWith(clientId);
+      expect(dispatched).toHaveBeenCalledExactlyOnceWith(null, 'openai', model);
+      expect(accepted).toHaveBeenCalledOnce();
+      expect(staleSelection).toHaveBeenCalledOnce();
+      expect(botGroup).toHaveBeenCalledExactlyOnceWith(h.id);
+      expect(coordinator.getProjection(h.id).pendingQueue).toHaveLength(0);
+    } finally {
+      ownerPath.mockRestore();
+      ownerId.mockRestore();
+      h.cleanup();
+      await rm(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  it('lands a same-model Claude subscription change with an account-specific verified window', async () => {
+    const model = 'claude-opus-5-5';
+    const providerId = 'anthropic-sub-bbbbbbbb';
+    const provider = {
+      id: providerId, agents: ['claude-code'], connected: true, subscriptionPool: 'anthropic', routing: {},
+      models: { 'claude-code': [{ id: model, name: model, efforts: ['high'], defaultEffort: 'high',
+        contextWindow: 1_000_000, contextWindowVerified: true }] },
+    } as unknown as ProviderView;
+    const h = await setupSetModelHarness({
+      agentKind: 'cc', model, providerId: 'anthropic-sub-aaaaaaaa', scheduledModelBaseline: null,
+    }, { subscriptionProvider: provider });
+    try {
+      const result = await h.selectSameAgentModel(h.id, {
+        targetAgentKind: 'claude-code', model, providerId, effort: 'high', fastMode: false,
+        sameAgentSelection: true, confirmedContextWindow: 1_000_000,
+      }, true);
+      expect(result).toMatchObject({ deferred: false, effectiveProviderId: providerId, effectiveModelId: model });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('updates a saved ACP plugin baseline on effort and model changes without hitting the temporary codex catalog', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const initialBaseline = JSON.stringify({
+      scopeId: 'sched-scope-1',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'gemini-4-neon',
+      providerId: AGY,
+      effort: 'xhigh',
+      fastMode: false,
+      permissionMode: 'bypassPermissions',
+    });
+    const h = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      effort: 'high',
+      scheduledModelBaseline: initialBaseline,
+    });
+    try {
+      const effortResult = await h.handleSetModel(
+        h.id, 'gemini-4-neon', AGY, undefined,
+        { effort: 'high', fastMode: false, taskChoice: true },
+        { source: 'user' },
+      );
+      expect(effortResult).toMatchObject({
+        deferred: false,
+        superseded: false,
+        persistedRoute: true,
+        effectiveModelId: 'gemini-4-neon',
+        effectiveProviderId: AGY,
+      });
+      expect(h.assertModelRouteUsable).not.toHaveBeenCalled();
+      expect(h.persistSessionFields).not.toHaveBeenCalled();
+      expect(h.runtimeSetModel).not.toHaveBeenCalled();
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
+        agentKind: 'acp',
+        providerId: AGY,
+        model: 'gemini-4-neon',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'bypassPermissions',
+      });
+
+      await h.pending.set(h.id, { targetAgentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic' });
+      const modelResult = await h.handleSetModel(
+        h.id, 'gemini-4-pro', AGY, undefined,
+        { effort: 'medium', fastMode: false },
+        { source: 'user' },
+      );
+      expect(modelResult).toMatchObject({
+        deferred: false,
+        superseded: false,
+        persistedRoute: true,
+        effectiveModelId: 'gemini-4-pro',
+        effectiveProviderId: AGY,
+      });
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
+        model: 'gemini-4-pro',
+        effort: 'medium',
+      });
+      expect(h.pending.get(h.id)).toBeUndefined();
+
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-pro', 'acp-plugin:other:eng', undefined, { effort: 'medium', fastMode: false }, { source: 'user' }),
+      ).rejects.toThrow('cannot switch to another engine or model source');
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'medium', fastMode: true }, { source: 'user' }),
+      ).rejects.toThrow('Fast is unavailable for plugin engines');
+
+      h.updateScheduledPreference.mockResolvedValueOnce(false);
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'low', fastMode: false }, { source: 'user' }),
+      ).resolves.toMatchObject({ deferred: false, superseded: true });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('validates a remote ACP plugin baseline through admitRemotePluginEngineTarget', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const h = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-remote-1',
+        agentKind: 'acp',
+        agentDeviceId: 'studio-mac',
+        model: 'gemini-4-neon',
+        providerId: AGY,
+        effort: 'xhigh',
+        fastMode: false,
+      }),
+    });
+    try {
+      const result = await h.handleSetModel(
+        h.id, 'gemini-4-pro', AGY, undefined,
+        { effort: 'high', fastMode: false },
+        { source: 'user' },
+      );
+      expect(result).toMatchObject({ deferred: false, superseded: false, effectiveModelId: 'gemini-4-pro' });
+      expect(h.admitRemotePluginEngineTarget).toHaveBeenCalledWith('studio-mac', {
+        providerId: AGY,
+        model: 'gemini-4-pro',
+        effort: 'high',
+      });
+      expect(h.admitPluginEngineTarget).not.toHaveBeenCalled();
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
+        agentDeviceId: 'studio-mac',
+        model: 'gemini-4-pro',
+        effort: 'high',
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('validates and updates a built-in scheduled baseline even while the DB row is temporarily on another engine', async () => {
+    const h = await setupSetModelHarness({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-builtin-1',
+        agentKind: 'claude-code',
+        agentDeviceId: null,
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'low',
+        fastMode: false,
+      }),
+    });
+    try {
+      const result = await h.handleSetModel(
+        h.id, 'claude-opus-4-6', undefined, undefined,
+        { effort: 'high', fastMode: false },
+        { source: 'user' },
+      );
+      expect(result).toMatchObject({
+        deferred: false,
+        superseded: false,
+        persistedRoute: true,
+        effectiveModelId: 'claude-opus-4-6',
+        effectiveProviderId: 'anthropic',
+      });
+      expect(h.assertModelRouteUsable).toHaveBeenCalledWith('claude-code', 'claude-opus-4-6', 'anthropic');
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
+        agentKind: 'claude-code',
+        providerId: 'anthropic',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        fastMode: false,
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it.each([true, false])('restores an explicit Pi thinking choice (%s) from the persisted baseline', async thinking => {
+    const baseline: ScheduledModelSelection = {
+      agentKind: 'pi', agentDeviceId: null, model: 'owner-pi', providerId: 'pi-provider', effort: 'high', fastMode: false,
+    };
+    const targetModel = { id: 'next-pi', name: 'Next Pi', mode: 'chat', efforts: ['high'], defaultEffort: 'high', supportsFastMode: false } as CatalogModel;
+    const piProvider = { ...provider('pi-provider'), agents: ['pi'], models: { pi: [targetModel] } } satisfies ProviderView;
+    const harness = await setupSetModelHarness({
+      agentKind: 'pi', model: 'temporary-pi', providerId: 'temporary-provider',
+      scheduledModelBaseline: JSON.stringify({ ...baseline, agentDeviceId: 'studio', scopeId: 'sched-pi' }),
+    }, { remoteProviders: [piProvider] });
+    try {
+      await expect(harness.handleSetModel(harness.id, targetModel.id, 'pi-provider', undefined,
+        { effort: 'high', fastMode: false, thinking }, { source: 'user' })).resolves.toMatchObject({ persistedRoute: true });
+      expect(harness.runtimeSetModel).not.toHaveBeenCalled();
+      const scope = createScheduledModelScope({
+        createId: () => 'unused',
+        read: async () => ({ profile: selection, baseline: harness.row.scheduledModelBaseline }),
+        write: async (_id, saved) => { harness.row.scheduledModelBaseline = saved ? JSON.stringify(saved) : null; },
+        isBusy: () => false,
+        apply: async (_id, saved) => applyScheduledModelSelection(saved, {
+          getTarget: async () => ({ agentKind: 'pi', agentDeviceId: null, status: 'active' }),
+          isBusy: () => false,
+          resolveSelection: async (route) => resolveScheduledModelSelection(route, [piProvider]),
+          switchHarness: async (route) => {
+            expect(route).toMatchObject({ model: targetModel.id, thinking });
+            return { engineReady: true };
+          },
+          applyModel: async (route) => { expect(route).toMatchObject({ model: targetModel.id, thinking }); },
+        }),
+      });
+      await scope.restore(harness.id);
+      expect(harness.row.scheduledModelBaseline).toBeNull();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('still allows switchSessionAgent -> selectSameAgentModel to stage a pick targeting the temporary DB engine', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const initialBaseline = JSON.stringify({
+      scopeId: 'sched-cross-1',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'gemini-4-neon',
+      providerId: AGY,
+      effort: 'xhigh',
+      fastMode: false,
+    });
+    const h = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: initialBaseline,
+    });
+    try {
+      const staged = await h.selectSameAgentModel(
+        h.id,
+        {
+          targetAgentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'max',
+          fastMode: false,
+          sameAgentSelection: true,
+        },
+        false,
+      );
+      expect(staged).toMatchObject({ deferred: true, superseded: false });
+      expect(h.pending.get(h.id)).toMatchObject({
+        sameAgentSelection: true,
+        targetAgentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'max',
+      });
+      expect(h.row.scheduledModelBaseline).toBe(initialBaseline);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed for remote baselines without remote admission and validates remote/legacy built-in axes', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const hostAcp = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-host-acp',
+        agentKind: 'acp',
+        agentDeviceId: 'studio-mac',
+        model: 'gemini-4-neon',
+        providerId: AGY,
+        effort: 'xhigh',
+        fastMode: false,
+      }),
+    }, { disableRemotePluginAdmission: true });
+    try {
+      await expect(
+        hostAcp.handleSetModel(hostAcp.id, 'gemini-4-pro', AGY, undefined, { effort: 'high', fastMode: false }, { source: 'user' }),
+      ).rejects.toThrow('switching to a plugin engine on another computer is not available here');
+    } finally {
+      hostAcp.cleanup();
+    }
+
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-remote-builtin',
+      agentKind: 'claude-code',
+      agentDeviceId: 'studio-mac',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: true,
+    });
+    const noRemoteBuiltIn = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: remoteBaseline,
+    }, { disableRemoteProviders: true });
+    try {
+      await expect(
+        noRemoteBuiltIn.handleSetModel(noRemoteBuiltIn.id, 'claude-opus-4-6', undefined, undefined, { effort: 'high', fastMode: false }, { source: 'user' }),
+      ).rejects.toThrow('remote execution is not available here');
+    } finally {
+      noRemoteBuiltIn.cleanup();
+    }
+
+    const withRemoteBuiltIn = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: remoteBaseline,
+    });
+    try {
+      await expect(
+        withRemoteBuiltIn.handleSetModel(withRemoteBuiltIn.id, 'claude-opus-4-6', undefined, undefined, { effort: 'high', fastMode: true }, { source: 'user' }),
+      ).rejects.toThrow('Fast is unavailable');
+      await expect(
+        withRemoteBuiltIn.handleSetModel(withRemoteBuiltIn.id, '   ', undefined, undefined, undefined, { source: 'user' }),
+      ).rejects.toThrow('model is required');
+      expect(withRemoteBuiltIn.row.scheduledModelBaseline).toBe(remoteBaseline);
+
+      const clamped = await withRemoteBuiltIn.handleSetModel(
+        withRemoteBuiltIn.id, 'claude-opus-4-6', undefined, undefined, undefined, { source: 'user' },
+      );
+      expect(clamped).toMatchObject({ deferred: false, superseded: false, effectiveModelId: 'claude-opus-4-6' });
+      expect(withRemoteBuiltIn.readUsableAgentDeviceProviders).toHaveBeenCalledWith('studio-mac', 'claude-code', 'claude-opus-4-6', 'anthropic');
+      expect(JSON.parse(withRemoteBuiltIn.row.scheduledModelBaseline!)).toMatchObject({
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      });
+    } finally {
+      withRemoteBuiltIn.cleanup();
+    }
+  });
+});
+
+describe('a send while the saved baseline points at an unreachable computer', () => {
+  const ENGINE = 'acp-plugin:_ns__local__dsh-acp:dsh';
+  const engine = {
+    key: '_ns__local__dsh-acp:dsh', providerId: ENGINE, ghostId: '_ns__local__dsh-acp', harnessId: 'dsh',
+    name: 'DeepSeek Harness', availability: { state: 'available' }, models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }],
+    remoteUse: { supported: true, enabled: true },
+  };
+  function fixture() {
+    const owner: ScheduledModelSelection = {
+      agentKind: 'acp', model: 'deepseek-v4', providerId: ENGINE, agentDeviceId: 'remote-device', effort: null, fastMode: false,
+    };
+    let profile: ScheduledModelSelection = {
+      agentKind: 'codex', model: 'gpt-6.2-sol', providerId: 'openai', agentDeviceId: null, effort: 'high', fastMode: false,
+    };
+    let baseline: string | null = JSON.stringify({ ...owner, scopeId: 'run-1' });
+    let reachable = false;
+    let epoch = 'owner-a';
+    const recoverUnavailableBaseline = vi.fn(async () => true);
+    const onRestoreDeferred = vi.fn();
+    const apply = vi.fn(async (_id: string, saved: ScheduledModelSelection) => {
+      const admitted = await admitRemotePluginEngineSwitchTarget({
+        listEngines: async () => {
+          if (!reachable) throw createDeviceUnresponsiveError(saved.agentDeviceId!);
+          return { ok: true, result: [engine] };
+        },
+        unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      }, saved.agentDeviceId!, { providerId: saved.providerId, model: saved.model });
+      profile = { ...saved, model: admitted.model };
+    });
+    const deps = {
+      read: async () => ({ profile, baseline }),
+      write: async (_id: string, value: unknown) => { baseline = value ? JSON.stringify(value) : null; },
+      isBusy: vi.fn(() => false), createId: () => 'run-2', ownerEpoch: () => epoch,
+      apply, recoverUnavailableBaseline, onRestoreDeferred,
+    };
+    return { scope: createScheduledModelScope(deps), deps, owner, recoverUnavailableBaseline, onRestoreDeferred,
+      state: () => ({ profile, baseline }), reconnect: () => { reachable = true; }, switchOwner: () => { epoch = 'owner-b'; } };
+  }
+
+  it('sends on the current route, keeps the baseline, and switches back once the link recovers', async () => {
+    const h = fixture();
+    const before = h.state();
+    await expect(h.scope.restoreBeforeSend('task')).resolves.toBeUndefined();
+    expect(h.state()).toEqual(before);
+    expect(h.onRestoreDeferred).toHaveBeenCalledWith('task', expect.objectContaining({ code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }));
+    expect(h.recoverUnavailableBaseline).not.toHaveBeenCalled();
+
+    h.reconnect();
+    await h.scope.restoreBeforeSend('task');
+    expect(h.state()).toMatchObject({ profile: h.owner, baseline: null });
+    expect(h.onRestoreDeferred).toHaveBeenCalledOnce();
+  });
+
+  it('still reports a busy task and an account change to the send', async () => {
+    const busy = fixture();
+    busy.deps.apply.mockRejectedValueOnce(new ScheduledModelSelectionBusyError('waits for the current turn'));
+    await expect(busy.scope.restoreBeforeSend('task')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+
+    const moved = fixture();
+    moved.deps.apply.mockImplementationOnce(async () => { moved.switchOwner(); throw new Error('offline'); });
+    await expect(moved.scope.restoreBeforeSend('task')).rejects.toThrow('Account changed');
+    expect(moved.onRestoreDeferred).not.toHaveBeenCalled();
   });
 });

@@ -80,8 +80,6 @@ describe("native credential session coordination", () => {
       "exchange",
     ]);
   });
-  // 回归：原生 receive 以异常/固定 code 传递 Host failure；旧用例误造 JSON failure。
-  // 生产入口 ensure；最小输入 receive reject；unit，不访问真实锁屏或密码。
   it.each([
     [new Error("CREDENTIAL_UNLOCK_UNAVAILABLE"), "credentialUnlockUnavailable"],
     [

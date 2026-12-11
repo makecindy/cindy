@@ -1,6 +1,6 @@
 import { cardPrLinkKey } from '@cindy/maker-shared';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { prStatusItemKeys, type PrStatusKind, type PrStatusResult } from "@cindy/maker-shared";
 import {
   parseGhostCardForm,
@@ -18,12 +18,10 @@ import {
   insertMailImage,
   mailPreviewImages,
   type GhostCardFormField,
-  ghostCardLinkOpensDirectly,
 } from "@cindy/maker-shared/ghost-card-form";
 import {
   AccessibilityInfo,
   ActivityIndicator,
-  Alert,
   Animated,
   AppState,
   Linking,
@@ -33,9 +31,7 @@ import {
   Pressable,
   StyleSheet,
   Switch,
-  useWindowDimensions,
   View,
-  type ViewInstance,
 } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -72,41 +68,53 @@ import { PluginCardRecipients } from "./PluginCardRecipients";
 import { invokePlugin } from "./pluginClient";
 import { PluginModelPicker } from "./PluginModelPicker";
 import { PluginNativeIntent } from "./PluginNativeIntent";
+import {
+  PluginStructuredCard,
+  findCardTitleLink,
+  linkHost,
+  parseStructuredActionHints,
+  parseStructuredParts,
+  type StructuredAction,
+  type StructuredParts,
+} from "./PluginStructuredCard";
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw, Settings, ChevronDown } from 'lucide-react-native';
 import { prStatusVisual } from '@/session/prStatusVisual';
-import { MessageListItemViewableContext } from '@/session/messageListVisibility';
 import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
+import {
+  GHOST_CARD_PENDING_LEGACY_MS,
+  ghostCardPendingNotice,
+  normalizeGhostCardPendingLabel,
+  parseGhostCardPendingView,
+  resolveGhostCardBusy,
+  shouldReleaseGhostCardLocalClick,
+  type GhostCardLocalClick,
+  type GhostCardPendingView,
+} from '@cindy/maker-shared/ghost-card-action';
 
-interface Action {
+interface Action extends StructuredAction {
   id: string;
   label: string;
   prompt?: string;
   url?: string;
   disabled: boolean;
   submit?: boolean;
-  /** Rich hints from hosts that honour `plugin-card-rich`. */
   primary?: boolean;
   selected?: boolean;
   toggle?: { on: boolean; title: string; hint?: string };
-  /** Visible text parts inside a labelled button (e.g. model name + effort) from rich hosts. */
   displayParts?: string[];
-  /** Optional clear/reset action paired with a model-select button (e.g. "Follow task model"). */
-  clearAction?: { id: string; label: string; selected: boolean };
-  /** The linked PR's current state (desktop hosts that know the task's PRs). */
   prState?: PrStatusKind;
+  pendingLabel?: string;
 }
 interface PrSettingsMeta { title?: string; lines: string[] }
 const PR_STATES: readonly PrStatusKind[] = ["open", "draft", "merged", "closed"];
 interface PrStatusSlot { key: string; fallback: string[]; status?: Extract<PrStatusResult, { ok: true }> }
-/** The host's word that every PR of the task is merged (the card's archive button); `auto`: archive on leaving. */
 interface TaskArchive { auto: boolean }
 
 function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
-/** The host sends the title bar's PR status; keep only fields the status row reads. */
 function parsePrStatus(value: unknown): PrStatusSlot["status"] {
   const v = value as Record<string, unknown> | null;
   if (!v || v.ok !== true || !["open", "draft", "merged", "closed"].includes(v.status as string)) return undefined;
@@ -154,6 +162,8 @@ function parse(value: unknown): {
   prSettings?: PrSettingsMeta;
   prStatus: PrStatusSlot[];
   taskArchive?: TaskArchive;
+  structured?: StructuredParts;
+  pending?: GhostCardPendingView | null;
 } | null {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
@@ -195,13 +205,18 @@ function parse(value: unknown): {
         typeof rawClear.selected === "boolean"
         ? { id: rawClear.id, label: rawClear.label, selected: rawClear.selected }
         : undefined;
+      const { icon: _icon, iconOnly: _iconOnly, disclosure: _disclosure, zone: _zone, modelSelect: _modelSelect, pendingLabel: rawPendingLabel, ...rest } = item;
+      const pendingLabel = normalizeGhostCardPendingLabel(rawPendingLabel);
       return {
-        ...item,
+        ...rest,
+        ...(pendingLabel ? { pendingLabel } : {}),
+        ...parseStructuredActionHints(item as unknown as Record<string, unknown>),
         displayParts: displayParts?.length ? displayParts : undefined,
         ...(clearAction ? { clearAction } : { clearAction: undefined }),
       };
     });
   const prSettings = parsePrSettingsMeta(data.prSettings);
+  const structured = parseStructuredParts(data.structured);
   return {
     mail: parseMailCard(data.mail),
     legacyMail: data.legacyMail === true,
@@ -216,6 +231,8 @@ function parse(value: unknown): {
     ...(prSettings ? { prSettings } : {}),
     prStatus: parsePrStatusSlots(data.prStatus),
     ...(isTaskArchive(data.taskArchive) ? { taskArchive: { auto: data.taskArchive.auto } } : {}),
+    ...(structured ? { structured } : {}),
+    pending: parseGhostCardPendingView(data),
   };
 }
 function isTaskArchive(value: unknown): value is TaskArchive {
@@ -236,7 +253,6 @@ export function PluginCardActions({
   callId: string;
   onOpenAttachment?: (url: string, name: string) => void;
   onOpenSessionLink?: (url: string) => void;
-  /** The card's projected text; drawn here as the card's title and detail lines. */
   text?: string;
 }) {
   const parsed = parse(data);
@@ -266,6 +282,8 @@ function CardControls({
   prSettings,
   prStatus,
   taskArchive,
+  structured,
+  pending,
   deviceId,
   sessionId,
   callId,
@@ -273,6 +291,8 @@ function CardControls({
   onOpenSessionLink,
   text,
 }: {
+  structured?: StructuredParts;
+  pending?: GhostCardPendingView | null;
   text?: string;
   live?: string;
   prSettings?: PrSettingsMeta;
@@ -296,13 +316,9 @@ function CardControls({
     styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const history = !!mail?.supersededBy || !!legacyMail;
-  // Non-mail cards read like Desktop's: a title (the card's own link when it has one), quiet
-  // detail lines, and compact buttons. Mail cards keep their editor layout.
   const compact = !mail && !legacyMail;
   const projectedLines = compact && text ? text.split("\n").map((line) => line.trim()).filter(Boolean) : [];
-  // The GitHub / GitLab card has a stable action vocabulary. Keep its settings and inline
-  // follow-up model controls grouped instead of mixing them into the footer. Unknown/legacy
-  // cards retain the generic layout.
+  const structuredCard = compact && !history && !prStatus.length && !taskArchive ? structured : undefined;
   const hasLegacySettings = items.some(action => ['prset:rename', 'prset:follow', 'prset:archive'].includes(action.id) && !action.toggle);
   const settingsAction = compact && !hasLegacySettings && projectedLines.length > 0 && ['cindy-github', 'cindy-gitlab', '_root__cindy-github', '_root__cindy-gitlab'].includes(pluginId ?? '')
     ? items.find(action => action.id === 'prui:settings') : undefined;
@@ -322,13 +338,8 @@ function CardControls({
     ? items.filter(action => action.id === 'prset:autoMergeConfirm' || action.id === 'prset:autoMergeCancel')
     : [];
   const settingsNotes = prSettings?.lines.slice(hasScopedSettings ? 2 : 0) ?? [];
-  // The scoped panel places the confirmation explanation immediately after its scope context.
   const confirmationNote = autoMergeConfirmActions.length ? settingsNotes[0] : undefined;
   const remainingSettingsNotes = confirmationNote ? settingsNotes.slice(1) : settingsNotes;
-  // Rich projection removes control text but retains panel headings and model descriptions in
-  // document order (at the end of the settings panel, or between header and footer on older
-  // cindy-github 1.5.44–1.5.55 builds that emitted an inline model row before follow starts).
-  // Keep pre-publish / collapsed PR cards compact and show model controls only inside PR settings.
   const { lines, settingsHeading, modelHeading, modelHint } = extractPrCardLines(
     projectedLines,
     settingsOpen,
@@ -339,15 +350,12 @@ function CardControls({
   const modelPicker = settingsOpen ? rawModelPicker : undefined;
   const prDetailLines = settingsAction ? lines.slice(2) : [];
   const headerSubLines = settingsAction ? lines.slice(1, 2) : lines.slice(1);
-  const titleLink = lines.length ? items.find((action) => action.url && !action.disabled && action.label === lines[0]) : undefined;
-  const titleHost = titleLink?.url ? linkHost(titleLink.url) : undefined;
-  // A PR link leads with the app's own PR icon in its status colour (as on the home task row);
-  // other links end with a quiet external-link mark.
-  const titleKey = titleLink?.url && cardPrLinkKey(titleLink.url);
-  const titlePr = titleKey ? prStatusVisual(titleLink?.prState ?? prStatus.find(slot => slot.key === titleKey)?.status?.status ?? null, colors) : undefined;
+  const titleLink = findCardTitleLink(items, lines[0]);
+  const titleKey = titleLink?.action.url && cardPrLinkKey(titleLink.action.url);
+  const titlePr = titleKey ? prStatusVisual(titleLink?.action.prState ?? prStatus.find(slot => slot.key === titleKey)?.status?.status ?? null, colors) : undefined;
   const buttons = (history ? [] : items).filter((action) =>
     !action.toggle &&
-    action !== titleLink &&
+    action !== titleLink?.action &&
     action !== settingsAction &&
     !rawModelChoices.includes(action) &&
     action !== rawModelPicker &&
@@ -356,12 +364,6 @@ function CardControls({
   const { getAccessToken } = useAuth();
   const readonly = history || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '');
   const [countdownNow, setCountdownNow] = useState(Date.now);
-  useEffect(() => {
-    if (!mail?.pendingSend) return;
-    setCountdownNow(Date.now());
-    const timer = setInterval(() => setCountdownNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [mail?.pendingSend?.deadline]);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const { invoke, status } = useDeviceLink();
   const focused = useIsFocused(),
@@ -376,44 +378,34 @@ function CardControls({
   useEffect(() => { if (readonly) uploadAbort.current?.abort(); }, [readonly]);
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
+  const noticeClick = useRef<{ phase: 'preparing' | 'draining' | 'dispatched' } | null>(null);
+  const activeNoticePoll = useRef<{ pageId: string; reply: Promise<PluginPagePoll> } | undefined>(undefined);
   const page = useRef<string | undefined>(undefined);
   const [lease, setLease] = useState<string>();
   const [foreground, setForeground] = useState(
     AppState.currentState === "active",
   );
-  // Archive button and auto-archive (desktop's card rule): this card arms auto-archive while the host says its PR and the
-  // task's other PRs are merged and the plugin asked for it. Unmounting does not disarm: leaving the task unmounts cards,
-  // which is exactly when the task page archives.
   const autoArchive = !history && !!taskArchive?.auto;
-  // undefined: nothing reported yet. Every mount reports once, even `false`, so a cancellation kept from an earlier visit
-  // is forgotten when the host no longer allows auto-archive.
   const armedRef = useRef<boolean | undefined>(undefined);
+  const unmergedArchivePr = useRef<{ card: string; keys: Set<string> } | null>(null);
   useEffect(() => {
+    const card = JSON.stringify([sessionId, callId]);
+    if (unmergedArchivePr.current?.card !== card) unmergedArchivePr.current = { card, keys: new Set() };
+    const { keys } = unmergedArchivePr.current;
+    for (const { key, status } of prStatus) {
+      if (status?.status === "open" || status?.status === "draft") keys.add(key);
+      else if (status?.status === "closed") keys.delete(key);
+    }
     if (armedRef.current === autoArchive) return;
     armedRef.current = autoArchive;
-    taskAutoArchive.setArmed(sessionId, callId, autoArchive);
-  }, [sessionId, callId, autoArchive]);
+    const observedMerge = autoArchive && prStatus.some(({ key, status }) => status?.status === "merged" && keys.has(key));
+    if (autoArchive) keys.clear();
+    taskAutoArchive.setArmed(sessionId, callId, autoArchive, observedMerge);
+  }, [sessionId, callId, autoArchive, prStatus]);
   const autoArchiveState = useSyncExternalStore(
     taskAutoArchive.onChange,
     () => taskAutoArchive.getState(sessionId),
   );
-  // "Seen": this armed card was on screen in the focused task page with the app in front, not merely mounted.
-  // The message row is only the first gate (a row can hold several cards and passes at 5%): the notice itself must be
-  // inside the window. A frame that cannot be measured does not count, and neither does one that scrolled into view later
-  // inside a tall row (no event reports it); both only mean no auto-archive, never an archive nobody saw.
-  const viewable = useContext(MessageListItemViewableContext) ?? true;
-  const { height: windowHeight } = useWindowDimensions();
-  const noticeRef = useRef<ViewInstance>(null);
-  const seenGate = useRef({ pending: false, viewable, focused, foreground });
-  seenGate.current = { pending: autoArchive && autoArchiveState === "pending", viewable, focused, foreground };
-  const checkNoticeSeen = useCallback(() => {
-    const gate = seenGate.current;
-    if (!gate.pending || !gate.viewable || !gate.focused || !gate.foreground) return;
-    noticeRef.current?.measureInWindow((_x, y, _width, height) => {
-      if (Number.isFinite(y) && height > 0 && y + height > 0 && y < windowHeight) taskAutoArchive.markSeen(sessionId);
-    });
-  }, [sessionId, windowHeight]);
-  useEffect(checkNoticeSeen, [checkNoticeSeen, autoArchive, autoArchiveState, viewable, focused, foreground]);
   const archiveHint = autoArchive && autoArchiveState !== "inactive" ? autoArchiveState : undefined;
   const [prompt, setPrompt] = useState<Action>();
   const [draft, setDraft] = useState("");
@@ -446,23 +438,49 @@ function CardControls({
   }
   const [confirm, setConfirm] = useState<PluginPageConfirm>();
   const [modelRequest, setModelRequest] = useState<PluginModelPickerRequest>();
-  // A poll already in flight can still list the request just answered.
   const lastAnsweredModel = useRef<string | undefined>(undefined);
   const [previewIntent, setPreviewIntent] = useState<Extract<NativeIntent, { kind: 'preview' }>>();
   const dismissedPreviews = useRef(new Set<string>());
-  const [busyAction, setBusyAction] = useState<string>(),
+  const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null),
     [unknown, setUnknown] = useState(false),
     [actionFailed, setActionFailed] = useState(false),
+    [pluginNotice, setPluginNotice] = useState(""),
     [answering, setAnswering] = useState(false);
+  const inFlightClick = useRef<GhostCardLocalClick | null>(null);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const busyState = resolveGhostCardBusy(localClick, pending);
+  const busyAction = busyState?.actionId;
   const busy = busyAction !== undefined;
+  const busyText = (action: Action, fallback: string) => (busyAction === action.id && busyState?.label) || fallback;
+  const pendingNotice = busy ? null : ghostCardPendingNotice(pending);
+  useEffect(() => {
+    if (!localClick) return;
+    const inFlight = inFlightClick.current === localClick;
+    const release = () => {
+      if (shouldReleaseGhostCardLocalClick(localClick, {
+        revision: revisionRef.current, host: pendingRef.current, now: inFlight ? localClick.startedAt : Date.now(),
+      })) setLocalClick(currentClick => currentClick === localClick ? null : currentClick);
+    };
+    release();
+    if (inFlight) return;
+    const timer = setTimeout(release, Math.max(0, localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [localClick, revision, pending]);
+  useEffect(() => {
+    if (!mail?.pendingSend || busyAction === `mail:now:${mail.key}`) return;
+    setCountdownNow(Date.now());
+    const timer = setInterval(() => setCountdownNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, [mail?.pendingSend?.deadline, mail?.key, busyAction]);
   const current = () =>
     lifetime.current.active && isMobileAuthOwnerCurrent(lifetime.current.owner);
   useEffect(() => {
     sending.current = false;
     unconfirmedChange.current = false;
-    setBusyAction(undefined);
     setUnknown(false);
     setActionFailed(false);
+    setPluginNotice("");
   }, [revision]);
   useEffect(() => {
     const token = { active: true, owner: getMobileAuthOwner() };
@@ -485,7 +503,6 @@ function CardControls({
     if (!lease) return;
     if (!focused || !foreground || status !== "online") {
       setModelRequest(undefined);
-      // The host discards preview resources on suspend. Resume only from a fresh receipt.
       setPreviewIntent(undefined);
       if (current() && status === "online")
         void invokePlugin(invoke, deviceId, pluginId, "suspend", {
@@ -496,15 +513,27 @@ function CardControls({
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      if (disposed || !current()) return;
+      const previous = activeNoticePoll.current;
+      if (previous?.pageId === lease) await previous.reply.catch(() => {});
+      if (disposed || !current() || page.current !== lease) return;
+      const clickAtPoll = noticeClick.current;
+      if (clickAtPoll?.phase === 'draining') {
+        timer = setTimeout(() => void poll(), 1000);
+        return;
+      }
+      const canShowNotices = clickAtPoll?.phase !== 'preparing';
+      const token = lifetime.current;
+      const pendingPoll = {
+        pageId: lease,
+        reply: invokePlugin<PluginPagePoll>(invoke, deviceId, pluginId, "poll", { pageId: lease, after: 0 }),
+      };
+      activeNoticePoll.current = pendingPoll;
       try {
-        const result = await invokePlugin<PluginPagePoll>(
-          invoke,
-          deviceId,
-          pluginId,
-          "poll",
-          { pageId: lease, after: 0 },
-        );
+        const result = await pendingPoll.reply;
+        if (canShowNotices && lifetime.current === token && current() && page.current === lease && noticeClick.current === clickAtPoll) {
+          const latestNotice = result.notifications?.map(item => typeof item?.text === "string" ? item.text.trim() : "").filter(Boolean).at(-1);
+          if (latestNotice) setPluginNotice(latestNotice);
+        }
         if (!disposed && current()) {
           setConfirm(result.confirms[0]);
           setModelRequest(result.modelPickers?.find(request => request.requestId !== lastAnsweredModel.current));
@@ -515,20 +544,18 @@ function CardControls({
         }
       } catch (error) {
         if (!disposed && current()) {
-          // A failed read says nothing about the delivery of a card action. Keep
-          // that separate unknown state intact, and hide stale interaction UI.
           setConfirm(undefined);
           setModelRequest(undefined);
           setPreviewIntent(undefined);
           if (error instanceof Error && error.message.startsWith('[NOT_FOUND] ')
             && page.current === lease) {
-            // The host retired this lease. Only the next deliberate click opens
-            // a new one; never replay the action that originally opened it.
             page.current = undefined;
             setLease(undefined);
             return;
           }
         }
+      } finally {
+        if (activeNoticePoll.current === pendingPoll) activeNoticePoll.current = undefined;
       }
       if (!disposed && current()) timer = setTimeout(() => void poll(), 1000);
     };
@@ -563,21 +590,42 @@ function CardControls({
     const token = lifetime.current,
       expectedRevision = revision;
     const expectedChangeGeneration = changeGeneration.current;
+    const clickNotice: typeof noticeClick.current = passive ? null : { phase: 'preparing' };
     const valid = () =>
       token.active &&
       lifetime.current === token &&
+      (!clickNotice || noticeClick.current === clickNotice) &&
       isMobileAuthOwnerCurrent(token.owner);
+    let click: GhostCardLocalClick | null = null;
     if (!passive) {
       sending.current = true;
-      setBusyAction(action.id);
+      const seenClickId = pendingRef.current?.clickId;
+      click = {
+        actionId: action.id, ...(action.pendingLabel ? { label: action.pendingLabel } : {}), startedAt: Date.now(), revision,
+        ...(seenClickId ? { seenClickId } : {}),
+      };
+      inFlightClick.current = click;
+      setLocalClick(click);
       setActionFailed(false);
+      noticeClick.current = clickNotice;
+      setPluginNotice("");
     }
+    const endClick = () => {
+      if (inFlightClick.current === click) inFlightClick.current = null;
+      setLocalClick(currentClick => currentClick === click ? null : currentClick);
+    };
     let leaseFailed = false;
     try {
       if (!passive && action.submit) {
         await changeQueue.current;
         if (unconfirmedChange.current)
           throw new Error("CARD_FORM_SYNC_FAILED");
+      }
+      if (clickNotice) {
+        clickNotice.phase = 'draining';
+        const previousPoll = activeNoticePoll.current;
+        if (previousPoll && previousPoll.pageId === page.current) await previousPoll.reply.catch(() => {});
+        if (!valid()) return false;
       }
       if (!page.current) {
         let opened: { pageId: string };
@@ -606,6 +654,7 @@ function CardControls({
         page.current = opened.pageId;
         setLease(opened.pageId);
       }
+      if (clickNotice) clickNotice.phase = 'dispatched';
       await invoke(
         deviceId,
         REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -651,10 +700,24 @@ function CardControls({
       if (valid() && revisionRef.current === expectedRevision) {
         setPrompt(undefined);
         setDraft("");
-        if (!action.submit) {
+        if (pendingRef.current !== undefined) {
           sending.current = false;
-          setBusyAction(undefined);
+          if (click && inFlightClick.current === click) {
+            const delivered = { ...click, startedAt: Date.now() };
+            inFlightClick.current = null;
+            setLocalClick(currentClick => currentClick === click ? delivered : currentClick);
+          }
+        } else if (!(action.submit || (mail && action.id === `mail:now:${mail.key}`))) {
+          sending.current = false;
+          endClick();
+        } else if (click && inFlightClick.current === click) {
+          const delivered = { ...click, startedAt: Date.now() };
+          inFlightClick.current = null;
+          setLocalClick(currentClick => currentClick === click ? delivered : currentClick);
         }
+      } else if (click && inFlightClick.current === click) {
+        inFlightClick.current = null;
+        setLocalClick(currentClick => currentClick === click ? { ...click, startedAt: Date.now() } : currentClick);
       }
       if (valid()) {
         setActionFailed(false);
@@ -669,11 +732,9 @@ function CardControls({
         }
       }
       return true;
-      // A known delivery permits a new deliberate click, never an automatic replay.
     } catch {
       if (valid()) {
         if (leaseFailed) {
-          // open-interaction failed before any card write was dispatched; keep actions retryable.
           setActionFailed(true);
         } else {
           if (passive) unconfirmedChange.current = true;
@@ -681,11 +742,13 @@ function CardControls({
           setUnknown(true);
         }
         if (!passive) {
-          setBusyAction(undefined);
+          endClick();
           sending.current = false;
         }
       }
       return false;
+    } finally {
+      if (clickNotice) clickNotice.phase = 'dispatched';
     }
   };
   const choose = (action: Action) => {
@@ -701,19 +764,7 @@ function CardControls({
         return;
       }
       if (!["http:", "https:"].includes(url.protocol)) return;
-      if (ghostCardLinkOpensDirectly(url.href)) {
-        void Linking.openURL(url.href).catch(() => setUnknown(true));
-        return;
-      }
-      Alert.alert(t("plugins.externalTitle"), url.href, [
-        { text: t("plugins.cancel"), style: "cancel" },
-        {
-          text: t("plugins.open"),
-          onPress: () => {
-            void Linking.openURL(url.href).catch(() => setUnknown(true));
-          },
-        },
-      ]);
+      void Linking.openURL(url.href).catch(() => setUnknown(true));
     } else if (action.prompt !== undefined) {
       setPrompt(action);
       setDraft("");
@@ -841,29 +892,39 @@ function CardControls({
           readMedia={() => Promise.reject(new Error('PLUGIN_PAGE_CLOSED'))}
         />
       ) : null}
-      {lines.length ? (
+      {structuredCard ? (
+        <PluginStructuredCard
+          lines={projectedLines}
+          structured={structuredCard}
+          items={items}
+          liveStatus={live ? <LiveStatus label={live} /> : undefined}
+          busyAction={busyAction}
+          busyLabel={busyState?.label}
+          locked={busy || unknown || status !== "online"}
+          choose={choose}
+        />
+      ) : lines.length ? (
         <View style={styles.headerBlock}>
           <View style={styles.headerRow}>
+            {titlePr ? (
+              <View style={styles.headerMark}><titlePr.Icon size={iconSize.action} strokeWidth={iconStroke.regular} color={titlePr.color} /></View>
+            ) : settingsAction && !titleLink ? (
+              <View style={styles.headerMark}><GitBranch size={iconSize.action} strokeWidth={iconStroke.regular} color={colors.textSecondary} /></View>
+            ) : null}
             <View style={[styles.cardHeader, styles.headerContent]}>
-              {titleLink && titleHost ? (
+              {titleLink ? (
                 <Pressable
                   accessibilityRole="link"
-                  accessibilityLabel={`${lines[0]}: ${t("plugins.openLinkHost", { host: titleHost })}`}
+                  accessibilityLabel={`${lines[0]}: ${t("plugins.openLinkHost", { host: titleLink.host })}`}
                   hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
-                  onPress={() => choose(titleLink)}
+                  onPress={() => choose(titleLink.action)}
                   style={({ pressed }) => [styles.titleRow, pressed && styles.pressed]}
                 >
-                  {titlePr ? <titlePr.Icon size={iconSize.md} strokeWidth={iconStroke.regular} color={titlePr.color} style={styles.titleMark} /> : null}
                   <Text style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
-                  {!titlePr ? (
-                    <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} style={styles.titleIcon} />
-                  ) : null}
+                  <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} style={styles.titleIcon} />
                 </Pressable>
               ) : settingsAction ? (
-                <View style={styles.titleRow}>
-                  <GitBranch size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textSecondary} style={styles.titleMark} />
-                  <Text selectable style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
-                </View>
+                <Text selectable style={styles.cardTitle}>{lines[0]}</Text>
               ) : (
                 <Text selectable style={styles.cardTitle}>{lines[0]}</Text>
               )}
@@ -997,14 +1058,16 @@ function CardControls({
           );
         })}
       </View> : null}
-      {(mail && !history) || prStatus.length || buttons.length || live || taskArchive || settingsOpen || items.some((action) => action.toggle) || modelChoices.length || modelPicker ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
+      {!structuredCard && ((mail && !history) || prStatus.length || buttons.length || live || taskArchive || settingsOpen || items.some((action) => action.toggle) || modelChoices.length || modelPicker) ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
         {mail && !history ? (
           <View style={styles.mailInfo}>
             <Text style={styles.note}>{mail.fromLabel}: {mail.from}</Text>
             {mail.attachments.length && !form?.some(f => f.kind === 'mail-attachments') ? (
               <Text style={styles.note}>{mail.attachments.join(' · ')}</Text>
             ) : null}
-            <Text style={styles.note}>{mailCardStatus(mail, countdownNow)}</Text>
+            <Text style={[styles.note, styles.mailStatusNote]}>
+              {mailCardStatus(mail, countdownNow)}
+            </Text>
           </View>
         ) : null}
         {prStatus.map((slot) => <PrStatusRow key={slot.key} slot={slot} />)}
@@ -1274,7 +1337,7 @@ function CardControls({
           <Text key={index} style={styles.note}>{note}</Text>
         )) : null}
         </View> : null}
-        {archiveHint ? <View ref={noticeRef} onLayout={checkNoticeSeen} style={styles.archiveHint} accessibilityLiveRegion="polite">
+        {archiveHint ? <View style={styles.archiveHint} accessibilityLiveRegion="polite">
           <Text style={[styles.note, styles.archiveHintText]}>{t(archiveHint === "pending" ? "plugins.taskArchive.pending" : "plugins.taskArchive.cancelled")}</Text>
           {archiveHint === "pending" ? <Pressable accessibilityRole="button" accessibilityLabel={t("plugins.taskArchive.cancel")}
             hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
@@ -1283,7 +1346,8 @@ function CardControls({
             <Text style={[styles.label, styles.compactLabel, styles.quietLabel]}>{t("plugins.taskArchive.cancel")}</Text>
           </Pressable> : null}
         </View> : null}
-        {buttons.length || live || (taskArchive && !history) ? <View style={[styles.actions, compact && (live || !settingsAction ? styles.compactActions : styles.prActions)]}>
+        {buttons.length || live || (taskArchive && !history) ? <View style={[styles.actions, compact && (settingsAction ? styles.prActions : styles.compactActions)]}>
+          {live && settingsAction ? <View style={styles.liveStart}><LiveStatus label={live} /></View> : null}
           {buttons.map((action) => {
             const sendNow = !!mail?.pendingSend && action.id === `mail:now:${mail.key}`;
             const canCancelPreparing = !history && mail?.state === 'sending' && !!mail.cancelLabel && action.id === `mail:cancel:${mail.key}`;
@@ -1319,7 +1383,7 @@ function CardControls({
                 ) : null}
                 <View style={styles.buttonContent}>
                   {busyAction === action.id ? <ActivityIndicator size="small" color={primary ? colors.ctaText : colors.textPrimary} /> : null}
-                  <Text style={[styles.label, styles.buttonText, compact && styles.compactLabel, primary && styles.sendLabel, host && styles.quietLabel]}>{label}</Text>
+                  <Text style={[styles.label, styles.buttonText, compact && styles.compactLabel, primary && styles.sendLabel, host && styles.quietLabel]}>{busyText(action, label)}</Text>
                 </View>
               </Pressable>
             );
@@ -1335,12 +1399,23 @@ function CardControls({
               <Text style={[styles.label, compact && styles.compactLabel]}>{t("plugins.taskArchive.now")}</Text>
             </Pressable>;
           })() : null}
-          {live ? <View style={compact && styles.liveEnd}><LiveStatus label={live} /></View> : null}
+          {live && !settingsAction ? <View style={compact && styles.liveEnd}><LiveStatus label={live} /></View> : null}
         </View> : null}
       </View> : null}
       {unknown || actionFailed ? (
         <Text style={styles.note}>
           {t(unknown ? "plugins.pageUnconfirmed" : "plugins.actionFailed")}
+        </Text>
+      ) : busyState?.slow || pendingNotice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.note}>
+          {busyState?.slow ? t("plugins.actionSlow")
+            : pendingNotice?.kind === "rejected" ? (pendingNotice.note ?? t("plugins.actionRejected"))
+              : t("plugins.actionUnconfirmed")}
+        </Text>
+      ) : null}
+      {pluginNotice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.note}>
+          {pluginNotice}
         </Text>
       ) : null}
       <Modal
@@ -1418,12 +1493,6 @@ const TOGGLE_RESET_KEY: Record<string, string> = {
   'prset:archive': 'autoArchive',
 };
 
-/**
- * Separate PR/MR card header & context lines from settings/model headings retained in text order.
- * - Settings open: trailing [PR settings heading, follow-up model heading, optional task-model hint].
- * - Settings closed with inline follow-up model: [model heading, optional task-model hint] right
- *   after the 2-line header (title + repo/meta) and before the footer branch/context line.
- */
 function extractPrCardLines(
   projectedLines: string[],
   settingsOpen: boolean,
@@ -1470,14 +1539,12 @@ function extractPrCardLines(
   return { lines: projectedLines };
 }
 
-/** Strip the "(current)" fallback suffix that plugins put in aria-label for older phones. */
 function modelChoiceLabel(action: Action): string {
   const clean = action.displayParts?.[0]?.trim();
   if (clean) return clean;
   return action.label.replace(/\s*(?:（(?:当前|現在)）|\((?:current|현재)\))\s*$/, "").trim() || action.label;
 }
 
-/** Extract concise model name, provider/account subtitle, and effort/speed extras for the picker row. */
 function modelPickerDisplay(action: Action): { primary: string; secondary?: string; extras: string[] } {
   const parts = action.displayParts?.filter(Boolean) ?? [];
   const unwrapped = parts[0]
@@ -1493,18 +1560,6 @@ function modelPickerDisplay(action: Action): { primary: string; secondary?: stri
   return { primary: unwrapped, extras };
 }
 
-/** A plugin link reads as "open github.com" instead of repeating the card's title. */
-function linkHost(url: string): string | undefined {
-  try {
-    const parsed = new URL(url);
-    return ["http:", "https:"].includes(parsed.protocol) ? parsed.host.replace(/^www\./, "") : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** PR checks from the title bar's status (desktop host); the plugin's snapshot otherwise. */
-/** Check counts read like the desktop title bar's PR summary: same categories, icons and colours. */
 const CHECK_ICONS = { checksFailed: CircleX, checksPending: Clock, checksPassed: Check, checksSkipped: CircleMinus } as const;
 
 function PrStatusRow({ slot }: { slot: PrStatusSlot }) {
@@ -1554,7 +1609,6 @@ function PrStatusRow({ slot }: { slot: PrStatusSlot }) {
   );
 }
 
-/** A long-running state (e.g. following a PR) with a breathing dot; still when motion is reduced. */
 function LiveStatus({ label }: { label: string }) {
   const styles = useThemedStyles(makeStyles);
   const pulse = useRef(new Animated.Value(0)).current;
@@ -1629,18 +1683,19 @@ const makeStyles = (c: ThemeColors) =>
     compactActions: { justifyContent: "flex-start", alignItems: "center" },
     prActions: { justifyContent: "flex-end", alignItems: "center" },
     compactButton: { minHeight: 36, paddingVertical: 0, paddingHorizontal: spacing.md },
-    prSecondaryButton: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border },
+    prSecondaryButton: { backgroundColor: c.surfaceChip },
     compactLabel: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
     liveEnd: { marginLeft: "auto" },
+    liveStart: { marginRight: "auto" },
     archiveHint: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: spacing.sm, rowGap: spacing.xs },
     archiveHintText: { flexShrink: 1 },
     compactFooter: { gap: spacing.md },
     headerBlock: { gap: spacing.sm },
     detailBlock: { gap: spacing.xs },
     headerRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+    headerMark: { marginTop: (lineHeight.body - iconSize.action) / 2 },
     headerContent: { flex: 1, minWidth: 0 },
     cardHeader: { gap: 2 },
-    // Match Desktop's 32px gear frame; hitSlop keeps a 44px touch target.
     settingsButton: { width: 32, height: 32, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
     settingsButtonActive: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: radius.pill, backgroundColor: c.textPrimary, opacity: 0.07 },
     settingsPanel: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.border, paddingTop: spacing.md },
@@ -1664,7 +1719,6 @@ const makeStyles = (c: ThemeColors) =>
     modelPickerFlex: { flex: 1, minWidth: 0 },
     modelClearLink: { alignSelf: 'flex-start' },
     modelChoices: { flexDirection: 'row', padding: spacing.xs, gap: spacing.xs, backgroundColor: c.surfaceListExpanded, borderRadius: radius.pill },
-    // Visible height stays compact inside chat cards; hitSlop restores the 44pt touch target.
     modelChoice: { flex: 1, minWidth: 0, minHeight: 34, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent' },
     modelChoiceSelected: { backgroundColor: c.sheetActionSurface, borderColor: c.border },
     modelChoiceLabel: { color: c.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
@@ -1675,8 +1729,6 @@ const makeStyles = (c: ThemeColors) =>
     cardTitle: { color: c.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold },
     titleRow: { flexDirection: "row", alignItems: "flex-start", alignSelf: "flex-start", maxWidth: "100%", gap: 6 },
     titleText: { flexShrink: 1 },
-    // Marks are centred on the title's first line.
-    titleMark: { marginTop: (lineHeight.body - iconSize.md) / 2 },
     titleIcon: { marginTop: (lineHeight.body - iconSize.sm) / 2 },
     pressed: { opacity: 0.72 },
     disabled: { opacity: 0.45 },
@@ -1722,6 +1774,9 @@ const makeStyles = (c: ThemeColors) =>
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
+    },
+    mailStatusNote: {
+      fontVariant: ["tabular-nums"],
     },
     body: {
       color: c.textPrimary,

@@ -12,7 +12,10 @@ interface CloudGuestCredentialStore {
   withLock<T>(task: () => Promise<T>): Promise<T>;
 }
 export function readCloudGuest(): Promise<CloudGuest | null>;
+export function readCloudGuestSync(): CloudGuest | null;
 export function cloudGuestSaved(guest: CloudGuest): Promise<boolean>;
+export function hasCloudGuestStateSync(guest: CloudGuest, homeDir?: string): boolean;
+export function cloudGuestVerifierKey(guest: CloudGuest): string;
 export function markCloudGuestSaved(guest: CloudGuest, store: CloudGuestCredentialStore): Promise<void>;
 export function cloudGuestAuthorization(
   guest: CloudGuest,

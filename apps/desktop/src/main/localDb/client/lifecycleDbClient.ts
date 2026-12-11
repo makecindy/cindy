@@ -22,9 +22,7 @@ export interface LifecycleDbClientLog {
 
 export interface LifecycleDbClientManagerDeps {
   getCurrentDbPath(): string | null;
-  /** Close the main-owned native singleton without further SQL. */
   closeMainDb(userId: string): void;
-  /** Stop maintenance on a matching main handle, including late readiness opens. */
   quarantineMainDb(userId: string, error: Error): void;
   createWorkerClient(opts: CreateDbClientOptions): Promise<DbClient>;
   createInprocClient(options?: Pick<CreateDbClientOptions, 'onCorruption'>): Promise<DbClient>;
@@ -34,7 +32,6 @@ export interface LifecycleDbClientManagerDeps {
 }
 
 export interface LifecycleDbClientManager {
-  /** Called before localDb.ensureReady, including when main has released its handle. */
   prepareForEnsure(userId: string, recoverCorruption?: boolean, isCurrent?: () => boolean): Promise<void>;
   ensure(
     userId: string,
@@ -77,14 +74,11 @@ export function createLifecycleDbClientManager(
   async function prepareForEnsure(userId: string, recoverCorruption = false, isCurrent = () => true): Promise<void> {
     const client = lifecycleDbClient;
     if (!client?.corruptionError || lifecycleDbClientUserId !== userId) {
-      // Switching away disposed the old client, but main retains its file latch.
       if (recoverCorruption && isCurrent()) deps.closeMainDb(userId);
       return;
     }
     deps.quarantineMainDb(userId, client.corruptionError);
     if (!recoverCorruption) throw client.corruptionError;
-    // Keep the latch/current identity until both owned connections are closed.
-    // A failed close must not let a later passive ensure create a new boundary.
     await waitForRetainedDbClient(client);
     if (lifecycleDbClient !== client || !isCurrent()) return;
     await client.dispose();
@@ -110,8 +104,6 @@ export function createLifecycleDbClientManager(
     }
 
     if (lifecycleDbClient && lifecycleDbClientUserId === userId) {
-      // The live connection may survive a same-owner generation change. Use
-      // the latest readiness callback, not the stamp from its initial creation.
       notifyCurrentCorruption = workerOptions.onCorruption;
       return {
         mode: 'unchanged',
@@ -163,11 +155,9 @@ export function createLifecycleDbClientManager(
         notifyCurrentCorruption = workerOptions.onCorruption;
         lifecycleDbClientMode = 'worker';
         deps.setCurrentDbClient(workerClient, userId);
-        // Smoke can detect corruption before the client becomes current, when
-        // its initial callback was fenced. Quarantine main maintenance too.
         if (workerClient.corruptionError) {
           deps.quarantineMainDb(userId, workerClient.corruptionError);
-          try { notifyCurrentCorruption?.(workerClient.corruptionError); } catch { /* Keep the original failure. */ }
+          try { notifyCurrentCorruption?.(workerClient.corruptionError); } catch { }
         }
         throw err;
       }
@@ -181,8 +171,6 @@ export function createLifecycleDbClientManager(
           });
         }
       }
-      // Corruption is a database failure, not a missing worker bundle. Never
-      // bypass containment by opening a second native connection to that file.
       if (isSqliteCorruption(err)) throw err;
       return activateInprocFallback(userId, dbPath, workerOptions.onCorruption);
     }

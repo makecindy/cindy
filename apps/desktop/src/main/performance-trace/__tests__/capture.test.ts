@@ -6,11 +6,6 @@ import type { WebContents } from 'electron';
 import { beginNativeTrace } from '../capture';
 import type { TraceCapture } from '../controller';
 
-// Native-adapter unit tier: Electron/inspector responses are controlled while files use a
-// unique OS temp directory. Controller tests cannot see raw profiler writes. Review regression:
-// switch accounts while native start/stop is pending; no cross-account files may remain.
-// Separate file isolates Electron/inspector mocks from the pure controller/upload tests.
-// Standalone Vitest: 0.533s on Windows (2026-10-30), execution 23ms.
 const native = vi.hoisted(() => ({
   start: vi.fn(),
   stop: vi.fn(),

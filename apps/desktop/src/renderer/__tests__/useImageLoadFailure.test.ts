@@ -91,7 +91,6 @@ it.each(['focus', 'online'])(
     expect(read).not.toHaveBeenCalled();
     rerender({ streaming: false });
     expect(result.current.status).toBeNull();
-    // A repeated error after the stream's one retry still waits for a natural event.
     act(() => result.current.onError());
     expect(result.current.status).toBe('unavailable');
     expect(read).not.toHaveBeenCalled();
@@ -116,7 +115,6 @@ it.each(['cindy-media://blobs/a.png', 'xdt-image://images/a.png'])(
     await act(async () => {});
     expect(result.current.status).toBeNull();
 
-    // The remounted img can still fail decoding despite a successful byte read.
     act(() => result.current.onError());
     await act(async () => {});
     expect(result.current.status).toBe('unavailable');
@@ -147,8 +145,6 @@ it('ignores the pre-retry missing result but diagnoses the retried image', async
   expect(read).toHaveBeenCalledTimes(2);
 });
 
-// #8208, unit: existing tests distinguish missing/readable bytes but do not
-// expose a way to remount a readable image after a transient browser failure.
 it('allows an explicit retry only after confirming the managed bytes are still readable', async () => {
   const read = vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' });
   vi.stubGlobal('electronAPI', { readCachedImageAsBase64: read });
@@ -161,6 +157,5 @@ it('allows an explicit retry only after confirming the managed bytes are still r
   act(() => result.current.retry());
   expect(result.current.status).toBeNull();
   expect(result.current.canRetry).toBe(false);
-  // Retrying only clears this image's display state; it does not poll the reader.
   expect(read).toHaveBeenCalledTimes(1);
 });

@@ -1,7 +1,3 @@
-/**
- * NdjsonLineDecoder 单测:chunk 任意切分、UTF-8 多字节断字、坏行容错。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { NdjsonLineDecoder, encodeNdjsonFrame } from '../codec.js';
@@ -18,7 +14,7 @@ describe('NdjsonLineDecoder', () => {
   it('holds split multi-byte UTF-8 sequences across Buffer pushes', () => {
     const dec = new NdjsonLineDecoder();
     const wire = Buffer.from(encodeNdjsonFrame({ text: '中文😀内容' }), 'utf8');
-    const cut = 9; // 故意切在多字节序列中间
+    const cut = 9;
     const out = [...dec.push(wire.subarray(0, cut)), ...dec.push(wire.subarray(cut))];
     expect(out).toEqual([{ text: '中文😀内容' }]);
   });

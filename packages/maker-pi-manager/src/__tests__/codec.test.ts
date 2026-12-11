@@ -1,25 +1,9 @@
-/**
- * codec.test.ts — NDJSONDecoder / encodeMessage 完整覆盖。
- *
- * 覆盖清单:
- *   NDJSON 解析:完整行、半行跨 push、多行、CRLF 容忍、空行跳过、
- *     corrupt JSON 触发 onCorruptLine 且不中断、合法 JSON 非 RpcMessage 触发
- *     onCorruptLine。
- *   UTF-8 安全:3 字节中文拆两半 push, StringDecoder 正确重组。
- *   OOM 守卫:>64M 无换行 → buffer 丢弃 + onCorruptLine 一次,后续可复用。
- *   reset:清 buffer + 新 StringDecoder,之后 push 正常。
- *   encodeMessage:JSON.stringify + '\n' 往返可被 NDJSONDecoder 解析。
- */
-
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 
 import { NDJSONDecoder, encodeMessage } from '../codec.js';
 import type { RpcMessage } from '../protocol.js';
 
-// ---------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------
 function pushLines(
   decoder: NDJSONDecoder,
   ...chunks: (string | Buffer)[]
@@ -31,9 +15,6 @@ function pushLines(
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// encodeMessage
-// ---------------------------------------------------------------------------
 describe('encodeMessage', () => {
   it('should produce a JSON line terminated by newline', () => {
     const msg: RpcMessage = { type: 'notification', method: 'test', params: {} };
@@ -56,11 +37,7 @@ describe('encodeMessage', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// NDJSONDecoder — push
-// ---------------------------------------------------------------------------
 describe('NDJSONDecoder.push', () => {
-  // ---- 完整行 ----
   describe('complete lines', () => {
     it('parses a single complete line', () => {
       const decoder = new NDJSONDecoder();
@@ -98,16 +75,13 @@ describe('NDJSONDecoder.push', () => {
     });
   });
 
-  // ---- 半行跨 push ----
   describe('partial lines across pushes', () => {
     it('buffers partial line and completes on next push', () => {
       const decoder = new NDJSONDecoder();
 
-      // first push: partial line (no newline)
       const r1 = decoder.push('{"type":"notif');
       expect(r1).toEqual([]);
 
-      // second push: rest + newline
       const r2 = decoder.push('ication","method":"partial"}\n');
       expect(r2).toHaveLength(1);
       expect(r2[0]).toEqual({
@@ -140,7 +114,6 @@ describe('NDJSONDecoder.push', () => {
     });
   });
 
-  // ---- CRLF 容忍 ----
   describe('CRLF tolerance', () => {
     it('strips trailing \\r from lines', () => {
       const decoder = new NDJSONDecoder();
@@ -198,13 +171,11 @@ describe('NDJSONDecoder.push', () => {
       const results = decoder.push(
         '{"type":"notification","method":"a"}\n﻿{"type":"notification","method":"bom-late"}\n',
       );
-      // 中间的 BOM 不是合法 JSON 开头 → corrupt 行, 流继续。
       expect(results).toHaveLength(1);
       expect(results[0]).toMatchObject({ method: 'a' });
     });
   });
 
-  // ---- 空行跳过 ----
   describe('empty line skipping', () => {
     it('skips blank lines between messages', () => {
       const decoder = new NDJSONDecoder();
@@ -218,7 +189,6 @@ describe('NDJSONDecoder.push', () => {
 
     it('skips lines that are only whitespace (empty after trim is no-op, but CR becomes empty)', () => {
       const decoder = new NDJSONDecoder();
-      // \r alone becomes empty after \r strip → skipped
       const results = decoder.push(
         '{"type":"notification","method":"x"}\n\r\n{"type":"notification","method":"y"}\n',
       );
@@ -226,7 +196,6 @@ describe('NDJSONDecoder.push', () => {
     });
   });
 
-  // ---- corrupt JSON → onCorruptLine + 流不中断 ----
   describe('corrupt JSON handling', () => {
     it('calls onCorruptLine for unparseable JSON and continues', () => {
       const corruptLines: { line: string; error: Error }[] = [];
@@ -244,7 +213,6 @@ describe('NDJSONDecoder.push', () => {
       expect(corruptLines[0].line).toBe('not json at all');
       expect(corruptLines[0].error).toBeInstanceOf(Error);
 
-      // 流不中断 — 仍然是 good line
       expect(results).toHaveLength(1);
       expect(results[0]).toMatchObject({ method: 'good' });
     });
@@ -269,7 +237,7 @@ describe('NDJSONDecoder.push', () => {
     });
 
     it('does not throw when onCorruptLine is not provided', () => {
-      const decoder = new NDJSONDecoder(); // no handler
+      const decoder = new NDJSONDecoder();
       expect(() => {
         decoder.push('garbage\n');
       }).not.toThrow();
@@ -297,12 +265,8 @@ describe('NDJSONDecoder.push', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// UTF-8 跨边界
-// ---------------------------------------------------------------------------
 describe('NDJSONDecoder — UTF-8 safety', () => {
   it('correctly reassembles a 3-byte Chinese character split across two pushes', () => {
-    // 构造含中文的消息
     const msg: RpcMessage = {
       type: 'notification',
       method: '你好',
@@ -310,32 +274,23 @@ describe('NDJSONDecoder — UTF-8 safety', () => {
     };
     const full = Buffer.from(encodeMessage(msg), 'utf8');
 
-    // 计算 '你' 在 Buffer 中的位置
-    // encodeMessage: '{"type":"notification","method":"你好","params":{}}\n'
-    // ASCII prefix: '{"type":"notification","method":"' = 30 bytes
-    // '你' = 0xE4 0xBD 0xA0 (3 bytes, starting at byte 30)
-    // '好' = 0xE5 0xA5 0xBD (3 bytes, starting at byte 33)
     const prefix = '{"type":"notification","method":"';
-    const prefixBytes = Buffer.byteLength(prefix, 'utf8'); // = 30
+    const prefixBytes = Buffer.byteLength(prefix, 'utf8');
 
-    // 把 '你' 的第一、二个字节拆到 chunk1,第三个字节+余下到 chunk2
     const chunk1 = full.subarray(0, prefixBytes + 2);
     const chunk2 = full.subarray(prefixBytes + 2);
 
     const decoder = new NDJSONDecoder();
 
-    // 第一次 push: 前缀 + '你' 的前 2 字节, StringDecoder 内部暂存
     const r1 = decoder.push(chunk1);
     expect(r1).toEqual([]);
 
-    // 第二次 push: '你' 的第 3 字节 + '好' + 余下, StringDecoder 补全 → '你'
     const r2 = decoder.push(chunk2);
     expect(r2).toHaveLength(1);
     expect(r2[0]).toMatchObject({ type: 'notification', method: '你好' });
   });
 
   it('correctly reassembles when chunk splits mid-character byte sequence', () => {
-    // 更极端的分割: 把 '你' 的 3 个字节分别分到三个 chunk
     const msg: RpcMessage = {
       type: 'notification',
       method: '你',
@@ -344,12 +299,11 @@ describe('NDJSONDecoder — UTF-8 safety', () => {
     const full = Buffer.from(encodeMessage(msg), 'utf8');
 
     const prefix = '{"type":"notification","method":"';
-    const prefixBytes = Buffer.byteLength(prefix, 'utf8'); // = 30
+    const prefixBytes = Buffer.byteLength(prefix, 'utf8');
 
-    // '你' = 0xE4 0xBD 0xA0, 拆成三段
-    const chunk1 = full.subarray(0, prefixBytes + 1); // + 0xE4
-    const chunk2 = full.subarray(prefixBytes + 1, prefixBytes + 2); // 0xBD
-    const chunk3 = full.subarray(prefixBytes + 2); // 0xA0 + rest
+    const chunk1 = full.subarray(0, prefixBytes + 1);
+    const chunk2 = full.subarray(prefixBytes + 1, prefixBytes + 2);
+    const chunk3 = full.subarray(prefixBytes + 2);
 
     const decoder = new NDJSONDecoder();
     expect(decoder.push(chunk1)).toEqual([]);
@@ -364,7 +318,6 @@ describe('NDJSONDecoder — UTF-8 safety', () => {
     const msg: RpcMessage = { type: 'notification', method: 'hello', params: {} };
     const buf = Buffer.from(encodeMessage(msg), 'utf8');
 
-    // 任意位置切分 ASCII 消息, 不会触发多字节重组
     const mid = Math.floor(buf.length / 2);
     const r1 = decoder.push(buf.subarray(0, mid));
     const r2 = decoder.push(buf.subarray(mid));
@@ -374,16 +327,12 @@ describe('NDJSONDecoder — UTF-8 safety', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// OOM 守卫
-// ---------------------------------------------------------------------------
 describe('NDJSONDecoder — OOM guard', () => {
   it(
     'discards buffer and fires onCorruptLine once when buffer exceeds 64M with no newline',
     () => {
       const maxChars = 64 * 1024 * 1024;
-      // 创建一个超过上限的无换行 chunk
-      const bigBuf = Buffer.alloc(maxChars + 1, 0x61); // 64M+1 字节的 'a'
+      const bigBuf = Buffer.alloc(maxChars + 1, 0x61);
 
       let corruptCalls = 0;
       let corruptLine = '';
@@ -401,7 +350,7 @@ describe('NDJSONDecoder — OOM guard', () => {
 
       expect(result).toEqual([]);
       expect(corruptCalls).toBe(1);
-      expect(corruptLine).toBe('a'.repeat(256)); // 前 256 字符样本
+      expect(corruptLine).toBe('a'.repeat(256));
       expect(corruptErr).toBeInstanceOf(Error);
       expect((corruptErr as Error | null)?.message).toContain('exceeded');
       expect((corruptErr as Error | null)?.message).toContain('OOM');
@@ -415,9 +364,8 @@ describe('NDJSONDecoder — OOM guard', () => {
 
     const decoder = new NDJSONDecoder();
 
-    decoder.push(bigBuf); // OOM guard fires, buffer cleared
+    decoder.push(bigBuf);
 
-    // 之后正常消息应可解析
     const results = decoder.push(
       '{"type":"notification","method":"after-oom"}\n',
     );
@@ -428,14 +376,12 @@ describe('NDJSONDecoder — OOM guard', () => {
   it('does not fire for normal messages far under limit', () => {
     const decoder = new NDJSONDecoder();
     let corruptCalls = 0;
-    // 直接替换 decoder 不方便，新建一个带 handler 的
     const d2 = new NDJSONDecoder({
       onCorruptLine: () => {
         corruptCalls++;
       },
     });
 
-    // push 1000 normal messages — 远低于 64M
     for (let i = 0; i < 1000; i++) {
       d2.push(`{"type":"notification","method":"m${i}"}\n`);
     }
@@ -443,27 +389,20 @@ describe('NDJSONDecoder — OOM guard', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// reset
-// ---------------------------------------------------------------------------
 describe('NDJSONDecoder.reset', () => {
   it('clears the internal buffer', () => {
     const decoder = new NDJSONDecoder();
-    decoder.push('{"type":"noti'); // 半行, 留在 buffer
+    decoder.push('{"type":"noti');
 
     decoder.reset();
 
-    // 之后 push 不应带上前面的半行数据
     const results = decoder.push('fication","method":"fresh"}\n');
-    // 若 buffer 未清, 会拼接成完整行; 清空后 "fication..." 单独无法解析
-    // → corrupt line
-    expect(results).toHaveLength(0); // 不是合法 JSON
+    expect(results).toHaveLength(0);
   });
 
   it('creates a fresh StringDecoder (decoder is reusable)', () => {
     const decoder = new NDJSONDecoder();
 
-    // 先正常使用
     const r1 = decoder.push(
       '{"type":"notification","method":"first"}\n',
     );
@@ -471,7 +410,6 @@ describe('NDJSONDecoder.reset', () => {
 
     decoder.reset();
 
-    // 重置后应可正常解码新消息
     const r2 = decoder.push(
       '{"type":"notification","method":"second"}\n',
     );
@@ -482,25 +420,19 @@ describe('NDJSONDecoder.reset', () => {
   it('reset clears buffer so stale partial lines do not bleed into next connection', () => {
     const decoder = new NDJSONDecoder();
 
-    // 模拟 socket 断连前收到半行
     decoder.push('{"type":"request","id":1,"method":"pi/ensu');
 
     decoder.reset();
 
-    // 新连接完整消息
     const results = decoder.push(
       '{"type":"notification","method":"new-conn"}\n',
     );
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ method: 'new-conn' });
-    // 确保没有拼接上之前的半行
     expect(JSON.stringify(results[0])).not.toContain('pi/ensu');
   });
 });
 
-// ---------------------------------------------------------------------------
-// 综合往返
-// ---------------------------------------------------------------------------
 describe('NDJSONDecoder — integration scenarios', () => {
   it('handles interleaved string and Buffer pushes', () => {
     const decoder = new NDJSONDecoder();
@@ -510,11 +442,9 @@ describe('NDJSONDecoder — integration scenarios', () => {
       { type: 'notification', method: 'session/closed', params: { sessionId: 's1' } },
     ];
 
-    // string pushes
     const r1 = decoder.push(encodeMessage(msgs[0]));
     expect(r1).toHaveLength(1);
 
-    // Buffer pushes
     const r2 = decoder.push(Buffer.from(encodeMessage(msgs[1]), 'utf8'));
     expect(r2).toHaveLength(1);
 
@@ -532,13 +462,12 @@ describe('NDJSONDecoder — integration scenarios', () => {
     const line2 = encodeMessage({ type: 'response', id: 1, result: { protocolVersion: 1 } });
     const line3 = encodeMessage({ type: 'notification', method: 'session/closed', params: { sessionId: 'x' } });
 
-    // 模拟 TCP chunk 边界: 随机切分
     const combined = line1 + line2 + line3;
     const buf = Buffer.from(combined, 'utf8');
 
-    const r1 = decoder.push(buf.subarray(0, 50));  // 第一块
-    const r2 = decoder.push(buf.subarray(50, 120)); // 第二块
-    const r3 = decoder.push(buf.subarray(120));     // 余下
+    const r1 = decoder.push(buf.subarray(0, 50));
+    const r2 = decoder.push(buf.subarray(50, 120));
+    const r3 = decoder.push(buf.subarray(120));
 
     const all = [...r1, ...r2, ...r3];
     expect(all).toHaveLength(3);

@@ -1,19 +1,8 @@
-/**
- * 测试价值（放行表第 24 行，Codex 回环代理的入站凭据）
- * - 可观察结果：共用的 Codex 代理核心交给代理包的选项。createCodexProxyHandle 建出的每一种代理
- *   （主代理、三种模式的控制面代理、自定义上下文代理、受邀者代理）：不传入站检查端口
- *   时，选项里没有 authorizeInbound；传了（Node Host）时只多这一项，且就是传入的那个
- *   函数，其余选项的键逐项相同。
- * - 规则依据：Host 的 Codex 回环代理要求入站凭据；这个端口是可选的，不传时行为不变。
- * - 最小失败输入：不传时也带上一个检查；只给主代理传、漏了控制面或自定义上下文代理；顺带改动了
- *   其它选项。
- * - tier：unit（代理包的创建函数换成记录选项的桩，不起端口）。
- */
 import sharp from 'sharp';
 import { once } from 'node:events';
 import type { Transform } from 'node:stream';
 import { createWebSocketMessageTransform } from '@cindy/anthropic-compat-proxy';
-import type { RequestSizeController } from '@cindy/anthropic-compat-proxy';
+import type { RequestSizeController, RoutingTransform } from '@cindy/anthropic-compat-proxy';
 import { createAttachmentRecoveryService } from '../oversizedAttachmentRecoveryCore.js';
 import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } from '../anthropicCompatProxyHostCore.js';
 import { setSessionProvider, clearSessionProvider } from '../session-provider-store.js';
@@ -59,7 +48,6 @@ const ports = (): CodexProxyHostPorts => ({
   setAppliedCustomProviderRoutes: () => {},
 } as unknown as CodexProxyHostPorts);
 
-/** Every kind of proxy createCodexProxyHandle builds, in a fixed order. */
 async function startEveryKind(host: ReturnType<typeof createCodexProxyHost>, tag: string) {
   const start = async (kind: string, run: () => Promise<void>) => { current.kind = `${tag}:${kind}`; await run(); };
   await start('main', () => host.ensureCodexProxyReady());
@@ -83,7 +71,6 @@ describe('the optional inbound check port of the Codex proxy core', () => {
       expect(without[index], kind).toHaveLength(1);
       expect(withGate[index], kind).toHaveLength(1);
       const a = without[index]![0]!.options;
-      // PR 2: every proxy kind forwards a real prepare/tighten adapter.
       expect(a.requestSizeController).toMatchObject({ preprocessor: { prepare: expect.any(Function), tighten: expect.any(Function) } });
       const b = withGate[index]![0]!.options;
       expect('authorizeInbound' in a, kind).toBe(false);
@@ -93,14 +80,41 @@ describe('the optional inbound check port of the Codex proxy core', () => {
   });
 });
 
+it('proves the registered Codex root thread before allowing companion payload scope', async () => {
+  const eligible: Array<() => boolean> = [];
+  const policy: NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']> = (decision, identity) => {
+    expect(identity).toMatchObject({ agentKind: 'codex', sessionId: 'buddy-main' });
+    eligible.push(identity.companionEligible!);
+    return Promise.resolve(decision);
+  };
+  const host = createCodexProxyHost({ ...ports(), withRuntimeModelRequestPolicy: policy });
+  current.kind = 'companion-payload-scope';
+  host.registerComposed('buddy-main', 'root-thread', '');
+  expect(host.registerChildThread('root-thread', 'child-thread')).toBe(true);
+  try {
+    await host.ensureCodexProxyReady();
+    const route = captured.find(entry => entry.kind === current.kind)!.options.routingTransform as RoutingTransform;
+    const send = (threadId: string) => route({ model: 'gpt-5', input: 'body' }, {
+      reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'thread-id': threadId },
+    });
+    await send('unregistered-thread');
+    expect(eligible).toHaveLength(0);
+    await send('root-thread');
+    await send('child-thread');
+    expect(eligible.map(check => check())).toEqual([true, false]);
+    host.unregister('buddy-main');
+    expect(eligible[0]!()).toBe(false);
+  } finally {
+    host.unregister('buddy-main');
+    await host.disposeCodexProxy();
+  }
+});
 
-// Unit, PR 2 provider handoff: real shared host factory -> real controller.route
-// -> real image encoder. Proxy socket creation and storage are stubbed; this
-// does not claim account authentication or outbound routing/HTTP coverage.
+
 it.each(['codex', 'claude-code'] as const)('passes the selected provider to image compression for %s without Pi headers', async engine => {
   const recovery = createAttachmentRecoveryService({
     getUserDataDir: () => { throw new Error('Provider-only test must not touch storage'); },
-    media: {} as never, // route() uses no media ports; any accidental storage call fails.
+    media: {} as never,
   });
   const factoryPorts = { ...ports(), createRequestSizeController: recovery.createRequestSizeController };
   const codex = engine === 'codex' ? createCodexProxyHost(factoryPorts) : undefined;
@@ -145,8 +159,6 @@ it.each(['codex', 'claude-code'] as const)('passes the selected provider to imag
   }
 });
 
-// Unit: exercise the real host WebSocket frame transform and real encoder, not
-// just prepare(). Fifty-two images would cross the count limit in a full replay.
 it('compresses PNGs in an incremental Codex WebSocket frame without removing images', async () => {
   const recovery = createAttachmentRecoveryService({
     getUserDataDir: () => { throw new Error('Incremental frames must not use storage'); },

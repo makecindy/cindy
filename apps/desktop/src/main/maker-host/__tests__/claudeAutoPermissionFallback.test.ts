@@ -62,8 +62,6 @@ describe('Claude Auto classifier request detection', () => {
   });
 
   it('skips the leading attribution block injected by oauth-spawn CC (issue #758)', () => {
-    // oauth-spawn 归因默认开:system[0] 是 `x-anthropic-billing-header: ...`,
-    // 分类器身份前缀在其后 —— 检测必须跳过归因块,否则降级失灵。
     const attribution = {
       type: 'text',
       text: 'x-anthropic-billing-header: cc_version=2.1.112.system; cc_entrypoint=cli; cch=00000;',
@@ -75,7 +73,6 @@ describe('Claude Auto classifier request detection', () => {
         }),
       ),
     ).toBe(true);
-    // 归因块后面跟的是普通主 turn prompt → 仍不得命中。
     expect(
       isClaudeAutoClassifierRequest(
         requestBody({
@@ -83,13 +80,10 @@ describe('Claude Auto classifier request detection', () => {
         }),
       ),
     ).toBe(false);
-    // 只有归因块、没有任何身份前缀 → 不命中。
     expect(isClaudeAutoClassifierRequest(requestBody({ system: [attribution] }))).toBe(false);
   });
 
   it('detects every classifier max_tokens shape (fast 256 / stage1 64 / thinking 8192)', () => {
-    // 不再依赖固定 max_tokens——三条分类器路径(含 +k 变体)都必须命中,
-    // 否则 fast / thinking 路径的 429 会漏检、不触发降级。
     for (const max_tokens of [64, 256, 8192, 65, 320, 8256, 16384]) {
       expect(isClaudeAutoClassifierRequest(requestBody({ max_tokens }))).toBe(true);
     }
@@ -101,16 +95,12 @@ describe('Claude Auto classifier request detection', () => {
       false,
     );
     expect(isClaudeAutoClassifierRequest(requestBody({ system: [] }))).toBe(false);
-    // 前缀不匹配的普通主 turn 即使 max_tokens 恰为 64 也不得命中。
     expect(
       isClaudeAutoClassifierRequest(
         requestBody({ system: 'You are Claude Code, Anthropic official CLI' }),
       ),
     ).toBe(false);
-    // 防御性副判据:即便 system 恰好以分类器前缀开头,大输出请求(超上界)也不误判为
-    // 分类器故障——闭合「前缀碰撞 → 错误降级」的理论窗口。
     expect(isClaudeAutoClassifierRequest(requestBody({ max_tokens: 32000 }))).toBe(false);
-    // 缺省 max_tokens(分类器恒会设置)同样不命中。
     expect(
       isClaudeAutoClassifierRequest(
         Buffer.from(JSON.stringify({ system: [{ type: 'text', text: CLASSIFIER_PREFIX }] })),
@@ -121,8 +111,6 @@ describe('Claude Auto classifier request detection', () => {
 
 describe('createClaudeAutoClassifierFailureObserver', () => {
   it('keeps Auto for a single transient failure burst (one episode)', () => {
-    // 一次动作的 SDK retry storm:多个瞬时失败在数秒内到达 → 归并为一个 episode,
-    // 不触发降级(#596 保护的场景)。
     const listener = vi.fn();
     setClaudeAutoClassifierUnavailableListener(listener);
     let t = 0;
@@ -131,7 +119,7 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
     });
 
     for (const status of [408, 429, 503, 529, 429, 429]) {
-      t += 1000; // 6 次失败散布在 6 秒内
+      t += 1000;
       expect(observer(ctx({ status }))).toBeUndefined();
     }
 
@@ -146,17 +134,16 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       now: () => t,
     });
 
-    observer(ctx({ status: 429 })); // episode 1
+    observer(ctx({ status: 429 }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // episode 2
+    observer(ctx({ status: 429 }));
     expect(signals).toEqual([]);
     t += 31_000;
-    observer(ctx({ status: 429 })); // episode 3 → 升级
+    observer(ctx({ status: 429 }));
     expect(signals).toEqual([
       { sessionId: 'session-1', agentKind: 'claude-code', status: 429 },
     ]);
 
-    // 升级后记账清零:紧接着的失败重新从 episode 1 数起,不会连环降级。
     t += 31_000;
     observer(ctx({ status: 429 }));
     expect(signals).toHaveLength(1);
@@ -170,28 +157,26 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       now: () => t,
     });
 
-    observer(ctx({ status: 429 })); // episode 1
+    observer(ctx({ status: 429 }));
     t += 31_000;
-    observer(ctx({ status: 503 })); // episode 2
-    observer(ctx({ status: 200 })); // 分类器恢复 → 清零
+    observer(ctx({ status: 503 }));
+    observer(ctx({ status: 200 }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // 重新从 episode 1 数起
+    observer(ctx({ status: 429 }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // episode 2
+    observer(ctx({ status: 429 }));
 
     expect(listener).not.toHaveBeenCalled();
 
-    // 恢复清零只认分类器请求本身:普通主 turn 的成功响应不得清零其它会话记账。
     t += 31_000;
     observer(ctx({ status: 200, requestBody: requestBody({ system: 'ordinary assistant' }) }));
-    observer(ctx({ status: 200, requestBody: Buffer.from('{bad json') })); // 有记账时坏 body 也不得抛
+    observer(ctx({ status: 200, requestBody: Buffer.from('{bad json') }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // episode 3 → 升级(前两段仍在账上)
+    observer(ctx({ status: 429 }));
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('does not treat 3xx classifier responses as recovery', () => {
-    // 3xx 不是分类器真正给出 verdict:若清账,「上游持续 3xx」的故障会永不升级。
     const listener = vi.fn();
     setClaudeAutoClassifierUnavailableListener(listener);
     let t = 0;
@@ -199,12 +184,12 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       now: () => t,
     });
 
-    observer(ctx({ status: 429 })); // episode 1
+    observer(ctx({ status: 429 }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // episode 2
-    observer(ctx({ status: 302 })); // 分类器请求被重定向 → 不得清账
+    observer(ctx({ status: 429 }));
+    observer(ctx({ status: 302 }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // episode 3 → 升级(证明前两段仍在账上)
+    observer(ctx({ status: 429 }));
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
@@ -216,16 +201,16 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       now: () => t,
     });
 
-    observer(ctx({ status: 429 })); // episode 1
+    observer(ctx({ status: 429 }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // episode 2
-    t += 11 * 60_000; // 11 分钟后:前两段过期
-    observer(ctx({ status: 429 })); // 只剩这一段
+    observer(ctx({ status: 429 }));
+    t += 11 * 60_000;
+    observer(ctx({ status: 429 }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // 第二段
+    observer(ctx({ status: 429 }));
     expect(listener).not.toHaveBeenCalled();
     t += 31_000;
-    observer(ctx({ status: 429 })); // 第三段 → 升级
+    observer(ctx({ status: 429 }));
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
@@ -237,15 +222,14 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       now: () => t,
     });
 
-    observer(ctx({ status: 429 })); // episode 1
+    observer(ctx({ status: 429 }));
     t += 31_000;
-    observer(ctx({ status: 429 })); // episode 2
-    observer(ctx({ status: 401 })); // 确定性错误 → 立即降级,同时清零瞬时记账
+    observer(ctx({ status: 429 }));
+    observer(ctx({ status: 401 }));
     expect(signals).toEqual([
       { sessionId: 'session-1', agentKind: 'claude-code', status: 401 },
     ]);
 
-    // 用户重开 Auto 后:残账已清,单次偶发失败不得被推过阈值,要重新数满 3 段。
     t += 31_000;
     observer(ctx({ status: 429 }));
     t += 31_000;
@@ -265,7 +249,6 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       { now: () => t },
     );
 
-    // 两个任务各自累计 2 段,交错到达 —— 谁都不该被对方推过阈值。
     for (let i = 0; i < 2; i += 1) {
       observer(ctx({ status: 429 }));
       observer(ctx({ status: 429, requestHeaders: { 'x-claude-code-session-id': 'sdk-2' } }));
@@ -296,18 +279,12 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
     ]);
   });
 
-  /**
-   * 漏检可观测性(issue #1579):这条链路是 Auto 档唯一的自救通道,它的两个前置条件
-   * (会话请求头、id 反解)任一不满足就整条静默失效。以前两处 early return 什么都不记,
-   * 排障时日志里没有任何线索指向这里。
-   */
   describe('missed-detection visibility', () => {
     function createObserver(resolve: (sdkSessionId: string) => string | null, t: () => number) {
       const logger = { info: vi.fn(), warn: vi.fn() };
       return { logger, observer: createClaudeAutoClassifierFailureObserver(resolve, { now: t, logger }) };
     }
 
-    /** 取某条 warn 携带的计数快照。 */
     function warnCounters(logger: { warn: ReturnType<typeof vi.fn> }, callIndex = 0) {
       return (logger.warn.mock.calls[callIndex]?.[1] as { counters?: Record<string, number> })?.counters;
     }
@@ -339,13 +316,11 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
     });
 
     it('counts non-classifier error responses without warning about them', () => {
-      // 普通 turn 的错误响应也流经这里,是正常大头 —— 只计数,不刷 warn。
       const { logger, observer } = createObserver(() => 'session-1', () => 0);
 
       observer(ctx({ status: 429, requestBody: requestBody({ system: 'ordinary assistant' }) }));
       expect(logger.warn).not.toHaveBeenCalled();
 
-      // 让它随下一条真漏检的 warn 一起显形,充当识别率的分母。
       observer(ctx({ status: 429, requestHeaders: {} }));
       expect(warnCounters(logger)).toMatchObject({
         errorsNotClassifier: 1,
@@ -353,60 +328,32 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       });
     });
 
-    /**
-     * 「识别规则本身失效」必须能独立发现:CC 若改了分类器的 system 前缀或 max_tokens
-     * 上界,所有真实分类器请求都会掉进 errorsNotClassifier —— 那时既没有漏检 warn
-     * (它们在身份判据之后)、也没有升级 debug(永远识别不出来),整条链路重新全静默。
-     * 所以这个计数要有自己的周期性快照(codex P2)。
-     */
-    /**
-     * 三条漏检 warn 都可能不触发(比如分类器前缀变了 → 全部落 errorsNotClassifier),
-     * 那时只有这条周期快照能保证「分类器在报错但我们没识别出来」在日志里留下痕迹。
-     *
-     * **刻意不做自动判定** —— 判定需要「本该被识别的请求数」作分母,而漏检时这个分母
-     * 拿不到:连续计数会被任意形态的命中清零、比例判据对部分形态漂移不敏感、全局计数又会
-     * 被共享 proxy 上无关 runtime 的错误推进。改为只落原始计数,判断交给看日志的人。
-     */
     it('periodically snapshots the raw tallies at a production-visible level', () => {
       let t = 0;
       const { logger, observer } = createObserver(() => 'session-1', () => t);
       const notClassifier = requestBody({ system: 'ordinary assistant' });
 
       observer(ctx({ status: 429, requestBody: notClassifier }));
-      // info 级:打包版默认 level=info,debug 会被 logger 的 shouldLog 丢掉。
       expect(logger.info).toHaveBeenCalledTimes(1);
       expect(logger.info.mock.calls[0][0]).toContain('observation snapshot');
-      // **首条快照必须带上触发它的样本** —— 放在分类之前的话这里会是全零,而后续样本
-      // 又都被限流吞掉,短时故障等于什么都没留下(codex P2)。
       expect((logger.info.mock.calls[0][1] as { counters?: Record<string, number> })?.counters)
         .toMatchObject({ errorsNotClassifier: 1 });
 
-      // 30 分钟窗口内限流,不刷屏。
       for (let i = 0; i < 20; i += 1) {
         t += 60_000;
         observer(ctx({ status: 429, requestBody: notClassifier }));
       }
       expect(logger.info).toHaveBeenCalledTimes(1);
 
-      // 越窗后再落一条,快照里 classifierFailures 恒为 0 而 errorsNotClassifier 在涨 ——
-      // 这就是排障时判断「身份判据变了」的依据,不需要代码替他判定。
       t += 30 * 60_000;
       observer(ctx({ status: 429, requestBody: notClassifier }));
       expect(logger.info).toHaveBeenCalledTimes(2);
       expect((logger.info.mock.calls[1]?.[1] as { counters?: Record<string, number> })?.counters)
         .toMatchObject({ classifierFailures: 0, errorsNotClassifier: 22 });
-      // 全程不刷 warn —— 它只留给真正的归属漏检。
       expect(logger.warn).not.toHaveBeenCalled();
     });
 
-    /**
-     * observer 挂在**共享**的 anthropic-compat-proxy 上(见 anthropic-compat-proxy-host
-     * 的 composeResponseObservers):普通 turn、PI 以及其它复用该 proxy 的 runtime 的响应
-     * 全都流经这里。身份判据必须最先过,否则这些无关响应会把漏检计数顶满,而那两个计数
-     * 存在的唯一目的就是回答「分类器在报错但我们没识别出来吗」。
-     */
     describe('does not let unrelated runtimes pollute the tallies', () => {
-      /** PI 等其它 runtime 的请求:既不是分类器身份,也不带 cc 会话头。 */
       const foreignBody = Buffer.from(JSON.stringify({
         model: 'gpt-5.5',
         max_tokens: 64_000,
@@ -419,9 +366,7 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
         observer(ctx({ status: 429, requestHeaders: {}, requestBody: foreignBody }));
         observer(ctx({ status: 500, requestHeaders: {}, requestBody: foreignBody }));
 
-        // 只算分母,不算漏检、不刷 warn。
         expect(logger.warn).not.toHaveBeenCalled();
-        // 用一条真漏检把计数带出来核对。
         observer(ctx({ status: 429, requestHeaders: {} }));
         expect(warnCounters(logger)).toMatchObject({
           errorsNotClassifier: 2,
@@ -442,14 +387,12 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
         let t = 0;
         const { logger, observer } = createObserver(() => 'session-1', () => t);
 
-        observer(ctx({ status: 429 })); // 某个 Claude 会话留下记账 → observer 级 size 非零
+        observer(ctx({ status: 429 }));
         t += 1_000;
 
-        // 混合运行时:PI 的 SSE 成功响应不带 cc 会话头,不得记成「恢复漏检」。
         observer(ctx({ status: 200, requestHeaders: {}, requestBody: foreignBody }));
         expect(logger.warn).not.toHaveBeenCalled();
 
-        // 真正的分类器 2xx 缺头才算。
         observer(ctx({ status: 200, requestHeaders: {} }));
         expect(logger.warn).toHaveBeenCalledTimes(1);
         expect(warnCounters(logger)).toMatchObject({ recoveryMissingSessionHeader: 1 });
@@ -463,19 +406,16 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
         () => t,
       );
 
-      // 同一原因连发:60s 窗口内只出一条。
       for (let i = 0; i < 5; i += 1) {
         t += 1_000;
         observer(ctx({ status: 429, requestHeaders: {} }));
       }
       expect(logger.warn).toHaveBeenCalledTimes(1);
 
-      // 另一个原因不被前者的限流窗口饿死。
       observer(ctx({ status: 429, requestHeaders: { 'x-claude-code-session-id': 'sdk-unknown' } }));
       expect(logger.warn).toHaveBeenCalledTimes(2);
 
-      // 越过窗口后同一原因重新可见 —— 持续故障不能只报一次就消失。
-      t += 60_000; // OBSERVER_WARN_THROTTLE_MS(与 TRANSIENT_* 同款:常量不导出,测试写字面量)
+      t += 60_000;
       observer(ctx({ status: 429, requestHeaders: {} }));
       expect(logger.warn).toHaveBeenCalledTimes(3);
       expect(warnCounters(logger, 2)).toMatchObject({ errorsMissingSessionHeader: 6 });
@@ -485,9 +425,8 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       let t = 0;
       const { logger, observer } = createObserver(() => 'session-1', () => t);
 
-      observer(ctx({ status: 429 })); // 建立一条记账
+      observer(ctx({ status: 429 }));
       t += 1_000;
-      // 恢复响应缺 header → 找不到要清哪一条账。
       expect(observer(ctx({ status: 200, requestHeaders: {} }))).toBeUndefined();
 
       expect(logger.warn).toHaveBeenCalledTimes(1);
@@ -500,9 +439,8 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       setClaudeAutoClassifierUnavailableListener((signal) => signals.push(signal));
       const { logger, observer } = createObserver(() => 'session-1', () => 0);
 
-      observer(ctx({ status: 400 })); // 确定性 4xx → 立即升级
+      observer(ctx({ status: 400 }));
       expect(signals).toHaveLength(1);
-      // info 上现在有两类:入口的周期快照 + 这条升级记录。按消息挑出升级那条。
       const escalation = logger.info.mock.calls.find(
         ([message]) => String(message).includes('escalated'),
       );
@@ -510,7 +448,6 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
       expect((escalation?.[1] as { counters?: Record<string, number> })?.counters)
         .toMatchObject({ classifierFailures: 1 });
 
-      // 不注入 logger 时整段退化为纯计数,不得抛。
       const silent = createClaudeAutoClassifierFailureObserver(() => null);
       expect(() => silent(ctx({ status: 429, requestHeaders: {} }))).not.toThrow();
     });
@@ -522,11 +459,10 @@ describe('createClaudeAutoClassifierFailureObserver', () => {
     const resolved = createClaudeAutoClassifierFailureObserver(() => 'session-1');
     const unresolved = createClaudeAutoClassifierFailureObserver(() => null);
 
-    resolved(ctx({ status: 200, requestBody: Buffer.from('{bad json') })); // 成功响应不解析
-    resolved(ctx({ status: 302 })); // 3xx 重定向:非错误,短路
-    // 即便状态码现在落在 4xx 触发区间,非分类器 body(前缀不匹配)仍不得上报。
+    resolved(ctx({ status: 200, requestBody: Buffer.from('{bad json') }));
+    resolved(ctx({ status: 302 }));
     resolved(ctx({ status: 400, requestBody: requestBody({ system: 'ordinary assistant' }) }));
-    unresolved(ctx()); // 无法反解会话 id
+    unresolved(ctx());
     expect(listener).not.toHaveBeenCalled();
   });
 });

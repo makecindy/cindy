@@ -82,7 +82,6 @@ describe('getSessionDisplayTitle', () => {
     }
   });
 
-  // 语言包按需加载后，非当前语言的旧默认标题靠跨语言常驻表识别，而不是 t(key, { lng })。
   it('recognizes an old default title saved in another language and shows it in the current one', () => {
     const english = (key: string) =>
       key === 'cindyMake.merge.taskTitle' ? 'Resolve Source Update Conflicts' : 'unexpected';
@@ -171,13 +170,6 @@ describe('getSessionDisplayTitle', () => {
   });
 
   it('哨兵 + 已有消息也兜底 —— 判定口径比 isEmptyDraftSession 宽', () => {
-    // 自动起名失败(离线 / 模型不可用)时会话有消息但标题仍停在哨兵上,
-    // 那种情况同样不能把英文哨兵漏给用户看。
-    //
-    // 已知代价(明确取舍,见 getSessionDisplayTitle 的文档):用户手动把标题改成
-    // 字面量 "New Maker" 时也会显示成兜底文案 —— 要区分得给标题带 provenance,
-    // 而 main 的 manuallyRenamed 是进程内存态、不落库、不过 device-link。
-    // 这条断言就是那个取舍本身,改它之前先读那段文档(PR #1031 review 第 11 轮)。
     const s = session({ _count: { messages: 3 } } as Partial<Session>);
     expect(isEmptyDraftSession(s)).toBe(false);
     expect(getSessionDisplayTitle(s, UNNAMED)).toBe(UNNAMED);
@@ -222,8 +214,6 @@ describe('toStoredSessionTitle — 显示投影必须还原成存储值', () => 
   );
 
   it('legacy automation 会话补回 [Schedule] 前缀', () => {
-    // 预填给用户的是剥掉前缀的 'nightly'。若原样落库,isAutomationGeneratedSession
-    // (legacy 数据只靠前缀识别)再也认不出它,会话从 automation 分组消失。
     const s = session({ title: '[Schedule] nightly' });
     expect(getSessionDisplayTitle(s, UNNAMED)).toBe('nightly');
     expect(toStoredSessionTitle(s, '每晚构建')).toBe('[Schedule] 每晚构建');
@@ -240,7 +230,6 @@ describe('toStoredSessionTitle — 显示投影必须还原成存储值', () => 
   });
 
   it('新数据(source=scheduler,无前缀)不被塞前缀', () => {
-    // 新数据靠 source 字段识别,标题里不该出现内部前缀。
     const s = session({ title: 'nightly', source: 'scheduler' } as Partial<Session>);
     expect(toStoredSessionTitle(s, '每晚构建')).toBe('每晚构建');
   });

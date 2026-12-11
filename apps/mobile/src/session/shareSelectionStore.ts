@@ -8,10 +8,6 @@ interface ShareableMessageLike {
   isSyntheticTrigger?: boolean;
 }
 
-/**
- * 旧 Hook 行落库的是拼好的 Agent prompt，不进分享；本机 IM 行落库的是用户原文，
- * 与普通用户消息一样可分享（分享图不带任何来源标签）。
- */
 export function isShareableMessage(message: ShareableMessageLike): boolean {
   return (
     (message.kind === "user" || message.kind === "assistant") &&
@@ -51,7 +47,6 @@ export const shareSelectionStore = {
   count(): number {
     return selectedIds.size;
   },
-  /** 全选临时覆盖前保存当前勾选集合，取消全选时原样恢复。 */
   getSelectedIds(): string[] {
     return Array.from(selectedIds);
   },
@@ -68,14 +63,12 @@ export const shareSelectionStore = {
     selectedIds.clear();
     notify();
   },
-  /** Hand off to the system sheet now; restore only if opening it fails. */
   exitForShare(): () => boolean {
     const sessionId = activeSessionId;
     const selection = Array.from(selectedIds);
     shareSelectionStore.exit();
     const exitedRevision = revision;
     return () => {
-      // A newer selection (even one subsequently cancelled) owns the UI now.
       if (!sessionId || revision !== exitedRevision) return false;
       activeSessionId = sessionId;
       for (const id of selection) selectedIds.add(id);

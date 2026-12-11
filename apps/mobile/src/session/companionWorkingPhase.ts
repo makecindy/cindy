@@ -3,7 +3,6 @@ import { parseMessageToolUse, messageContentToPreview } from '@cindy/maker-share
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import type { RemoteMessage } from './types';
 
-/** Only the current foreground turn can supply a caption. Never expose tool inputs. */
 export function companionWorkingPhase(messages: readonly RemoteMessage[]): { phase: WorkingPhase | null; turnId: string } {
   let phase: WorkingPhase | null = 'thinking';
   let turnId = '';

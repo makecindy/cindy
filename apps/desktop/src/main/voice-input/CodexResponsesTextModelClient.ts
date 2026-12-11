@@ -13,41 +13,20 @@ import { extractJsonStringFieldSnapshot } from './streamingJson.js';
 
 const log = createLogger('voice-input:refine-model');
 
-// This is the Codex/ChatGPT OAuth transport, not the public OpenAI Platform
-// Responses API. It matches the same product boundary as OpenClaw's
-// `openai-codex-responses` provider: convenient while the user is already
-// connected to Codex, but more private-contract than `api.openai.com/v1`.
-// Keep public OpenAI/LiteLLM Responses clients as the long-term stable path.
 const DEFAULT_BASE_URL = 'https://chatgpt.com/backend-api/codex/responses';
 const DEFAULT_PREWARM_URL = 'https://chatgpt.com';
 const MAX_ACCUMULATED_CHARS = 64_000;
 const DISABLE_PREWARM = process.env.XDT_VOICE_INPUT_DISABLE_REFINER_PREWARM === '1';
 const REFINER_TIMING_ENABLED = process.env.XDT_VOICE_INPUT_REFINER_TIMING === '1';
-// Mirror codex-rs's default `originator`. The Codex backend tags requests by
-// this string for enterprise telemetry / quota routing; using the canonical
-// CLI identifier keeps our refine calls on the same code path the backend has
-// already vetted for Cloudflare fingerprinting.
 const ORIGINATOR = 'codex_cli_rs';
 const USER_AGENT = `codex_cli_rs/xdt-maker (${process.platform}; ${process.arch})`;
 
-/**
- * Shared connection pool for codex responses calls (tuning lives in
- * refinerHttpDispatcher.ts). Also serves the prewarm HEAD so that warm-up
- * actually populates the pool the first real refine call will draw from.
- */
 const codexResponsesDispatcher = createRefinerHttpDispatcher();
 
 export function getCodexResponsesHttpDispatcher(): Agent {
   return codexResponsesDispatcher;
 }
 
-/**
- * Best-effort TLS+TCP warmup for the Codex backend host. Issues a HEAD to
- * `chatgpt.com` (NOT the /backend-api/codex/responses path itself — that
- * endpoint reacts to HEAD with cookie/auth checks and is more likely to be
- * rate limited than a plain origin probe). The handshake is the only thing
- * this call exists to do; errors are swallowed.
- */
 export async function prewarmCodexResponsesEndpoint(): Promise<void> {
   if (DISABLE_PREWARM) {
     log.debug('codex responses prewarm disabled by env');
@@ -59,7 +38,6 @@ export async function prewarmCodexResponsesEndpoint(): Promise<void> {
     const response = await undiciFetch(DEFAULT_PREWARM_URL, {
       method: 'HEAD',
       signal: controller.signal,
-      // 预热必须与真实请求同一个池,否则握手白做(代理生效时是代理池)。
       dispatcher: await resolveRefinerDispatcher(DEFAULT_PREWARM_URL, codexResponsesDispatcher),
     });
     log.debug('codex responses endpoint prewarmed', { status: response.status });
@@ -80,47 +58,15 @@ export type CodexTokenUsage = {
 };
 
 type CodexResponsesTextModelClientOptions = {
-  /**
-   * Resolves the Codex OAuth access token at request time. Codex tokens
-   * refresh roughly hourly; calling per-request lets the adapter rotate them
-   * transparently rather than caching a stale value.
-   */
   accessTokenProvider: () => Promise<string | null>;
-  /**
-   * Resolves the ChatGPT account id. Optional — if null is returned, the
-   * header is omitted. Codex CLI behaves the same way on single-account
-   * logins, so this is safe.
-   */
   accountIdProvider: () => Promise<string | null>;
   baseUrl?: string;
   timeoutMs?: number;
-  /**
-   * Called once per successful request with normalized token usage. Wired by
-   * the host to push usage telemetry to the renderer.
-   */
   onUsage?: (usage: CodexTokenUsage) => void;
-  /**
-   * Codex OAuth expiration is an auth-state change, not a transient model
-   * failure. The voice-input controller may fall back to raw ASR text after
-   * refine rejects, so the host must be told explicitly to surface the shared
-   * "重新登录 Codex" flow.
-   */
   onAuthInvalidated?: (reason: string) => void;
-  /** Called after request-time awaits and immediately before each fetch. */
   beforeDispatch?: () => void;
 };
 
-/**
- * Minimal Responses-API JSON client backed by the Codex backend.
- *
- * Speaks SSE end-to-end (the only mode the backend exposes), accumulating
- * `response.output_text.delta` frames into one string and JSON-parsing the
- * result at the end. The final JSON parse is still the accept/reject boundary;
- * partial text snapshots are best-effort UI previews extracted from the
- * streaming JSON `text` field and must never be treated as committed output.
- *
- * Stays in Electron main so the renderer never sees the OAuth token.
- */
 export class CodexResponsesTextModelClient implements TextModelClient {
   private readonly accessTokenProvider: () => Promise<string | null>;
   private readonly accountIdProvider: () => Promise<string | null>;
@@ -175,10 +121,6 @@ export class CodexResponsesTextModelClient implements TextModelClient {
       accountIdPresent: Boolean(accountId),
     });
 
-    // Responses API expects a structured `input` array with content parts.
-    // We carry the whole prior `user` payload as a single input_text part so
-    // refine prompts that depend on field order (cache prefix preservation
-    // etc.) keep working unchanged.
     const userPayload = JSON.stringify({
       schemaName: input.schemaName,
       input: input.user,
@@ -215,8 +157,6 @@ export class CodexResponsesTextModelClient implements TextModelClient {
       if (timeout) clearTimeout(timeout);
       timeout = setTimeout(() => controller.abort(), this.timeoutMs);
     };
-    // 代理解析放在看门狗与 timing 起表之前:它是本机一次解析(带 30s 缓存),
-    // 不该算进 response-headers 预算,也不该污染 send 耗时。
     const dispatcher = await resolveRefinerDispatcher(this.baseUrl, codexResponsesDispatcher);
     this.beforeDispatch?.();
     armIdleTimeout('response headers');
@@ -283,7 +223,6 @@ export class CodexResponsesTextModelClient implements TextModelClient {
                   ? event.data.delta
                   : '';
                 if (accumulated.length + delta.length > MAX_ACCUMULATED_CHARS) {
-                  // Runaway generation: the channel works, the model is flooding.
                   throw markRefinerModelOutputError(
                     new Error(`Codex responses output exceeded ${MAX_ACCUMULATED_CHARS} characters`),
                   );
@@ -319,8 +258,6 @@ export class CodexResponsesTextModelClient implements TextModelClient {
           }
         }
       } finally {
-        // Always release the reader so the underlying connection can be
-        // returned to the keepalive pool, even on parse errors below.
         const tail = parseSseBlock(buf);
         if (tail) observe(tail.data);
         try { if (observed) await record(observed, servedModel ? { model: servedModel } : {}); }
@@ -332,9 +269,6 @@ export class CodexResponsesTextModelClient implements TextModelClient {
         const authInvalidationReason = this.notifyAuthInvalidatedFromError(streamErr, response.status, streamErrData);
         throw new Error(authInvalidationReason ? `${authInvalidationReason}: ${streamErr}` : streamErr);
       }
-      // Malformed model output is a model failure, not a channel failure: the
-      // fallback layer may retry another model but must not put this provider
-      // into failover cooldown.
       let parsed: unknown;
       try {
         parsed = parseJsonObject(accumulated);
@@ -418,8 +352,6 @@ function detectCodexAuthInvalidationReason(
   if (/refresh token was already used|refresh_token.*already used/i.test(message)) {
     return 'refresh_token_reused';
   }
-  // Plain 401/403 from this Codex backend means the OAuth credential is no
-  // longer usable; unlike network errors, retrying cannot recover it.
   if ((status === 401 || status === 403) && /unauthori[sz]ed|forbidden|auth|token|credential|login/i.test(message)) {
     return 'token_invalidated';
   }
@@ -448,11 +380,10 @@ function parseSseBlock(block: string): ParsedSseBlock | null {
   const dataLines: string[] = [];
   for (const rawLine of block.split('\n')) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (line.startsWith(':')) continue; // SSE comment
+    if (line.startsWith(':')) continue;
     if (line.startsWith('event:')) {
       eventType = line.slice(6).trim();
     } else if (line.startsWith('data:')) {
-      // SSE spec: strip a single leading space after the colon.
       const v = line.slice(5);
       dataLines.push(v.startsWith(' ') ? v.slice(1) : v);
     }
@@ -507,9 +438,6 @@ function makePromptCacheKey(input: {
   systemPromptHash: string;
   scope?: string;
 }): string {
-  // Same shape as the LiteLLM-bound client used so prompt cache observability
-  // (logs, downstream dashboards) is identical across the migration. The
-  // Responses API also reads `prompt_cache_key` as a routing hint.
   const scopeHash = shortHash(input.scope?.trim() || 'default');
   return `xdt:${input.schemaName}:${shortHash([
     input.model,

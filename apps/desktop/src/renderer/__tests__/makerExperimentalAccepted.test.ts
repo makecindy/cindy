@@ -1,10 +1,3 @@
-/**
- * makerExperimentalAccepted.test.ts
- * ---------------------------------------------------------------------------
- * 项目没有 jsdom / Testing Library，这里用源码契约守住实验页 send 结果处理：
- * maker.send 返回 accepted:false 时没有启动 turn，输入框不能被当作成功发送清空。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';

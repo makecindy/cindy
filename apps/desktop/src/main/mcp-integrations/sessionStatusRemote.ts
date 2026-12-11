@@ -2,7 +2,7 @@ import {
   confirmRemoteSessionDeletion, DeviceLinkError, isRemoteSessionDeletionUnknown,
   remoteSessionDeleteTargetRefusal, SESSION_DELETE_STATUS_CHANNEL, unwrapSessionDeletionInvoke, type InvokeResultPayload,
 } from '@cindy/device-link';
-import type { ArchiveSessionsDeps, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
+import type { ArchiveSessionsDeps, CompleteSessionItem, CompleteSessionsResult, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../localDb/archiveBusyGuard.js';
 
@@ -13,7 +13,6 @@ const unknownOutcome = (): Failure => ({
   message: '未收到可信回执，失败项可能已生效；请先查询目标任务状态再决定是否重试。后续项未执行。',
 });
 
-/** Only classify proven pre-write rejections as definite failures. */
 function failure(code: string, message: string, beforeSend = false): Failure {
   const actual = code === 'IPC_ERROR'
     ? /(?:^|:\s*(?:Error:\s*)?)\[([A-Z0-9_]+)]/.exec(message)?.[1] ?? code
@@ -31,7 +30,6 @@ function failure(code: string, message: string, beforeSend = false): Failure {
     case 'DEVICE_LINK_CONTROL_DISABLED':
       return { errorCode: 'REMOTE_DISABLED', message: '未允许远程控制目标电脑。' };
     case 'BACKPRESSURE':
-      // The target can overload while querying its receipt after committing the write.
       if (!beforeSend) return unknownOutcome();
       return { errorCode: 'REMOTE_UNAVAILABLE', message: '发送队列拥塞，尚未发送到目标电脑。' };
     case 'LINK_NOT_OPEN':
@@ -51,15 +49,22 @@ function failure(code: string, message: string, beforeSend = false): Failure {
           message.includes('[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls')) {
         return { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除或由专属生命周期管理，不能通过此工具恢复或归档。' };
       }
-      // The worktree mutation wrapper can also replace a post-write query error with this code.
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
     case 'NOT_FOUND':
-      // dispatch also emits NOT_FOUND *after* the handler on owner/visibility changes.
       if (message.includes('[NOT_FOUND] Session 不存在')) {
         return { errorCode: 'NOT_FOUND', message: '目标任务不存在。' };
       }
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
     default:
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
   }
 }
@@ -77,7 +82,6 @@ type RemoteInvokeDeps = {
 type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null };
 type RemoteItem = { sessionId: string; title: string | null; workingDir: string | null };
 
-/** Reuse the remote UI's narrow patch-meta service and read-back rule. */
 export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
   const patch = createRemoteSessionsPatcher(deps);
   return async ({ deviceId, sessionIds, status }: {
@@ -89,7 +93,6 @@ export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
   };
 }
 
-/** The inbox's snooze / wake on another computer, through the same patch-meta as its UI. */
 export function createRemoteSessionsSnoozeSetter(deps: RemoteInvokeDeps): NonNullable<SnoozeSessionsDeps['setRemoteSessionsSnooze']> {
   const patch = createRemoteSessionsPatcher(deps);
   return async ({ deviceId, sessionIds, snoozedUntil }) => {
@@ -104,6 +107,110 @@ function confirmsRemoteChange(row: Record<string, unknown>, change: RemoteChange
   if ('snoozedUntil' in change) return row.snoozedUntil === change.snoozedUntil;
   if (change.pinnedAt === null) return row.pinnedAt === null && row.summary === null;
   return typeof row.pinnedAt === 'string' && Number.isFinite(Date.parse(row.pinnedAt));
+}
+
+export function createRemoteSessionsCompleter(deps: RemoteInvokeDeps) {
+  return async (deviceId: string, sessionIds: string[]): Promise<CompleteSessionsResult> => {
+    const assertActionCurrent = captureTaskActionSyncGuard();
+    const changed: CompleteSessionItem[] = [];
+    const fail = (index: number, reason: Failure): CompleteSessionsResult => ({
+      ok: false,
+      ...reason,
+      changed,
+      failedSessionId: sessionIds[index],
+      remainingSessionIds: sessionIds.slice(index + 1),
+    });
+    let assertCurrent: () => void;
+    try {
+      assertCurrent = deps.captureAccess();
+    } catch {
+      return fail(0, { errorCode: 'HOST_NOT_READY', message: '账号正在切换，没有写入。' });
+    }
+    let actionExpiredBeforeSend = false;
+    const makeOptions = () => ({
+      preSend: () => {
+        assertCurrent();
+        try {
+          assertActionCurrent?.();
+        } catch (error) {
+          actionExpiredBeforeSend = true;
+          throw error;
+        }
+      },
+    });
+    for (const [index, sessionId] of sessionIds.entries()) {
+      actionExpiredBeforeSend = false;
+      try {
+        assertCurrent();
+      } catch {
+        changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        return fail(index, { errorCode: 'HOST_NOT_READY', message: '账号已切换，当前项及后续项未执行。' });
+      }
+      try {
+        await assertTaskActionCurrent();
+        assertCurrent();
+      } catch {
+        changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        return fail(index, {
+          errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+          message: '请求来源已失效，当前项及后续项未执行。',
+        });
+      }
+      try {
+        const reply = await deps.invoke(
+          deviceId,
+          'local-db:sessions:patch-meta',
+          [sessionId, { completeInbox: true }],
+          makeOptions(),
+        );
+        assertCurrent();
+        if (!reply.ok) {
+          if (reply.error.code === 'IPC_ERROR' && reply.error.message === '[OWNER_CHANGED] Host account changed before inbox completion') {
+            return fail(index, { errorCode: 'OWNER_CHANGED', message: '目标电脑已切换账号，当前项及后续项未执行。' });
+          }
+          if (reply.error.message.includes('field not allowed in patch-meta: completeInbox')) {
+            return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持完成任务。' });
+          }
+          return fail(index, failure(reply.error.code, reply.error.message));
+        }
+        const result = reply.result as Partial<CompleteSessionsResult> | null;
+        if (result?.ok === false && result.failedSessionId === sessionId &&
+            Array.isArray(result.changed) && result.changed.length === 0 &&
+            typeof result.errorCode === 'string' && typeof result.message === 'string') {
+          return fail(index, { errorCode: result.errorCode, message: result.message });
+        }
+        const item = Array.isArray(result?.changed) && result.changed.length === 1 ? result.changed[0] : null;
+        if (result?.ok !== true || item?.sessionId !== sessionId ||
+            (item.mode !== 'archived' && !(item.mode === 'handled' && typeof item.inboxHandledAt === 'string' &&
+              Number.isFinite(Date.parse(item.inboxHandledAt))))) {
+          return fail(index, unknownOutcome());
+        }
+        changed.push({
+          sessionId,
+          title: typeof item.title === 'string' ? item.title : null,
+          workingDir: typeof item.workingDir === 'string' ? item.workingDir : null,
+          mode: item.mode,
+          ...(item.mode === 'handled' ? { inboxHandledAt: item.inboxHandledAt } : {}),
+        });
+      } catch (error) {
+        if (actionExpiredBeforeSend) {
+          changed.forEach((item) => { item.title = null; item.workingDir = null; });
+          return fail(index, {
+            errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+            message: '请求来源已失效，当前项及后续项未执行。',
+          });
+        }
+        try { assertCurrent(); } catch {
+          changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        }
+        const reason = error instanceof DeviceLinkError
+          ? (error.inFlight ? unknownOutcome() : failure(error.code, error.message, true))
+          : failure('IPC_ERROR', error instanceof Error ? error.message : '');
+        return fail(index, reason);
+      }
+    }
+    return { ok: true, changed };
+  };
 }
 
 export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
@@ -129,7 +236,6 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
       try {
         assertCurrent();
       } catch {
-        // Preserve receipts without returning the previous account's metadata.
         changed.forEach((item) => { item.title = null; item.workingDir = null; });
         return fail(index, { errorCode: 'HOST_NOT_READY', message: '账号已切换，当前项及后续项未执行。' });
       }
@@ -137,7 +243,6 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
         await assertTaskActionCurrent();
         assertCurrent();
       } catch {
-        // The async authorization check can also cross an account boundary.
         changed.forEach((item) => { item.title = null; item.workingDir = null; });
         return fail(index, {
           errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
@@ -168,7 +273,6 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
             if (task.status === 'deleted') return fail(index, { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除。' });
             if (task.pinnedAt !== null && (typeof task.pinnedAt !== 'string' || !Number.isFinite(Date.parse(task.pinnedAt))))
               return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑未返回置顶状态。' });
-            // Older hosts replace the timestamp on every patch; skip already-satisfied pins.
             if (confirmsRemoteChange(task, change)) {
               changed.push({ sessionId, title: null, workingDir: null });
               continue;

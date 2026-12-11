@@ -259,7 +259,6 @@ describe('useBillingCheckout ephemeral sessions', () => {
       await started;
     });
 
-    // 关闭已结束该结算会话：迟到的创建响应不得重开弹窗或恢复旧支付动作。
     expect(result.current.state).toMatchObject({ open: false, phase: 'IDLE', order: null });
   });
 

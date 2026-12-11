@@ -32,7 +32,7 @@ function MoreMenu() {
 }
 
 mountPage({
-  cases: ['default'],
+  cases: ['default', 'reopen'],
   render: () => (
     <div className="flex h-screen w-full flex-col gap-6 bg-content-area p-6 text-13 text-foreground">
       <div className="flex items-center gap-2">

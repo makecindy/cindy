@@ -7,8 +7,6 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_SUBAGENT_EXTENSION_SOURCE } from '../cindy-subagent-source.js';
 
-// Execute the exact staged extension, including its filesystem mailbox and
-// lifecycle handlers. Export helpers only in this test's in-memory module.
 const compiled = ts.transpileModule(CINDY_SUBAGENT_EXTENSION_SOURCE + '\nexport { parentContextSnapshot, createResultDelivery, resolveTaskModelRoutes, normalizeInvocation, modelProviderMap, singleTaskDisplayModel };', {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -105,7 +103,6 @@ describe('Pi delegation behavior', () => {
   it.each([true, false])('reports the actual runner receipt (accepted=%s), preserving child targeting', async accepted => {
     const f = await fixture();
     const operation = f.execute({ action: 'steer', taskId: f.runId, childId: 'child-1', message: 'LATEST_CORRECTION' });
-    // Attach rejection handling before publishing the receipt.
     const outcome = operation.then((value: any) => ({ value }), (error: Error) => ({ error }));
     const files = await readdir(path.join(f.dir, 'controls'));
     const request = JSON.parse(await readFile(path.join(f.dir, 'controls', files[0]!), 'utf8'));
@@ -169,7 +166,6 @@ describe('Pi delegation behavior', () => {
 
   it('explicit get consumes a terminal result and notify:false never holds settlement', async () => {
     const f = await fixture();
-    // Replay a pending native entry into the production tool's own tracker.
     f.hooks.session_start!({}, { sessionManager: { getBranch: () => [{ type: 'custom', customType: 'cindy-subagent-delivery', data: { runId: f.runId, state: 'pending', deadlineAt: Date.now() + 10000 } }] } });
     f.status.state = 'completed';
     f.status.tasks.forEach(task => { task.status = 'completed'; });
@@ -209,7 +205,6 @@ describe('Pi delegation behavior', () => {
       ...f.status, runId: historicalId, state: 'completed',
     }));
     restorePending(f);
-    // Keep the run active for several poll ticks, then simulate user input.
     let polls = 0;
     f.ctx.hasPendingMessages = () => ++polls > 3;
     expect(await f.hooks.agent_before_settle!(boundary, f.ctx)).toBeUndefined();
@@ -304,8 +299,6 @@ describe('Pi delegation behavior', () => {
 });
 
 describe('Pi subagent provider selection', () => {
-  // 同一裸模型 id 在两个真实连接下重名(ex: 智谱 Coding Plan 与 OpenCode Go 都有 glm-5.3-flash),
-  // 父会话在第三个 provider 上时,只有调用方显式点名的 provider 能消歧。
   const runtime = {
     model: 'parent-model',
     provider: 'parent',
@@ -319,12 +312,10 @@ describe('Pi subagent provider selection', () => {
         { provider: 'cindy', model: 'gateway-model', sourceProviderId: 'cindy-gateway', proxySessionAuth: true },
         { provider: 'commandcode', model: 'gateway-model', sourceProviderId: 'commandcode' },
       ],
-      // ChatGPT 订阅与一条来源 id 恰好叫 openai-codex 的自定义连接提供同一个模型。
       'chatgpt/gpt-5.4': [
         { provider: 'openai-codex', model: 'gpt-5.4', sourceProviderId: 'openai', proxySessionAuth: true },
         { provider: 'cindy-byom-openai-codex', model: 'chatgpt/gpt-5.4', sourceProviderId: 'openai-codex' },
       ],
-      // 父会话 provider 与前缀隐含来源各命中一条不同连接。
       'claude-5-sonnet': [
         { provider: 'anthropic', model: 'claude-5-sonnet', sourceProviderId: 'anthropic', proxySessionAuth: true },
         { provider: 'parent', model: 'claude-5-sonnet', sourceProviderId: 'parent' },
@@ -360,8 +351,6 @@ describe('Pi subagent provider selection', () => {
     });
   });
 
-  // 前台卡片的模型 chip 只吃进度帧里的这个值:报父会话模型会让委派给别的模型的子代理
-  // 在卡片上显示成父模型(右栏面板读 status.json 的 displayModel,两边同屏矛盾)。
   it('reports the child task model on a card frame, never the parent model', () => {
     const cardModel = (tasks: Array<{ model?: string; provider?: string }>) => {
       const routed = tasks.map(task => ({ ...task }));
@@ -369,14 +358,11 @@ describe('Pi subagent provider selection', () => {
       return extension.singleTaskDisplayModel(routed, runtime);
     };
     expect(cardModel([{ model: 'glm-5.3-flash', provider: 'glm-coding-plan' }])).toBe('glm-5.3-flash');
-    // 未指定模型:继承父会话模型(路由解析同样把 routeModel 落成父模型)。
     expect(cardModel([{}])).toBe('parent-model');
-    // 批次内模型一致:仍然显示。
     expect(cardModel([
       { model: 'glm-5.3-flash', provider: 'glm-coding-plan' },
       { model: 'glm-5.3-flash', provider: 'opencode-go' },
     ])).toBe('glm-5.3-flash');
-    // 批次内模型不同:不猜(宿主读状态文件时对这种情况发 model: null)。
     expect(cardModel([
       { model: 'glm-5.3-flash', provider: 'glm-coding-plan' },
       { model: 'gateway-model', provider: 'commandcode' },
@@ -421,12 +407,10 @@ describe('Pi subagent provider selection', () => {
   });
 
   it('keeps the pre-existing prefix-before-parent order when no provider is given', () => {
-    // 本 PR 不调整未传 provider 时的优先级:前缀隐含来源仍然压过父会话 provider。
     expect(route({ model: 'claude-5-sonnet' })).toMatchObject({
       routeProvider: 'anthropic',
       routeSourceProviderId: 'anthropic',
     });
-    // 显式 provider 则可以越过这条顺序,直接选父会话那个连接。
     expect(route({ model: 'claude-5-sonnet', provider: 'parent' })).toMatchObject({
       routeProvider: 'parent',
       routeSourceProviderId: 'parent',

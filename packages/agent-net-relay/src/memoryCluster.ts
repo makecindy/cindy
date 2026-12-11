@@ -1,10 +1,5 @@
 import type { RelayClusterBackend, RelayClusterMember, RelayStateEntry } from './cluster.js';
 
-/**
- * Reference RelayClusterBackend for replicas in one process (tests, local trials). It keeps the
- * contract a database-backed implementation must keep: per-key versions, all-or-nothing commits,
- * asynchronous change delivery in commit order, single-claim nonces and a live member list.
- */
 export function createMemoryRelayCluster(): RelayClusterBackend {
   const entries = new Map<string, { version: number; value?: unknown }>();
   const changeListeners = new Set<(entries: RelayStateEntry[]) => void>();
@@ -16,7 +11,6 @@ export function createMemoryRelayCluster(): RelayClusterBackend {
     const current = entries.get(key);
     return current?.value === undefined ? { key, version: current?.version ?? 0 } : { key, version: current.version, value: structuredClone(current.value) };
   };
-  // Deliveries are queued in commit order; a real backend's notifications also arrive later.
   let delivery = Promise.resolve();
   const later = (work: () => void) => { delivery = delivery.then(() => new Promise<void>(resolve => setImmediate(() => { work(); resolve(); }))); };
   const announceMembers = () => {

@@ -1,4 +1,3 @@
-/** Managed developer checkout, retaining the macOS launcher workflow without machine-specific paths. */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -8,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { resumableCompose } from './composition.mjs';
 import { readJournal } from './recovery.mjs';
 import {appExtensions,registeredApps,registeredExtensions} from './app-registry.mjs';
+import { withoutInheritedCliProxyBridgeEnv } from '../shared/cli-proxy-bridge-env.mjs';
 import { configFrom, discover, copyPlugin, localPluginSource, packageHash, auditPlugins, run, verifyReport, verifyUpgradeSnapshot } from '../personal-build.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -39,7 +39,6 @@ export function managedConfig(file) {
   return c;
 }
 
-/** Legacy files are data, never shell code. This keeps old producers usable during migration. */
 export function parseManifest(text) {
   let m;
   if (text.trimStart().startsWith('{')) m = JSON.parse(text);
@@ -73,16 +72,13 @@ export function loadManifest(state) {
 export function runtimeEnv(c, configFile, manifest = {}) {
   const r = c.runtime;
   const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // A native build launches from the shared runtime cache: the process is that cache's Cindy.app run
-  // for this checkout. Recognize it by checkout (never by the shared executable alone), or the
-  // update gates and launcher stop checks cannot see the real application.
   let nativeRuntime = null;
-  try { nativeRuntime = read(path.join(r.clientDir, 'apps/desktop/resources/personal-native.json')).runtime?.directory ?? null; } catch { /* Ordinary Electron checkout. */ }
+  try { nativeRuntime = read(path.join(r.clientDir, 'apps/desktop/resources/personal-native.json')).runtime?.directory ?? null; } catch { }
   const sourceElectron = `${escape(path.join(r.clientDir, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'))}( |$)`;
   const electronPattern = typeof nativeRuntime === 'string' && path.isAbsolute(nativeRuntime)
     ? `(${sourceElectron}|${escape(path.join(nativeRuntime, 'Cindy.app/Contents/MacOS/Electron'))} .*${escape(path.join(r.clientDir, 'apps/desktop'))}( |$))`
     : sourceElectron;
-  const result = { ...process.env,
+  const result = { ...withoutInheritedCliProxyBridgeEnv(process.env),
     PERSONAL_CONFIG: path.resolve(configFile), PERSONAL_CLI: cli, PERSONAL_TOOLS_DIR: here,
     PERSONAL_SOURCE_DIR: c.app.checkout, PERSONAL_CLIENT_DIR: r.clientDir, PERSONAL_STAGING_DIR: r.stagingDir,
     PERSONAL_STATE_DIR: r.stateDir, PERSONAL_DATA_DIR: r.dataDir, PERSONAL_REGION: c.region,
@@ -93,7 +89,6 @@ export function runtimeEnv(c, configFile, manifest = {}) {
     PERSONAL_NODE: r.node, PERSONAL_TOOL_PATH: r.toolPaths.join(path.delimiter),
     PATH: [path.dirname(r.node), ...r.toolPaths, process.env.PATH || ''].join(path.delimiter),
   };
-  // Routing belongs to one supervised Main, never to a preparation subprocess or nested dev app.
   delete result.CINDY_PERSONAL_MONITOR_DIR;
   delete result.CINDY_PERSONAL_GENERATION;
   for (const key of ['TARGET', 'MAIN', 'PACK', 'LABEL', 'DB_SCRIPT', 'FETCH']) result[`PERSONAL_${key}`] = manifest[key] || '';
@@ -156,11 +151,8 @@ export function doctor(c, exec = run) {
   return result;
 }
 
-/** Compose all candidates first. Failed preparation leaves the last seeds untouched. */
 export function syncPlugins(c, exec = run) {
   if (!c.plugins) return { state: 'not-configured' };
-  // The legacy mutable checkout cannot safely publish two resource sets or
-  // acknowledge post-probation local installation. Use immutable preparation.
   check(Object.keys(c.localPlugins || {}).length === 0, 'Local plugin updates require prepare/check and the supervised launcher; legacy sync-plugins cannot apply them');
   const state = c.runtime.stateDir, reportFile = path.join(state, 'plugins-report.json');
   fs.mkdirSync(state, { recursive: true });
@@ -178,7 +170,6 @@ export function syncPlugins(c, exec = run) {
     report.selection = selection; save(reportFile, report);
     try { report.composition = resumableCompose(c.plugins, selection, checkout, path.join(temp, 'composition.json'), exec); }
     catch (e) { throw new Error(`${e.message} After committing the resolution, repeat sync-plugins with the same config.`); }
-    // After a copy error, retry only our generated candidate directories; keep the composition.
     for (const dir of ['seeds', 'official']) fs.rmSync(path.join(temp, dir), { recursive: true, force: true });
     const changed = exec('git', ['-C', checkout, 'diff', '--name-only', selection.baseSha, report.composition.target], checkout);
     const active = new Set([...changed.split('\n').map(p => p.split('/')[0]), ...Object.keys(c.localPlugins)]);
@@ -198,7 +189,6 @@ export function syncPlugins(c, exec = run) {
       const entry = copyPlugin(id, source, dest, { repositoryRoot });
       entry.kind = isActive ? (c.localPlugins[id] ? 'local' : 'pr') : 'retire';
       if (!isActive) {
-        // Remove only a seed, never installed files or ledgers. Host handles store ownership.
         const installed = brains(c).flatMap(b => [path.join(b, id), path.join(b, '_ns/_root', id)]).filter(p => fs.existsSync(path.join(p, 'ghost.json')));
         const managedBySeed = brains(c).some(b => {
           const ledger = path.join(b, '.builtin-provisioning.json');
@@ -211,7 +201,6 @@ export function syncPlugins(c, exec = run) {
       }
       candidates.push({ id, dest }); report.plugins.push(entry);
     }
-    // Replace the resource set as one directory, after preparation has succeeded.
     const staged = path.join(temp, 'official'); fs.mkdirSync(staged);
     if (fs.existsSync(seeds)) fs.cpSync(seeds, staged, { recursive: true, dereference: false });
     for (const p of candidates) {
@@ -226,7 +215,7 @@ export function syncPlugins(c, exec = run) {
     report.state = 'synced'; succeeded = true; save(reportFile, report); return report;
   } catch (e) { report.state = 'failed'; report.error = e.message; save(reportFile, report); throw e; }
   finally {
-    if (succeeded) { try { exec('git', ['-C', c.plugins.checkout, 'worktree', 'remove', '--force', checkout], c.plugins.checkout); } catch { /* Retain failed worktree for inspection. */ } }
+    if (succeeded) { try { exec('git', ['-C', c.plugins.checkout, 'worktree', 'remove', '--force', checkout], c.plugins.checkout); } catch { } }
     if (!fs.existsSync(checkout)) fs.rmSync(temp, { recursive: true, force: true });
   }
 }
@@ -234,7 +223,6 @@ export function syncPlugins(c, exec = run) {
 export function selectBuild(c, reportFile) {
   const report = verifyReport(reportFile);
   verifyUpgradeSnapshot(c, report);
-  // Managed stage still validates shared profile compatibility, even when the isolated check passed.
   run('git', ['-C', c.app.checkout, 'cat-file', '-e', `${report.app.target}^{commit}`], c.app.checkout);
   const m = { TARGET: report.app.target, MAIN: report.app.baseSha, PACK: '', FETCH: '', DB_SCRIPT: '', LABEL: `Personal build ${report.app.target.slice(0, 10)}` };
   save(path.join(c.runtime.stateDir, 'manifest.json'), m); return m;
@@ -253,8 +241,7 @@ export function toolBundle(dest) {
     check(fs.lstatSync(path.join(here, name)).isFile(), 'Unexpected tool bundle entry');
     fs.copyFileSync(path.join(here, name), path.join(dest, 'personal-build', name));
   }
-  // Keep the process classifier with the tool, so recovery can inspect older releases too.
-  const guards=['restart-desktop-remote.mjs','desktop-whoami.mjs','desktop-dev-verdict.mjs','shared/desktop-dev-region.mjs','macos-macho-uuid.mjs'];
+  const guards=['restart-desktop-remote.mjs','desktop-whoami.mjs','desktop-dev-verdict.mjs','shared/cli-proxy-bridge-env.mjs','shared/desktop-dev-region.mjs','shared/desktop-handoff-test.mjs','macos-macho-uuid.mjs'];
   for(const file of guards) {
     const target=path.join(dest,file);fs.mkdirSync(path.dirname(target),{recursive:true});
     fs.copyFileSync(path.join(path.dirname(cli),file),target);
@@ -278,7 +265,6 @@ export async function managedCommand(command, options) {
   if (command === 'select') { check(options.report, '--report required'); console.log(JSON.stringify(selectBuild(c, options.report), null, 2)); return; }
   if (command === 'request') { queueRequest(r.stateDir, options.action); console.log(`Queued ${options.action}`); return; }
   check(process.platform === 'darwin', 'Managed launcher currently requires macOS; portable prepare/check/start remain available');
-  // Use the same derivation as the real restart entry: monitoring a different DB is unsafe.
   const startup = await import(pathToFileURL(path.join(c.app.checkout, 'scripts/restart-desktop-remote.mjs')));
   const expected = r.mode === 'shared' ? startup.productionUserDataDir(c.region) : startup.defaultIsolatedUserDataDir(c.name, c.region);
   check(path.resolve(expected) === r.dataDir, `runtime.dataDir must match the launch profile: ${expected}`);
@@ -299,7 +285,6 @@ export async function managedCommand(command, options) {
 }
 
 
-/** Incremental application pack, with immutable prerequisites; plugins are synchronized at launch. */
 export function exportBuild(reportFile, output) {
   const report = verifyReport(reportFile);
   const app = report.app, prerequisites = [...new Set([app.baseSha, ...app.prs.map(p => p.sha)])];

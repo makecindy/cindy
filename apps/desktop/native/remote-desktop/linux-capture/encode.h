@@ -6,6 +6,32 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+
+/* Keep only the active pixels. Row padding belongs to the producer. */
+static inline int cindy_same_pixels(const unsigned char *packed,
+                                    const unsigned char *source, size_t row,
+                                    size_t stride, uint32_t height) {
+  if (!packed)
+    return 0;
+  if (stride == row)
+    return !memcmp(packed, source, row * height);
+  for (uint32_t y = 0; y < height; y++)
+    if (memcmp(packed + y * row, source + y * stride, row))
+      return 0;
+  return 1;
+}
+
+static inline void cindy_copy_pixels(unsigned char *packed,
+                                     const unsigned char *source, size_t row,
+                                     size_t stride, uint32_t height) {
+  if (stride == row) {
+    memcpy(packed, source, row * height);
+    return;
+  }
+  for (uint32_t y = 0; y < height; y++)
+    memcpy(packed + y * row, source + y * stride, row);
+}
 
 static char *cindy_base64(const unsigned char *bytes, size_t length) {
   static const char abc[] =

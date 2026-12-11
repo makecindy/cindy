@@ -1,11 +1,3 @@
-/**
- * Generic Agent Client Protocol (ACP v1) engine.
- *
- * See docs/plans/acp-plugin-bridge.md. Hosts register AcpAgent under the
- * 'acp' engine kind only while at least one plugin provides an ACP harness;
- * the built-in engines never import this module.
- */
-
 export {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_PROTOCOL_VERSION,
@@ -41,10 +33,12 @@ export {
   type NormalizeAcpToolCallContext,
   type ResolvedAcpMcpApprovalTarget,
 } from './auto-review.js';
-export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from './capabilities.js';
+export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels, supportsAcpAutoReview } from './capabilities.js';
 export {
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpProtocolVersionError,
   AcpRequiredMcpUnavailableError,
   AcpResumeUnavailableError,
@@ -62,8 +56,10 @@ export {
   ACP_PLUGIN_PROVIDER_PREFIX,
   AcpAgent,
   acpHarnessKeyFromProviderId,
+  acpHostProviderIdFromProviderId,
   acpMcpServersFromBridge,
   acpProviderIdForHarness,
+  acpProviderIdForHostRoutedHarness,
   type AcpAgentDeps,
   type AcpEndpointConnectOptions,
   type AcpEndpointLauncher,
@@ -82,8 +78,13 @@ export {
   isLeadingSlashCommand,
   renderPluginEngineCapabilityBriefing,
   type PluginEngineBriefingSkill,
+  type PluginEngineDirectoryGrantFormatOptions,
   type PluginEngineWireMessage,
 } from './briefing.js';
+export {
+  expandMessageContentSlashInvocation,
+  expandPluginEngineSkillInvocation,
+} from './skill-invocation.js';
 export {
   ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
   canonicalizeMcpToolInput,
@@ -94,6 +95,7 @@ export {
   hasHostPresentationTokens,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
+  shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
   type CreateMcpToolResultBucketOptions,
   type McpToolResultBucket,

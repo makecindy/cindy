@@ -17,7 +17,6 @@ vi.mock('@/lib/makerTransport', () => ({
   openInputHandoffPicture: vi.fn(),
 }));
 
-// jsdom supplies no viewport or scrolling. Keep the real virtualizer; provide only browser geometry.
 const originalScrollTo = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -92,8 +91,6 @@ it('keeps the visible message when earlier messages are prepended', async () => 
   expect(screen.getByText('reply-100')).toBeTruthy();
 });
 
-// Review r4595857899: a live work row owns the real handoff dialog and its local draft.
-// Existing selection/share tests do not cover an interaction surviving appended replies.
 it('preserves a live work form offscreen without mounting the intervening history', async () => {
   function Topic({ replies }: { replies: string[] }) {
     const scroll = useRef<HTMLDivElement>(null), following = useRef(false);

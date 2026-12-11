@@ -9,14 +9,12 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGen
 
 const endedEvent = 'cindy:shared-task-access-ended';
 
-/** Presentation only, after the existing remote-session exit decision has revoked the view. */
 export function notifySharedTaskEnded(peer: string | undefined): boolean {
   if (!peer || !isSharedTaskPeer(peer)) return false;
   window.dispatchEvent(new CustomEvent(endedEvent, { detail: getDataOwnerGeneration() }));
   return true;
 }
 
-/** Lives in the window menu so leaving the revoked task cannot unmount the ending screen. */
 export function SharedTaskEndedNotice({ onReturnToTasks }: { onReturnToTasks(): void }) {
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();

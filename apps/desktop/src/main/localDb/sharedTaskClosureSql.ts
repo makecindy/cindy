@@ -1,5 +1,3 @@
-/** Atomic, profile-local handoff of task closure to whichever process owns relay.
- * Reused inside replacement transactions so rollback also preserves sharing. */
 export const CLOSE_SHARED_TASKS_FOR_SESSION_SQL = `
   INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, snapshot, recorded_at)
   SELECT DISTINCT shared_task_id, session_id, 0, 'local-close', 1, NULL, ?
@@ -7,7 +5,6 @@ export const CLOSE_SHARED_TASKS_FOR_SESSION_SQL = `
   ON CONFLICT (shared_task_id, kind, revision) DO NOTHING
 `;
 
-/** Prepare a reversible closure intent before the session status changes. */
 export const PREPARE_SHARED_TASKS_FOR_SESSION_SQL = `
   INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, snapshot, recorded_at)
   SELECT DISTINCT shared_task_id, session_id, 0, 'local-close', 0, NULL, ?

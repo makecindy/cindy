@@ -27,14 +27,6 @@ import {
   type ThemeColors,
 } from "@/theme";
 
-/**
- * Shared rendering shell for the structured atoms embedded in a sent message.
- *
- * The completed-message renderer supplies a Markdown text renderer, while the
- * optimistic pending bubble supplies a lightweight plain-text renderer. Keeping
- * the atom/chip decisions here means the first optimistic frame and the
- * authoritative message use the same quote, pasted-text, and slash shapes.
- */
 export function SentInlineAtomBody({
   interactiveAtoms = true,
   maxVisibleLines,

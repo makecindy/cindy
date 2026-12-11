@@ -34,7 +34,7 @@
     "mediaFetchCancelled": "Abruf des entfernten Mediums abgebrochen",
     "fileMenu": {
       "openBrowser": "Dateimanager öffnen",
-      "sendToSession": "An Sitzung senden",
+      "sendToSession": "An Aufgabe senden",
       "copyPath": "Pfad kopieren",
       "quickPreview": "Schnellvorschau",
       "revealInBrowser": "Im Dateimanager anzeigen",
@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Die geteilten Dateien konnten nicht vollständig empfangen werden. Gib Speicherplatz frei und öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
+    "shareReceiveFailed": "Der geteilte Inhalt konnte nicht vollständig empfangen werden. Öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
     "emptyFile": "Diese Datei ist leer und kann nicht als Anhang gesendet werden.",
     "fileTooLarge": "Die Datei überschreitet {{limit}} und kann daher nur über eine direkte Verbindung zum Computer gesendet werden. Diese ist gerade nicht verfügbar. Stelle sicher, dass Cindy auf dem Computer aktuell ist, lass diese App geöffnet und versuch es erneut.",
     "cancelled": "Hochladen des Anhangs abgebrochen.",
@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "Die Überarbeitung der Spracheingabe ist nicht verfügbar. Melde dich erneut bei {{appName}} an und versuch es noch einmal.",
     "emptyTranscript": "Die Spracherkennung hat keinen Text zurückgegeben. Nimm erneut auf.",
     "speakerFiltered": "Stimme einer anderen Person ignoriert",
-    "undoRefinement": "Original wiederherstellen",
     "connectionInterrupted": "Die Sprachverbindung wurde unterbrochen. Prüfe dein Netzwerk und versuche es erneut.",
     "recognitionStalled": "Die Spracherkennung liefert keine Ergebnisse mehr. Versuche es erneut.",
     "transcriptKept": "{{message}} Der bisher erkannte Text wurde beibehalten — du kannst ihn direkt bearbeiten.",
@@ -128,5 +127,25 @@
     "noMatches": "Keine passenden Ziele",
     "clearSearch": "Suche löschen",
     "loadingDevices": "Computer werden geladen…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Loslassen zum Senden",
+    "releaseToCancel": "Loslassen zum Abbrechen",
+    "releaseToEdit": "Loslassen zum Bearbeiten",
+    "secondsLeft": "Noch {{seconds}} s",
+    "tapToSend": "Wenn du fertig bist, tippe auf „Senden“",
+    "tapLimitReached": "{{seconds}} s erreicht. Tippe auf „Senden“",
+    "cancel": "Abbrechen",
+    "edit": "Bearbeiten",
+    "send": "Senden",
+    "listening": "Hört zu",
+    "preparing": "Spracherkennung wird vorbereitet…",
+    "accessibilityAction": "Zum Sprechen gedrückt halten",
+    "notice": {
+      "notHeard": "Nicht verstanden. Bitte noch einmal",
+      "micDenied": "Erlaube zuerst den Mikrofonzugriff",
+      "unsupported": "Spracherkennung auf dem Gerät ist hier nicht verfügbar",
+      "failed": "Zuhören konnte nicht starten. Halte erneut gedrückt"
+    }
   }
 }

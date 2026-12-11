@@ -55,7 +55,6 @@ export function PluginCatalogPublishButton({
   );
 }
 
-/** Add-plugin menu shared by local and remote catalogs. */
 export function GhostPluginActions({
   onInstall,
   onInstallGithubRelease,

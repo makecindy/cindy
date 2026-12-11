@@ -1,4 +1,7 @@
+import { eq } from 'drizzle-orm';
 import { isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
+import { tryGetDbClient } from '../localDb/client/current.js';
+import { sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
 import { getUserDataDir } from '../userDataPath.js';
 import {
@@ -8,9 +11,18 @@ import {
 } from '../workdir-probe-host/index.js';
 import {
   allocateDialogueRecoveryWorkspace,
+  clearExternalWorktreeMarker,
   findDialogueRecoveryWorkspace,
+  findMissingDirectoryRecoveryWorkspace,
+  readExternalWorktreeMarker,
+  recordExternalWorktreeMarker,
   requiredDialogueRecoveryRoot,
 } from './dialogueRecoveryWorkspace.js';
+import {
+  probeMissingExternalWorktree,
+  resolveLinkedGitWorktreeRoot,
+  type ExternalWorktreeSessionMeta,
+} from './externalWorktreeDetection.js';
 import {
   canRecreateOwnerWorkingDirectory,
   createWorkingDirectoryRecovery,
@@ -18,11 +30,17 @@ import {
 
 const workdirLog = createLogger('workdir-diagnostics');
 
-/**
- * Process-wide Desktop working-directory recovery registry shared by interactive sends,
- * session bootstrap, and bound scheduled runs so an unrestored-worktree fallback stays
- * consistent across all entry points without creating circular imports with register.ts.
- */
+async function readDesktopSessionWorktreeMeta(sessionId: string): Promise<ExternalWorktreeSessionMeta | null> {
+  const client = tryGetDbClient();
+  if (!client) return null;
+  const [row] = await client.drizzle
+    .select({ worktreePath: sessions.worktreePath, projectDir: sessions.projectDir })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  return row ?? null;
+}
+
 export const workingDirectoryRecovery = createWorkingDirectoryRecovery(
   {
     stat: (dir) => statWorkingDirectory(dir),
@@ -30,10 +48,32 @@ export const workingDirectoryRecovery = createWorkingDirectoryRecovery(
     realpath: (dir) => realpathWorkingDirectory(dir),
     requiredRoot: (dir) => requiredDialogueRecoveryRoot(dir),
     findFallback: (sessionId, workingDir) => findDialogueRecoveryWorkspace(sessionId, workingDir),
+    findMissingFallback: (sessionId, workingDir) => findMissingDirectoryRecoveryWorkspace(sessionId, workingDir),
+    resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+    recordExternalWorktreeMarker: (sessionId, worktreeRoot, observedWorkingDir, observedIsWorktreeRoot, assertWritable) =>
+      recordExternalWorktreeMarker(sessionId, worktreeRoot, observedWorkingDir, observedIsWorktreeRoot, () => {
+        assertWritable?.();
+        if (isAppSessionBoundaryPending()) {
+          throw new Error('Working directory recovery admission lost');
+        }
+      }),
+    clearExternalWorktreeMarker: (sessionId, assertWritable) =>
+      clearExternalWorktreeMarker(sessionId, () => {
+        assertWritable?.();
+        if (isAppSessionBoundaryPending()) {
+          throw new Error('Working directory recovery admission lost');
+        }
+      }),
+    probeExternalWorktree: (sessionId, workingDir) =>
+      probeMissingExternalWorktree(sessionId, workingDir, {
+        readSessionMeta: readDesktopSessionWorktreeMeta,
+        readWorktreeMarker: (sid) => readExternalWorktreeMarker(sid),
+      }),
     canRecreateDirectory: (dir) =>
       !isAppSessionBoundaryPending() &&
       canRecreateOwnerWorkingDirectory(getUserDataDir(), ownerScopedUserDataPath(), dir),
   },
-  (sessionId, workingDir, mode) => allocateDialogueRecoveryWorkspace(sessionId, workingDir, mode),
+  (sessionId, workingDir, mode, assertWritable) =>
+    allocateDialogueRecoveryWorkspace(sessionId, workingDir, mode, assertWritable),
   workdirLog,
 );

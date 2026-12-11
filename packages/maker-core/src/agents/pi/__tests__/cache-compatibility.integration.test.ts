@@ -25,14 +25,98 @@ function responses() {
   ].map((event, sequence_number) => 'event: ' + event.type + '\ndata: ' + JSON.stringify({ ...event, sequence_number }) + '\n\n').join('');
 }
 
-// Integration tier: public PiAgent -> generated bridge -> official Pi -> loopback
-// HTTP, covering #5878/#6570/#6649/#9785, both adapters, one transcript input and TTL.
 describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTTP', () => {
-  // #14305, integration: previous cache-only requests could not expose mixed
-  // strict serialization. Real Pi + generated MCP bridge, synthetic 12-tool
-  // set, actual read and follow-up; not the reporter's original 15-tool gateway.
-  // Also cover exact 400 -> strict-free 502 -> Pi native retry: the previous
-  // contrast-only case could not expose restoration of rejected strict flags.
+  const smallPng = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==';
+  const thresholdPng = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAADklEQVR4nGNgGAWjAAEAAhAAAYeJULAAAAAASUVORK5CYII=';
+  it.each([
+    { model: 'grok-4.7', image: smallPng, omitted: true },
+    { model: 'grok-4.7', image: thresholdPng, omitted: false },
+    { model: 'grok-4.6', image: smallPng, omitted: false },
+  ])('keeps Grok PNG read and replay usable ($model, omitted=$omitted)', async ({ model, image, omitted }) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-grok-png-'));
+    const filename = path.join(root, 'icon.png');
+    writeFileSync(filename, Buffer.from(image, 'base64'));
+    const home = path.join(root, 'agent');
+    mkdirSync(home);
+    writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 32 } }));
+    const requests: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = ''; for await (const chunk of req) raw += chunk;
+      requests.push(raw);
+      if (omitted && raw.includes(image)) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Image is below the minimum of 512 pixels' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (requests.length > 1) { res.end(responses()); return; }
+      const item = { type: 'function_call', id: 'fc_icon', call_id: 'call_icon', name: 'read', arguments: JSON.stringify({ path: filename }) };
+      for (const event of [
+        { type: 'response.created', response: { id: 'resp_read', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 0, delta: item.arguments },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: { id: 'resp_read', status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 1 } } },
+      ]) res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+      res.end();
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing listener');
+      const agent = new PiAgent({
+        binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' }, resolvePiAgentHome: () => path.join(root, 'agent'),
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'xai', name: 'xAI', api: 'openai-responses',
+          baseUrl: 'http://127.0.0.1:' + address.port + '/v1', apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE',
+          models: [{ id: model, contextWindow: 100000, maxTokens: 4096, input: ['text', 'image'] }] }],
+          env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: path.join(root, 'xdg') } }),
+      });
+      const config = { sessionId: 'grok-read', workingDir: root, model, providerId: 'xai', permissionMode: 'bypassPermissions' as const };
+      handle = await agent.startSession(config);
+      const send = async (content: string, retryEntry?: string) => {
+        await handle!.send({ type: 'user', content }, retryEntry ? { retryTranscriptUserEntryId: retryEntry } : undefined);
+        for await (const event of handle!.events()) {
+          if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+          if (event.type === 'done') { expect(event.data).toMatchObject({ status: 'completed' }); break; }
+        }
+      };
+      await send('Read icon.png');
+      expect(requests).toHaveLength(2);
+      const expected = omitted ? 'below the 512-pixel minimum' : image;
+      expect(requests[1]).toContain(expected);
+      if (!omitted) return;
+      await handle.close();
+      const sessions = path.join(root, 'agent', 'sessions');
+      const files = readdirSync(sessions, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.jsonl'));
+      expect(files).toHaveLength(1);
+      const transcript = path.join(sessions, files[0]);
+      expect(readFileSync(transcript, 'utf8')).toContain(image);
+      const entries = readFileSync(transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const timestamp = new Date().toISOString();
+      const failed = [
+        { id: 'retry-user', parentId: entries.at(-1).id, message: { role: 'user', content: 'Continue' } },
+        { id: 'failed', parentId: 'retry-user', message: { role: 'assistant', model, provider: 'xai',
+          api: 'openai-responses', stopReason: 'error', errorMessage: '400', content: [] } },
+      ];
+      writeFileSync(transcript, failed.map(entry => JSON.stringify({ type: 'message', timestamp, ...entry })).join('\n') + '\n', { flag: 'a' });
+      handle = await agent.startSession({ ...config, resumeSessionId: transcript });
+      await send('Continue', 'retry-user');
+      expect(requests[2]).toContain(expected);
+      await send('recent context '.repeat(12000));
+      const beforeCompact = requests.length;
+      expect(await handle.compactSession!()).not.toMatchObject({ noop: true });
+      expect(requests.length).toBeGreaterThan(beforeCompact);
+      await send('Continue after compaction');
+    } finally {
+      await handle?.close(); server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
   it.each([
     { rejectsMixed: true, retry502: false },
     { rejectsMixed: false, retry502: false },
@@ -112,8 +196,15 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       expect(JSON.stringify(received.at(-1).messages)).toContain('STRICT_FIXTURE_READ');
       expect(received[0].tools.some((tool: any) => tool.function.strict === true)).toBe(true);
       expect(received[0].tools.some((tool: any) => tool.function.strict === false)).toBe(true);
+      const toolNames = (payload: any) => payload.tools.map((tool: any) => tool.function.name);
+      const initialNames = toolNames(received[0]);
+      expect(initialNames).toEqual(expect.arrayContaining([
+        'read', 'bash', 'edit', 'write', 'ask_user_question', 'grep', 'find', 'ls',
+        'list_machines', 'cindy_mcp_list_tools', 'cindy_mcp_call_tool',
+        ...(process.platform === 'win32' ? ['powershell'] : []),
+      ]));
       for (const payload of received) {
-        expect(payload.tools).toHaveLength(12);
+        expect(toolNames(payload)).toEqual(initialNames);
         expect(payload.tools.find((tool: any) => tool.function.name === 'cindy_mcp_call_tool')
           .function.parameters.properties.args.additionalProperties).toBe(true);
       }
@@ -131,8 +222,6 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
     }
   }, 30000);
 
-  // #7561: real Pi registry, not a mock of its registration semantics. The
-  // former object wrapper destroyed name/config registrations even without 400.
   it('preserves both registration forms, model headers, class receivers and later owners', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-registration-'));
     const output = path.join(root, 'result.json');
@@ -225,8 +314,6 @@ export default function(pi) {
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 30000);
 
-  // #12924, integration: previous unit fixtures simulated a dropped frame, but
-  // could not prove real navigation and exactly one dispatch past the RPC limit.
   it('retries a failed input in a native transcript larger than 16 MiB', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-retry-'));
     const transcript = path.join(root, 'retry.jsonl');
@@ -278,8 +365,6 @@ export default function(pi) {
       const history = readFileSync(transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line));
       const users = history.filter(entry => entry.message?.role === 'user');
       expect(users).toHaveLength(2);
-      // Pi may append native settings or extension entries between navigation
-      // and prompt acceptance. Verify the actual ancestry of the new input.
       const ancestors: string[] = [];
       let parent = users[1].parentId;
       for (const entry of history.slice().reverse()) {
@@ -317,8 +402,6 @@ export default function(pi) {
         res.end(JSON.stringify({ error: { message: 'opaque refusal', type: 'invalid_request_error' } }));
         return;
       }
-      // Both native processes finish the contrast together, before either can
-      // learn from the other's file. This complements the exact rename barrier.
       successful.push(() => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(responses()); });
       if (successful.length === 2) for (const finish of successful) finish();
     });
@@ -368,15 +451,15 @@ export default function(pi) {
     { api, mode: 'always-fails', rejection: { message: 'Validation: Unsupported parameter(s): prompt_cache_key', type: 'invalid_request_error' } },
     { api, mode: 'always-fails-empty', rejection: { message: 'Validation: Unsupported parameter(s): `prompt_cache_retention`', type: 'invalid_request_error', param: '', code: 'invalid_request_error' } },
     { api, mode: 'supported', rejection: {} },
-    // #7561: actual followUp start has no second agent_start. Exercise the
-    // public send queue and outgoing HTTP, beyond the unit lifecycle fixture.
     { api, mode: 'queued', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
     { api, mode: 'steer', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
     { api, mode: 'mixed', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
+    ...(api === 'openai-completions' ? [{ api, mode: 'directory-order', rejection: {} }] : []),
   ]))('preserves bounded recovery and native caching: $api / $mode', async ({ api, mode, rejection }) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-cache-integration-'));
     const received: Array<Record<string, unknown>> = [];
-    let rejectCache = mode !== 'supported';
+    const directoryOrder = mode === 'directory-order';
+    let rejectCache = mode !== 'supported' && !directoryOrder;
     let persistentFailure = mode.startsWith('always-fails');
     let firstArrived!: () => void;
     const firstRequest = new Promise<void>(resolve => { firstArrived = resolve; });
@@ -386,7 +469,7 @@ export default function(pi) {
       expect(req.headers.authorization).toBe('Bearer fixture-key');
       let body = ''; for await (const chunk of req) body += chunk;
       const data = JSON.parse(body); received.push(data);
-      const held = ['queued', 'steer', 'mixed'].includes(mode) && received.length === 1;
+      const held = (directoryOrder || ['queued', 'steer', 'mixed'].includes(mode)) && received.length === 1;
       if (held) { firstArrived(); await firstReleased; }
       const successfulSteer = mode === 'mixed' && received.length === 2;
       if (!held && !successfulSteer && (persistentFailure || rejectCache && ('prompt_cache_key' in data || 'prompt_cache_retention' in data))) {
@@ -413,13 +496,16 @@ export default function(pi) {
       };
       const workingDir = path.join(root, 'work'); mkdirSync(workingDir);
       const opts = { workingDir, model: 'fixture-alias', providerId: 'strict', permissionMode: 'bypassPermissions' as const };
-      const run = async () => {
+      const grant = path.join(root, 'A');
+      const run = async (content = 'Reply OK') => {
         const events: AgentEvent[] = [];
         const finish = (async () => { for await (const event of handle!.events()) { events.push(event); if (event.type === 'done') break; } })();
-        await handle!.send({ type: 'user', content: 'Reply OK' });
-        if (['queued', 'steer', 'mixed'].includes(mode) && received.length <= 1) {
+        await handle!.send({ type: 'user', content });
+        if ((directoryOrder || ['queued', 'steer', 'mixed'].includes(mode)) && received.length <= 1) {
           await firstRequest;
+          if (directoryOrder) { mkdirSync(grant); await handle!.setExtraDirs!([grant]); }
           if (mode !== 'steer') await handle!.send({ type: 'user', content: 'Reply OK to the queued message' });
+          if (directoryOrder) await handle!.setExtraDirs!([]);
           if (mode !== 'queued') await handle!.steer({ type: 'user', content: 'Reply OK to the inserted steer' });
           releaseFirst();
         }
@@ -428,6 +514,18 @@ export default function(pi) {
       const agent = new PiAgent(deps);
       handle = await agent.startSession({ ...opts, sessionId: 'first' });
       const first = await run();
+      if (directoryOrder) {
+        for (const events of [first, await run('Ordinary one'), await run('Ordinary two')]) {
+          expect(events.some(event => event.type === 'error')).toBe(false);
+        }
+        const cleared = 'No extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.\n\n';
+        const users = received.map(payload => (payload.messages as { role: string; content: { text: string }[] }[])
+          .filter(message => message.role === 'user').map(message => message.content.map(part => part.text).join('')));
+        const order = ['Reply OK', cleared + 'Reply OK to the inserted steer', expect.stringContaining('- ' + grant), cleared + 'Ordinary one', 'Ordinary two'];
+        expect(users).toEqual(order.map((_, index) => order.slice(0, index + 1)));
+        expect(users[2][2]).toMatch(/<\/cindy-extra-reference-directories>\n\nReply OK to the queued message$/);
+        return;
+      }
       expect(received).toHaveLength(mode === 'supported' ? 1 : mode === 'queued' ? 3 : mode === 'mixed' ? 4 : 2);
       expect(received[0]).toHaveProperty('prompt_cache_key');
       expect(received[0]).toHaveProperty('prompt_cache_retention', '24h');
@@ -466,7 +564,6 @@ export default function(pi) {
       await handle.close(); handle = await agent.startSession({ ...opts, sessionId: 'learned' });
       await run(); expect(received).toHaveLength(3); expect(received[2]).not.toHaveProperty('prompt_cache_key');
       expect(received[2]).not.toHaveProperty('prompt_cache_retention');
-      // The same running Pi must restore real fields when its rule expires.
       records[0].expiresAt = Date.now() - 1;
       writeFileSync(storeFile, JSON.stringify(store)); rejectCache = false;
       await run(); expect(received).toHaveLength(4); expect(received[3]).toHaveProperty('prompt_cache_key');

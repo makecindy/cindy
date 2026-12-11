@@ -2,7 +2,6 @@ import type { Editor, JSONContent } from '@tiptap/core';
 import { undoDepth, redoDepth } from '@tiptap/pm/history';
 import { Selection } from '@tiptap/pm/state';
 
-/** Skip only an untouched standard-empty to standard-empty replacement. */
 export function restoreComposerDocument(
   editor: Editor,
   content?: JSONContent | null,
@@ -17,7 +16,6 @@ export function restoreComposerDocument(
     try {
       if (state.schema.nodeFromJSON(content).eq(empty)) return;
     } catch {
-      // Leave malformed/legacy content handling to the existing Tiptap command.
     }
   }
   if (content) editor.commands.setContent(content);

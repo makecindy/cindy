@@ -68,7 +68,6 @@ function view(options: { market?: 'disabled' | 'archived'; queriedAt?: string } 
     detail: async () => ({ plugin: plugin(), history: options.market ? [{ eventId: 'archive', type: 'disabled', ...(options.market === 'archived' ? { pluginStatus: 'archived' as const } : {}), at, releaseId: null, version: null, submissionId: null, revision: null, reason: '归档处理原因' }] : [], nextCursor: null, queriedAt: options.queriedAt ?? at }),
     releases: async () => ({ releases: [current], nextCursor: null, queriedAt: at }),
     submission: async () => current,
-    // Match preload's real envelope, then exercise the actual strict Main IPC handler.
     cancelReview: vi.fn(async (pluginId, release) => {
       const result = await host.handlers.get('plugin-contributions:cancel-review')!({}, { pluginId, release });
       current = result as ContributionReleaseView;
@@ -137,8 +136,6 @@ describe('review cancellation through the real confirmation and IPC validation',
   });
 });
 
-// Production detail visibility is the acknowledgement boundary for market results.
-// Existing cancellation tests do not cover archive reasons or stale detail reads.
 describe('market result visibility', () => {
   it('shows the market reason and compatible archive event, and acknowledges it after a fresh detail read', async () => {
     review.updates = [{ pluginId: 'plugin', key: 'archive', status: 'archived', decidedAt: at, unread: true,

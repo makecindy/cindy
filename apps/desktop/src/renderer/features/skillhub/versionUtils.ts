@@ -1,4 +1,3 @@
-/** Bump patch segment of a semver-like version string. Mirrors server-side `determineNextVersion`. */
 export function bumpPatch(version: string | null | undefined): string {
   if (!version) return '1.0.0';
   const parts = version.split('.').map(Number);
@@ -30,7 +29,6 @@ function migratedLegacyVersion(version: string): string | null {
   return `1.0.${Number(normalized)}`;
 }
 
-/** Compare two semver strings. Returns >0 if a > b, <0 if a < b, 0 if equal. */
 export function semverCompare(a: string, b: string): number {
   const normalizedA = stripVersionPrefix(a);
   const normalizedB = stripVersionPrefix(b);
@@ -83,7 +81,6 @@ function isDottedVersion(version: string): boolean {
   return parts.length === 3 && parts.every((n) => !Number.isNaN(n));
 }
 
-/** Pick the higher of frontmatter version and the next unoccupied server version. */
 export function pickDefaultVersion(
   frontmatterVersion: string | undefined,
   latestVersion: string | null | undefined,

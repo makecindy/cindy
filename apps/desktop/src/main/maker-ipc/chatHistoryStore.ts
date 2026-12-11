@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import type { ChatHistoryStore } from '@cindy/maker-shared/chat-history';
 
-/** The captured DbClient belongs to the current owner, never to whichever owner is logged in later. */
 export function createSqliteChatHistoryStore(db: DbClient, endpoint: string, humanActorId: string, readerActorId: string,
   current: () => boolean): ChatHistoryStore {
   const namespace = createHash('sha256').update(JSON.stringify([endpoint.replace(/\/$/, ''), humanActorId, readerActorId])).digest('hex');

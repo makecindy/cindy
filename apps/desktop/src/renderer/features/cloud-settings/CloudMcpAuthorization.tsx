@@ -22,7 +22,6 @@ type Operation = Extract<ManagementResult, { kind: 'operation' }>;
 const getAction = (item: ManagementItem, label: string) =>
   item.actions.find((a) => a.label === label);
 
-/** Native MCP presentation. Stored credential values never leave the Host. */
 export function CloudMcpAuthorization({
   client,
   active,
@@ -37,7 +36,6 @@ export function CloudMcpAuthorization({
   const [, setReadCode] = useState<string>();
   const [readFailures, setReadFailures] = useState(0);
   const [items, setItems] = useState<ManagementItem[]>([]);
-  // The instance's "Add MCP" entry; absent on runtimes that cannot create servers here.
   const [createItem, setCreateItem] = useState<ManagementItem>();
   const [dialog, setDialog] = useState<{ item?: ManagementItem; config?: CustomMcpConfig }>();
   const [selected, setSelected] = useState<string>();
@@ -107,7 +105,6 @@ export function CloudMcpAuthorization({
   useEffect(() => {
     if (!active || !online) setSelected(undefined);
   }, [active, online]);
-  // Progress that could not be read is read back from the operation, never run again.
   const unknown = useSettleUnknown<string>({
     delays: SETTLE_DELAYS_MS.authorization,
     check: async (id) => {
@@ -122,8 +119,6 @@ export function CloudMcpAuthorization({
     void unknown.start(id);
   };
   useEffect(() => () => unknown.stop(), [client]);
-  // Credentials set or removed from a row: how it ended is a toast, as the client's MCP page says a
-  // save; a cancel says nothing. The dialog and the delete say their own.
   const fromRow = useRef(new Set<string>());
   const accept = (result: ManagementResult, id: string) => {
     if (result.kind !== 'operation' || result.operationId !== id) throw Error('SCOPE_CHANGED');
@@ -147,7 +142,6 @@ export function CloudMcpAuthorization({
         action.confirmation &&
         !(await confirm({
           title: t('cloudSettings.mcpRemove'),
-          // What removing does (cloud only).
           description: t('cloudSettings.mcpRemoveBody', { name }),
           confirmText: t('settings.mcp.deleteConfirm.confirm'),
           cancelText: t('settings.mcp.cancel'),
@@ -167,7 +161,6 @@ export function CloudMcpAuthorization({
         if (current()) settle(id);
       }
     } finally {
-      // Only newly entered values exist here. No credentials are persisted in the controller.
       values = {};
       locked.current = false;
       if (current()) setPending(false);
@@ -185,7 +178,6 @@ export function CloudMcpAuthorization({
       if (current()) settle(operation.operationId);
     }
   };
-  /** One ticket run to its end, for the shared MCP dialog and the row's delete. */
   const runAndWait = async (item: ManagementItem, action: Action, values: Record<string, string>) => {
     if (!current() || locked.current || !client.manage) throw Error('BUSY');
     locked.current = true;
@@ -205,7 +197,6 @@ export function CloudMcpAuthorization({
       }
       if (result.phase !== 'succeeded') throw Error(result.phase);
     } catch (error) {
-      // A reported outcome is shown by its phase; a lost reply may still be running.
       const phase = error instanceof Error ? error.message : '';
       if (current() && !['failed', 'cancelled', 'expired'].includes(phase)) settle(id);
       throw error;
@@ -237,7 +228,6 @@ export function CloudMcpAuthorization({
     credentialsNote: (
       <p className="text-12 leading-[1.5] text-[var(--settings-section-desc)]">
         {t('cloudSettings.mcpCredentialsAfterSave', { name })}
-        {/* The instance refuses to send saved credentials to a changed endpoint. */}
         {item &&
           (getAction(item, 'management.removeToken') ||
             getAction(item, 'management.removeHeader')) &&
@@ -273,7 +263,6 @@ export function CloudMcpAuthorization({
     return () => clearTimeout(timer);
   }, [client, online, operation]);
   const busy = pending || !!running || operation?.phase === 'unknown';
-  // A result that could not be read back: a warning toast whose button reads it once more.
   const unreadableNow = unknown.state === 'unreadable';
   useEffect(() => {
     if (!unreadableNow) return;
@@ -281,7 +270,6 @@ export function CloudMcpAuthorization({
       action: { label: t('cloudSettings.authCheck'), onClick: () => void unknown.reload() },
     });
   }, [unreadableNow]);
-  // A list that cannot be read is read again on its own before it says so.
   const readRetry = useBlockRetry({
     failed: failure === 'readFailed' && active && online,
     failures: readFailures,
@@ -298,13 +286,11 @@ export function CloudMcpAuthorization({
           {t('settings.mcp.subtitle')}
         </p>
       </div>
-      {/* A failed read shows its own notice with a reload, below. */}
       {failure && failure !== 'readFailed' && (
         <p role="alert" className="text-13 text-[var(--text-secondary)]">
           {t(`cloudSettings.${failure}`)}
         </p>
       )}
-      {/* One line and 「重新读取」, as the client's settings read failure. */}
       {readRetry.exhausted && (
         <CloudRequestError
           message={t('cloudSettings.mcpReadFailed')}
@@ -313,7 +299,6 @@ export function CloudMcpAuthorization({
           disabled={loading || !online}
         />
       )}
-      {/* While reading nothing; with no server, only the add row. */}
       {(items.length > 0 || (createItem && online)) && (
       <SettingsCard>
         {items.map((item, i) => {

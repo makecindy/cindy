@@ -9,9 +9,6 @@ import { createPendingCredentialSwitchService } from '../pendingCredentialSwitch
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { PendingCredentialSwitchService } from '../pendingCredentialSwitch.js';
 
-// §3.2, unit. The desktop has no settlement permit. A queue wake or client push
-// moving by even a microtask changes which route the next input observes.
-// Count both calls and microtask boundaries at the public service entries.
 describe('desktop credential settlement without a permit', () => {
   for (const path of ['timer', 'close', 'pi', 'persist', 'applied'] as const) {
     it(`preserves the ${path} sequence`, async () => {
@@ -45,8 +42,6 @@ describe('desktop credential settlement without a permit', () => {
           timer: ['0 sessions before', '0 wake after', '0 applied after'],
           close: ['0 wake after', '0 applied after'],
           pi: ['0 sessions before', '0 resolve before', '2 pi before', '3 wake before', '3 applied before'],
-          // The writer still sees the old provider on entry and at the end of its async work.
-          // The queue wake and applied event both see the new provider on the next tick.
           persist: ['0 sessions before', '0 resolve before', '2 persist before', '3 persist-ready before', '4 wake after', '4 applied after'],
           applied: ['0 sessions before', '0 wake after', '0 applied after'],
         };
@@ -61,8 +56,6 @@ describe('desktop credential settlement without a permit', () => {
   }
 });
 
-// §3.2, unit. A hold can start inside Pi's model-window transaction. A thrown
-// stale check must preserve the pending choice without initiating desktop rollback.
 it('defers an in-flight Pi transaction and discards only its own registration without rollback', async () => {
   let open = true;
   let permittedInsideTransaction: boolean | undefined;
@@ -102,8 +95,6 @@ it('defers an in-flight Pi transaction and discards only its own registration wi
   }
 });
 
-// §3.2, unit. Entry permission protects the work before the final write check,
-// including reading the catalog for an externally closed, already cold task.
 it('a closed permit prevents timer and close callbacks from even starting settlement', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const calls: string[] = [];
@@ -126,9 +117,6 @@ it('a closed permit prevents timer and close callbacks from even starting settle
   }
 });
 
-// §3.2, unit. The timing fixture above substitutes persistRoute. Exercise the
-// desktop assembly and SQLite worker too: an old effective provider and model
-// must not overwrite an explicitly selected route when publication follows SQL.
 it('writes the selected model and provider in desktop settlement without a permit', async () => {
   const sessionId = 'desktop-credential-sqlite';
   const previous = { model: 'old-model', providerId: 'old-connection' };

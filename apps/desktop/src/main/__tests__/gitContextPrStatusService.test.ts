@@ -2,10 +2,6 @@ import { createGlabCliTokenSource, readGitlabStatusToken } from '../git-context/
 import { fetchGitlabMr, fetchGitlabMrStatus } from '../git-context/gitlabPrSummary';
 import { normalizePrTrigger } from '@cindy/maker-scheduler/pr-trigger';
 import { remotePrStatuses } from '@cindy/maker-shared';
-/**
- * git-context/prStatusService 单测 — 状态映射、TTL 缓存、in-flight 去重、
- * gh 缺失/未登录降级(不缓存,远端归一 no-token)、404/网络错误映射。依赖全注入,零网络零 Electron。
- */
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,6 +17,8 @@ import {
 import { executePreRunHook } from '../scheduler-host/pre-run-hook';
 
 import {
+  DEFAULT_CLOSED_TTL_MS,
+  DEFAULT_MERGED_TTL_MS,
   PrStatusService,
   createPrStatusBroadcastGate,
   filterPrStatusQueriesForRefs,
@@ -29,9 +27,20 @@ import {
   type PrRemoteState,
 } from '../git-context/prStatusService';
 import type { GhCliTokenReadResult } from '../git-context/ghCliTokenSource';
-import { fetchPrRemoteWithFallback, fetchPrSummary, summarizeChecks } from '../git-context/prSummary';
+import {
+  PR_GRAPHQL_BATCH_MAX,
+  fetchPrRemoteBatchWithFallback,
+  fetchPrRemoteGraphql,
+  fetchPrRemoteWithFallback,
+  fetchPrSummary,
+  summarizeChecks,
+} from '../git-context/prSummary';
 import { PrFollowWatch, prStatusSignature } from '../git-context/prFollowWatch';
+import { GithubReadTransport } from '../git-context/githubReadTransport';
+import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization';
+import { isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../device-link/invoke-context';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { followedGithubPrs } from '../scheduler-host/webhook/github';
 import { cachedGithubPrHeads, refreshGithubPrEvents } from '../git-context/githubPrEvents';
 import type { GithubClient } from '@cindy/github-client';
@@ -39,9 +48,6 @@ import type { GithubClient } from '@cindy/github-client';
 const Q = { owner: 'makecindy', repo: 'cindy', prNumber: 85 };
 const TOKEN_OK = async (): Promise<GhCliTokenReadResult> => ({ ok: true, token: 'ghp_x' });
 
-// Real shared status cache/event reader, synthetic clock and network. Verify request
-// counts and current facts, not implementation strings: healthy vs failed delivery,
-// explicit refresh, account switching and an overflow larger than the API batch cap.
 describe('GitHub App status refresh policy', () => {
   it('reduces only covered PR reads, keeps bounded reconciliation, and falls back immediately when unhealthy', async () => {
     let now = 0;
@@ -53,24 +59,22 @@ describe('GitHub App status refresh policy', () => {
     await svc.getStatuses([Q, other]);
     now = 90_000;
     await svc.getStatuses([Q, other]);
-    expect(fetchPr).toHaveBeenCalledTimes(3); // only the uncovered PR polls
+    expect(fetchPr).toHaveBeenCalledTimes(3);
     now = 180_000;
     await svc.getStatuses([Q]);
     expect(fetchPr).toHaveBeenCalledTimes(3);
     now = 300_000;
     await svc.getStatuses([Q]);
-    expect(fetchPr).toHaveBeenCalledTimes(4); // bounded read even on a quiet socket
+    expect(fetchPr).toHaveBeenCalledTimes(4);
     now = 390_000;
     healthy = false;
     await svc.getStatuses([Q]);
-    expect(fetchPr).toHaveBeenCalledTimes(5); // original 60s TTL, no extended stale window
+    expect(fetchPr).toHaveBeenCalledTimes(5);
     healthy = true;
     await svc.getStatuses([Q], { refresh: true });
-    expect(fetchPr).toHaveBeenCalledTimes(6); // user/event force refresh bypasses TTL
+    expect(fetchPr).toHaveBeenCalledTimes(6);
   });
 
-  // Unit: one review changes the summary and supplies an explicit doorbell. The real
-  // observer and event reader must produce one run, not a deferred duplicate at 60s.
   it('coalesces a changed summary and its explicit doorbell but keeps unchanged comments', async () => {
     vi.useFakeTimers();
     let head = 'first';
@@ -121,10 +125,10 @@ describe('GitHub App status refresh policy', () => {
     expect(fetchPr).toHaveBeenCalledTimes(12);
     expect(notify).toHaveBeenCalledTimes(12);
     expect(Object.keys(await cachedGithubPrHeads(svc, urls))).toHaveLength(12);
-    expect(fetchPr).toHaveBeenCalledTimes(12); // head lookup never polls
+    expect(fetchPr).toHaveBeenCalledTimes(12);
     notify.mockClear();
     await refreshGithubPrEvents(svc, { notify, observedSignature: () => undefined }, [urls[0]!], () => current, { reason: 'event', notify: [] });
-    expect(notify).not.toHaveBeenCalled(); // unchanged CI does not force the gate
+    expect(notify).not.toHaveBeenCalled();
     fail = true;
     await expect(refreshGithubPrEvents(svc, { notify, observedSignature: () => undefined }, urls, () => current, { reason: 'overflow', notify: urls }))
       .rejects.toThrow('PR_VERIFICATION_FAILED');
@@ -138,9 +142,6 @@ describe('GitHub App status refresh policy', () => {
   });
 });
 
-// Production summary + cache entry points. New counts must cover both GitHub APIs,
-// truncated and unavailable results, absent from the prior four-state tests.
-// Minimal inputs are one failed commit status and an incomplete thread page (unit).
 describe('PR summary', () => {
   it('counts current rollup check runs and commit statuses once, without passing skipped checks', () => {
     expect(summarizeChecks({ totalCount: 5,
@@ -151,11 +152,6 @@ describe('PR summary', () => {
     expect(summarizeChecks({ totalCount: 1, checkRunCountsByState: [{ state: 'FUTURE_STATE', count: 1 }], statusContextCountsByState: [] })).toBeNull();
   });
 
-  // Bug: #8476's head reported failed=1 because a concurrency-cancelled duplicate of a job that
-  // later passed stayed in GitHub's rollup counts; AI tools and automation read it as a CI failure.
-  // Minimal input: the same workflow job cancelled, then rerun successfully (unit). Workflow display
-  // names are not unique, so a same-named job of another workflow (or one without an id) stays separate;
-  // same-named jobs of one execution (one check suite, e.g. fixed-name matrix shards) all count.
   it('counts only the newest run of the same workflow job, and keeps counts when nodes are incomplete', () => {
     const run = (databaseId: number, conclusion: string, workflowId: number | null = 7, suiteId = databaseId) => ({ __typename: 'CheckRun', databaseId, name: 'check:basis',
       status: 'COMPLETED', conclusion, checkSuite: { databaseId: suiteId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: workflowId } } } });
@@ -183,7 +179,6 @@ describe('PR summary', () => {
   });
 
   it('keeps one GraphQL request and reports truncated reviews as unknown', async () => {
-    // The PR card's live strip also needs merge readiness; it rides on the same request.
     const pr = { headRefOid: 'head', mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED',
       commits: { nodes: [{ commit: { oid: 'head', statusCheckRollup: null } }] },
       reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: true } } };
@@ -201,6 +196,17 @@ describe('PR summary', () => {
     expect(await fetchPrSummary({ graphql } as unknown as GithubClient, Q)).toEqual({ headOid: null, unresolved: null, checks: null, mergeState: null, reviewDecision: null });
     graphql.mockResolvedValue({ repository: { pullRequest: { headRefOid: 'new', commits: { nodes: [{ commit: { oid: 'old', statusCheckRollup: null } }] }, reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     expect(await fetchPrSummary({ graphql } as unknown as GithubClient, Q)).toMatchObject({ unresolved: 0, checks: null });
+  });
+
+  it('reports GitHub\'s comment total even when review threads are cut off, and never guesses one', async () => {
+    const pr: Record<string, unknown> = { state: 'OPEN', headRefOid: 'head', totalCommentsCount: 13,
+      reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: true } } };
+    const client = { graphql: vi.fn().mockResolvedValue({ repository: { pullRequest: pr } }) } as unknown as GithubClient;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ unresolved_count: null, comment_count: 13 });
+    delete pr.totalCommentsCount;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ comment_count: null });
+    pr.totalCommentsCount = -1;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ comment_count: null });
   });
 
   it('returns refreshed counts on the first expired UI request while sharing in-flight work', async () => {
@@ -273,10 +279,6 @@ describe('PrStatusService', () => {
     expect(r).toMatchObject({ ok: true, status: 'merged', prNumber: 85 });
   });
 
-  // Protocol (git-context:pr-status / mr-status answer): status chips never read `metadata`
-  // (PR body, author/reviewer objects). Logs showed ~11 KB per answer over device-link, the
-  // second-largest result stream. The channel answer drops it; the service result keeps it for
-  // the main-process GitHub read tools (get_pr_changes).
   it('keeps metadata for GitHub read tools but drops it from status channel answers', async () => {
     const svc = new PrStatusService({
       readToken: TOKEN_OK,
@@ -303,9 +305,9 @@ describe('PrStatusService', () => {
   it('未解决 review thread 数透传;fetch 端缺省时归一为 null', async () => {
     const withCount = new PrStatusService({
       readToken: TOKEN_OK,
-      fetchPr: async () => remote({ unresolved_count: 3 }),
+      fetchPr: async () => remote({ unresolved_count: 3, comment_count: 8 }),
     });
-    expect((await withCount.getStatuses([Q]))[0]).toMatchObject({ ok: true, unresolvedCount: 3 });
+    expect((await withCount.getStatuses([Q]))[0]).toMatchObject({ ok: true, unresolvedCount: 3, commentCount: 8 });
 
     const withoutCount = new PrStatusService({
       readToken: TOKEN_OK,
@@ -314,6 +316,7 @@ describe('PrStatusService', () => {
     expect((await withoutCount.getStatuses([Q]))[0]).toMatchObject({
       ok: true,
       unresolvedCount: null,
+      commentCount: null,
     });
   });
 
@@ -334,8 +337,6 @@ describe('PrStatusService', () => {
     expect(fetchPr).toHaveBeenCalledTimes(2);
   });
 
-  // 过期但未超 stale 窗:立即用旧值回答,后台复核一次;下一次查询拿到新值。
-  // 修复前每 60s 过期都让一次 ~1.2s 的 GitHub 往返挡在侧栏 / 手机的状态查询前面。
   it('过期后先回旧值再后台复核,超过 stale 窗才同步等待', async () => {
     let now = 0;
     let resolveFetch!: (v: PrRemoteState) => void;
@@ -346,15 +347,12 @@ describe('PrStatusService', () => {
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
     now = 200;
     fetchPr.mockImplementation(() => new Promise<PrRemoteState>((res) => (resolveFetch = res)));
-    // Stale answer returns without waiting for the slow revalidation.
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
     await vi.waitFor(() => expect(fetchPr).toHaveBeenCalledTimes(2));
-    // A second stale read joins the same in-flight revalidation.
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ status: 'open' });
     expect(fetchPr).toHaveBeenCalledTimes(2);
-    resolveFetch(remote({ merged: true, state: 'closed' }));
-    await vi.waitFor(async () => expect((await svc.getStatuses([Q]))[0]).toMatchObject({ status: 'merged' }));
-    // Beyond the stale window the read waits for GitHub again.
+    resolveFetch(remote({ draft: true }));
+    await vi.waitFor(async () => expect((await svc.getStatuses([Q]))[0]).toMatchObject({ status: 'draft' }));
     now = 5_000;
     fetchPr.mockImplementation(async () => remote({ state: 'closed' }));
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ status: 'closed' });
@@ -367,7 +365,6 @@ describe('PrStatusService', () => {
     const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr });
     const p1 = svc.getStatuses([Q]);
     const p2 = svc.getStatuses([Q]);
-    // readToken 是 async,等微任务推进到 fetchPr 真正被调用后再放行
     await vi.waitFor(() => expect(fetchPr).toHaveBeenCalled());
     resolveFetch(remote({}));
     await Promise.all([p1, p2]);
@@ -442,15 +439,11 @@ describe('PrStatusService', () => {
     });
     const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr });
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
-    // 网络恢复后,无需等 TTL,下一次查询直接成功
     failing = false;
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
     expect(fetchPr).toHaveBeenCalledTimes(2);
   });
 
-  // 回归依据：无效/缺权限凭证返回 403 时无退避会导致 20 小时内数千次重复 403 请求风暴。
-  // 覆盖缺口：原单测仅覆盖瞬时网络错不缓存，未覆盖 403 短退避窗、stale 保护及 invalidate/refresh 穿透。
-  // 最小失败输入：连续两次 getStatuses 命中 403，第二次在退避窗内仍重新打 fetchPr（tier: unit）。
   it('403 / 限流走短退避窗防止请求风暴,保留有效 stale 且 invalidate 或 refresh 立即重试', async () => {
     let now = 1_000_000;
     let should403 = true;
@@ -468,7 +461,6 @@ describe('PrStatusService', () => {
     });
 
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
-    // 退避窗内普通查询与 getCachedOrWarmStatuses 均不再重复打远端
     now += 10_000;
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
     const warmed = await svc.getCachedOrWarmStatuses([Q]);
@@ -476,12 +468,10 @@ describe('PrStatusService', () => {
     expect(warmed[0].status).toMatchObject({ ok: false, reason: 'fetch-failed' });
     expect(fetchPr).toHaveBeenCalledTimes(1);
 
-    // 显式 refresh 立即穿透退避窗
     should403 = false;
     expect((await svc.getStatuses([Q], { refresh: true }))[0]).toMatchObject({ ok: true, status: 'open' });
     expect(fetchPr).toHaveBeenCalledTimes(2);
 
-    // 已有缓存进入 stale 后后台复核遇 403：保留原 stale 值，退避窗内不再触发后台复核
     now += 70_000;
     should403 = true;
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
@@ -494,7 +484,6 @@ describe('PrStatusService', () => {
     await Promise.resolve();
     expect(fetchPr).toHaveBeenCalledTimes(3);
 
-    // invalidate（切换凭证/重新登录）立即清退避窗
     should403 = false;
     svc.invalidate();
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
@@ -543,7 +532,6 @@ describe('PrStatusService', () => {
   });
 });
 
-// Unit: REST mergeable already reaches metadata, but a passing CI summary hid conflicts.
 it.each([
   [false, true],
   [true, false],
@@ -557,8 +545,6 @@ it.each([
   expect((await service.getStatuses([Q]))[0]).toMatchObject({ ok: true, conflicts });
 });
 
-// Unit: production MR fetch + shared status service, not a copied mapper.
-// GitHub fixtures cannot detect GitLab pipeline selection/paging or credentials crossing hosts.
 describe('GitLab MR status', () => {
   const q = {
     provider: 'gitlab' as const,
@@ -585,19 +571,16 @@ describe('GitLab MR status', () => {
     });
   });
 
-  // The title bar should remain usable on self-managed instances with an older GraphQL schema.
   it('keeps REST status and a scoped URL when optional summaries fail', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/api/graphql')
       ? Response.json({ errors: [{ message: 'Unknown field' }] })
-      : Response.json({ iid: 7, title: 'Fix', state: 'opened', draft: true, source_branch: 'feature', sha: 'head' }));
+      : Response.json({ iid: 7, title: 'Fix', state: 'opened', draft: true, source_branch: 'feature', sha: 'head', user_notes_count: 4 }));
     expect(await fetchGitlabMrStatus('fake', q, fetch)).toMatchObject({
-      state: 'open', draft: true, title: 'Fix', checks: null, unresolved_count: null,
+      state: 'open', draft: true, title: 'Fix', checks: null, unresolved_count: null, comment_count: 4,
       html_url: 'https://git.example.com/group/sub/project/-/merge_requests/7',
     });
     expect(fetch.mock.calls[0]?.[0]).toBe('https://git.example.com/api/v4/projects/group%2Fsub%2Fproject/merge_requests/7');
   });
-  // Unit regression for #12168: an unresponsive optional endpoint withheld a valid MR badge on mobile.
-  // The schema-error case above returns immediately and cannot catch a blocked supplement.
   it('returns REST status when the concurrent GraphQL summary exhausts its shorter deadline', async () => {
     const rest = new AbortController();
     const summary = new AbortController();
@@ -640,7 +623,6 @@ describe('GitLab MR status', () => {
       },
     },
   });
-  // Unit: use the same GraphQL response; omitted fields from older hosts remain unknown.
   it.each([true, false, null, undefined])('projects GitLab conflicts %s', async (conflicts) => {
     const fetch = vi.fn(
       async () =>
@@ -796,9 +778,6 @@ describe('GitLab MR status', () => {
     expect(github).not.toHaveBeenCalled();
     expect(filterPrStatusQueriesForRefs([{ ...q, host: 'other.example.com' }, Q], [q])).toEqual([]);
   });
-  // Unit regression: the focus handler used full invalidation, discarding successful
-  // GitHub/GitLab caches and in-flight reads. Existing auth tests never crossed a
-  // window focus. One cached PR, one pending PR and two MR hosts expose the loss.
   it('on window focus retries GitLab login failures without refetching successes or discarding in-flight reads', async () => {
     let signedIn = false;
     const healthy = { ...q, host: 'healthy.example.com' };
@@ -877,8 +856,6 @@ describe('GitLab MR status', () => {
     expect(invoke.mock.calls[0][1][0].queries).toEqual([Q]);
     expect(invoke.mock.calls[1][1][0].queries).toEqual([q]);
   });
-  // Unit regression: transport failures must not claim an old host, or retry MRs as PRs.
-  // The existing legacy-host test only exercised CHANNEL_NOT_ALLOWED.
   it.each([
     [
       Object.assign(new Error('blocked'), { code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' }),
@@ -906,10 +883,6 @@ describe('GitLab MR status', () => {
   );
 });
 
-// Rule (Dash, 2026-11-06): a PR follow-up should react when the title-bar refresh already saw the
-// PR change, instead of waiting for its next cron look; no test covered status → schedule.
-// Production entry: PrStatusService.getStatuses feeding the real PrFollowWatch (unit, fake clock).
-// Minimal inputs: one head change, a schedule for #8 next to one for #85, one in flight.
 describe('PR follow watch', () => {
   const schedule = (id: string, url: string, extra: Record<string, unknown> = {}) =>
     ({ id, status: 'active', recurring: true, manual: false, preRunHook: { command: `node "/s/pr-heartbeat-gate.mjs" ${url}` }, ...extra }) as never;
@@ -968,8 +941,6 @@ describe('PR follow watch', () => {
     expect(runNow).toHaveBeenCalledTimes(2);
   });
 
-  // Unit regression: a PR event delivered from an expired tool context used to pass
-  // its pre-check but fail the session send. Ordinary tests run without a caller.
   it('dispatches the scheduled turn independently of the expired action that observed the PR', async () => {
     const { watch, runNow } = setup();
     runNow.mockImplementation(async () => {
@@ -993,9 +964,31 @@ describe('PR follow watch', () => {
     await expect(runNow.mock.results[0]!.value).resolves.toEqual({ runId: 'scheduled-turn' });
   });
 
-  // Review (Greptile P1 on #9022): run-now skips the scheduler's concurrency cap, so a burst of PR
-  // changes could start more agents than maxConcurrentRuns. Minimal input: one change while no slot is
-  // free, then a later refresh once a slot opens (unit).
+  it('dispatches PR follow runNow outside caller replyOrigin and device-link context', async () => {
+    const { watch, runNow } = setup();
+    const records = new Map<string, string>();
+    const replyOrigins = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {},
+      async read(id: string) { return records.get(id) ?? null; },
+      async write(id: string, value: string) { records.set(id, value); },
+    }));
+    let sawDeviceLink: boolean | undefined;
+    runNow.mockImplementation(async () => {
+      sawDeviceLink = isDeviceLinkInvoke();
+      await (await replyOrigins.prepare('pr-follow', undefined, false))();
+      return { runId: 'scheduled-turn' };
+    });
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'maker:schedule:update', controllerPlatform: 'ios' }, async () => {
+      await withScheduleReplyOrigin({ targetSessionId: 'caller', request: { sessionId: 'caller', clientId: 'c1' } }, async () => {
+        await watch.notify('https://github.com/makecindy/cindy/pull/85');
+        await expect(replyOrigins.prepare('pr-follow', undefined, false)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      });
+    });
+    expect(runNow).toHaveBeenCalledOnce();
+    await expect(runNow.mock.results[0]!.value).resolves.toEqual({ runId: 'scheduled-turn' });
+    expect(sawDeviceLink).toBe(false);
+  });
+
   it('waits for a free scheduler slot instead of exceeding the cap, and runs on the next refresh', async () => {
     const { look, runNow, hasCapacity } = setup();
     await look(10);
@@ -1009,8 +1002,6 @@ describe('PR follow watch', () => {
     expect(runNow).toHaveBeenCalledTimes(1);
   });
 
-  // 2026-11-24: a specific GitLab MR is a prTrigger followed by timed status reads. It must never be
-  // sent to the GitHub App subscription, and a verified merge observed by the shared reader runs it.
   it('follows a GitLab MR trigger through status observations only', async () => {
     const mr = 'https://gitlab.example.com/group/app/-/merge_requests/12';
     const tasks = [schedule('mr', mr, { prTrigger: { url: mr, change: 'merged' } })];
@@ -1047,7 +1038,6 @@ describe('PR follow watch', () => {
     expect(runNow).toHaveBeenCalledWith('merged', expect.objectContaining({ detail: target }), tasks[0], undefined);
   });
 
-  // #11309: a failed timed check can advance lastFiredAt without handling the merge.
   it('recovers an unseen merge after a failed check, and skips a previously processed merge after restart', async () => {
     const url = 'https://github.com/makecindy/cindy/pull/85';
     const task = schedule('merge', url, { createdAt: 1, lastFiredAt: 30, prTrigger: { url, change: 'merged' } });
@@ -1068,8 +1058,18 @@ describe('PR follow watch', () => {
     expect(runNow).toHaveBeenCalledTimes(1);
   });
 
-  // #12168: consecutive REST reads of the same head can have a missing GraphQL
-  // summary. Losing and regaining detail must not dispatch an otherwise idle task.
+  it('notifies a routine created after the cached merge', async () => {
+    const url = 'https://github.com/makecindy/cindy/pull/85';
+    const task = schedule('post-merge', url, { createdAt: 21, prTrigger: { url, change: 'any' } });
+    const runNow = vi.fn(async () => null);
+    const watch = new PrFollowWatch({ listActive: async () => [task], inflight: () => 0,
+      autoRunAllowed: () => true, hasCapacity: () => true,
+      hasSuccessfulPrRunSince: async () => true, runNow });
+    watch.observe(Q, { ok: true, status: 'merged', metadata: { merged_at: new Date(20).toISOString() } } as never);
+    await watch.notify(url);
+    expect(runNow).toHaveBeenCalledExactlyOnceWith('post-merge', expect.objectContaining({ detail: url }), task, undefined);
+  });
+
   it('observes verified MR changes across missing summaries and resets the summary on a new head', async () => {
     const target = { provider: 'gitlab' as const, host: 'git.example.com', owner: 'group', repo: 'project', prNumber: 7 };
     const url = 'https://git.example.com/group/project/-/merge_requests/7';
@@ -1098,7 +1098,6 @@ describe('PR follow watch', () => {
     expect(await observe('head2', 0, 0, 1)).toEqual([]);
   });
 
-  // Restart the watcher between reads; only the successful run's dispatch facts survive.
   it('recovers offline MR changes once per successful observation, including across restarts', async () => {
     const target = { provider: 'gitlab' as const, host: 'git.example.com', owner: 'group/sub', repo: 'project', prNumber: 7 };
     const url = 'https://git.example.com/group/sub/project/-/merge_requests/7';
@@ -1122,11 +1121,11 @@ describe('PR follow watch', () => {
     await restart(null, null);
     await restart(1, 0);
     expect(runNow).toHaveBeenCalledTimes(1);
-    await restart(2, 1); // failed or interrupted execution: the receipt does not advance
+    await restart(2, 1);
     last = await restart(2, 1);
     await restart(2, 1);
     expect(runNow).toHaveBeenCalledTimes(3);
-    last = await restart(2, 1, 2); // another failed pipeline on the same commit
+    last = await restart(2, 1, 2);
     await restart(2, 1, 2);
     expect(runNow).toHaveBeenCalledTimes(4);
     last = { ...last, url: url.replace('git.example', 'other.example') };
@@ -1167,7 +1166,6 @@ describe('PR follow watch', () => {
     expect(runNow.mock.calls.map(([id]) => id)).toEqual(['ci', 'any', 'review']);
   });
 
-  // Review (Codex P2 on #9022): a passive instance shares data with another one that owns automatic runs.
   it('never starts runs on a passive scheduler instance', async () => {
     const { look, runNow, autoRunAllowed } = setup();
     autoRunAllowed.mockReturnValue(false);
@@ -1176,7 +1174,6 @@ describe('PR follow watch', () => {
     expect(runNow).not.toHaveBeenCalled();
   });
 
-  // App comments can be new without changing the PR summary. Queued wakeups retain owner guards.
   it('handles doorbells without a baseline and drops pending work when its connection changes', async () => {
     const { watch, runNow, hasCapacity, look } = setup();
     let current = true;
@@ -1193,8 +1190,6 @@ describe('PR follow watch', () => {
     expect(runNow).toHaveBeenCalledTimes(1);
   });
 
-  // Explicit PR pre-run checks keep their existing event wakeup. Busy peers must
-  // recover without another GitHub read, and must not rerun siblings that already handled the bell.
   it('wakes gated follows after capacity returns without repeating an already handled sibling', async () => {
     vi.useFakeTimers();
     let busy = true;
@@ -1219,8 +1214,6 @@ describe('PR follow watch', () => {
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
-  // PR 11309, unit: the bound runner can discover a busy session after admission.
-  // A successful status sample with the same signature would never wake the task again.
   it.each([true, false])('retains a runner-deferred merge only while the trigger applies (active=%s)', async (active) => {
     vi.useFakeTimers();
     try {
@@ -1242,9 +1235,6 @@ describe('PR follow watch', () => {
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
-  // PR #9378 security review: a PR URL in an ordinary script is not event consent.
-  // Unit: subscription discovery + real comment/status wakeups, including deferred work;
-  // the previous script-only happy path did not distinguish consent from incidental URLs.
   it('does not subscribe or wake ordinary scripts that only mention a PR URL', async () => {
     vi.useFakeTimers();
     const url = 'https://github.com/makecindy/cindy/pull/85';
@@ -1266,7 +1256,6 @@ describe('PR follow watch', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(runNow).not.toHaveBeenCalled();
 
-      // Removing a genuine follower's gate while it waits must also revoke its wakeup.
       capacity = false;
       tasks = [schedule('ordinary', url)];
       expect(followedGithubPrs(tasks)).toEqual([url]);
@@ -1301,12 +1290,6 @@ describe('PR follow watch', () => {
     expect(prStatusSignature({ ok: false, prNumber: 85, reason: 'fetch-failed' } as never)).toBeNull();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：refreshGithubPrEvents + PrStatusService + PrFollowWatch 在连续 overflow 批次与忙顺延下的触发次数与参数。
-  // - 规则依据：docs/product-rules/github-status-and-associations.md（omitted > 0 补查找回评论变化）与 docs/dev-rules/server-channel-review.md（无关仓库高频 CI 溢出不得每分钟拉起全部跟进任务）。
-  // - 现有覆盖缺口：既有 overflow 用例仅验证单次调用，未覆盖同一 updated_at 连续溢出静默、评论推进 updated_at 立即补查，以及旧式无 prTrigger 跟进任务的 runner 顺延保留。
-  // - 最小失败输入：同一 PR 连续三次 overflow（第二次无变化、第三次仅 updated_at 推进）+ 首次执行返回 deferred。
-  // - tier：unit（fake timers，纯内存替身）。
   it('suppresses repeated overflow reconciles when updated_at is unchanged, wakes on new comment timestamps, and retains deferred legacy follows', async () => {
     vi.useFakeTimers();
     const url = 'https://github.com/makecindy/cindy/pull/85';
@@ -1327,7 +1310,6 @@ describe('PR follow watch', () => {
       onObserved: (query, result) => watch.observe(query, result),
     });
     try {
-      // First overflow without prior baseline reconciles once; runner defers, and legacy task retains the retry.
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
       expect(runNow).toHaveBeenCalledTimes(1);
       expect(runNow).toHaveBeenLastCalledWith(
@@ -1339,14 +1321,12 @@ describe('PR follow watch', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(runNow).toHaveBeenCalledTimes(2);
 
-      // Subsequent overflow batches from busy sibling repos with identical summary + updated_at stay quiet.
       await vi.advanceTimersByTimeAsync(60_000);
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
       await vi.advanceTimersByTimeAsync(60_000);
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
       expect(runNow).toHaveBeenCalledTimes(2);
 
-      // A new issue comment during overflow advances updated_at without changing status counts -> wakes immediately.
       updatedAt = '2026-11-25T02:05:00Z';
       await vi.advanceTimersByTimeAsync(60_000);
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
@@ -1357,12 +1337,6 @@ describe('PR follow watch', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 Scheduler + executePreRunHook(stdin trigger 管道) + PrStatusService + PrFollowWatch + refreshGithubPrEvents 全链路下，验证 waiting(human) 长期无事件退避、显式评论即时唤醒、updated_at 缺失节流兜底以及 overflow 丢评论的双重恢复（updated_at 推进即时补查 + 定时 probe 兜底）。
-  // - 规则依据：docs/product-rules/github-status-and-associations.md 与 docs/dev-rules/server-channel-review.md。
-  // - 现有覆盖缺口：既有测试用 mock runNow 替身，未打通真实 preRunHook 子进程 stdin trigger 与 gate 状态机的退避/唤醒闭环，也未覆盖 updated_at 缺失与同秒漏更新的 probe 兜底。
-  // - 最小失败输入：waiting(human) 基线后经历 25 分钟定时 tick + 无关 overflow、显式评论、缺失 updated_at 的连续 overflow 及丢事件的评论更新。
-  // - tier：unit（临时目录真实门禁脚本 + FakeClock）。
   it('verifies waiting(human) backoff, instant explicit-comment wakeup, missing-updated_at fallback, and overflow dropped-comment recovery through real executePreRunHook', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pr-gate-e2e-'));
     const stateFile = path.join(tmpDir, 'gate-state.json');
@@ -1370,9 +1344,6 @@ describe('PR follow watch', () => {
     const gateScript = path.join(tmpDir, 'pr-heartbeat-gate.mjs');
     const url = 'https://github.com/makecindy/cindy/pull/85';
 
-    // Mirrors official pr-heartbeat-gate.mjs + follow-pacing.mjs contract:
-    // reads stdin JSON { trigger }, enforces 30m waiting(human) pace unless triggered,
-    // runs cheap remarks probe when due, and passes (exit 0) only on new remarks.
     fs.writeFileSync(
       gateScript,
       [
@@ -1602,15 +1573,11 @@ describe('PR follow watch', () => {
         onObserved: (query, result) => watch.observe(query, result),
       });
 
-      // Initial reconnect baseline (mirrors ScheduleWebhookRemote.recoverGithubPrs on welcome):
-      // establishes waiting(human) state (agentWakeups = 1) and anchors updated_at.
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'reconnect', notify: [url] });
       await flushWatchRun();
       expect(agentWakeups).toBe(1);
       expect(readWorld()).toMatchObject({ notDueSkips: 0, probes: 0, triggeredReads: 1 });
 
-      // (1) Long-term no events in waiting(human): across +10m and +20m timed ticks AND repeated
-      // unrelated overflow batches, 0 probes/snapshots and 0 agent wakeups occur!
       for (const stepMinutes of [10, 10]) {
         clock.advance(2 * 60_000);
         await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
@@ -1621,8 +1588,6 @@ describe('PR follow watch', () => {
       expect(agentWakeups).toBe(1);
       expect(readWorld()).toMatchObject({ notDueSkips: 2, probes: 0, triggeredReads: 1 });
 
-      // (2) Explicit new comment mid-backoff (+22m): bypasses waiting(human) immediately via stdin trigger,
-      // wakes agent once, and merges/resets the 5m timer so +25m does not duplicate-fire!
       clock.advance(2 * 60_000);
       writeWorld({ remarks: 'human-comment-1' });
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'event', notify: [url] });
@@ -1630,28 +1595,25 @@ describe('PR follow watch', () => {
       expect(agentWakeups).toBe(2);
       expect(readWorld().triggeredReads).toBe(2);
       clock.advance(3 * 60_000);
-      await scheduler.tick(); // original +25m slot skipped because explicit watch reset intervalMs to +27m
+      await scheduler.tick();
       expect(agentWakeups).toBe(2);
 
-      // (3) Missing updated_at fallback: an unseen PR with no updated_at reconciles immediately once,
-      // while a recently reconciled PR stays throttled until the 30m fallback window elapses, then reconciles once and throttles again.
       expect(watch.needsCommentReconcile({ ...Q, prNumber: 999 }, undefined)).toBe(true);
       updatedAt = undefined;
       const triggeredBeforeMissing = readWorld().triggeredReads;
-      clock.advance(60_000); // +4m since step (2) reconcile -> still within 30m fallback window
+      clock.advance(60_000);
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
       await flushWatchRun();
       expect(readWorld().triggeredReads).toBe(triggeredBeforeMissing);
-      clock.advance(27 * 60_000); // +31m since step (2) -> bounded 30m fallback reconciles once
+      clock.advance(27 * 60_000);
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
       await flushWatchRun();
       expect(readWorld().triggeredReads).toBe(triggeredBeforeMissing + 1);
-      clock.advance(5 * 60_000); // +5m after fallback reconcile -> throttled again
+      clock.advance(5 * 60_000);
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
       await flushWatchRun();
       expect(readWorld().triggeredReads).toBe(triggeredBeforeMissing + 1);
 
-      // (4a) Overflow dropped comment when updated_at advances -> immediate reconcile wakes agent!
       updatedAt = '2026-11-25T01:10:00Z';
       writeWorld({ remarks: 'dropped-comment-with-updated-at' });
       clock.advance(60_000);
@@ -1659,16 +1621,14 @@ describe('PR follow watch', () => {
       await flushWatchRun();
       expect(agentWakeups).toBe(3);
 
-      // (4b) Overflow dropped comment even when updated_at failed to advance -> retained timed check
-      // stays backed off at +15m, then runs probe once waiting(human) 30m window matures and wakes agent!
       writeWorld({ remarks: 'dropped-comment-stale-updated-at' });
       clock.advance(60_000);
       await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
       await flushWatchRun();
-      expect(agentWakeups).toBe(3); // unchanged updated_at did not trigger immediate reconcile
+      expect(agentWakeups).toBe(3);
       clock.advance(14 * 60_000);
       await scheduler.tick();
-      expect(agentWakeups).toBe(3); // still within 30m waiting(human) backoff
+      expect(agentWakeups).toBe(3);
       clock.advance(15 * 60_000);
       await scheduler.tick();
       expect(agentWakeups).toBe(4);
@@ -1680,15 +1640,6 @@ describe('PR follow watch', () => {
     }
   });
 
-  // 测试价值：
-  // - 防退化点：主干推进触发 GitHub 重算可合并性时，mergeState 在 CLEAN↔UNKNOWN、conflicts 在 false↔null
-  //   间抖动（或 GraphQL 摘要临时降级），曾导致每个打开 PR 触发两次 pr-status 误唤醒。
-  // - 触发条件：同一 headSha 下连续观测 CLEAN/false → UNKNOWN/null → GraphQL 降级 → CLEAN/false，
-  //   以及 UNKNOWN/null 基线分别收敛为 CLEAN/false 与 DIRTY/true。
-  // - 生产入口与可观察结果：真实 PrStatusService + PrFollowWatch.observe 链路，断言瞬态抖动与无害基线收敛
-  //   产生 0 次 runNow 唤醒，真实冲突 DIRTY/true（无论从 CLEAN 还是从 UNKNOWN 基线进入）立即唤醒。
-  // - 依赖策略：仅替换 fetchPr 与内存 runNow 回调，无真实网络或真实时钟等待。
-  // - 对应规则或根因：docs/dev-rules/server-channel-review.md（状态签名稳定，避免伪变更唤醒风暴）。
   it('ignores transient GitHub UNKNOWN mergeState and null conflicts recomputation while waking on real conflicts', async () => {
     const runNow = vi.fn(async (_id: string) => ({ runId: 'run-1' }));
     const pr1 = { ...Q, prNumber: 201 };
@@ -1723,7 +1674,6 @@ describe('PR follow watch', () => {
     };
 
     const checks = { total: 2, passed: 2, failed: 0, pending: 0, skipped: 0 };
-    // PR #201: CLEAN/false -> UNKNOWN/null -> GraphQL degraded null -> CLEAN/false -> 0 wakeups.
     responses.set(201, remote({ head_sha: 'h1', merge_state: 'CLEAN', checks, unresolved_count: 0, review_decision: 'APPROVED', metadata: { mergeable: true } }));
     await refresh(pr1);
     responses.set(201, remote({ head_sha: 'h1', merge_state: 'UNKNOWN', checks, unresolved_count: 0, review_decision: 'APPROVED', metadata: { mergeable: null } }));
@@ -1735,7 +1685,6 @@ describe('PR follow watch', () => {
     await Promise.resolve();
     expect(runNow).not.toHaveBeenCalled();
 
-    // PR #202: baseline observed during recomputation (UNKNOWN/null) -> resolves benign CLEAN/false -> 0 wakeups.
     responses.set(202, remote({ head_sha: 'h2', merge_state: 'UNKNOWN', checks, unresolved_count: 0, metadata: { mergeable: null } }));
     await refresh(pr2);
     responses.set(202, remote({ head_sha: 'h2', merge_state: 'CLEAN', checks, unresolved_count: 0, metadata: { mergeable: true } }));
@@ -1743,13 +1692,11 @@ describe('PR follow watch', () => {
     await Promise.resolve();
     expect(runNow).not.toHaveBeenCalled();
 
-    // PR #201 then hits a real conflict (DIRTY / mergeable: false) -> wakes immediately.
     responses.set(201, remote({ head_sha: 'h1', merge_state: 'DIRTY', checks, unresolved_count: 0, review_decision: 'APPROVED', metadata: { mergeable: false } }));
     await refresh(pr1);
     await vi.waitFor(() => expect(runNow).toHaveBeenCalledTimes(1));
     expect(runNow.mock.calls[0]?.[0]).toBe('follow-201');
 
-    // PR #203: baseline observed during recomputation (UNKNOWN/null) -> resolves to real conflict (DIRTY/true) -> wakes immediately!
     responses.set(203, remote({ head_sha: 'h3', merge_state: 'UNKNOWN', checks, unresolved_count: 0, metadata: { mergeable: null } }));
     await refresh(pr3);
     responses.set(203, remote({ head_sha: 'h3', merge_state: 'DIRTY', checks, unresolved_count: 0, metadata: { mergeable: false } }));
@@ -1758,10 +1705,6 @@ describe('PR follow watch', () => {
     expect(runNow.mock.calls[1]?.[0]).toBe('follow-203');
   });
 
-  // Unit regression: GitHub App push refreshes PrStatusService in main, but without a
-  // main→renderer broadcast gate the UI waited up to 90s for its next polling tick (or
-  // would spam identical revisions / heavy metadata). Tests production PrStatusService +
-  // refreshGithubPrEvents + createPrStatusBroadcastGate with minimal changed/unchanged states.
   it('broadcasts stripped status changes on event refresh, suppresses unchanged revisions, and resets on invalidate', async () => {
     let now = 1_000;
     let current: PrRemoteState | 'error' | 'not-found' = remote({
@@ -1783,18 +1726,15 @@ describe('PR follow watch', () => {
     });
     const url = 'https://github.com/makecindy/cindy/pull/85';
 
-    // Initial fetch broadcasts once with metadata stripped.
     await svc.getStatuses([Q]);
     expect(pushed).toHaveLength(1);
     expect(pushed[0]).toMatchObject({ ok: true, status: 'open', checks: { passed: 1, pending: 1 } });
     expect(pushed[0]).not.toHaveProperty('metadata');
 
-    // Identical content on a forced refresh (new observedAt/revision) must not re-broadcast.
     now += 10_000;
     await refreshGithubPrEvents(svc, { notify: vi.fn(), observedSignature: () => undefined }, [url], () => true, { reason: 'event', notify: [] });
     expect(pushed).toHaveLength(1);
 
-    // Real check/status transition via GitHub App push broadcasts immediately without metadata.
     now += 5_000;
     current = remote({
       state: 'closed',
@@ -1807,7 +1747,6 @@ describe('PR follow watch', () => {
     expect(pushed[1]).toMatchObject({ ok: true, status: 'merged', checks: { passed: 2, pending: 0 } });
     expect(pushed[1]).not.toHaveProperty('metadata');
 
-    // Transient fetch failure must not broadcast; definitive not-found must broadcast once.
     current = 'error';
     await svc.getStatuses([Q], { refresh: true });
     expect(pushed).toHaveLength(2);
@@ -1816,16 +1755,11 @@ describe('PR follow watch', () => {
     expect(pushed).toHaveLength(3);
     expect(pushed[2]).toMatchObject({ ok: false, reason: 'not-found' });
 
-    // Invalidation (account/token switch) resets the gate so the next identical state broadcasts again.
     svc.invalidate();
     await svc.getStatuses([Q], { refresh: true });
     expect(pushed).toHaveLength(4);
   });
 
-  // Unit regression (security): if the active account/scope changes while a fetch is in flight
-  // and before any new query triggers invalidation, revalidate must re-verify scope BEFORE
-  // caching or invoking onObserved, preventing old-account PR metadata from broadcasting to the
-  // new account.
   it('suppresses cache writes and status broadcasts when scope changes while a fetch is in flight', async () => {
     let activeScope = 'account-a';
     let resolveFetch!: (value: PrRemoteState) => void;
@@ -1845,7 +1779,6 @@ describe('PR follow watch', () => {
     const pendingA = svc.getStatuses([Q]);
     await vi.waitFor(() => expect(fetchPr).toHaveBeenCalledTimes(1));
 
-    // Switch account before Account A's network response lands (no manual invalidate call).
     activeScope = 'account-b';
     resolveFetch(remote({ title: 'Account A secret', branch: 'secret-a' }));
 
@@ -1853,7 +1786,6 @@ describe('PR follow watch', () => {
     expect(pushed).toEqual([]);
     expect(await svc.cachedStatuses([Q])).toEqual([undefined]);
 
-    // Subsequent fetch under Account B succeeds and broadcasts normally.
     fetchPr.mockImplementationOnce(async () => remote({ title: 'Account B PR', branch: 'feat-b' }));
     const [resB] = await svc.getStatuses([Q]);
     expect(resB).toMatchObject({ ok: true, title: 'Account B PR', branch: 'feat-b' });
@@ -1861,15 +1793,6 @@ describe('PR follow watch', () => {
     expect(pushed[0]).toMatchObject({ ok: true, title: 'Account B PR', branch: 'feat-b' });
   });
 
-  // 测试价值：
-  // - 防退化点：PrFollowWatch.retryPending() 若并发遍历全部待重试任务且不重检容量，
-  //   会在一次状态刷新或 5 秒重试时把所有积压 PR 同时打进 runNow，击穿 maxConcurrentRuns。
-  // - 触发条件：在无空槽时向 5 个不同 PR 投递变更使它们进入 pending 队列，随后开放 2 个槽位，
-  //   并在每次 runNow 时即时占槽、完成后释放槽位。
-  // - 生产入口与可观察结果：PrFollowWatch.notify + 5 秒 retryPending 队列排空，断言任一时刻并发占槽严格 <= 2，
-  //   且所有 5 个待办任务最终各执行一次无丢失。
-  // - 依赖策略：vi.useFakeTimers + 内存槽位计数，无网络与真实等待（unit tier）。
-  // - 对应规则或根因：线上 PR 监听积压集中回放导致数十条心跳同毫秒并发触发。
   it('drains deferred pending PR watch wakeups sequentially without exceeding scheduler capacity', async () => {
     vi.useFakeTimers();
     try {
@@ -1909,19 +1832,16 @@ describe('PR follow watch', () => {
       }
       expect(dispatched).toEqual([]);
 
-      // Open capacity (2 slots): first drain wave must admit at most 2 schedules, leaving 3 queued.
       capacityOpen = true;
       await vi.advanceTimersByTimeAsync(5_000);
       expect(dispatched).toHaveLength(2);
       expect(peak).toBe(2);
 
-      // Release 2 slots -> next 5s wave admits the next 2 schedules.
       releases.splice(0).forEach((fn) => fn());
       await vi.advanceTimersByTimeAsync(5_000);
       expect(dispatched).toHaveLength(4);
       expect(peak).toBe(2);
 
-      // Release again -> final 5th schedule drains cleanly and no duplicates fire afterwards.
       releases.splice(0).forEach((fn) => fn());
       await vi.advanceTimersByTimeAsync(5_000);
       expect(dispatched).toHaveLength(5);
@@ -1937,14 +1857,52 @@ describe('PR follow watch', () => {
     }
   });
 
-  // 测试价值：
-  // - 生产入口与可观察结果：真实 fetchPrRemoteWithFallback、PrStatusService(adaptiveCacheTtlMs) 与 PrFollowWatch.observe 链路。
-  // - 规则依据：docs/dev-rules/server-channel-review.md（减少 GitHub REST core 消耗、低配额退避自恢复、避免首次基线后的伪 reconcile 唤醒）。
-  // - 现有覆盖缺口：旧实现并发打 REST + GraphQL，无低配额动态拉长 TTL，且首次 baseline 未写入 reconciledUpdatedAt。
-  // - 最小失败输入：1 次 GraphQL 正常读 / 1 次 GraphQL 故障回落 REST / 1 次 404 / 低配额 TTL 窗口 / 首次基线后的未变更 overflow。
-  // - tier：unit（纯内存 fake client + FakeClock）。
+  it('does not replay a parked wakeup that a newer trigger already consumed', async () => {
+    vi.useFakeTimers();
+    try {
+      const [urlA, urlB] = [401, 402].map((n) => `https://github.com/makecindy/cindy/pull/${n}`);
+      const tasks = [
+        schedule('follow-a', urlA, { prTrigger: { url: urlA, change: 'any' } }),
+        schedule('follow-b', urlB, { prTrigger: { url: urlB, change: 'any' } }),
+      ];
+      let capacityOpen = false;
+      let gate: Promise<void> | undefined;
+      let openGate!: () => void;
+      const dispatched: string[] = [];
+      const watch = new PrFollowWatch({
+        listActive: async () => {
+          const wait = gate;
+          gate = undefined;
+          await wait;
+          return tasks;
+        },
+        inflight: () => 0,
+        autoRunAllowed: () => true,
+        hasCapacity: () => capacityOpen,
+        runNow: vi.fn(async (id: string) => { dispatched.push(id); return { runId: `run-${id}` }; }),
+      });
+      await watch.notify(urlA);
+      await watch.notify(urlB);
+      expect(dispatched).toEqual([]);
+
+      capacityOpen = true;
+      gate = new Promise((resolve) => { openGate = resolve; });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await watch.notify(urlB);
+      expect(dispatched).toEqual(['follow-b']);
+      openGate();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatched).toEqual(['follow-b', 'follow-a']);
+
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(dispatched).toEqual(['follow-b', 'follow-a']);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it('fetches PR status via single GraphQL query with REST fallback, adapts background TTL under low quota, and seeds reconcile baseline on first observation', async () => {
-    // 1. GraphQL-first returns full PrRemoteState with 0 REST calls.
     const getPullRequest = vi.fn();
     const graphql = vi.fn().mockResolvedValueOnce({
       repository: {
@@ -2013,7 +1971,6 @@ describe('PR follow watch', () => {
       },
     });
 
-    // Clean GraphQL null -> 404 without calling REST; 401 short-circuits without calling REST.
     graphql.mockResolvedValueOnce({ repository: { pullRequest: null } });
     await expect(fetchPrRemoteWithFallback(client, Q)).rejects.toMatchObject({ status: 404 });
     expect(getPullRequest).not.toHaveBeenCalled();
@@ -2021,7 +1978,6 @@ describe('PR follow watch', () => {
     await expect(fetchPrRemoteWithFallback(client, Q)).rejects.toMatchObject({ status: 401 });
     expect(getPullRequest).not.toHaveBeenCalled();
 
-    // GraphQL failure (e.g. legacy fine-grained token) falls back to REST cleanly.
     graphql.mockRejectedValueOnce(new Error('GraphQL unavailable'));
     getPullRequest.mockResolvedValueOnce({
       state: 'open',
@@ -2049,7 +2005,6 @@ describe('PR follow watch', () => {
       metadata: { mergeable: false, updated_at: '2026-11-27T01:05:00Z' },
     });
 
-    // 2. Adaptive low-quota TTL stretches background polling and auto-recovers once pressure clears.
     let now = 0;
     let adaptiveTtl: number | undefined = 300_000;
     const fetchPr = vi.fn(async () => remote({ head_sha: 'h1', metadata: { updated_at: '2026-11-27T01:00:00Z' } }));
@@ -2074,12 +2029,9 @@ describe('PR follow watch', () => {
     expect(fetchPr).toHaveBeenCalledTimes(1);
     now = 90_000;
     await svc.getStatuses([Q]);
-    expect(fetchPr).toHaveBeenCalledTimes(1); // held by adaptive 5m TTL
+    expect(fetchPr).toHaveBeenCalledTimes(1);
     await svc.getStatuses([Q], { refresh: true });
-    expect(fetchPr).toHaveBeenCalledTimes(2); // explicit refresh still bypasses adaptive TTL
-    // Destructive cleanup safety (PR #13359): cached closed PR under extended adaptive TTL
-    // must still observe a reopened PR on { waitForFresh: true, refresh: true }, and a live
-    // fetch failure must return ok:false rather than the stale closed cache entry.
+    expect(fetchPr).toHaveBeenCalledTimes(2);
     const cleanupPr = { ...Q, prNumber: 86 };
     fetchPr.mockResolvedValueOnce(remote({ state: 'closed', merged: false, head_sha: 'h86' }));
     const [closedFirst] = await svc.getStatuses([cleanupPr], { waitForFresh: true, refresh: true });
@@ -2091,16 +2043,14 @@ describe('PR follow watch', () => {
     const [failedRefresh] = await svc.getStatuses([cleanupPr], { waitForFresh: true, refresh: true });
     expect(failedRefresh).toMatchObject({ ok: false, reason: 'fetch-failed' });
     const callsBeforeReset = fetchPr.mock.calls.length;
-    adaptiveTtl = undefined; // quota reset restores normal 60s TTL immediately
+    adaptiveTtl = undefined;
     now = 151_000;
     await svc.getStatuses([Q]);
     expect(fetchPr).toHaveBeenCalledTimes(callsBeforeReset + 1);
 
-    // 3. Initial baseline seeded reconciledUpdatedAt -> overflow with unchanged updated_at does NOT emit reconcile.
     await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
     expect(runNow).not.toHaveBeenCalled();
 
-    // Once updated_at actually advances (new comment), overflow reconcile triggers immediately.
     fetchPr.mockResolvedValueOnce(remote({ head_sha: 'h1', metadata: { updated_at: '2026-11-27T01:10:00Z' } }));
     await refreshGithubPrEvents(svc, watch, [url], () => true, { reason: 'overflow', notify: [url] });
     expect(runNow).toHaveBeenCalledTimes(1);
@@ -2112,14 +2062,6 @@ describe('PR follow watch', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果: PrStatusService.getCachedOrWarmStatuses;冷缓存时立即返回 undefined 不阻塞卡片首屏,
-  //   后台预热完成后报告 changed=true 供宿主推送一次刷新;命中新鲜缓存不发 GitHub 请求;stale 仅在可见字段变化时报告 changed=true;
-  //   失败或切账号(scope 变化)后 changed=false,绝不制造无限推送循环。
-  // - Bug/规则依据: 手机首次加载冷 PR 卡被同步 GitHub 查询阻塞 1~2s;server-channel-review.md 防止失败/无变化推送循环。
-  // - 现有覆盖缺口: 原有测试只覆盖同步阻塞等待的 getStatuses,未覆盖非阻塞冷路径与可见变更判定。
-  // - 最小失败输入: 空缓存发起非阻塞读取,fetchPr 挂起时调用必须立即返回且 warmed 落定后才触发一次更新。
-  // - tier: unit (纯内存 fake,无外网)。
   it('getCachedOrWarmStatuses answers cold/stale reads immediately and only flags changed ok updates', async () => {
     let now = 0;
     let scope = 'account-1';
@@ -2135,7 +2077,6 @@ describe('PR follow watch', () => {
       scope: async () => scope,
     });
 
-    // Cold miss: returns immediately without awaiting GitHub, while warming in background.
     const [cold] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
     expect(cold.status).toBeUndefined();
     expect(cold.warmed).toBeDefined();
@@ -2144,28 +2085,29 @@ describe('PR follow watch', () => {
     resolveCold(remote({ state: 'open', checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 } }));
     expect(await cold.warmed).toMatchObject({ result: { ok: true, status: 'open' }, changed: true });
 
-    // Fresh hit: returns status immediately with zero background fetch or push trigger.
     const [fresh] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
     expect(fresh.status).toMatchObject({ ok: true, status: 'open' });
     expect(fresh.warmed).toBeUndefined();
     expect(fetchPr).toHaveBeenCalledTimes(1);
 
-    // Stale hit with unchanged visual fields: answers stale immediately, background warm reports changed=false.
     now = 90_000;
     fetchPr.mockResolvedValueOnce(remote({ state: 'open', checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 } }));
     const [staleSame] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
     expect(staleSame.status).toMatchObject({ ok: true, status: 'open' });
     expect(await staleSame.warmed).toMatchObject({ result: { ok: true, status: 'open' }, changed: false });
 
-    // Stale hit where PR merged: answers stale immediately, background warm reports changed=true.
     now = 180_000;
     fetchPr.mockResolvedValueOnce(remote({ state: 'closed', merged: true }));
     const [staleMerged] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
     expect(staleMerged.status).toMatchObject({ ok: true, status: 'open' });
     expect(await staleMerged.warmed).toMatchObject({ result: { ok: true, status: 'merged' }, changed: true });
 
-    // Cold fetch failure / scope change never reports changed=true (prevents push loops and cross-account leaks).
     now = 2_000_000;
+    const [mergedStillFresh] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(mergedStillFresh.status).toMatchObject({ ok: true, status: 'merged' });
+    expect(mergedStillFresh.warmed).toBeUndefined();
+
+    now = 180_000 + DEFAULT_MERGED_TTL_MS + 15 * 60_000;
     fetchPr.mockRejectedValueOnce(new Error('network down'));
     const [coldFail] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
     expect(await coldFail.warmed).toEqual({ result: { ok: false, ...Q, reason: 'fetch-failed' }, changed: false });
@@ -2178,12 +2120,302 @@ describe('PR follow watch', () => {
     expect(await coldScoped.warmed).toMatchObject({ result: { ok: false, reason: 'no-token' }, changed: false });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：PrFollowWatch.observe 收到 GitHub PR 状态更新时，决定是否经 runNow 唤醒跟进任务。
-  // - Bug／规则依据：docs/dev-rules/server-channel-review.md（40 项 CI 跑动期间每分钟 pending 递减与草稿 PR CI 变动触发高频全量快照风暴）。
-  // - 现有覆盖缺口：既有测试仅验证单次 pending 1 -> passed 1 完结触发，未覆盖运行中 pending 递减静默、失败新增/全完/合并态变化即时唤醒、以及草稿态 CI 静默与转正/评论唤醒边界。
-  // - 最小失败输入：同 head 上 pending 从 40→39→38 的运行中计数跳动，及 draft 状态下 checks 计数变化。
-  // - tier：unit（纯内存 PrFollowWatch，无 I/O 或真实等待）。
+  it('applies lifecycle-tiered TTLs for merged/closed/open PRs and uses LRU eviction', async () => {
+    let now = 1_000;
+    const mergedPr = { ...Q, prNumber: 501 };
+    const closedPr = { ...Q, prNumber: 502 };
+    const openPr = { ...Q, prNumber: 503 };
+    const states = new Map<number, PrRemoteState>([
+      [501, remote({ state: 'closed', merged: true, merged_at: '2026-11-29T00:00:00Z' })],
+      [502, remote({ state: 'closed', merged: false })],
+      [503, remote({ state: 'open' })],
+    ]);
+    const fetchPr = vi.fn(async (_tok: string, q: typeof Q) => states.get(q.prNumber)!);
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      staleTtlMs: 0,
+      now: () => now,
+    });
+
+    await svc.getStatuses([mergedPr, closedPr, openPr]);
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    now += 2 * 60_000;
+    await svc.getStatuses([mergedPr, closedPr, openPr]);
+    expect(fetchPr).toHaveBeenCalledTimes(4);
+
+    now += 23 * 60_000;
+    await svc.getStatuses([mergedPr, closedPr]);
+    expect(fetchPr).toHaveBeenCalledTimes(4);
+    states.set(502, remote({ state: 'open' }));
+    const [reopened] = await svc.getStatuses([closedPr], { refresh: true });
+    expect(reopened).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr).toHaveBeenCalledTimes(5);
+
+    states.set(502, remote({ state: 'closed', merged: false }));
+    await svc.getStatuses([closedPr], { refresh: true });
+    expect(fetchPr).toHaveBeenCalledTimes(6);
+    now += DEFAULT_CLOSED_TTL_MS + 1_000;
+    await svc.getStatuses([mergedPr, closedPr]);
+    expect(fetchPr).toHaveBeenCalledTimes(7);
+
+    now = 1_000 + DEFAULT_MERGED_TTL_MS - 60_000;
+    await svc.getStatuses([mergedPr]);
+    expect(fetchPr).toHaveBeenCalledTimes(7);
+    await svc.getStatuses([mergedPr], { refresh: true });
+    expect(fetchPr).toHaveBeenCalledTimes(8);
+    now += DEFAULT_MERGED_TTL_MS + 1_000;
+    await svc.getStatuses([mergedPr]);
+    expect(fetchPr).toHaveBeenCalledTimes(9);
+
+    const lruFetch = vi.fn(async () => remote({ state: 'open' }));
+    const lru = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: lruFetch,
+      staleTtlMs: 0,
+      maxCacheEntries: 2,
+      now: () => now,
+    });
+    await lru.getStatuses([mergedPr]);
+    await lru.getStatuses([closedPr]);
+    await lru.getStatuses([mergedPr]);
+    await lru.getStatuses([openPr]);
+    expect(lruFetch).toHaveBeenCalledTimes(3);
+    await lru.getStatuses([mergedPr, openPr]);
+    expect(lruFetch).toHaveBeenCalledTimes(3);
+    await lru.getStatuses([closedPr]);
+    expect(lruFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('routes directly to REST when GraphQL quota is critical and batches multi-PR GraphQL queries with partial-error handling', async () => {
+    const restPr = (n: number) => ({
+      state: 'open' as const,
+      draft: false,
+      merged: false,
+      merged_at: null,
+      title: `REST #${n}`,
+      html_url: `https://github.com/makecindy/cindy/pull/${n}`,
+      body: '',
+      user: { login: 'dash' },
+      head: { ref: `b-${n}`, sha: `sha-rest-${n}` },
+      base: { ref: 'main', sha: 'base' },
+    });
+    const gqlNode = (n: number) => ({
+      state: 'OPEN',
+      isDraft: false,
+      merged: false,
+      mergedAt: null,
+      title: `GQL #${n}`,
+      url: `https://github.com/makecindy/cindy/pull/${n}`,
+      body: '',
+      updatedAt: '2026-11-30T00:00:00Z',
+      headRefName: `b-${n}`,
+      headRefOid: `sha-gql-${n}`,
+      baseRefName: 'main',
+      baseRefOid: 'base',
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'CLEAN',
+      reviewDecision: 'APPROVED',
+      author: { login: 'dash' },
+      labels: { nodes: [] },
+      reviewRequests: { nodes: [] },
+      reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
+      commits: { nodes: [{ commit: { oid: `sha-gql-${n}`, statusCheckRollup: null } }] },
+    });
+
+    const graphqlSingle = vi.fn();
+    const getPullRequest = vi.fn(async (n: number) => restPr(n));
+    const singleClient = { graphql: graphqlSingle, getPullRequest } as unknown as GithubClient;
+    const directRest = await fetchPrRemoteWithFallback(singleClient, Q, {
+      shouldPreferRest: () => true,
+    });
+    expect(graphqlSingle).not.toHaveBeenCalled();
+    expect(getPullRequest).toHaveBeenCalledTimes(1);
+    expect(directRest).toMatchObject({ title: 'REST #85', head_sha: 'sha-rest-85' });
+
+    const batchQueries = [
+      ...Array.from({ length: 7 }, (_, i) => ({ owner: 'makecindy', repo: 'cindy', prNumber: i + 1 })),
+      ...Array.from({ length: 3 }, (_, i) => ({ owner: 'makecindy', repo: 'plugins', prNumber: i + 10 })),
+    ];
+    const executeGraphql = vi.fn(
+      async (
+        _query: string,
+        vars: Record<string, unknown>,
+      ): Promise<{ data?: Record<string, Record<string, unknown>>; errors?: unknown[] }> => {
+      const data: Record<string, Record<string, unknown>> = {};
+      const repoIndices = Object.keys(vars).filter((k) => /^o\d+$/.test(k)).map((k) => Number(k.slice(1)));
+      let p = 0;
+      for (const r of repoIndices) {
+        data[`r${r}`] = {};
+      }
+      const prNums = Object.keys(vars).filter((k) => /^n\d+$/.test(k)).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+      for (const key of prNums) {
+        const num = Number(vars[key]);
+        const rAlias = num >= 10 && repoIndices.length > 1 ? 'r1' : 'r0';
+        data[rAlias]![`p${p}`] = gqlNode(num);
+        p += 1;
+      }
+      return { data };
+    });
+    const fetchRest = vi.fn(async (q: typeof Q) => remote({ title: `REST #${q.prNumber}`, head_sha: `sha-rest-${q.prNumber}` }));
+
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: vi.fn(),
+      fetchPrBatch: async (_token, qs) =>
+        fetchPrRemoteBatchWithFallback(qs, { executeGraphql, fetchRest }),
+    });
+    const batchOut = await svc.getStatuses(batchQueries);
+    expect(batchOut).toHaveLength(10);
+    expect(batchOut.every((r) => r.ok && r.title.startsWith('GQL #'))).toBe(true);
+    expect(executeGraphql).toHaveBeenCalledTimes(Math.ceil(10 / PR_GRAPHQL_BATCH_MAX));
+    expect(fetchRest).not.toHaveBeenCalled();
+
+    executeGraphql.mockReset();
+    fetchRest.mockReset();
+    fetchRest.mockImplementation(async (q) => remote({ title: `REST #${q.prNumber}`, head_sha: `sha-rest-${q.prNumber}` }));
+    executeGraphql.mockResolvedValueOnce({
+      data: {
+        r0: {
+          p0: gqlNode(1),
+          p1: null,
+          p2: null,
+        },
+      },
+      errors: [
+        { type: 'NOT_FOUND', path: ['r0', 'p1'], message: 'Could not resolve to a PullRequest' },
+        { type: 'FORBIDDEN', path: ['r0', 'p2'], message: 'SAML enforcement' },
+      ],
+    });
+    const partialRes = await fetchPrRemoteBatchWithFallback(
+      [
+        { owner: 'makecindy', repo: 'cindy', prNumber: 1 },
+        { owner: 'makecindy', repo: 'cindy', prNumber: 2 },
+        { owner: 'makecindy', repo: 'cindy', prNumber: 3 },
+      ],
+      { executeGraphql, fetchRest },
+    );
+    expect(partialRes[0]).toMatchObject({ ok: true, remote: { title: 'GQL #1' } });
+    expect(partialRes[1]).toMatchObject({ ok: false, error: { status: 404 } });
+    expect(partialRes[2]).toMatchObject({ ok: true, remote: { title: 'REST #3' } });
+    expect(fetchRest).toHaveBeenCalledTimes(1);
+
+    executeGraphql.mockRejectedValueOnce(new Error('GITHUB_RATE_LIMITED'));
+    fetchRest.mockClear();
+    const fallbackAll = await fetchPrRemoteBatchWithFallback(
+      [
+        { owner: 'makecindy', repo: 'cindy', prNumber: 1 },
+        { owner: 'makecindy', repo: 'cindy', prNumber: 2 },
+      ],
+      { executeGraphql, fetchRest },
+    );
+    expect(fallbackAll.every((r) => r.ok && r.remote.title.startsWith('REST #'))).toBe(true);
+    expect(fetchRest).toHaveBeenCalledTimes(2);
+
+    executeGraphql.mockRejectedValueOnce(Object.assign(new Error('Unauthorized'), { status: 401 }));
+    fetchRest.mockClear();
+    const authFail = await fetchPrRemoteBatchWithFallback(
+      [
+        { owner: 'makecindy', repo: 'cindy', prNumber: 1 },
+        { owner: 'makecindy', repo: 'cindy', prNumber: 2 },
+      ],
+      { executeGraphql, fetchRest },
+    );
+    expect(authFail.every((r) => !r.ok && (r.error as { status?: number }).status === 401)).toBe(true);
+    expect(fetchRest).not.toHaveBeenCalled();
+
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const singleSpy = vi.fn();
+    const overflowSvc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: singleSpy,
+      fetchPrBatch: batchSpy,
+    });
+    const urls = Array.from({ length: 10 }, (_, i) => `https://github.com/makecindy/cindy/pull/${i + 1}`);
+    await refreshGithubPrEvents(
+      overflowSvc,
+      { notify: vi.fn(async () => {}), observedSignature: () => undefined },
+      urls,
+      () => true,
+      { reason: 'overflow', notify: urls },
+    );
+    expect(batchSpy).toHaveBeenCalledTimes(2);
+    expect(batchSpy.mock.calls[0]?.[1]).toHaveLength(PR_GRAPHQL_BATCH_MAX);
+    expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
+    expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  it('backs off repeated busy deferrals, wakes immediately on session idle, and stops looping on handled or grace-expired merged PRs', async () => {
+    vi.useFakeTimers();
+    try {
+      const url = 'https://github.com/makecindy/cindy/pull/550';
+      const sessionId = 'sess-550';
+      const task = schedule('follow-550', url, {
+        targetSessionId: sessionId,
+        prTrigger: { url, change: 'any' },
+      });
+      let sessionBusy = true;
+      let handledAfterMerge = false;
+      const runNow = vi.fn(async () => ({ runId: 'r-def', deferred: true }));
+      const watch = new PrFollowWatch({
+        listActive: async () => [task],
+        inflight: () => 0,
+        hasCapacity: () => true,
+        autoRunAllowed: () => true,
+        isSessionBusy: (id) => id === sessionId && sessionBusy,
+        hasSuccessfulPrRunSince: async () => handledAfterMerge,
+        runNow,
+      });
+
+      await watch.notify(url);
+      expect(runNow).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runNow).not.toHaveBeenCalled();
+      sessionBusy = false;
+      watch.notifySessionIdle(sessionId);
+      await Promise.resolve();
+      await vi.waitFor(() => expect(runNow).toHaveBeenCalledTimes(1));
+
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(runNow).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(runNow).toHaveBeenCalledTimes(2));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runNow).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(runNow).toHaveBeenCalledTimes(3));
+
+      runNow.mockResolvedValueOnce({ runId: 'r-ok', deferred: false });
+      watch.notifySessionIdle(sessionId);
+      await vi.waitFor(() => expect(runNow).toHaveBeenCalledTimes(4));
+
+      const mergedPr = { owner: 'makecindy', repo: 'cindy', prNumber: 550 };
+      const mergedAtIso = new Date(Date.now()).toISOString();
+      watch.observe(mergedPr, { ok: true, status: 'open', headSha: 'h1' } as never);
+      handledAfterMerge = true;
+      watch.observe(mergedPr, {
+        ok: true,
+        status: 'merged',
+        headSha: 'h1',
+        metadata: { merged_at: mergedAtIso },
+      } as never);
+      await vi.advanceTimersByTimeAsync(120_000);
+      await watch.notify(url);
+      expect(runNow).toHaveBeenCalledTimes(4);
+
+      handledAfterMerge = false;
+      await vi.advanceTimersByTimeAsync(PR_FOLLOW_END_GRACE_MS + 1_000);
+      await watch.notify(url);
+      expect(runNow).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it('suppresses mid-flight CI count ticks and draft CI churn while waking immediately on failures, completion, mergeState, or draft exit', async () => {
     const url = 'https://github.com/makecindy/cindy/pull/85';
     const tasks = (['ci', 'review', 'any'] as const).map((change) =>
@@ -2217,28 +2449,192 @@ describe('PR follow watch', () => {
       return runNow.mock.calls.map(([id]) => id);
     };
 
-    // Baseline establishes initial state without waking.
     expect(await observe({})).toEqual([]);
-    // Mid-flight CI count ticks (pending 40 -> 39 -> 10) stay quiet.
     expect(await observe({ checks: { total: 40, failed: 0, passed: 1, pending: 39, skipped: 0 } })).toEqual([]);
     expect(await observe({ checks: { total: 40, failed: 0, passed: 30, pending: 10, skipped: 0 } })).toEqual([]);
-    // New check failure while other jobs remain pending wakes immediately.
     expect(await observe({ checks: { total: 40, failed: 1, passed: 30, pending: 9, skipped: 0 } })).toEqual(['ci', 'any']);
-    // Subsequent passing ticks while failure count stays 1 and pending > 0 stay quiet.
     expect(await observe({ checks: { total: 40, failed: 1, passed: 35, pending: 4, skipped: 0 } })).toEqual([]);
-    // All remaining checks finishing (pending: 4 -> 0) wakes immediately.
     expect(await observe({ checks: { total: 40, failed: 1, passed: 39, pending: 0, skipped: 0 } })).toEqual(['ci', 'any']);
-    // Starting a rerun (pending: 0 -> 1 with same failed count) stays quiet until result lands.
     expect(await observe({ checks: { total: 40, failed: 1, passed: 38, pending: 1, skipped: 0 } })).toEqual([]);
-    // Rerun clears the failure (failed: 1 -> 0) -> wakes immediately even if another check is pending.
     expect(await observe({ checks: { total: 40, failed: 0, passed: 38, pending: 2, skipped: 0 } })).toEqual(['ci', 'any']);
-    // Required checks passing flips mergeState BLOCKED -> CLEAN while optional check still pending -> wakes immediately.
     expect(await observe({ mergeState: 'CLEAN', checks: { total: 40, failed: 0, passed: 39, pending: 1, skipped: 0 } })).toEqual(['ci', 'any']);
 
-    // Draft PR: CI and mergeState churn stay quiet; review/thread changes and leaving draft wake immediately.
     expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'BLOCKED', checks: { total: 2, failed: 0, passed: 0, pending: 2, skipped: 0 } })).toEqual(['ci', 'any']);
     expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual([]);
     expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['review', 'any']);
     expect(await observe({ status: 'open', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['any']);
+  });
+
+  it('preserves a GraphQL transport SAML failure for its chunk without retrying REST or skipping later chunks', async () => {
+    const transport = new GithubReadTransport(async () => new Response(JSON.stringify({
+      data: null,
+      errors: [{ type: 'FORBIDDEN', message: 'Resource protected by organization SAML enforcement' }],
+    })));
+    const executeGraphql = vi.fn()
+      .mockImplementationOnce((query, variables) =>
+        transport.read('scope', 'synthetic-token', '/graphql', { body: { query, variables }, ttl: 0 }))
+      .mockResolvedValueOnce({ data: { r0: null } });
+    const fetchRest = vi.fn();
+    const result = await fetchPrRemoteBatchWithFallback([
+      { owner: 'acme', repo: 'ios', prNumber: 1 },
+      { owner: 'other', repo: 'web', prNumber: 2 },
+    ], { executeGraphql, fetchRest, batchSize: 1 });
+    expect(result).toMatchObject([
+      { ok: false, error: { code: 'GITHUB_SAML_SSO_REQUIRED' } },
+      { ok: false, error: { status: 404 } },
+    ]);
+    expect(fetchRest).not.toHaveBeenCalled();
+  });
+
+  it('classifies GitHub SAML SSO enforcement as gh-sso-required locally, masks remotely, and clears on focus invalidation', async () => {
+    const transport = new GithubReadTransport(async () =>
+      new Response('{"message":"Resource protected by organization SAML enforcement"}', {
+        status: 403,
+        headers: {
+          'content-type': 'application/json',
+          'x-github-sso': 'required; url=https://github.com/orgs/acme/sso?authorization_request=REQ1',
+        },
+      }),
+    );
+    await expect(transport.read('scope-1', 'synthetic-token', '/repos/acme/ios/pulls/1')).rejects.toMatchObject({
+      status: 403,
+      code: 'GITHUB_SAML_SSO_REQUIRED',
+      organization: 'acme',
+    });
+
+    const fetchRest = vi.fn();
+    const batch = await fetchPrRemoteBatchWithFallback(
+      [
+        { owner: 'acme', repo: 'web', prNumber: 1 },
+        { owner: 'acme', repo: 'ios', prNumber: 2 },
+      ],
+      {
+        executeGraphql: async () => ({
+          data: {
+            r0: {
+              p0: {
+                state: 'OPEN',
+                isDraft: false,
+                merged: false,
+                mergedAt: null,
+                title: 'Accessible internal PR',
+                url: 'https://github.com/acme/web/pull/1',
+                headRefName: 'feat/web',
+                headRefOid: 'abc123',
+                baseRefName: 'main',
+                mergeStateStatus: 'CLEAN',
+                mergeable: 'MERGEABLE',
+                reviewDecision: null,
+                reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
+                comments: { totalCount: 0 },
+                commits: { nodes: [] },
+              },
+            },
+            r1: null,
+          },
+          errors: [{
+            type: 'FORBIDDEN',
+            path: ['r1'],
+            message: "Resource protected by organization SAML enforcement. The 'acme' organization has enabled or enforced SAML SSO.",
+          }],
+        }),
+        fetchRest,
+      },
+    );
+    expect(batch[0]).toMatchObject({ ok: true, remote: { title: 'Accessible internal PR' } });
+    expect(batch[1]).toMatchObject({ ok: false, error: { status: 403, code: 'GITHUB_SAML_SSO_REQUIRED' } });
+    expect(fetchRest).not.toHaveBeenCalled();
+
+    const invalidateGithubTokenCache = vi.fn();
+    let blocked = true;
+    const fetchPr = vi.fn(async () => {
+      if (blocked) {
+        throw Object.assign(new Error('GITHUB_SAML_SSO_REQUIRED'), {
+          status: 403,
+          code: 'GITHUB_SAML_SSO_REQUIRED',
+          organization: 'acme',
+        });
+      }
+      return remote({ title: 'Unlocked after SSO' });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      invalidateGithubTokenCache,
+      fetchPr,
+    });
+    const [localRes] = await svc.getStatuses([Q]);
+    expect(localRes).toMatchObject({ ok: false, reason: 'gh-sso-required' });
+    expect(invalidateGithubTokenCache).toHaveBeenCalledOnce();
+    const [remoteRes] = await svc.getStatuses([Q], { remote: true });
+    expect(remoteRes).toMatchObject({ ok: false, reason: 'no-token' });
+
+    blocked = false;
+    svc.invalidateGithubAuthFailures();
+    expect(invalidateGithubTokenCache).toHaveBeenCalledTimes(2);
+    const [recovered] = await svc.getStatuses([Q]);
+    expect(recovered).toMatchObject({ ok: true, title: 'Unlocked after SSO' });
+  });
+
+  it('passes schedule into hasCapacity for decoupled precheck slots and debounces sibling conflict refreshes on merge', async () => {
+    vi.useFakeTimers();
+    try {
+      const urlA = 'https://github.com/makecindy/cindy/pull/85';
+      const urlB = 'https://github.com/makecindy/cindy/pull/86';
+      const hookSchedule = schedule('with-hook', urlA, {
+        manual: false,
+        preRunHook: { command: 'node gate.mjs' },
+        prTrigger: { url: urlA, change: 'any' },
+      });
+      const agentOnlySchedule = schedule('no-hook', urlA, {
+        manual: true,
+        preRunHook: undefined,
+        prTrigger: { url: urlA, change: 'any' },
+      });
+      const runNow = vi.fn(async (_id: string) => null);
+      const refreshSiblingOpenPrs = vi.fn(async () => {});
+      let now = 1_700_000_000_000;
+      const watch = new PrFollowWatch({
+        listActive: async () => [hookSchedule, agentOnlySchedule],
+        runNow,
+        inflight: () => 0,
+        autoRunAllowed: () => true,
+        hasCapacity: (s) => Boolean(s?.preRunHook?.command?.trim()),
+        refreshSiblingOpenPrs,
+        siblingConflictDebounceMs: 45_000,
+        now: () => now,
+      });
+
+      const qB = { provider: 'github' as const, owner: 'makecindy', repo: 'cindy', prNumber: 86 };
+      watch.observe(Q, { ok: true, status: 'open', headSha: 'h1', mergeState: 'CLEAN', conflicts: false } as never);
+      watch.observe(qB, { ok: true, status: 'open', headSha: 'h2', mergeState: 'CLEAN', conflicts: false } as never);
+      await vi.advanceTimersByTimeAsync(0);
+
+      now += 60_000;
+      watch.observe(Q, { ok: true, status: 'merged', headSha: 'h1', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(runNow).toHaveBeenCalledTimes(1);
+      expect(runNow.mock.calls[0]?.[0]).toBe('with-hook');
+      expect(refreshSiblingOpenPrs).not.toHaveBeenCalled();
+
+      now += 10_000;
+      watch.observe(qB, { ok: true, status: 'merged', headSha: 'h2', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(44_000);
+      expect(refreshSiblingOpenPrs).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledTimes(1);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledWith({
+        owner: 'makecindy',
+        repo: 'cindy',
+        mergedNumber: 86,
+      });
+      watch.reset();
+      refreshSiblingOpenPrs.mockClear();
+      watch.observe(qB, { ok: true, status: 'merged', headSha: 'h2', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledExactlyOnceWith({ owner: 'makecindy', repo: 'cindy', mergedNumber: 86 });
+      watch.reset();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

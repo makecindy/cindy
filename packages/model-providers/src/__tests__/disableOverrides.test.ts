@@ -1,14 +1,3 @@
-/**
- * 「模型 / 供应商停用」(disableOverrides)行为锁:
- *   1. buildRegistry 烘焙 —— suspended / model.disabled 标志按 override 落位;
- *      无停用条目时 models 原引用透传(热路径零额外分配)。
- *   2. rail 过滤 —— connectedProvidersForAgent / sourcesForModel 剔除 suspended
- *      供应商(⇒ effectiveSourceIdForModel 不会解析到停用来源)。
- *   3. 标准派生准入 —— deriveModelList / deriveModelSections 剔除 disabled 模型与
- *      非 agent 分组的能力模型(image/embedding 等);keepSelected 豁免保留停用的
- *      当前选中行(运行中的会话不打断)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { actualSourceIdForModel, buildRegistry, connectedProvidersForAgent, effectiveSourceIdForModel, sourcesForModel } from '../registry.js';
@@ -106,8 +95,6 @@ describe('buildRegistry 烘焙', () => {
 
   it('disableOverrideCount 统计整组 override,含指向已下架模型的陈旧条目(R26)', () => {
     const views = buildRegistry(CATALOG, ALL_CONNECTED, {}, {
-      // gone-model 已不在 alpha 目录里:烘不出任何 disabled 行,但计数必须包含它,
-      // 设置页据此保住「全部启用」恢复入口。
       disabledModels: { 'alpha:claude-opus-5': true, 'alpha:gone-model': true },
       disabledProviders: { beta: true },
     });
@@ -115,7 +102,6 @@ describe('buildRegistry 烘焙', () => {
     const beta = views.find((v) => v.id === 'beta')!;
     expect(alpha.disableOverrideCount).toBe(2);
     expect(beta.disableOverrideCount).toBe(1);
-    // 无任何 override 的视图缺席该字段(纯附加,不给老端塞 0)。
     const clean = buildRegistry(CATALOG, ALL_CONNECTED, {}, { disabledModels: {}, disabledProviders: {} });
     expect(clean.find((v) => v.id === 'alpha')!.disableOverrideCount).toBeUndefined();
   });
@@ -135,9 +121,6 @@ describe('rail 过滤(suspended)', () => {
   });
 });
 
-// 依据:隐藏是陈列、停用是准入(本文件头注的两根轴)。回归点是「把隐藏做成停用」——
-// 用户隐藏供应商后辅助模型链 / 已有会话解析不到来源。最小失败输入:同一个被隐藏的
-// 供应商,分别走路由口径与「给人挑的清单」口径(tier: unit,纯函数)。
 describe('供应商级隐藏(hidden)只收起清单,不影响路由', () => {
   const views = buildRegistry(CATALOG, ALL_CONNECTED, {}, { hiddenProviders: { alpha: true } });
   const visible = () => true;
@@ -147,7 +130,6 @@ describe('供应商级隐藏(hidden)只收起清单,不影响路由', () => {
     expect(views.find((v) => v.id === 'alpha')!.suspended).toBeUndefined();
     expect(connectedProvidersForAgent(views, 'claude-code').map((p) => p.id)).toEqual(['alpha', 'beta']);
     expect(effectiveSourceIdForModel(views, 'alpha', 'claude-sonnet-5', 'claude-code')).toBe('alpha');
-    // 不带可见性谓词 = 路由 / 能力快照口径:隐藏不生效。
     expect(deriveModelList({ providers: views, agent: 'claude-code', dedupe: 'none' })
       .some((m) => m.sourceProviderId === 'alpha')).toBe(true);
   });
@@ -169,7 +151,6 @@ describe('供应商级隐藏(hidden)只收起清单,不影响路由', () => {
 });
 
 describe('来源过滤(模型级停用拷贝)', () => {
-  // 同 id 模型 alpha 家停用、beta 家启用:默认来源解析必须落到 beta(PR #744 review)。
   const views = buildRegistry(CATALOG, ALL_CONNECTED, {}, {
     disabledModels: { 'alpha:claude-opus-5': true },
   });
@@ -188,9 +169,6 @@ describe('来源过滤(模型级停用拷贝)', () => {
   });
 
   it('actualSourceIdForModel(实际路由口径)保留停用拷贝:运行中会话的展示跟真实路由', () => {
-    // 准入口径(effective)拒绝停用来源;实际路由口径(actual)必须仍是会话
-    // 真正在用的来源 —— 显式点名的停用来源原样保留,隐式解析仍落原生默认
-    // (PR #744 review 第五轮:图标/价格/Fast/选中行豁免不能显示成替代来源)。
     expect(actualSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBe('alpha');
     const suspendedAlpha = buildRegistry(CATALOG, ALL_CONNECTED, {}, {
       disabledProviders: { alpha: true },
@@ -258,8 +236,6 @@ describe('未知 group 的例外只限用户供应商', () => {
   });
 
   it('builtin 网关显式下发的 custom:xd 未知组**不**豁免:图像模型仍被硬排除', () => {
-    // 即使服务端显式下发未知组,也不能像用户自定义供应商一样获得豁免；否则这类
-    // 图像/音频模型会绕过能力分类重新漏进对话清单。
     const views = buildRegistry(
       {
         providers: [
@@ -294,7 +270,6 @@ describe('标准派生准入(disabled + 能力模型硬排除)', () => {
       keepSelected: { providerId: 'alpha', modelId: 'claude-sonnet-5' },
     });
     const alpha = sections.find((s) => s.provider.id === 'alpha')!;
-    // 停用的选中行豁免保留(运行中的会话不打断);image 能力模型仍被硬排除。
     expect(alpha.models.map((m) => m.id).sort()).toEqual(['claude-opus-5', 'claude-sonnet-5']);
   });
 

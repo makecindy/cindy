@@ -30,7 +30,6 @@ describe('createOrcaWorkerResumeScheduler', () => {
     await expect(first).resolves.toBe(true);
     expect(scheduler.pendingCount()).toBe(0);
 
-    // A settled entry must not be reused: the next request starts a fresh resume.
     resume.mockResolvedValueOnce(false);
     await expect(scheduler.request({ sessionId: 'worker-1' })).resolves.toBe(false);
     expect(resume).toHaveBeenCalledTimes(2);
@@ -185,7 +184,6 @@ describe('createOrcaWorkerResumeScheduler', () => {
     await expect(first).resolves.toBe(false);
     expect(scheduler.pendingCount()).toBe(0);
 
-    // A settled cancelled entry must not poison the next request.
     await expect(scheduler.request({ sessionId: 'worker-1' })).resolves.toBe(true);
     expect(resume).toHaveBeenCalledTimes(2);
   });
@@ -213,7 +211,6 @@ describe('createOrcaWorkerResumeScheduler', () => {
     const scheduler = createOrcaWorkerResumeScheduler({
       resume,
       withSessionLock: (_sessionId, task) => task(),
-      // 用户直发已拿到 / 已排队同一会话锁。
       hasActiveSend: (sessionId) => sessionId === 'worker-1',
     });
 
@@ -221,14 +218,11 @@ describe('createOrcaWorkerResumeScheduler', () => {
     expect(resume).not.toHaveBeenCalled();
     expect(scheduler.pendingCount()).toBe(0);
 
-    // 别的会话不受影响。
     await expect(scheduler.request({ sessionId: 'worker-2' })).resolves.toBe(true);
     expect(resume).toHaveBeenCalledTimes(1);
   });
 
   it('queues a send behind a wake that already holds the lock', async () => {
-    // 反过来的一格：预热先拿到锁时，后到的发送不插队、等它冷启动完 —— 实现没有抢占，
-    // 所以不变量只能写「跳过尚未开始的预热」，不能写「发送优先于预热」。
     const order: string[] = [];
     let releaseResume!: (value: boolean) => void;
     const resumeGate = new Promise<boolean>((resolve) => {
@@ -262,19 +256,15 @@ describe('createOrcaWorkerResumeScheduler', () => {
     });
     await Promise.resolve();
     await Promise.resolve();
-    // 发送还没跑：它在等预热那把锁。
     expect(order).toEqual(['resume']);
 
     releaseResume(true);
     await expect(warm).resolves.toBe(true);
     await expect(send).resolves.toBe('sent');
-    // 两条都只各跑一次，顺序是预热在前。
     expect(order).toEqual(['resume', 'send']);
   });
 
   it('shares the in-flight wake instead of yielding to its own lock', async () => {
-    // 预热自己持锁时 hasActiveSend 也为真：第二次请求必须共享第一次的 promise，
-    // 而不是立刻返回 false 让调用方以为唤醒失败了。
     let release!: (value: boolean) => void;
     let warmingUp = false;
     const gate = new Promise<boolean>((resolve) => {
@@ -312,15 +302,6 @@ describe('createOrcaWorkerResumeScheduler', () => {
     expect(scheduler.pendingCount()).toBe(0);
   });
 
-  /**
-   * 让路依赖必须每个装配点都接。
-   *
-   * Bug 依据：desktop 装配点接入了 `hasActiveSend`，host 装配点（远程/手机控制走这条）漏了，
-   * 预热占锁挡住直发的问题在那一边继续存在。
-   * 覆盖缺口：没有测试固定「装配点都必须注入让路依赖」。
-   * 最小失败输入：新增或保留一个 `createOrcaWorkerResumeScheduler({...})` 调用没有 `hasActiveSend`。
-   * tier: guard（跨文件契约）。
-   */
   it('wires the send-priority dependency at every assembly point', () => {
     const sources = [
       '../../../main/maker-ipc/register.ts',
@@ -329,7 +310,7 @@ describe('createOrcaWorkerResumeScheduler', () => {
     const missing = sources.filter((relativePath) => {
       const source = readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), 'utf8');
       const at = source.lastIndexOf('createOrcaWorkerResumeScheduler');
-      if (at < 0) return false; // 该文件不再装配调度器，交由调用点存在性决定
+      if (at < 0) return false;
       return !source.slice(at, at + 2000).includes('hasActiveSend');
     });
 
