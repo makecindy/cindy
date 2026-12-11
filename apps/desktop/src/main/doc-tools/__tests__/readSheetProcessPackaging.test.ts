@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { loadConfigFromFile } from 'vite';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { READ_SHEET_RUNTIME_PACKAGES } from '../../../../../../packages/lizi-mcps/src/cindy-docs/readSheetRuntimeDeps';
@@ -12,10 +13,17 @@ const desktopRoot = path.resolve(process.cwd());
 const execFileAsync = promisify(execFile);
 
 describe('read_sheet XLSX worker packaging contract', () => {
-  it('keeps ExcelJS external so its optional S3 reader is loaded only when needed', () => {
-    const vite = fs.readFileSync(path.join(desktopRoot, 'vite.main.config.ts'), 'utf8');
-    expect(vite.match(/external:\s*\[[\s\S]*?\],/)?.[0]).toContain("'exceljs'");
-  });
+  it.each(['development', 'production'])(
+    'keeps ExcelJS external in %s so its optional S3 reader is loaded only when needed',
+    async (mode) => {
+      const loaded = await loadConfigFromFile(
+        { command: 'build', mode },
+        path.join(desktopRoot, 'vite.main.config.ts'),
+        desktopRoot,
+      );
+      expect(loaded?.config.build?.rollupOptions?.external).toContain('exceljs');
+    },
+  );
 
   it('copies the worker runtime dependency closures into packaged node_modules', () => {
     const forge = fs.readFileSync(path.join(desktopRoot, 'forge.config.ts'), 'utf8');
