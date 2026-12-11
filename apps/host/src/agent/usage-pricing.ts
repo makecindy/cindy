@@ -12,7 +12,7 @@ export function createHostUsagePricing(options: {
   profileDir: string;
   modelAccessApiBaseUrl(): string | undefined;
   onModelPricingChanged?(pricing: ModelPricingMap | null): void;
-  onLedgerCurrencyChanged?(): void;
+  onLedgerCurrencyChanged(): void;
 }) {
   const app = { getPath: () => options.profileDir };
   const currency = createAccountCurrencyStore(explicitPorts<Parameters<typeof createAccountCurrencyStore>[0]>({ app }));
@@ -40,7 +40,7 @@ export function createHostUsagePricing(options: {
     hydrateAccountCurrency: (...args) => currency.hydrateAccountCurrency(...args),
     noteActiveAccount: (...args) => currency.noteActiveAccount(...args),
     rememberAccountCurrency: (...args) => currency.rememberAccountCurrency(...args),
-    onLedgerCurrencyChanged: () => options.onLedgerCurrencyChanged?.(),
+    onLedgerCurrencyChanged: () => options.onLedgerCurrencyChanged(),
   }));
   return {
     ...pricing,

@@ -54,7 +54,11 @@ function setup(t, ownerId) {
     clearCurrentDbClient(client);
     fs.rmSync(profile, { recursive: true, force: true });
   });
-  const pricing = () => createHostUsagePricing({ profileDir: profile, modelAccessApiBaseUrl: () => 'https://model-access.example.test' });
+  const pricing = () => createHostUsagePricing({
+    profileDir: profile,
+    modelAccessApiBaseUrl: () => 'https://model-access.example.test',
+    onLedgerCurrencyChanged: () => {},
+  });
   const rounds = [];
   const fed = [];
   let generation = 1;
