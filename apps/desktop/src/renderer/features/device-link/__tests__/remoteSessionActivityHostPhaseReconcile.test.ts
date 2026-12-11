@@ -266,6 +266,36 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     expect(remoteRowRightStatus('remote-task')).toBe('awaiting');
   });
 
+  it('补出来的错误也按报错时刻算 4 小时过期', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    const now = Date.now();
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') {
+        return Promise.resolve([session('remote-task'), session('remote-fresh')]);
+      }
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [
+            { ...hostActiveRow('remote-task', 'error', true), activityLastActivityAtMs: now - SESSION_ERROR_ATTENTION_TTL_MS - 1000 },
+            { ...hostActiveRow('remote-fresh', 'error', true), activityLastActivityAtMs: now - 1000 },
+          ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-task', phase: 'running', attention: false, compactDetail: '' });
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-fresh', phase: 'running', attention: false, compactDetail: '' });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+    expect(remoteRowRightStatus('remote-task')).toBe('time');
+    expect(getRemoteSessionActivity('remote-fresh', DEVICE)?.phase).toBe('error');
+    expect(remoteRowRightStatus('remote-fresh')).toBe('error');
+  });
+
   it('未读终态不受对账影响', async () => {
     invoke.mockImplementation((_device: string, channel: string) => {
       if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);

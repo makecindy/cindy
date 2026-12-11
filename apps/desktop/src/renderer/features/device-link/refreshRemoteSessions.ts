@@ -641,6 +641,8 @@ async function reconcileRemoteSessionActivity(deviceId: string, isCurrent: () =>
     hostActivity.set(item.sessionId, {
       phase: item.activityPhase,
       attention: item.activityAttention === true,
+      lastActivityAtMs: typeof item.activityLastActivityAtMs === 'number' ? item.activityLastActivityAtMs : undefined,
+      startedAtMs: typeof item.activityStartedAtMs === 'number' ? item.activityStartedAtMs : undefined,
     });
   }
   const absentMeansInactive = completeSnapshot && (hostActivity.size === 0 || phasedRows > 0);

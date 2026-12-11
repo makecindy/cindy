@@ -441,6 +441,8 @@ export function hasRemoteSessionActivityToReconcile(deviceId: string): boolean {
 export interface RemoteHostActivityPhase {
   phase: string;
   attention: boolean;
+  lastActivityAtMs?: number;
+  startedAtMs?: number;
 }
 
 export function reconcileRemoteSessionActivityWithHostPhase(
@@ -493,6 +495,12 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       continue;
     }
     if (activity.phase === host.phase) continue;
+    const errorAttention = host.phase === 'error'
+      ? resolveSessionErrorAttentionDeadline(
+        { occurredAtMs: host.lastActivityAtMs, turnStartedAtMs: host.startedAtMs },
+        activity.errorAttention,
+      )
+      : activity.errorAttention;
     writeRemoteSessionActivityEntry(sessionId, deviceId, {
       ...activity,
       phase: host.phase === 'error' ? 'error' : 'completed',
@@ -502,6 +510,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       workingPhase: undefined,
       interactionKind: undefined,
       completionToken: undefined,
+      ...(errorAttention ? { errorAttention } : {}),
     });
   }
 }
