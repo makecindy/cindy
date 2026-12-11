@@ -174,6 +174,8 @@
       "off": "已於此路停用",
       "unavailable": "未連線，或此模型今不可擇",
       "limited": "限額已盡",
+      "belowReserve": "已及最低留額",
+      "belowReservePercent": "已及最低留額 {{percent}}%",
       "tight": "五小時限額將滿，姑不用",
       "noVision": "訊中有圖，彼不能觀圖",
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",

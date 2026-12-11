@@ -41,6 +41,7 @@ import {
   needsSubscriptionAccountHandoff,
   hasRestoredPooledCodexQuota,
   readSubscriptionTaskUsage,
+  readBoundSubscriptionBelowReserve,
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
@@ -13262,6 +13263,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   providerGroupService = createProviderGroupService({
     isLocalApiAccount: isOpenAiGroupApiAccount,
+    async readBoundQuotaBelowReserve(sessionId, row, percent) {
+      if (row.agentDeviceId || row.remoteHostId || !row.providerId || !row.model) return undefined;
+      return readBoundSubscriptionBelowReserve(row.providerId, sessionId, row.model, percent, row.sdkSessionId);
+    },
     isLocalAccountPoolTurn,
     isLocalSubscriptionMultiAccountTurn,
     prepareLocalAccountPool: prepareLegacyOpenAiPool,

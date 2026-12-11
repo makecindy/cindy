@@ -250,6 +250,15 @@ describe('runDirectSendProviderGroupBeforeSend', () => {
     });
   });
 
+  it('propagates a reserve rejection to direct send callers', async () => {
+    const blocked = new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"Daily","reasons":["belowReserve"]}');
+    await expect(runDirectSendProviderGroupBeforeSend({
+      providerGroupService: { beforeSend: async () => { throw blocked; } },
+      sessionId: 'sess-1',
+      log: { warn: vi.fn() },
+    })).rejects.toBe(blocked);
+  });
+
   it('rethrows when aborted during beforeSend', async () => {
     const controller = new AbortController();
     const abortError = new Error('aborted');

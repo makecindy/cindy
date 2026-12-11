@@ -179,6 +179,8 @@
       "off": "Desativada nesta rota",
       "unavailable": "Sem ligação, ou este modelo não pode ser escolhido agora",
       "limited": "Sem quota",
+      "belowReserve": "Atingiu a reserva mínima de quota",
+      "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
       "noVision": "A mensagem tem imagens e esta fonte não as consegue ver",
       "expiringQuota": "Restam {{left}}% da quota, reposta a {{reset}}, por isso vai primeiro",

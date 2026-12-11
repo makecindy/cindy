@@ -174,6 +174,8 @@
       "off": "已在這個路由裡停用",
       "unavailable": "沒有連線，或這個模型現在不可選",
       "limited": "配額用完了",
+      "belowReserve": "已觸及最低保留配額",
+      "belowReservePercent": "已觸及最低保留配額 {{percent}}%",
       "tight": "5 小時配額快滿了，先不用",
       "noVision": "訊息裡有圖片，它看不了圖",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",

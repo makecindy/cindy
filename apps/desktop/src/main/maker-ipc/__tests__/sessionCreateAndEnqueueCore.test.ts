@@ -146,6 +146,26 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(ports.enqueueInput).not.toHaveBeenCalled();
   });
 
+  it('blocks atomic creation before side effects when the selected route hits its reserve', async () => {
+    const ports = makePorts({
+      resolveModelGroup: vi.fn(async () => ({
+        outcome: 'unavailable',
+        groupName: 'Daily',
+        trace: [{ state: 'skipped', why: 'belowReserve', reservePercent: 10 }],
+      })),
+      checkProviderAuth: vi.fn(async () => ({ authenticated: true })),
+    });
+
+    await expect(runSessionCreateAndEnqueue(
+      baseRequest({ modelRoute: { routeId: 'daily', isSourceRoute: false } }),
+      ports,
+    )).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+    expect(ports.checkProviderAuth).not.toHaveBeenCalled();
+    expect(ports.prepareDeferredSession).not.toHaveBeenCalled();
+    expect(ports.createSession).not.toHaveBeenCalled();
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
+  });
+
   it('resolves model group route, checks auth, binds model group, and records non-fatal orca errors', async () => {
     const applyModelGroupBinding = vi.fn(async () => undefined);
     const ports = makePorts({

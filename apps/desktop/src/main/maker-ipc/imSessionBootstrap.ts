@@ -1,4 +1,5 @@
 import type { Maker } from '@cindy/maker-core';
+import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
 import {
   captureDataOwnerBroadcastScope,
@@ -77,7 +78,8 @@ export async function runDirectSendProviderGroupBeforeSend(deps: {
       sessionId: deps.sessionId,
       error: error instanceof Error ? error.message : String(error),
     });
-    if (deps.signal?.aborted || error instanceof ProviderGroupMemberBlockedError) {
+    if (deps.signal?.aborted || error instanceof ProviderGroupMemberBlockedError
+      || (error instanceof Error && parseAgentErrorCode(error.message)?.code === 'MODEL_SELECTION_UNAVAILABLE')) {
       throw error;
     }
     return false;

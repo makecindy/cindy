@@ -179,6 +179,8 @@
       "off": "Desativada nesta rota",
       "unavailable": "Sem conexão, ou este modelo não pode ser escolhido agora",
       "limited": "Sem cota",
+      "belowReserve": "Atingiu a reserva mínima de cota",
+      "belowReservePercent": "Atingiu a reserva mínima de cota de {{percent}}%",
       "tight": "A cota de 5 horas está quase cheia, por isso é ignorada por agora",
       "noVision": "A mensagem tem imagens e esta fonte não consegue vê-las",
       "expiringQuota": "Restam {{left}}% da cota, redefinida a {{reset}}, por isso vai primeiro",
