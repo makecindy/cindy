@@ -124,11 +124,19 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
     } catch { return; }
   }
   const pending = new Set<Promise<void>>();
+  const settled = new Map<string, Promise<unknown>>();
+  const managerRevisions = new WeakMap<RemoteHost, symbol>();
   function observe(id: string) {
     const host = pool.get(id);
     if (!host || host.getStatus() !== 'ready') return;
+    const revision = managerRevisions.get(host);
+    const managerBusy = settled.has(id);
     const work = captureHost(host).then(async check => {
-      await Promise.allSettled([managers.observe(host, check, signal), proxy.reconcile(host, check, signal)]);
+      const checkManager = () => {
+        check();
+        if (managerRevisions.get(host) !== revision) throw new Error('SSH manager installation changed');
+      };
+      await Promise.allSettled([managerBusy ? undefined : managers.observe(host, checkManager, signal), proxy.reconcile(host, check, signal)]);
     })
       .catch(() => undefined);
     pending.add(work);
@@ -139,14 +147,15 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
     try { capture()(); } catch { return; }
     publishStatus(snapshot);
     if (snapshot.status === 'ready') observe(snapshot.config.id);
-    else if (snapshot.status === 'disconnected' || snapshot.status === 'failed') {
+    else if (snapshot.status === 'reconnecting' || snapshot.status === 'disconnected' || snapshot.status === 'failed') {
       void proxy.invalidate(snapshot.config.id).catch(() => {});
     }
   });
   for (const snapshot of pool.directory.list()) if (snapshot.status === 'ready') observe(snapshot.config.id);
-  const settled = new Map<string, Promise<unknown>>();
   function exclusive<T>(id: string, work: () => Promise<T>) {
     if (settled.has(id)) throw createIpcError('PRECONDITION_FAILED', 'An SSH installation change is already in progress');
+    const host = pool.get(id);
+    if (host) managerRevisions.set(host, Symbol());
     const promise = Promise.resolve().then(work).finally(() => settled.delete(id));
     settled.set(id, promise);
     return promise;

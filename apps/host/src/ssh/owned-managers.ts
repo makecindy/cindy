@@ -5,12 +5,12 @@ import {
   installRemoteAgent, probeCcManager, probePiManager, REMOTE_CC_MGR_BUNDLE_PATH, REMOTE_CC_MGR_PID_PATH,
   REMOTE_CC_MGR_SOCK_PATH, type RemoteHost,
 } from '@cindy/maker-remote-ssh';
-import { CC_MGR_BUNDLE_VERSION } from '@cindy/maker-cc-manager';
-import { PROTOCOL_VERSION as CC_PROTOCOL } from '@cindy/maker-cc-manager/protocol';
-import { PI_MANAGER_BUNDLE_VERSION, PROTOCOL_VERSION as PI_PROTOCOL } from '@cindy/maker-pi-manager';
+import { CC_MGR_BUNDLE_VERSION, PROTOCOL_VERSION as CC_PROTOCOL } from '@cindy/maker-cc-manager/protocol';
+import { PI_MANAGER_BUNDLE_VERSION, PROTOCOL_VERSION as PI_PROTOCOL } from '@cindy/maker-pi-manager/protocol';
 import { ensureCcDaemon } from '../../../desktop/src/main/maker-host/ccDaemonCore.js';
 import * as pi from '../../../desktop/src/main/maker-host/piManagerRpcCore.js';
 import { cleanupPiDaemons } from '../../../desktop/src/main/remote-ssh/piCleanupCore.js';
+import { shellQuoteSh } from '../../../desktop/src/main/remote-ssh/remoteSshAgentTransportCore.js';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
 import { managedSshTransport } from './managed-transport.js';
 
@@ -26,7 +26,7 @@ CMD=$(ps -p "$PID" -o command= 2>/dev/null || true)
 [ -n "$CMD" ] || exit 0
 case "$CMD" in *"${REMOTE_CC_MGR_BUNDLE_PATH}"*"--socket ${REMOTE_CC_MGR_SOCK_PATH}"*) ;; *) exit 1;; esac
 ${stop ? 'kill "$PID" || exit 1; i=0; while kill -0 "$PID" 2>/dev/null; do [ "$i" -lt 40 ] || exit 1; sleep 0.1; i=$((i+1)); done' : 'echo ALIVE'}`;
-  const result = await io.exec(script, { timeoutMs: 5_000, label: stop ? 'cc-mgr-upgrade-stop' : 'cc-mgr-alive' });
+  const result = await io.exec(`bash -c ${shellQuoteSh(script)}`, { timeoutMs: 5_000, label: stop ? 'cc-mgr-upgrade-stop' : 'cc-mgr-alive' });
   if (result.exitCode !== 0) throw new Error('Could not verify the CC manager process');
   return result.stdout.trim() === 'ALIVE';
 }

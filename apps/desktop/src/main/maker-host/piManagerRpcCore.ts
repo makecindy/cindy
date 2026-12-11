@@ -1,5 +1,6 @@
 import { Duplex } from 'node:stream';
-import { RpcClient, METHODS, type PiEnsureParams, type PiEnsureResult, type PiListResult } from '@cindy/maker-pi-manager';
+import { RpcClient } from '@cindy/maker-pi-manager/client';
+import { METHODS, type PiEnsureParams, type PiEnsureResult, type PiListResult } from '@cindy/maker-pi-manager/protocol';
 import { tailDaemonLog, probePiManager, type RemoteHost, type ExecStreamHandle } from '@cindy/maker-remote-ssh';
 import { shellQuote } from './remote-agent-file-ops.js';
 import { redactCredentialText } from './piCredentialRedaction.js';

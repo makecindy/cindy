@@ -12,9 +12,9 @@ export function managedSshTransport(host: RemoteHost, check: () => void, signal?
     },
     async execStream(command, options) {
       check();
-      const stream = await host.execStream(command, options);
+      const stream = await host.execStream(command, { ...options, signal, beforeDispatch: check });
       const abort = () => stream.kill();
-      try { check(); } catch (error) { abort(); throw error; }
+      try { signal?.throwIfAborted(); check(); } catch (error) { abort(); throw error; }
       signal?.addEventListener('abort', abort, { once: true });
       stream.onClose(() => signal?.removeEventListener('abort', abort));
       return {

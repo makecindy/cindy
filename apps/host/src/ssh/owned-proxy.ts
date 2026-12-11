@@ -64,6 +64,7 @@ export function createOwnedProxy(ports: {
         tunnels.set(host.id, { host, key, stop, handle });
       } catch (error) {
         stop.abort();
+        states.delete(host.id);
         check();
         states.set(host.id, { phase: 'error' });
         ports.changed(host);

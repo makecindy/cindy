@@ -31,18 +31,18 @@ const probe = object({ probe: object({ agentKind: kind, nodeReady: boolean, node
   installed: boolean, installedVersion: nullableText, installDir: text, binaryPath: nullableText, error: nullableText }) });
 const ok = { type: 'boolean', literal: true } as const;
 const manager = { hostId: id, agent: { ...agent, optional: true } };
-function entry(name: string, access: HostIpcEntry['access'], params: HostIpcSchema[], result: HostIpcSchema, timeoutMs?: number): HostIpcEntry {
-  return { channel: 'maker:remote-ssh:' + name, contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
+function entry(access: HostIpcEntry['access'], params: HostIpcSchema[], result: HostIpcSchema, timeoutMs?: number): Omit<HostIpcEntry, 'channel'> {
+  return { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
     nativeOnly: true, access, params, result, ...(timeoutMs ? { timeoutMs, awaitsAcceptedWork: true } : {}) };
 }
 export const CLOSED_REMOTE_SSH_MANAGEMENT_IPC = [
-  entry('list', 'read', [], list),
-  entry('reload-config', 'write', [], list),
-  entry('probe-agent', 'read', [object({ id, agentKind: kind })], probe),
-  entry('run-agent-one-shot', 'write', [object({ id, agentKind: kind, prompt: { ...text, nonBlank: true } })],
-    object({ result: object({ stdout: text, stderr: text, exitCode: { ...number, nullable: true }, signal: { ...nullableText, optional: true }, durationMs: number }) }), 180_000),
-  entry('uninstall-agent', 'write', [object({ id, agentKind: kind })], object({ ok }), 180_000),
-  entry('cc-mgr-list-pending-upgrades', 'read', [], object({ pending: array(object({ hostId: id, agent, currentVersion: text, availableVersion: text })) })),
-  entry('cc-mgr-dismiss-pending-upgrade', 'write', [object(manager)], object({ ok })),
-  entry('cc-mgr-force-upgrade', 'write', [object({ ...manager, sessionId: optionalText })], object({ ok, daemonReady: boolean }), 570_000),
+  { channel: 'maker:remote-ssh:list', ...entry('read', [], list) },
+  { channel: 'maker:remote-ssh:reload-config', ...entry('write', [], list) },
+  { channel: 'maker:remote-ssh:probe-agent', ...entry('read', [object({ id, agentKind: kind })], probe) },
+  { channel: 'maker:remote-ssh:run-agent-one-shot', ...entry('write', [object({ id, agentKind: kind, prompt: { ...text, nonBlank: true } })],
+    object({ result: object({ stdout: text, stderr: text, exitCode: { ...number, nullable: true }, signal: { ...nullableText, optional: true }, durationMs: number }) }), 180_000) },
+  { channel: 'maker:remote-ssh:uninstall-agent', ...entry('write', [object({ id, agentKind: kind })], object({ ok }), 180_000) },
+  { channel: 'maker:remote-ssh:cc-mgr-list-pending-upgrades', ...entry('read', [], object({ pending: array(object({ hostId: id, agent, currentVersion: text, availableVersion: text })) })) },
+  { channel: 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade', ...entry('write', [object(manager)], object({ ok })) },
+  { channel: 'maker:remote-ssh:cc-mgr-force-upgrade', ...entry('write', [object({ ...manager, sessionId: optionalText })], object({ ok, daemonReady: boolean }), 570_000) },
 ] as const;

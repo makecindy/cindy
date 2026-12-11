@@ -100,6 +100,8 @@ export interface ExecStreamOpts {
   pty?: boolean;
   env?: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
+  beforeDispatch?(): void;
 }
 
 export const DEFAULT_REMOTE_FORWARD_PORT_BASE = 17893;
@@ -666,6 +668,7 @@ export class RemoteHost {
   }
 
   async execStream(cmd: string, opts?: ExecStreamOpts): Promise<ExecStreamHandle> {
+    opts?.signal?.throwIfAborted();
     const client = this.requireReady();
     return await new Promise<ExecStreamHandle>((resolve, reject) => {
       const execOpts: { pty?: boolean | object; env?: Record<string, string> } = {};
@@ -674,27 +677,33 @@ export class RemoteHost {
 
       let settled = false;
       let timer: NodeJS.Timeout | undefined;
-      const cleanup = (): void => {
-        if (timer) { clearTimeout(timer); timer = undefined; }
+      const complete = () => {
+        if (settled) return false;
+        settled = true;
+        clearTimeout(timer);
+        opts?.signal?.removeEventListener('abort', abort);
+        return true;
       };
+      const fail = (error: unknown) => { if (complete()) reject(error); };
+      const abort = () => fail(opts?.signal?.reason);
       if (opts?.timeoutMs && opts.timeoutMs > 0) {
-        timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          reject(new Error(`execStream setup timed out after ${opts.timeoutMs}ms`));
-        }, opts.timeoutMs);
+        timer = setTimeout(() => fail(new Error(`execStream setup timed out after ${opts.timeoutMs}ms`)), opts.timeoutMs);
         timer.unref?.();
       }
-      client.exec(cmd, execOpts, (err, channel) => {
-        if (settled) {
-          try { channel?.close(); } catch { }
-          return;
-        }
-        settled = true;
-        cleanup();
-        if (err) return reject(err);
-        resolve(wrapChannel(channel));
-      });
+      try {
+        opts?.signal?.addEventListener('abort', abort, { once: true });
+        opts?.beforeDispatch?.();
+        opts?.signal?.throwIfAborted();
+        client.exec(cmd, execOpts, (err, channel) => {
+          if (!complete()) {
+            if (opts?.signal?.aborted) { try { channel?.signal('TERM'); } catch { } }
+            try { channel?.close(); } catch { }
+            return;
+          }
+          if (err) return reject(err);
+          resolve(wrapChannel(channel));
+        });
+      } catch (error) { fail(error); }
     });
   }
 
