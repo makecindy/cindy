@@ -35,7 +35,6 @@ export struct CompanionProfileSheet {
   @State private profile?: CompanionProfileSnapshot = undefined;
   @State private failure: string = '';
   @State private receipt: string = '';
-  // Memory tertiary state
   @State private memoryQuery: string = '';
   @State private memoryGroups: CompanionMemoryGroup[] = [];
   @State private memoryEnabled: boolean = true;
@@ -44,11 +43,9 @@ export struct CompanionProfileSheet {
   @State private editingMemory: boolean = false;
   @State private draftMemTitle: string = '';
   @State private draftMemBody: string = '';
-  // Form tertiary state
   @State private activePanel?: CompanionProfilePanel = undefined;
   @State private textValues: Record<string, string> = {};
   @State private boolValues: Record<string, boolean> = {};
-  // Cloud home switch tertiary state
   @State private homeTargets: OptionItem[] = [];
   @State private homeTargetsLoading: boolean = false;
 

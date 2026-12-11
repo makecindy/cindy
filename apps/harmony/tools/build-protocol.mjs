@@ -185,7 +185,6 @@ const bundle = await build({
       export { isSharedTaskPeer } from './packages/device-link/src/sharedTaskPeer.ts';
       export { hasBotGroupCollection, botGroupMemberLinks, botGroupResourceRef, botGroupChatDataFromResource, BOT_GROUP_CLIENT_PRIMITIVES } from './apps/mobile/src/session/botGroupRemote.ts';
       export { createConversationListState } from './packages/maker-shared/src/chatConversationList.ts';
-      // Initialize the pronunciation dictionary on the first filtered search, outside app startup.
       export function createRoomMemberSearch(members) {
         return require('./packages/maker-shared/src/botGroupMemberSearch.ts').createBotGroupMemberSearch(members);
       }

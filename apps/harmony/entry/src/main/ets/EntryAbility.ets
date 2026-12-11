@@ -17,7 +17,7 @@ export default class EntryAbility extends UIAbility {
 
   private async loadWindow(stage: window.WindowStage): Promise<void> {
     try { await stage.getMainWindowSync().setWindowLayoutFullScreen(true); }
-    catch { /* Safe-area layout also works in a non-fullscreen window. */ }
+    catch {}
     await stage.loadContent('pages/Index');
     restoreInterface(this.context);
   }

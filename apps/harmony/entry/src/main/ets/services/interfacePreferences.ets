@@ -27,7 +27,6 @@ function typeScale(choice: TextSizeChoice): number {
   }
 }
 
-// ArkUI applies the system font scale to fp. The two local choices are relative to that same baseline.
 function applyTextSizes(ui: TextSizeChoice, message: TextSizeChoice): void {
   AppStorage.setOrCreate('interfaceTextSize', ui);
   AppStorage.setOrCreate('messageTextSize', message);
@@ -50,7 +49,6 @@ function colorMode(value: DisplayMode): ConfigurationConstant.ColorMode {
   return ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
 }
 
-// Keep the user's choice separate from the language actually used to render the app.
 let languageOverrideInProcess = false;
 let appliedLanguage = '';
 
@@ -105,7 +103,7 @@ export function restoreInterface(context: common.UIAbilityContext): void {
     voiceLang = prefs.getSync('voiceLanguage', 'auto');
     speakerFilter = prefs.getSync('speakerFilterEnabled', 'false');
     diagnostics = prefs.getSync('diagnosticsEnabled', 'false');
-  } catch { /* Start with system settings if local preferences are unavailable. */ }
+  } catch {}
   applyTextSizes(uiSize, messageSize);
   const selectedMode: DisplayMode = mode === 'light' || mode === 'dark' ? mode : 'system';
   const selectedLanguage: InterfaceLanguage = interfaceLanguages.find((choice: InterfaceLanguage) => choice === language) || 'system';

@@ -17,7 +17,8 @@ import {
 import { request } from './platform';
 import { feedbackError } from './interfaceFeedback';
 import { questionFollowUpInput } from './taskQuestions';
-import { hasMessageContent, taskPage } from './taskModel';
+import { decisionFor, hasMessageContent, presentCards, taskPage } from './taskModel';
+import { messageMedia } from './media';
 
 const unavailable = new Set([
   'FORBIDDEN',
@@ -329,19 +330,22 @@ export class GuestTasks {
   async stop() {
     const a = this.active;
     if (!a) throw feedbackError('guest_closed');
-    await this.invoke(a, 'maker:stop', [a.task]);
+    await this.invoke(a, 'maker:input:stop', [a.task, { keepQueue: true, pauseQueue: true }]);
   }
   async pendingApprovals() {
     const a = this.active;
     if (!a) return [];
     try {
-      const list = await this.invoke(a, 'maker:pending-approvals:list', [a.task]);
-      if (!Array.isArray(list)) return [];
-      return list.filter((item) => item && typeof item.requestId === 'string').map((item) => ({
-        id: item.requestId,
-        title: String(item.toolName || item.title || 'Approval'),
-        detail: String(item.description || item.summary || item.command || ''),
-      }));
+      const rows = await this.invoke(a, 'maker:get-pending-interactions', [a.task]);
+      const entries = Array.isArray(rows) ? rows.filter((entry) => entry?.request?.requestId) : [];
+      a.requests = entries;
+      return presentCards(entries, new Map(), new Map())
+        .filter((card) => card.kind === 'permission' || card.kind === 'plan_review')
+        .map((card) => ({
+          id: card.id,
+          title: card.title || 'Approval',
+          detail: [card.detail, card.code].filter(Boolean).join('\n'),
+        }));
     } catch {
       return [];
     }
@@ -349,7 +353,13 @@ export class GuestTasks {
   async resolveApproval(requestId, approved) {
     const a = this.active;
     if (!a || !requestId) throw feedbackError('guest_closed');
-    await this.invoke(a, 'maker:approval:respond', [a.task, requestId, { approved: !!approved }]);
+    const req = (a.requests || []).find((entry) => entry?.request?.requestId === requestId)?.request;
+    const choice = approved ? 'allow' : 'deny';
+    const decision = req ? decisionFor(req, undefined, choice) : { kind: 'permission', behavior: choice };
+    await this.invoke(a, 'maker:resolve-interaction', [requestId, decision]);
+    if (Array.isArray(a.requests)) {
+      a.requests = a.requests.filter((entry) => entry?.request?.requestId !== requestId);
+    }
   }
   async pickAttachments(kind, existing = []) {
     const a = this.active;
@@ -382,21 +392,30 @@ export class GuestTasks {
   async send(text, followUp, attachments = []) {
     const a = this.active;
     text = (text || '').trim();
-    const files = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
-    if (!a?.agentKind || (!text && !files.length) || a.sending || (a.pending &&
+    const selected = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+    if (!a?.agentKind || (!text && !selected.length) || a.sending || (a.pending &&
         (a.pending.text !== text || a.pending.followUpId !== followUp?.id))) throw feedbackError('action_unavailable');
     a.pending ??= { text, clientId: followUp?.id || util.generateRandomUUID(true), followUpId: followUp?.id, createdAt: new Date().toISOString() };
     const { clientId, createdAt } = a.pending;
+    const { images, files } = messageMedia(selected);
     a.sending = true;
     try {
       const payload = {
+        ...(selected.length ? { files: selected } : {}),
         clientId,
         text: followUp?.modelText || text,
-        uiLanguage: this.app.locale,
+        uiLanguage: this.app.locale || 'zh-CN',
         createOpts: { agentKind: a.agentKind },
-        persistedContent: JSON.stringify(files.length ? { text, attachments: files } : { text }),
-        chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt, ...(files.length ? { attachments: files } : {}) },
-        ...(files.length ? { attachments: files } : {}),
+        persistedContent: JSON.stringify(selected.length ? { text, images, files } : { text }),
+        chatMessage: {
+          clientId,
+          role: 'user',
+          content: text,
+          ...(images.length ? { images } : {}),
+          ...(files.length ? { files } : {}),
+          isStreaming: false,
+          createdAt,
+        },
       };
       await this.invoke(a, 'maker:input:enqueue', [
         a.task,

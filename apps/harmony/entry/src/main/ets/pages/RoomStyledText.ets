@@ -39,7 +39,6 @@ export struct RoomStyledText {
       if (id) {
         styles.push({ start, length, styledKey: StyledStringKey.GESTURE, styledValue: new GestureStyle({
           onClick: (event: ClickEvent) => this.onMember(id, event.windowX ?? this.centerX, event.windowY ?? this.centerY),
-          // A StyledString long press may omit fingerList. The native text's touch has the window point.
           onLongPress: () => this.onMember(id, this.touchX ?? this.centerX, this.touchY ?? this.centerY)
         }) });
       } else if (url) {

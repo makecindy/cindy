@@ -22,7 +22,7 @@ export struct AnswerFormula {
         const value = Number(await this.controller.runJavaScript('document.getElementById("root").getBoundingClientRect().height'));
         if (value > 0 && Number.isFinite(value)) this.boxHeight = Math.max(32,Math.min(620,value+4));
       }
-    } catch { /* The surface may be recycled during paint. */ }
+    } catch {}
   }
   aboutToDisappear(): void { this.mounted=false; this.revision++; }
   build() {

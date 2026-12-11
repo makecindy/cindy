@@ -1,7 +1,5 @@
 import { Row as MessageRow } from '../services/workspace';
 
-// Task dragging detaches after 8 vp and reattaches within 24 vp on the way back.
-// Group conversations use a single 48 vp band, as on Android.
 @Observed
 export class MessageScrollPosition {
   following: boolean = true;
@@ -47,7 +45,6 @@ export class MessageScrollPosition {
     if (!tail) { this.pin(); return; }
     if (this.following || !previous || previous.id === tail.id) return;
     if (room) {
-      // Server rooms page by sequence. Computer-hosted rooms send an ordered snapshot.
       const seen = previous.seq ? BigInt(previous.seq) : undefined;
       const anchor = seen === undefined ? rows.findIndex((row: MessageRow) => row.id === previous.id) : -1;
       const incoming = rows.some((row: MessageRow, index: number) => {

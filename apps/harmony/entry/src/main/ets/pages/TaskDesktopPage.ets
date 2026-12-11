@@ -41,7 +41,6 @@ export struct TaskDesktopPage {
   private viewEpoch: number = 0;
   private async webValue(expression: string): Promise<string> {
     const value = await this.web.runJavaScript(expression);
-    // ArkWeb versions differ on whether string results carry JSON quoting.
     return value.startsWith('"') ? JSON.parse(value) as string : value;
   }
   private async stream(viewer:DesktopViewer):Promise<void> {

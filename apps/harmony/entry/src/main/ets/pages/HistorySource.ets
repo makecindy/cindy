@@ -29,8 +29,6 @@ export class HistorySource implements IDataSource {
   replace(rows: Row[]): void {
     const previous = this.rows;
     if (previous === rows) return;
-    // A text delta normally replaces one visible row. Preserve the other list
-    // items and the scroll position while that answer grows.
     if (previous.length === rows.length) {
       const index = rows.findIndex((row: Row, i: number) => row !== previous[i]);
       if (index < 0) return;
@@ -42,8 +40,6 @@ export class HistorySource implements IDataSource {
         return;
       }
     }
-    // Reuse unchanged list items on a history refresh. Never use the transcript
-    // itself as a framework key, even when a saved call is updated in place.
     const prior = new Map<string, Row>();
     previous.forEach((row: Row) => { prior.set(row.id, row); });
     const keys = new Map<string, number>();

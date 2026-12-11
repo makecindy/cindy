@@ -63,7 +63,6 @@ struct AnswerItem {
   send: (id:string)=>void = ()=>{};
   openLink: (url:string)=>void = ()=>{};
   build() {
-    // A keyed ForEach keeps the control and its focus. Read its current model by ID on every update.
     AnswerNode({node:this.items.get(this.initial.id) || this.initial, card:this.card, ink:this.ink,images:this.images,linked:this.linked,
       change:this.change, send:this.send, openLink:this.openLink})
   }

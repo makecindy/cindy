@@ -258,7 +258,6 @@ export struct HomeManagementPage {
   }
   @Builder devicePages() {
     Stack() {
-      // Keep the native list mounted so Back returns to the same device and scroll offset.
       DeviceManagementList({rows:this.rows,locale:this.locale,busy:this.busy,failed:!!this.problem,
         offlineExpanded:$offlineExpanded,otherExpanded:$otherExpanded,scroller:this.listScroller,
         refresh:()=>this.run(async(s:ManagementView)=>{this.rows=await s.list();}),

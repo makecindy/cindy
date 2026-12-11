@@ -119,7 +119,6 @@ struct Index {
   @State @Watch('scheduleRoutes') groupProfileKey: string = '';
   private paths: NavPathStack = new NavPathStack();
   private routesScheduled: boolean = false;
-  // ForEach keeps a task's native row when the workspace replaces its immutable snapshot.
   @State private homeTasks: Map<string, Item> = new Map();
   private lastHomeIndex?: Item[];
   private homeScroller = new ListScroller();
@@ -218,7 +217,7 @@ struct Index {
       if(seq===this.treeQuery && this.view.device===host && this.project===project){
         this.treeChoice=choice; this.sourceBranch=choice?.sourceBranch || '';
       }
-    } catch { /* Older computers do not offer recoverable worktrees. */ }
+    } catch {}
   }
   private async selectWorktree(on:boolean):Promise<void>{
     const seq=++this.treeQuery,host=this.view.device,project=this.project;
@@ -281,7 +280,6 @@ struct Index {
     this.historySource.replace(state.messages);
     if (state.device !== this.view.device || switched) this.creating = false;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
-      // Restoring the last home computer can finish after an external invitation opens.
       const keepAccountPage = !!state.account && state.account === this.view.account &&
         (this.panel === 'shared-guest' || this.panel.startsWith('manage-'));
       this.taskQuery = ''; this.searchHit = ''; this.searchIds = []; this.linkedFile = undefined;
@@ -433,7 +431,7 @@ struct Index {
       win.setWindowBackgroundColor(background);
       await win.setWindowSystemBarProperties({ statusBarColor: this.view.account ? '#00000000' : background, navigationBarColor: this.view.account ? '#00000000' : background,
         statusBarContentColor: foreground, navigationBarContentColor: foreground });
-    } catch { /* A window can disappear during a theme or account transition. */ }
+    } catch {}
   }
 
   private async run(action: () => Promise<void>): Promise<void> {
@@ -445,7 +443,6 @@ struct Index {
     finally { this.busy = false; }
   }
 
-  // The workspace owns task and draft lifetime. Project its settled state into ArkUI's page stack.
   @State private pageVisible: boolean = true;
 
   private scheduleRoutes(): void {
@@ -616,7 +613,6 @@ struct Index {
         }
       }
     } catch {
-      // The page retains the thumbnail and offers a retry for this selection.
     } finally { if (revision === this.previewGeneration) this.previewLoading = false; }
   }
 
@@ -1190,7 +1186,6 @@ struct Index {
     if (!items.length) return;
     const current = ():boolean => this.sharingRows && this.view.task === task && this.view.device === device;
     const ui = this.getUIContext();
-    // Include off-screen images, even when LazyForEach has never mounted their rows.
     const inline = galleryItems(items);
     for (let offset=0; offset<inline.length && current(); offset+=3) {
       await Promise.all(inline.slice(offset,offset+3).map((f:MediaInfo) => this.workspace.thumbnail(f,current,false)));
@@ -1198,7 +1193,6 @@ struct Index {
     if (!current()) return;
     const height = items.reduce((total:number,row:Item) => total + 64 + 220*(row.media?.length || 0) +
       (row.messageText || row.title).split('\n').reduce((sum:number,line:string) => sum + Math.max(1,Math.ceil(line.length/17))*24*this.messageScale,0),64);
-    // Android caps exports at 12 megapixels. Size the off-screen bitmap before allocation.
     if (height*360>12000000) throw new Error(ui.getHostContext()!.resourceManager.getStringSync($r('app.string.share_too_long').id));
     const scale = Math.min(1,Math.sqrt(12000000/(ui.vp2px(360)*ui.vp2px(height))));
     const pixels = await ui.getComponentSnapshot().createFromBuilder(() => this.poster(items),350,true,{scale:scale});
@@ -1294,7 +1288,6 @@ struct Index {
     Stack({ alignContent: Alignment.BottomEnd }) {
       this.taskHistory()
       if (this.historyPosition.away || this.historyPosition.unread) {
-        // The screen already separates history and the composer by 6 vp.
         JumpToBottomButton({ unread: this.historyPosition.unread, bottomInset: 6,
           rightInset: this.composerInset + COMPOSER_TRAILING_INSET + (COMPOSER_BUTTON_SIZE - JUMP_SIZE) / 2,
           onTap: () => { this.historyPosition.jump(this.scroll, this.lastTaskItem()); } })
@@ -3363,7 +3356,6 @@ struct Index {
         SymbolGlyph($$.item.status === 'archived' ? $r('sys.symbol.archivebox') : $$.item.lead ? $r('sys.symbol.person_2') : $r('sys.symbol.link'))
           .fontSize($$.item.lead && $$.item.status !== 'archived' ? 20 : 18).fontColor([this.taskMarkColor($$.item)])
       } else if ($$.item.agentKind === 'codex' || $$.item.agentKind === 'pi' || $$.item.agentKind === 'cc' || $$.item.agentKind === 'claude-code') {
-        // Tint the painted SVG pixels, preserving open strokes and transparent interiors.
         Stack() {
           Image($$.item.agentKind === 'codex' ? $r('app.media.agent_codex') : $$.item.agentKind === 'pi' ? $r('app.media.agent_pi') : $r('app.media.agent_claude'))
             .width('100%').height('100%')
@@ -3390,7 +3382,6 @@ struct Index {
         }
       }
     }.width(24).height(24)
-      // Android places the mark 5 dp above the row center when a preview is visible.
       .translate({ y: this.taskHasPreview($$.item) ? -5 : 0 }).id('identity-' + $$.item.id).accessibilityText(this.taskIdentity($$.item))
   }
 

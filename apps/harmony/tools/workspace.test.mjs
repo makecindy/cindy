@@ -3927,10 +3927,13 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
     closeLink: async () => {},
     invoke: async (peer, { channel, args }) => {
       peerCalls.push([peer, channel, args]);
-      if (channel === 'maker:pending-approvals:list') {
-        return { ok: true, result: [{ requestId: 'req-1', toolName: 'Bash', command: 'ls' }] };
+      if (channel === 'maker:get-pending-interactions') {
+        return {
+          ok: true,
+          result: [{ request: { requestId: 'req-1', kind: 'permission', toolName: 'Bash', input: { command: 'ls' } } }],
+        };
       }
-      if (channel === 'maker:approval:respond' || channel === 'maker:input:enqueue' || channel === 'maker:stop') {
+      if (channel === 'maker:resolve-interaction' || channel === 'maker:input:enqueue' || channel === 'maker:input:stop') {
         return { ok: true, result: { ok: true } };
       }
       return { ok: true, result: {} };
@@ -3951,27 +3954,51 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   assert.equal(approvals.length, 1);
   assert.equal(approvals[0].id, 'req-1');
   await app.guestTasks.resolveApproval('req-1', true);
-  assert.ok(peerCalls.some(([, ch, a]) => ch === 'maker:approval:respond' && a[1] === 'req-1' && a[2].approved === true));
+  assert.ok(
+    peerCalls.some(
+      ([, ch, a]) =>
+        ch === 'maker:resolve-interaction' &&
+        a[0] === 'req-1' &&
+        a[1]?.kind === 'permission' &&
+        a[1]?.behavior === 'allow',
+    ),
+  );
 
-  const att = { id: 'att-1', name: 'spec.png', mimeType: 'image/png', size: 120 };
+  const imgAtt = {
+    id: 'att-1', name: 'spec.png', path: 'cindy-attachment://oss/spec', mimeType: 'image/png',
+    size: 120, sha256: 'abc', category: 'image',
+  };
+  const docAtt = {
+    id: 'att-2', name: 'notes.txt', path: 'cindy-attachment://oss/notes', mimeType: 'text/plain',
+    size: 80, sha256: 'def', category: 'text',
+  };
   let guestTransfer;
   app.native = {
-    pickFile: async () => ['file://spec.png'],
-    uploadFile: async (_ctx, _uri, _tok, transfer) => {
+    pickFile: async () => ['file://spec.png', 'file://notes.txt'],
+    uploadFile: async (_ctx, uri, _tok, transfer) => {
       guestTransfer = transfer;
-      return att;
+      return uri.endsWith('spec.png') ? imgAtt : docAtt;
     },
   };
   const pickedAtts = await app.guestTasks.pickAttachments('image');
-  assert.equal(pickedAtts.length, 1);
+  assert.equal(pickedAtts.length, 2);
   assert.ok(guestTransfer?.tickets instanceof Map);
   await app.guestTasks.send('Look at this', undefined, pickedAtts);
   const enq = peerCalls.find(([, ch]) => ch === 'maker:input:enqueue');
-  assert.equal(enq[2][1].attachments.length, 1);
-  assert.equal(enq[2][1].attachments[0].id, 'att-1');
+  assert.equal(enq[2][1].attachments, undefined);
+  assert.equal(enq[2][1].files.length, 2);
+  assert.equal(enq[2][1].files[0].id, 'att-1');
+  assert.equal(enq[2][1].chatMessage.images.length, 1);
+  assert.equal(enq[2][1].chatMessage.images[0].url, 'cindy-attachment://oss/spec');
+  assert.equal(enq[2][1].chatMessage.files.length, 1);
+  assert.equal(enq[2][1].chatMessage.files[0].path, 'cindy-attachment://oss/notes');
+  const persisted = JSON.parse(enq[2][1].persistedContent);
+  assert.equal(persisted.attachments, undefined);
+  assert.equal(persisted.images.length, 1);
+  assert.equal(persisted.files.length, 1);
 
   await app.guestTasks.stop();
-  assert.ok(peerCalls.some(([, ch]) => ch === 'maker:stop'));
+  assert.ok(peerCalls.some(([, ch, a]) => ch === 'maker:input:stop' && a[0] === 'sess-1' && a[1]?.keepQueue === true));
 
   await app.guestTasks.leave('st-1');
   assert.equal(app.guestTasks.active, undefined);

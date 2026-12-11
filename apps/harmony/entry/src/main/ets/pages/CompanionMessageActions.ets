@@ -15,8 +15,6 @@ export struct MessageActionGlyph {
   }
 }
 
-// A disabled native Button dims its entire subtree. Draw the tertiary glyph beside it
-// so group actions keep the same contrast while accessibility still exposes a disabled button.
 @Component
 struct DisabledGroupMessageAction {
   @Prop icon: Resource;

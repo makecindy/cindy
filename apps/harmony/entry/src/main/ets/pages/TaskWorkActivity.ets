@@ -24,7 +24,6 @@ export struct TaskWorkActivity {
       fontWeight: token.kind === 'strong' ? FontWeight.Bold : FontWeight.Normal,
       fontFamily: token.kind === 'code' ? 'monospace' : undefined
     }), 0);
-    // Measure before reserving a chevron so adding it cannot change the decision.
     this.wraps = width > ui.vp2px(this.headerWidth - 2 * 8 - 16 - 6);
   }
 

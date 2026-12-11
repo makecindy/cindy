@@ -84,7 +84,6 @@ export struct AttachmentPreviewPage {
     const kind = this.kind();
     const isPdf = kind === 'pdf';
     if (!this.source || this.imageFile() || !(isPdf || kind === 'code' || kind === 'text')) return;
-    // Keep automatic native reads within the same budget as the mobile document preview.
     if (!this.file.size || this.file.size > (isPdf ? 30 * 1024 * 1024 : 64 * 1024)) return;
     this.reading = true;
     let asset: PreviewAsset | undefined;
@@ -122,7 +121,6 @@ export struct AttachmentPreviewPage {
       });
       if (!this.alive || revision !== this.generation) return;
       await useOriginal(this.context(), file, asset, action);
-      // The receiving app may read its URI after its sheet closes. Staging cleanup releases the hand-off copy.
       if (action === 'share' || action === 'open') asset = undefined;
     } catch { if (this.alive && revision === this.generation) this.getUIContext().getPromptAction().showToast({ message: $r('app.string.operation_failed') }); }
     finally {

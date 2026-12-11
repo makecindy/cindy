@@ -1,7 +1,6 @@
 import { TextModifier } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
-// Keep the native back button, title layout and scroll binding when changing text size.
 export function titleTypography(scale: number, backgroundColor?: ResourceColor): NavigationTitleOptions {
   const options: NavigationTitleOptions = { backgroundColor };
   if (deviceInfo.sdkApiVersion >= 13) {

@@ -6,8 +6,6 @@ import fileUri from '@ohos.file.fileuri';
 import systemShare from '@hms.collaboration.systemShare';
 import { cleanExpiredShares, newShareImagePath, scheduleShareCleanup } from '../services/nativeMedia';
 
-// Only the message body is captured. Share targets receive a temporary system file grant
-// backed by a staging PNG kept during the share retention window and swept afterward.
 export async function shareMessageImage(ui: UIContext, control: string): Promise<void> {
   await sharePixels(ui, await ui.getComponentSnapshot().get(control));
 }

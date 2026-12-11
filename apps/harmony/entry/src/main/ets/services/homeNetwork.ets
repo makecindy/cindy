@@ -1,7 +1,5 @@
 import { connection } from '@kit.NetworkKit';
 
-// Only observe while the home ability is visible. Recheck the default network on a
-// loss event: another transport may already have replaced the one that disappeared.
 export class HomeNetwork {
   private monitor?: connection.NetConnection;
   private registered: boolean = false;

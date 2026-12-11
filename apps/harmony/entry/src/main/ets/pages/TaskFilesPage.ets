@@ -25,7 +25,7 @@ function previewKind(path: string): string {
     if (mime.startsWith('image/')) return 'image';
     if (mime.startsWith('audio/')) return 'audio';
     if (mime.startsWith('video/')) return 'video';
-  } catch { /* Other extensions use the text/binary reader. */ }
+  } catch {}
   return /\.(docx?|xlsx?|pptx?)$/i.test(path) ? 'document' : 'text';
 }
 
