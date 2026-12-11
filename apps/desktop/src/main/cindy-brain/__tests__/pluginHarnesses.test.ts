@@ -406,13 +406,15 @@ describe('plugin harness registry', () => {
     const key = 'dsh-plugin:dsh';
 
     const preLoginRead = registry.readUsage(key);
+    const forcedRead = registry.readUsage(key, undefined, { force: true });
+    expect(read).toHaveBeenCalledTimes(1);
     await registry.loginAccount(key, undefined, 'api-key', 'sk-new-account');
 
     expect(await registry.readUsage(key)).toEqual(newUsage);
     expect(read).toHaveBeenCalledTimes(2);
 
     releaseOld(oldUsage);
-    expect(await preLoginRead).toBeNull();
+    expect(await Promise.all([preLoginRead, forcedRead])).toEqual([null, null]);
     expect(await registry.readUsage(key)).toEqual(newUsage);
     expect(read).toHaveBeenCalledTimes(2);
   });

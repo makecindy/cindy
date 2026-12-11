@@ -98,6 +98,7 @@ const {
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
   onLocalPluginAccountQuotaModelsChanged,
+  pluginUsageState,
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
@@ -439,6 +440,53 @@ describe('plugin engine account pool', () => {
     } finally {
       read.mockRestore();
     }
+  });
+
+  it('uses the last successful quota read to decide when an ordinary send consults the registry again', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const snapshot = { updatedAt: start, windows: [{ label: 'Weekly', remainingPercent: 70 }] };
+    const recovered = { updatedAt: start + 320_000, windows: [{ label: 'Weekly', remainingPercent: 0 }] };
+    const read = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async (_key, _dir, options) => {
+      if (now >= start + 20_000 && now < recovered.updatedAt) {
+        if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
+        return snapshot;
+      }
+      const usage = now >= recovered.updatedAt ? recovered : snapshot;
+      options?.onProbeResult?.(usage, now);
+      return usage;
+    });
+    try {
+      const send = () => refreshPluginEngineAccountForSend(ENGINE, B);
+      await send();
+      now += 20_000;
+      const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, refreshUsageAccountId: B });
+      expect(view.accounts.find(account => account.id === B)?.usage?.plugin).toEqual(snapshot);
+      now = start + 59_999;
+      await send();
+      expect(read).toHaveBeenCalledTimes(2);
+      now++;
+      await send();
+      expect(read).toHaveBeenCalledTimes(3);
+      now = recovered.updatedAt - 1;
+      await send();
+      now++;
+      await send();
+      expect(read).toHaveBeenCalledTimes(5);
+      expect(listPluginEnginePoolSources(PROVIDER, 'default')?.find(account => account.id === B)?.usable).toBe(false);
+    } finally {
+      read.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it('stops applying a depleted quota window at its exact reset time', () => {
+    const resetsAt = 1_000_000;
+    const usage = { updatedAt: resetsAt - 1000, windows: [{ label: 'Weekly', remainingPercent: 0, resetsAt }] };
+    expect(pluginUsageState(usage, undefined, resetsAt - 1)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(usage, undefined, resetsAt)).toMatchObject({ limited: false, resetAtMs: null });
   });
 
   it('returns the selected quota before its model scopes and keeps the last reading on timeout', async () => {
