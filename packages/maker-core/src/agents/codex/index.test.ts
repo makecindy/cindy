@@ -38731,4 +38731,62 @@ describe('live review app-server transport', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('sends localAudio only when Codex is 0.177.0+ and the active model supports audio input', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-local-audio-'));
+    const audioPath = path.join(dir, 'voice.mp3');
+    await fs.writeFile(audioPath, Buffer.from('mp3-bytes'));
+
+    const runCase = async (userAgent: string, supportsAudio: boolean): Promise<TurnStartParams['input']> => {
+      MockCodexTransport.userAgent = userAgent;
+      const starts: TurnStartParams['input'][] = [];
+      MockCodexTransport.onCreate = (transport) => {
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+          const request = JSON.parse(line);
+          if (request.method !== Method.TurnStart) return write(line);
+          starts.push(request.params.input);
+          const { threadId } = request.params;
+          transport.emitMockLine({ id: request.id, result: { turn: { id: 'turn-audio' } } });
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: 'turn-audio', status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-audio', status: 'completed' } } });
+        });
+      };
+      const agent = new CodexAgent(createDeps({}, {
+        resolveCodexModelSupportsAudioInput: () => supportsAudio,
+      }));
+      try {
+        const handle = await agent.startSession({ sessionId: `audio-${userAgent}-${supportsAudio}`, workingDir: dir, model: 'gpt-6.3-astra' });
+        await handle.send({
+          type: 'user',
+          content: [
+            { type: 'text', text: 'Summarize this clip' },
+            { type: 'file', path: audioPath, mimeType: 'audio/mpeg' },
+          ],
+        });
+        expect(starts).toHaveLength(1);
+        return starts[0]!;
+      } finally {
+        await agent.dispose();
+      }
+    };
+
+    try {
+      const nativeInput = await runCase('codex-rs/0.177.1', true);
+      expect(nativeInput).toEqual([
+        { type: 'text', text: 'Summarize this clip' },
+        { type: 'localAudio', path: audioPath },
+      ]);
+
+      const oldCodexInput = await runCase('codex-rs/0.176.9', true);
+      expect(oldCodexInput.some((item) => item.type === 'localAudio')).toBe(false);
+      expect(oldCodexInput).toEqual([{ type: 'text', text: expect.stringContaining('# Files mentioned by the user:') }]);
+
+      const nonAudioModelInput = await runCase('codex-rs/0.177.1', false);
+      expect(nonAudioModelInput.some((item) => item.type === 'localAudio')).toBe(false);
+      expect(nonAudioModelInput).toEqual([{ type: 'text', text: expect.stringContaining('# Files mentioned by the user:') }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

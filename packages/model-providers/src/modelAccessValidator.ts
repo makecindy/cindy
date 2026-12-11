@@ -1192,6 +1192,7 @@ function registryEntryError(
               ? [
                   "modelRef",
                   "supportsImageInput",
+                  "supportsAudioInput",
                   "mode",
                   "modalities",
                   "officialDocs",
@@ -1271,6 +1272,12 @@ function registryEntryError(
     typeof value.supportsImageInput !== "boolean"
   ) {
     return `${path}.supportsImageInput must be a boolean when present`;
+  }
+  if (
+    value.supportsAudioInput !== undefined &&
+    typeof value.supportsAudioInput !== "boolean"
+  ) {
+    return `${path}.supportsAudioInput must be a boolean when present`;
   }
   for (const key of ["supportsFastMode", "defaultEnabled"] as const) {
     if (value[key] !== undefined && typeof value[key] !== "boolean") {

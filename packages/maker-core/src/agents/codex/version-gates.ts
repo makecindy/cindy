@@ -39,3 +39,7 @@ export function supportsCodexForkExcludeTurns(userAgent: string | undefined): bo
 export function supportsCodexNativeTurnFork(userAgent: string | undefined): boolean {
   return supportsCodexForkExcludeTurns(userAgent);
 }
+
+export function supportsCodexLocalAudioInput(userAgent: string | undefined): boolean {
+  return codexUserAgentAtLeast(userAgent, [0, 177, 0]);
+}

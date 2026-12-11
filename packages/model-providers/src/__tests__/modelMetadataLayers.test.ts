@@ -4,6 +4,7 @@ import {
   expandedRegistryEntries,
   applyModelMetadata,
   catalogModelMetadata,
+  mergeModelMetadata,
   pickModelMetadata,
 } from "../modelMetadataLayers.js";
 import type { CatalogModel } from '../types.js';
@@ -480,5 +481,40 @@ it.each([true, false])(
         }).ok,
       ).toBe(false);
     }
+  },
+);
+
+it.each([true, false])(
+  "accepts V4 entry audio capability %s, syncs modalities, and strips it from legacy entries",
+  (audio) => {
+    const r = structuredClone(registry);
+    r.models[0].supportsAudioInput = audio;
+    expect(parseModelRegistry(r).ok).toBe(true);
+    expect(
+      resolveModelMetadata(r, "supplier", "model").supportsAudioInput,
+    ).toBe(audio);
+    expect(
+      resolveModelMetadata(r, "supplier", "model", {
+        supportsAudioInput: !audio,
+      }).supportsAudioInput,
+    ).toBe(!audio);
+    r.models[0].routes[0].forceOverrides!.supportsAudioInput = audio;
+    expect(
+      resolveModelMetadata(r, "supplier", "model", {
+        supportsAudioInput: !audio,
+      }).supportsAudioInput,
+    ).toBe(audio);
+    const synced = mergeModelMetadata(
+      { modalities: { input: ["text", "image"], output: ["text"] } },
+      { supportsAudioInput: audio },
+    );
+    expect(synced.modalities?.input.includes("audio")).toBe(audio);
+    const expanded = expandedRegistryEntries(r);
+    expect(expanded[0]).not.toHaveProperty("supportsAudioInput");
+    const invalid = structuredClone(r) as unknown as {
+      models: Record<string, unknown>[];
+    };
+    invalid.models[0].supportsAudioInput = "true";
+    expect(parseModelRegistry(invalid).ok).toBe(false);
   },
 );

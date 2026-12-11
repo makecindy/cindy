@@ -1,7 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { toAppServerInput } from '../../../../../packages/maker-core/src/agents/codex/index';
+import {
+  CODEX_LOCAL_AUDIO_MAX_BYTES,
+  toAppServerInput,
+} from '../../../../../packages/maker-core/src/agents/codex/index';
+import { supportsCodexLocalAudioInput } from '../../../../../packages/maker-core/src/agents/codex/version-gates';
 import type { UserMessage } from '../../../../../packages/maker-core/src/types/common';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-input-'));
+  tempDirs.push(dir);
+  return dir;
+}
 
 describe('Codex app-server input', () => {
   it('formats file attachments with the same files-mentioned preamble shape as Codex Desktop', async () => {
@@ -128,5 +147,85 @@ describe('Codex app-server input', () => {
       { type: 'mention', name: 'Demo App', path: 'app://demo-app' },
       { type: 'mention', name: 'Sample Plugin', path: 'plugin://sample@test' },
     ]);
+  });
+
+  it('sends supported local audio files as localAudio when enabled and falls back otherwise', async () => {
+    const dir = await makeTempDir();
+    const clips = await Promise.all(
+      ['voice.wav', 'note.mp3', 'memo.m4a', 'clip.webm', 'podcast.ogg'].map(async (name) => {
+        const filePath = path.join(dir, name);
+        await fs.writeFile(filePath, Buffer.from('audio-bytes'));
+        return filePath;
+      }),
+    );
+    const content: UserMessage['content'] = [
+      { type: 'text', text: 'Transcribe these recordings' },
+      ...clips.map((filePath) => ({ type: 'file' as const, path: filePath })),
+    ];
+
+    expect(await toAppServerInput(content, dir, { supportsLocalAudio: true })).toEqual([
+      { type: 'text', text: 'Transcribe these recordings' },
+      ...clips.map((filePath) => ({ type: 'localAudio' as const, path: filePath })),
+    ]);
+
+    const fallback = await toAppServerInput(content, dir, { supportsLocalAudio: false });
+    expect(fallback.some((item) => item.type === 'localAudio')).toBe(false);
+    expect(fallback).toEqual([
+      {
+        type: 'text',
+        text: expect.stringContaining('# Files mentioned by the user:'),
+      },
+    ]);
+  });
+
+  it('falls back to file references for unsupported audio formats, video/webm, empty, missing, and oversized files', async () => {
+    const dir = await makeTempDir();
+    const flacPath = path.join(dir, 'lossless.flac');
+    const videoWebmPath = path.join(dir, 'screencast.webm');
+    const emptyPath = path.join(dir, 'empty.mp3');
+    const oversizedPath = path.join(dir, 'huge.wav');
+    const missingPath = path.join(dir, 'missing.m4a');
+    await fs.writeFile(flacPath, Buffer.from('flac'));
+    await fs.writeFile(videoWebmPath, Buffer.from('video'));
+    await fs.writeFile(emptyPath, Buffer.alloc(0));
+    const oversizedHandle = await fs.open(oversizedPath, 'w');
+    try {
+      await oversizedHandle.truncate(CODEX_LOCAL_AUDIO_MAX_BYTES + 1);
+    } finally {
+      await oversizedHandle.close();
+    }
+
+    const inputs = await toAppServerInput(
+      [
+        { type: 'file', path: flacPath, mimeType: 'audio/flac' },
+        { type: 'file', path: videoWebmPath, mimeType: 'video/webm' },
+        { type: 'file', path: emptyPath, mimeType: 'audio/mpeg' },
+        { type: 'file', path: oversizedPath, mimeType: 'audio/wav' },
+        { type: 'file', path: missingPath, mimeType: 'audio/mp4' },
+        { type: 'text', text: 'Inspect files' },
+      ],
+      dir,
+      { supportsLocalAudio: true },
+    );
+
+    expect(inputs.some((item) => item.type === 'localAudio')).toBe(false);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toEqual({
+      type: 'text',
+      text: expect.stringContaining('lossless.flac'),
+    });
+    expect(inputs[0]?.type === 'text' ? inputs[0].text : '').toContain('screencast.webm');
+    expect(inputs[0]?.type === 'text' ? inputs[0].text : '').toContain('empty.mp3');
+    expect(inputs[0]?.type === 'text' ? inputs[0].text : '').toContain('huge.wav');
+    expect(inputs[0]?.type === 'text' ? inputs[0].text : '').toContain('missing.m4a');
+  });
+
+  it('gates Codex native localAudio support on Codex 0.177.0+', () => {
+    expect(supportsCodexLocalAudioInput(undefined)).toBe(false);
+    expect(supportsCodexLocalAudioInput('codex-rs/0.175.0')).toBe(false);
+    expect(supportsCodexLocalAudioInput('codex-rs/0.176.9')).toBe(false);
+    expect(supportsCodexLocalAudioInput('codex-rs/0.177.0')).toBe(true);
+    expect(supportsCodexLocalAudioInput('codex-rs/0.177.1 (macOS)')).toBe(true);
+    expect(supportsCodexLocalAudioInput('codex-rs/0.178.0')).toBe(true);
   });
 });

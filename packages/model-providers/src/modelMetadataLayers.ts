@@ -28,6 +28,7 @@ export interface ModelMetadata {
   defaultEffort?: ModelEffort | null;
   supportsFastMode?: boolean;
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   supportsToolCalls?: boolean;
   supportsReasoning?: boolean;
   reasoningOffEffort?: "none";
@@ -54,6 +55,7 @@ export const MODEL_METADATA_FIELDS = [
   "defaultEffort",
   "supportsFastMode",
   "supportsImageInput",
+  "supportsAudioInput",
   "supportsToolCalls",
   "supportsReasoning",
   "reasoningOffEffort",
@@ -149,6 +151,20 @@ export function mergeModelMetadata(
       result.modalities = {
         ...result.modalities,
         input: [...result.modalities.input, 'image'],
+      };
+    }
+    if (fields.supportsAudioInput === false && fields.modalities === undefined &&
+        result.modalities?.input.includes('audio')) {
+      result.modalities = {
+        ...result.modalities,
+        input: result.modalities.input.filter((modality) => modality !== 'audio'),
+      };
+    }
+    if (fields.supportsAudioInput === true && fields.modalities === undefined &&
+        result.modalities && !result.modalities.input.includes('audio')) {
+      result.modalities = {
+        ...result.modalities,
+        input: [...result.modalities.input, 'audio'],
       };
     }
   }
@@ -358,7 +374,7 @@ export function expandedRegistryEntries(
             }),
           )
         : undefined;
-      const { defaultEffort, supportsImageInput, ...fields } = metadata;
+      const { defaultEffort, supportsImageInput, supportsAudioInput, ...fields } = metadata;
       const expanded = {
         ...entry,
         ...fields,
@@ -367,6 +383,7 @@ export function expandedRegistryEntries(
       };
       if (defaultEffort === null || runtimeClear) delete expanded.defaultEffort;
       delete expanded.supportsImageInput;
+      delete expanded.supportsAudioInput;
       const key = JSON.stringify(
         { ...expanded, routes: undefined },
         (_key, value) =>
@@ -539,6 +556,9 @@ export function runtimeUserModelMetadata(
       : {}),
     ...(m.supportsImageInput !== undefined
       ? { supportsImageInput: m.supportsImageInput }
+      : {}),
+    ...(m.supportsAudioInput !== undefined
+      ? { supportsAudioInput: m.supportsAudioInput }
       : {}),
     ...(m.reasoning === false ? { efforts: [] }
       : m.reasoningEfforts !== undefined ? { efforts: m.reasoningEfforts } : {}),

@@ -187,6 +187,7 @@ export interface ModelRegistryEntry
     Pick<ModelMetadata, "mode" | "modalities" | "officialDocs">,
     Omit<ModelRegistryEntryBase, "defaultEffort" | "perAgent"> {
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   defaultEffort?: ModelEffort | null;
   perAgent?: Partial<Record<ModelAgent, ModelRegistryAgentOverride>>;
   newSessionDefault?: ModelAccessV2Agent[];

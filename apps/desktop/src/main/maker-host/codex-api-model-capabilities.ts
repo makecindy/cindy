@@ -75,6 +75,7 @@ export function codexApiModelMetadata(
   return {
     ...(report?.efforts !== undefined ? { efforts: report.efforts } : {}),
     ...(report?.defaultEffort !== undefined ? { defaultEffort: report.defaultEffort } : {}),
+    ...(report?.supportsAudioInput !== undefined ? { supportsAudioInput: report.supportsAudioInput } : {}),
     ...(supportsFastMode !== undefined ? { supportsFastMode } : {}),
     ...(supportsUltrafastMode ? { supportsUltrafastMode } : {}),
   };
