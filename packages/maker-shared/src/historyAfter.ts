@@ -1,6 +1,5 @@
 import type { HistoryMessageSource, HistoryViewItem, HistoryViewSnapshot } from './messageWindow.js';
 
-/** Hide inherited reference history without changing the agent's transcript. */
 export function historyAfter<T extends HistoryMessageSource>(
   snapshot: HistoryViewSnapshot<T> | null,
   boundary: number | undefined,

@@ -1,16 +1,3 @@
-/**
- * LocaleProvider / useLocale —— 显示语言偏好 + 实际生效语言(镜像 desktop hooks/useLocale)。
- *
- * 与 desktop 的差异:
- * - 持久化走 AsyncStorage(languagePreferenceStore),读出是异步的:Provider 先以
- *   系统语言渲染首帧(与 i18n init 值一致),挂载后读出 override 再切换。启动期
- *   有 StartupSplashOverlay 顶着,切换不产生可见闪变。
- * - 除 i18next 外还要同步 appLanguage 的手动 override 桥,让手写 catalog
- *   (loginMessages 等)与 i18next 消费方看到同一个生效语言。
- *
- * 不做系统语言运行时监听:用户改系统语言后冷启动生效,与现有 catalog 行为一致。
- */
-
 import {
   createContext,
   useCallback,
@@ -40,13 +27,9 @@ import {
 import { currentClassicalStyle, readClassicalStyle, saveClassicalStyle } from './classicalStyleStore';
 
 interface LocaleContextValue {
-  /** 用户的偏好选择(含 'system')。 */
   locale: LocalePreference;
-  /** 实际生效的语言('system' 已解析为系统语言)。 */
   effectiveLocale: SupportedLocale;
-  /** 设置偏好 —— 持久化 override、刷 i18next、同步手写 catalog 桥。 */
   setLocale: (next: LocalePreference) => void;
-  /** AI 作答文风（文言、唐诗……）；现代中文界面下也可选，默认照常作答。 */
   classicalStyle: ClassicalReplyStyleId;
   setClassicalStyle: (next: ClassicalReplyStyleId) => void;
 }
@@ -59,7 +42,6 @@ function effectiveOf(pref: LocalePreference): SupportedLocale {
 
 function applyLocale(pref: LocalePreference): SupportedLocale {
   const effective = effectiveOf(pref);
-  // i18next 同步资源 + 同步 init,changeLanguage 立即生效。
   void i18n.changeLanguage(effective);
   setManualLocaleOverride(pref === 'system' ? null : pref);
   return effective;
@@ -67,7 +49,6 @@ function applyLocale(pref: LocalePreference): SupportedLocale {
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
-    // System timezone/preferences may have changed while the app was backgrounded.
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         clearPresentationDateFormatters();
@@ -78,13 +59,10 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   }, []);
   const [locale, setLocaleState] = useState<LocalePreference>('system');
   const [effectiveLocale, setEffectiveLocale] = useState<SupportedLocale>(detectSystemLocale);
-  // 用户已手动选择过语言时置位:挂载期的异步读回不得覆盖更晚的手动选择。
   const userChoseRef = useRef(false);
   const [storedStyles, setStoredStyles] = useState<Record<ClassicalReplyStyleContext, ClassicalReplyStyleId | null>>(
     () => ({ classical: currentClassicalStyle('classical'), modern: currentClassicalStyle('modern') }),
   );
-  // 用户水合期改过哪一档就只跳过那一档的恢复:另一档照常读回，保证设置显示与
-  // 发送路径(currentClassicalStyleForLocale 读同一份存储内存)取到一致的值。
   const chosenStyleContextRef = useRef<ClassicalReplyStyleContext | null>(null);
 
   useEffect(() => {
@@ -101,7 +79,6 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // 文言界面与简体 / 繁體中文界面的文风分开记忆,各自从未选状态起步。
   const styleContext = classicalReplyStyleContextOf(effectiveLocale);
   const classicalStyle = storedStyles[styleContext] ?? defaultClassicalReplyStyleFor(effectiveLocale);
 
@@ -114,8 +91,6 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     [styleContext],
   );
 
-  // 挂载后恢复持久化的 override;读出前按系统语言渲染(与 i18n init 值一致,
-  // 未设置 override 的用户全程无切换)。
   useEffect(() => {
     let cancelled = false;
     void readLanguagePreference().then((pref) => {
@@ -131,7 +106,6 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   const setLocale = useCallback((next: LocalePreference) => {
     userChoseRef.current = true;
     setLocaleState(next);
-    // 持久化失败不影响当前会话切换('system' = 删除 override)。
     void saveLanguagePreference(next);
     setEffectiveLocale(applyLocale(next));
   }, []);

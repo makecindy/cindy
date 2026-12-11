@@ -29,15 +29,6 @@ export interface InspectDatabaseFragmentationOptions {
   topLimit?: number;
 }
 
-/**
- * Read-only SQLite space and B-tree page-fragmentation diagnostics.
- *
- * Opens the database with `readonly: true, fileMustExist: true` and reports direct
- * SQLite / filesystem measurements (`page_count`, `freelist_count`, `dbstat` unused
- * bytes). Writes no application data, installs no triggers, and triggers no manual
- * WAL checkpoint (note: SQLite's own WAL VFS may still map/create `-shm` when reading
- * a WAL-mode database).
- */
 export function inspectDatabaseFragmentation(
   dbFilePath: string,
   options: InspectDatabaseFragmentationOptions = {},

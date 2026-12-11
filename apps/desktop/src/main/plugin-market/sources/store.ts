@@ -1,10 +1,3 @@
-/**
- * 自定义市场来源配置的持久化（sources.v1.json）。
- *
- * 与 PluginMarketLedger 同一套约定：schemaVersion 闸、逐条校验、原子写
- * （临时文件 + rename，Windows 下先删目标重试）、0o600。只存来源配置，
- * 不复制发现到的插件数据——快照时重新发现，磁盘上的克隆目录才是事实。
- */
 import type { MarketSource, MarketSourceConfig } from '../../../shared/pluginMarket.js';
 import { marketSourceKey } from '../../../shared/pluginMarket.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWriteFile.js';
@@ -54,10 +47,6 @@ function validConfig(value: unknown): value is MarketSourceConfig {
 export class MarketSourceStore {
   constructor(private readonly filePathSource: string | (() => string)) {}
 
-  /**
-   * Binds a dynamic owner-scoped store to the path captured at operation start.
-   * Mirrors PluginMarketLedger.bind so owner switches never cross-write state.
-   */
   bind(filePath: string): MarketSourceStore {
     return typeof this.filePathSource === 'function'
       ? new MarketSourceStore(filePath)
@@ -78,7 +67,6 @@ export class MarketSourceStore {
     return this.read().sources.find((source) => source.name === name) ?? null;
   }
 
-  /** 追加新来源；调用方负责先完成名称与重复来源校验。 */
   add(config: MarketSourceConfig): void {
     const data = this.read();
     data.sources = [...data.sources.filter((source) => source.name !== config.name), config];
@@ -102,18 +90,11 @@ export class MarketSourceStore {
     return existing;
   }
 
-  /** 重复添加判定：来源类型 + 定位 + 引用 + 稀疏路径全部一致视为同一来源。 */
   hasEquivalent(source: MarketSource): boolean {
     return this.read().sources.some((config) => sourcesEqual(config.source, source));
   }
 
   private read(): MarketSourcesData {
-    // 读取入口恢复 .bak:主文件缺失时若直接读成空来源表,调用方随后的写入会用这份
-    // 空数据永久覆盖唯一有效快照(全部自定义来源配置丢失)。
-    //
-    // 读失败与解析失败分开处理:文件不存在(ENOENT)才是空来源表;文件在但读不到
-    // (文件锁/权限/瞬时 I/O)或备份救不回来时一律**上抛**。只有"内容确实不是合法
-    // JSON"才按空来源表重建。
     const text = readAtomicFileSync(this.filePath());
     if (text === null) return emptySources();
     let raw: unknown;
@@ -134,16 +115,6 @@ export class MarketSourceStore {
   }
 }
 
-/**
- * 两个来源是否同一个。判据直接复用 `marketSourceKey` —— 它就是本仓库对"来源身份"
- * 的唯一定义(账本所有权校验、缓存 slug 都用它),这里再写一套等价逻辑只会漂移。
- *
- * 尤其不能用 `sparsePaths.join('\n')` 比较列表:分隔符碰撞(`['a\nb']` 与
- * `['a','b']` join 结果相同)会让两个不同的来源被判成同一个。`marketSourceKey`
- * 用 JSON 序列化,数组边界不可伪造(它自己也有碰撞对抗测试)。当前 parse 层的
- * FORBIDDEN_SOURCE_CHARS 已经拒掉换行、这条路走不通,但身份判据不该依赖"上游恰好
- * 拦住了某个字符"这种远距离前提。
- */
 export function sourcesEqual(a: MarketSource, b: MarketSource): boolean {
   return marketSourceKey(a) === marketSourceKey(b);
 }

@@ -1,19 +1,3 @@
-/**
- * 启动时的「继续上次中断的任务」弹窗。
- *
- * 应用意外退出(崩溃 / 强杀 / 退出时仍有任务在跑)后,重启时把所有被中断的任务列出来,
- * 默认全选,用户可以一键继续,也可以去掉不想继续的。
- *
- * 只是每个任务里「继续任务」横幅的批量入口,不引入新的状态:
- *  - 中断判定沿用 sessionActiveTurn 的 startedAt > endedAt,数据由
- *    local-db:sessions:interrupted-resume-candidates 提供(带 bootAt 守卫);
- *  - 「继续」对每个选中任务发与横幅相同的 CONTINUE_AFTER_APP_EXIT_PROMPT,中断标记由
- *    main 在续跑真正派发后确认,红点随 lastTurnEndedAt 广播熄灭;
- *  - 没勾选的任务和「暂不继续」不做任何写入,任务里的横幅与红点照常保留,之后仍可单独处理。
- *
- * 每个窗口生命周期只弹一次;更新说明弹窗打开期间先不弹,关掉后再出现。
- */
-
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -34,13 +18,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 
 const log = createLogger('interrupted-tasks-resume');
 
-/** localDb 登录后才 ready,首拉沿用 usePendingAlertAttention 的线性退避。 */
 const MAX_LOAD_ATTEMPTS = 5;
 
-/**
- * 窗口级单例:布局重挂载不重复查询;弹窗关过一次后本窗口不再弹。
- * 都按数据所有者(账号)隔离:同一窗口换账号登录时,旧账号的任务列表与「已处理」标记不得带入。
- */
 let _load: { ownerId: string | null; promise: Promise<InterruptedTask[]> } | null = null;
 const _handledOwnerIds = new Set<string | null>();
 const _autoResumingOwnerIds = new Set<string | null>();
@@ -49,11 +28,9 @@ interface InterruptedTask {
   session: Session;
   interruptedAt: number;
   activity: string | null;
-  /** 伙伴的任务不在普通任务列表,来源标签显示伙伴名字,而不是它的工作目录。 */
   botName: string | null;
 }
 
-/** 伙伴任务 id → 伙伴名字;读取失败时退回普通来源标签,不挡住弹窗。 */
 async function loadBotNamesBySessionId(): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const bots: unknown = await window.electronAPI.localDb.bots.list().catch(() => []);
@@ -139,9 +116,7 @@ function TaskCheckbox({
 
 export function InterruptedTasksResumeDialog({ suspended = false, autoContinue = false, onPendingChange }: {
   suspended?: boolean;
-  /** `null` while the one-shot startup update marker is still being read. */
   autoContinue?: boolean | null;
-  /** Includes loading: later startup notices must wait until this choice is settled. */
   onPendingChange?: (pending: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -260,8 +235,6 @@ export function InterruptedTasksResumeDialog({ suspended = false, autoContinue =
   const handleContinue = () => {
     const picked = selectedIds;
     void (async () => {
-      // 弹窗可能在更新说明后才出现,期间任务可能已被其它窗口/横幅继续:提交前重新取
-      // 仍处于中断态的集合再取交集,避免对已恢复的任务重复续跑。
       const stillInterrupted = await listStillInterruptedIds().catch(() => null);
       if (!stillInterrupted) {
         toast.error(t('chat.interruptedResumeDialog.continueFailed', { count: picked.length }));

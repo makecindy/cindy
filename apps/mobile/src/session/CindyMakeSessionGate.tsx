@@ -22,13 +22,11 @@ import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
 export const SESSION_ENTRY_LOOKUP_TIMEOUT_MS = 20_000;
 type Lookup = { key: string; status: 'loading' | 'failed' | 'missing' | 'timedOut' | 'loaded' };
 
-/** Use the raw mirror to recognize hidden tasks opened by an old link. */
 export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, renderPage, ownsSessionSubscription = false }: {
   sessionId: string;
   deviceId?: string;
   children: ReactNode;
   renderPage?(session: RemoteSession, deviceId: string): ReactNode;
-  /** Only the task route owns the pipeline subscription; file routes also use this gate. */
   ownsSessionSubscription?: boolean;
 }) {
   const { t } = useTranslation();
@@ -47,14 +45,10 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   const maker = useMobileMakerTransport(deviceId);
   const listed = useRemoteSessionDetail(deviceId, sessionId);
   const presence = getPresenceAvailability(deviceId);
-  // The creation pipeline registers this owner before navigating here. The gate
-  // owns its lifetime even when source lookup keeps the task content unmounted.
   useEffect(() => () => {
     if (!ownsSessionSubscription || !deviceId || !sessionId) return;
     void unsubscribe(`session:${sessionId}`, deviceId, ['sessions', `session:${sessionId}`]).catch(() => undefined);
   }, [deviceId, sessionId, unsubscribe, ownsSessionSubscription]);
-  // Entry only depends on this task's source. A roster refresh or another task's
-  // token update must not rerender the gate or its whole chat subtree.
   const readSource = useCallback(() => remoteSessionStore.getSessions().find(session => session.id === sessionId
     && (!deviceId
       || session.deviceLinkDeviceId === deviceId
@@ -72,7 +66,6 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   const key = JSON.stringify([sessionId, deviceId, accountGeneration, connectionEpoch, relayStatus, presence, focused, foreground, attempt]);
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [blockedScope, setBlockedScope] = useState<string | null>(null);
-  // Reconnecting must not unmount content whose source was already confirmed for this owner.
   const [loaded, setLoaded] = useState<{ scope: string; source: string | null; page?: RemoteSession } | null>(null);
   const loadedScopeRef = useRef(loaded?.scope);
   loadedScopeRef.current = loaded?.scope;
@@ -80,8 +73,6 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   useEffect(() => {
     if (CINDY_MAKE_ENABLED && !renderPage) return;
     if (knownSource !== undefined && blockedScope !== scope) {
-      // A mirror confirmation is as authoritative as a direct lookup. Preserve
-      // the latest source for this scope when reconnecting clears the mirror.
       setLoaded({ scope, source: knownSource, ...(listed?.source === 'plugin-page' ? { page: listed } : {}) });
       return;
     }
@@ -96,22 +87,15 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
       if (authOwner.accountId === (user?.id ?? '')) forgetCachedSessionHistory(deviceId, sessionId);
     };
     setLookup({ key, status: 'loading' });
-    // This deadline only closes this read attempt; it never tears down the shared link.
     const timeout = setTimeout(() => {
       controller.abort();
       setLookup({ key, status: 'timedOut' });
     }, SESSION_ENTRY_LOOKUP_TIMEOUT_MS);
-    // Login restoration can route a notification before DeviceLinkProvider has
-    // started. Wait for transport evidence, not an arbitrary startup delay.
-    // Presence changes also resume this lookup without a relay reconnect.
-    // Shared-task peers report link readiness instead of host presence: their
-    // first open must still run, or waiting for availability would deadlock.
     if (relayStatus !== 'online' || (presence === false && !isSharedTaskPeer(deviceId))) {
       return () => { controller.abort(); clearTimeout(timeout); };
     }
     void retryRemoteSyncRead({ signal: controller.signal, isStale: cancelled }, async () => {
       await openLink(deviceId);
-      // Do not issue metadata reads after a late accept for an abandoned route.
       if (cancelled()) return null;
       return maker.getSession(sessionId);
     })
@@ -151,14 +135,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
     loaded?.scope === scope ? loaded.source : undefined
   );
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(source)) return <Redirect href="/" />;
-  // Locally initiated tasks already have an optimistic message/composer. Keep
-  // that screen mounted; it also owns automatic draft recovery after failure.
-  // File routes still require confirmed remote metadata.
   if (localCreation && ownsSessionSubscription) return children;
-  // Notification/cached routes can precede the home/session mirror on a cold launch
-  // or while the host is offline. Mount the real chat so its history cache hydrates
-  // while metadata is checked. A raw push resourceId never grants this path: the saved
-  // device/session link or locally cached task history for this account/device/task must match.
   if (ownsSessionSubscription && (cachedCompanion || cachedHistory) && source === undefined && blockedScope !== scope
     && !(lookup?.key === key && lookup.status === 'missing')) return children;
   const page = listed?.source === 'plugin-page' ? listed : loaded?.scope === scope ? loaded.page : undefined;

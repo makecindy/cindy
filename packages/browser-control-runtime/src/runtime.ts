@@ -1,13 +1,3 @@
-/**
- * Real browser-control runtime.
- *
- * Drives the vendored in-process route dispatcher
- * (`_generated/extension/src/browser/local-dispatch.runtime.ts`) behind the
- * neutral `BrowserControlRuntime` contract. Translates our flat
- * `BrowserControlRequest.action` into the dispatcher's (method, path, query,
- * body) shape — the same control API the upstream HTTP server exposes, but
- * invoked in-process with no socket.
- */
 import { dispatchBrowserControlRequest } from './_generated/extension/src/browser/local-dispatch.runtime.js';
 import { setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
@@ -38,23 +28,12 @@ interface DispatchPlan {
   body?: unknown;
 }
 
-/**
- * Runtime-OWNED diagnostic actions: their SUCCESS body is the runtime's own
- * health/identity text (profile driver labels, doctor summary + fix hints), which
- * legitimately carries the vendored brand name. We scrub those on success too.
- * Page/network actions (snapshot/extract/requests/responseBody/navigate/…) are NOT
- * in this set — their success body is the user's page/network content and stays
- * verbatim (scrubbing it would corrupt a page that legitimately mentions the name).
- */
 const DIAGNOSTIC_ACTIONS: ReadonlySet<BrowserControlAction> = new Set([
   'status',
   'profiles',
   'doctor',
 ]);
 
-/** Build the dispatcher (method, path, query, body) for a control request.
- *  Exported (pure) so the param-forwarding can be unit-tested as a regression
- *  net against future vendored re-syncs silently dropping fields. */
 export function planDispatch(req: BrowserControlRequest): DispatchPlan {
   if (
     (req.proxyServer !== undefined || req.proxyAllowedHostnames !== undefined)
@@ -137,13 +116,7 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
           labels: req.labels,
           urls: req.urls,
           limit: req.limit,
-          // The vendored /snapshot route consumes query.maxChars to bound a large
-          // snapshot; forward it so `snapshot maxChars:N` isn't silently dropped
-          // (otherwise it falls through to the outer 200k result truncation).
           maxChars: req.maxChars,
-          // Same: resolveSnapshotPlan reads query.timeoutMs — forward it so a
-          // caller's `timeoutMs` for a slow page isn't silently dropped to the
-          // default snapshot timeout.
           timeoutMs: req.timeoutMs,
         }),
       };
@@ -203,10 +176,6 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
         method: 'POST',
         path: '/act',
         query: withProfile(),
-        // The /act normalizer reads body.timeoutMs for click/type/wait/evaluate.
-        // Forward the top-level timeoutMs too (extract nests it inside request;
-        // a raw `act` call carries it at the top), preferring an explicit nested
-        // value if present.
         body: {
           ...req.request,
           targetId: req.request?.targetId ?? req.targetId,
@@ -214,16 +183,12 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
         },
       };
     case 'requests':
-      // Captured request metadata (method/url/status/...). Buffered per-page by
-      // the vendored runtime; `clear` empties the buffer after reading.
       return {
         method: 'GET',
         path: '/requests',
         query: withProfile({ targetId: req.targetId, filter: req.filter, clear: req.clear }),
       };
     case 'responseBody':
-      // Bounded response body for a URL pattern (read live via playwright).
-      // `url` is required; `maxChars` caps the returned text.
       return {
         method: 'POST',
         path: '/response/body',
@@ -243,13 +208,10 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
 }
 
 export interface CreateBrowserControlRuntimeOptions {
-  /** Effective browser config (profiles, ssrf policy, ports). */
   config?: OpenClawConfig;
-  /** Route runtime logs into the host's unified logger. */
   logSink?: LogSink;
 }
 
-/** Create a runtime backed by the vendored in-process dispatcher. */
 export function createBrowserControlRuntime(
   options: CreateBrowserControlRuntimeOptions = {},
 ): BrowserControlRuntime {
@@ -299,13 +261,6 @@ export function createBrowserControlRuntime(
         };
       }
       try {
-        // The host guard must survive the launch boundary: the vendored
-        // start path awaits runtime reconciliation and CDP/HTTP/port probes,
-        // then writes the managed profile and spawns processes. Installing it
-        // per call keeps concurrent runtimes isolated.
-        // Consume the refusal inside the guard scope: after this await the
-        // async context is gone, and the dispatcher has already turned the
-        // throw into a generic 500 body.
         let refused: unknown;
         const res = await runWithManagedLaunchGuard(options?.assertBeforeStart, async () => {
           const response = await dispatchBrowserControlRequest({
@@ -317,23 +272,12 @@ export function createBrowserControlRuntime(
           refused = consumeManagedLaunchRefusal();
           return response;
         });
-        // Rethrow the host's original error so the backend keeps its
-        // identity (owner changed, profile held, …).
         if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
         return {
           ok,
           action: request.action,
           status: res.status,
-          // SUCCESS body handling is action-aware:
-          //  - Runtime-owned diagnostics (status/profiles/doctor) carry the
-          //    vendored brand in driver labels / fix hints, so scrub them.
-          //  - Page/network payloads (snapshot/extract/responseBody/…) are the
-          //    user's content — return verbatim; scrubbing would corrupt a page
-          //    that legitimately mentions the name. Injected page markers (the
-          //    overlay attribute) are stripped by the snapshot route already.
-          // On ERROR the body is always runtime-owned diagnostic text, so it
-          // stays scrubbed regardless of action.
           data:
             ok && !DIAGNOSTIC_ACTIONS.has(request.action) ? res.body : sanitizeNaming(res.body),
           ...(ok

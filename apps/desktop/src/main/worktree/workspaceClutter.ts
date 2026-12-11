@@ -1,4 +1,3 @@
-/** Fast, strictly read-only local metadata probe for branch & worktree clutter. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -6,6 +5,7 @@ import {
   type WorkspaceClutterSummary,
 } from '../../shared/worktreeWorkspaceClutter';
 import { getDbClient } from '../localDb/client/current';
+import { resolveExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
 import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup';
 import { listRecycleRecords } from './recycleJournal';
@@ -15,6 +15,7 @@ export interface WorkspaceClutterDeps {
   readActiveWorktreePaths?: () => Promise<string[]>;
   listFailedRecyclePaths?: () => Promise<string[]>;
   realpath?: (p: string) => Promise<string>;
+  resolveCheckout?: (p: string) => Promise<string | null>;
   estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean } | null>;
 }
 
@@ -58,9 +59,11 @@ function normalizePathKey(p: string): string {
 
 export function parseLinkedWorktreePaths(porcelain: string, repoRootKey: string): string[] {
   const paths: string[] = [];
-  for (const rawLine of porcelain.split(/\r?\n/)) {
+  const nul = porcelain.includes('\0');
+  for (const rawLine of nul ? porcelain.split('\0') : porcelain.split(/\r?\n/)) {
     if (!rawLine.startsWith('worktree ')) continue;
-    const wtPath = rawLine.slice('worktree '.length).trim();
+    const rawPath = rawLine.slice('worktree '.length);
+    const wtPath = nul ? rawPath : rawPath.trim();
     if (!wtPath) continue;
     if (normalizePathKey(wtPath) === repoRootKey) continue;
     paths.push(wtPath);
@@ -74,7 +77,6 @@ async function defaultReadActiveWorktreePaths(): Promise<string[]> {
   const refs = await db.readLocalWorktreeReferences();
   const out: string[] = [];
   for (const ref of refs) {
-    // Terminal archived/deleted sessions are not live; null/unknown status stays protected (fail-closed).
     if (ref.status === 'archived' || ref.status === 'deleted') continue;
     if (ref.worktreePath) out.push(ref.worktreePath);
     if (ref.workingDir) out.push(ref.workingDir);
@@ -108,14 +110,23 @@ export async function readWorkspaceClutterSummary(
   const readActive = deps?.readActiveWorktreePaths ?? defaultReadActiveWorktreePaths;
   const readFailedRecycles = deps?.listFailedRecyclePaths ?? defaultListFailedRecyclePaths;
 
-  const physicalRepo = await safeRealpath(baseRepo, realpathFn);
+  let physicalRepo: string;
+  if (deps?.realpath) {
+    physicalRepo = await deps.realpath(baseRepo);
+  } else {
+    const resolved = await resolveExistingDirectory(baseRepo);
+    if (!resolved) {
+      throw Object.assign(new Error(`Repository directory does not exist: ${baseRepo}`), { code: 'ENOENT' });
+    }
+    physicalRepo = resolved;
+  }
   const repoRootKey = normalizePathKey(physicalRepo);
 
   const [branchesRes, worktreesRes, activePathsRaw, failedRecyclePathsRaw] = await Promise.all([
     exec(['for-each-ref', '--format=%(refname:short)', 'refs/heads'], physicalRepo, {
       timeoutMs: 5_000,
     }),
-    exec(['worktree', 'list', '--porcelain'], physicalRepo, {
+    exec(['worktree', 'list', '--porcelain', ...(deps?.resolveCheckout ? ['-z'] : [])], physicalRepo, {
       timeoutMs: 5_000,
     }),
     readActive(),
@@ -134,15 +145,15 @@ export async function readWorkspaceClutterSummary(
     [...new Set(rawLinkedPaths)],
     REALPATH_CONCURRENCY,
     async (raw) => {
-      const physical = await safeRealpath(raw, realpathFn);
-      return { raw, physical, key: normalizePathKey(physical) };
+      const physical = deps?.resolveCheckout
+        ? await deps.resolveCheckout(raw) : await safeRealpath(raw, realpathFn);
+      return physical === null ? null : { raw, physical, key: normalizePathKey(physical) };
     },
   );
-  // Deduplicate in case symlinked paths resolved identically, and exclude primary repo root.
   const seenKeys = new Set<string>([repoRootKey]);
   const linkedWorktrees: Array<{ raw: string; physical: string; key: string }> = [];
   for (const entry of linkedEntries) {
-    if (seenKeys.has(entry.key)) continue;
+    if (!entry || seenKeys.has(entry.key)) continue;
     seenKeys.add(entry.key);
     linkedWorktrees.push(entry);
   }
@@ -172,7 +183,6 @@ export async function readWorkspaceClutterSummary(
   const worktreeCount = linkedWorktrees.length;
   const idleWorktreeCount = Math.max(0, worktreeCount - activeWorktreeCount);
 
-  // Best-effort cached disk size for idle worktrees (skip default disk IO when tests mock gitExec).
   const estimateFn = deps?.estimateDiskBytes ?? (!deps?.gitExec ? estimateDirectoryDiskBytes : undefined);
   let estimatedIdleBytes: number | undefined;
   if (estimateFn && idleWorktreePaths.length > 0) {

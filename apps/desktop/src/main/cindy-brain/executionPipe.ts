@@ -12,9 +12,6 @@ export interface GhostExecutionPipePorts {
   warn(message: string, details: Record<string, unknown>): void;
 }
 
-/** The caller binds identity to a real logic page. Neither platform trusts an
- * id in the payload. Optional presentation/automation requests remain with the
- * broader host router; core execution and receipt pairing have one route. */
 export function createGhostExecutionPipe(ports: GhostExecutionPipePorts) {
   return (id: string, payload: unknown, current: () => boolean): Promise<unknown> | undefined => {
     const type = (payload as { type?: unknown } | null)?.type;
@@ -25,7 +22,6 @@ export function createGhostExecutionPipe(ports: GhostExecutionPipePorts) {
       const dispatcher = ports.dispatcher();
       const outcome = type === 'tool-result' ? dispatcher.handleToolResult(id, payload) : dispatcher.handleToolProgress(id, payload);
       if (!outcome.accepted) ports.warn(`ghost ${type} rejected`, { id, reason: outcome.reason });
-      // Match Desktop: no result-pairing oracle is exposed to sandbox code.
       return Promise.resolve({ ok: true });
     }
     if (type === 'fetch-request') return ports.fetch(id, payload);

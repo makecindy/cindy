@@ -45,8 +45,10 @@ import { PluginNativeIntent } from "./PluginNativeIntent";
 import { PluginDirectoryPicker } from "./PluginDirectoryPicker";
 import { PluginModelPicker } from './PluginModelPicker';
 import { pluginPageHtml } from "./pluginPageHtml";
+import { softFocusRingColor } from "./pluginFocusRing";
 
 function pageColors(colors: ThemeColors) {
+  const focusRingSoft = softFocusRingColor(colors.inputCaret);
   return {
     background: colors.surface,
     surface: colors.surface,
@@ -60,6 +62,8 @@ function pageColors(colors: ThemeColors) {
     "border-strong": colors.borderStrong,
     "status-error": colors.statusError,
     "status-done": colors.statusDone,
+    ...(colors.inputCaret ? { "focus-ring": colors.inputCaret } : {}),
+    ...(focusRingSoft ? { "focus-ring-soft": focusRingSoft } : {}),
   };
 }
 
@@ -222,7 +226,6 @@ export function PluginPage({
         documentRef.current = page;
         setContent({ document: page, assets });
         loadedCallback.current?.();
-        // Polling starts only after ready, so startup events cannot disappear before the WebView mounts.
       } catch {
         if (current()) setError(true);
       } finally {
@@ -472,7 +475,6 @@ export function PluginPage({
         rendered.current &&
         Number.isSafeInteger(message.seenAt)
       ) {
-        // An older frame acknowledgement must not clear a newer mark.
         await call("seen", { seenAt: message.seenAt }).catch(() => {});
       } else if (
         message.type === "events-ack" &&

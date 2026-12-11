@@ -24,8 +24,6 @@ afterAll(async () => {
 });
 
 describe('pinned platform tool catalog', () => {
-  // pnpm 11 reads this prefix. A differently-cased inherited twin can otherwise
-  // win on Windows and let a version probe download a project-selected manager.
   it('pins pnpm 11 version switching off without an inherited case twin', () => {
     const inherited = { PATH: '', PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: 'true' };
     const env = makeToolProcessEnvironment({}, inherited, 'win32', 'C:\\home');
@@ -61,7 +59,6 @@ describe('pinned platform tool catalog', () => {
 });
 
 describe('private, atomic tool installation', () => {
-  // This suite isolates promotion semantics with a fake raw binary payload.
   const artifact = { ...makeToolCatalog('win32', 'x64').find((a) => a.id === 'pnpm')!, format: 'binary' as const };
   const setup = () => ({
     root: path.join(temp, String(++sequence)),
@@ -74,9 +71,6 @@ describe('private, atomic tool installation', () => {
     await writeFile(options.targetPath, 'test executable');
   });
 
-  // pnpm 11 has no Intel Mac standalone. The real installer must publish a
-  // PATH-discoverable shim beside its modules, rather than fail on a missing entry.
-  // Existing raw-binary promotion tests cannot cover this archive layout. Unit, no process spawn.
   it('publishes the official Node shim as pnpm for Intel Mac and preserves its sibling modules', async () => {
     const nodeArtifact = makeToolCatalog('darwin', 'x64').find((entry) => entry.id === 'pnpm')!;
     const input = { ...setup(), artifact: nodeArtifact };

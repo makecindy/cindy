@@ -62,8 +62,6 @@ it('restores the composer for collapsed questions while another approval still b
 });
 
 describe('interaction shared model', () => {
-  // P3-3: labels used to be rendered verbatim. Exercise the public display parser,
-  // including literal code and prose that must never turn into a recommendation. Tier: unit.
   it.each<[string, string, boolean]>([
     ['Recommended: Use SQLite', 'Use SQLite', true],
     ['推薦：採用甲案', '採用甲案', true],
@@ -99,8 +97,6 @@ describe('interaction shared model', () => {
     expect(formatAsyncQuestionSupplement(questions, { 'Keep?': raw })).toBe(`> Keep?\n\n${raw}`);
   });
 
-  // P3-3: a literal JSON answer in single-select history must not be decoded and
-  // mistaken for a selected recommendation. Keep support for choice + note. Tier: unit.
   it('distinguishes a JSON label and typed JSON from an encoded choice with a note', () => {
     const label = '["1"] (Recommended)';
     const jsonLabel = '["2"]';
@@ -114,9 +110,20 @@ describe('interaction shared model', () => {
     expect(items(JSON.stringify([label, custom]))).toEqual([label, custom]);
   });
 
-  // Unit regression: existing question presentation tests only covered prose.
-  // Bug: review questions hid the only way to open their evidence.
-  // exercise the shared presentation entry, including punctuation and unsafe links.
+  it.each([
+    { question: { question: 'Enter JSON' }, answer: '[]' },
+    { question: { question: 'Enter JSON', options: [] }, answer: '[1,2]' },
+    { question: { question: 'Enter JSON', options: [{ label: 'Other' }] }, answer: '["Other","details"]' },
+    { question: { question: 'Choose', options: [{ label: 'A' }, { label: '其他' }] }, answer: '["其他","备注"]' },
+  ])('keeps $answer as one answered history item', ({ question, answer }) => {
+    const card = classifyAskUserCard({
+      status: 'answered',
+      questions: [question],
+      answers: { [question.question]: answer },
+    });
+    expect(card.items[0]).toMatchObject({ status: 'answered', answerItems: [answer] });
+  });
+
   it('finds question evidence without consuming prose or unsupported link targets', () => {
     expect(splitQuestionReferences('请查看 sidebar-layout-v1.html 或 https://example.com/view。再确认。')).toEqual([
       { text: '请查看 ' },
@@ -188,8 +195,6 @@ describe('interaction shared model', () => {
     expect(withdrawnQuestionDraftText('', [], '["A","B"]')).toBe('A\nB');
   });
 
-  // Bug: an answer to a Codex question appeared in the conversation as the reply markup and
-  // the delayed-answer note sent to the model. Entry: the shared formatters every client uses.
   it('reads an answer as question and answer, including rows saved in the model format', () => {
     const question = { id: '["request_user_input_async","item",0]', question: 'Install?\nNow?' };
     const answers = { [question.id]: ' Yes ' };
@@ -211,8 +216,6 @@ describe('interaction shared model', () => {
       .toEqual({ displayText: '> Q?\n\nA', hasAuthoredAnswer: true, isNativeFormat: false });
   });
 
-  // Issue #13109: pure-image async answers carry no answer text yet must still quote the question.
-  // Entry: formatAsyncQuestionSupplement / formatAsyncQuestionReplyDisplay; tier: unit.
   it('formats pure-image async answers with question context and no fabricated path text', () => {
     const plain = { question: 'Which layout looks right?' };
     const native = { id: '["request_user_input_async","item",0]', question: 'Which layout looks right?' };
@@ -398,8 +401,6 @@ describe('interaction shared model', () => {
     });
   });
 
-  // 2026-10-24: an Auto ask from Codex showed "Allow Codex to run this command?" with raw JSON
-  // and no reason. The card must say what runs, why Auto asked, and warn on risky exec commands.
   it('explains Auto asks with the reviewer reason and the readable operation across harness tool names', () => {
     const exec = buildPermissionReviewPresentation({
       kind: 'permission',
@@ -430,11 +431,9 @@ describe('interaction shared model', () => {
       input: { name: 'browser', args: { action: 'navigate', url: 'https://x.com/compose/post' } },
     })).toMatchObject({ title: '允许浏览器执行这一步？', code: expect.stringContaining('navigate {"url":"https://x.com/compose/post"}') });
 
-    // The summary must not hide what the user is approving (review 2026-10-24: recipe/typed text, move/diff).
     expect(describePermissionAction('mcp:cindy_browser:call_tool', {
       name: 'browser', args: { action: 'recipe', recipeId: 'post-reply', site: 'x.com', text: 'hello' },
     }).preview).toBe('recipe {"recipeId":"post-reply","site":"x.com","text":"hello"}');
-    // MCP names parse by plain string scan: both separators work and hostile names stay linear (CodeQL ReDoS).
     expect(describePermissionAction('mcp__cindy_orca__create_workers', { n: 1 })).toMatchObject({ kind: 'mcp', subject: 'cindy_orca', preview: 'create_workers {"n":1}' });
     expect(describePermissionAction('mcp:my-server:do_it', {})).toMatchObject({ kind: 'mcp', subject: 'my-server', preview: 'do_it' });
     expect(describePermissionAction('mcp__', {}).kind).toBe('tool');
@@ -442,14 +441,12 @@ describe('interaction shared model', () => {
     const started = Date.now();
     expect(describePermissionAction(hostile, {}).kind).toBe('tool');
     expect(Date.now() - started).toBeLessThan(500);
-    // argv arrays keep argument boundaries.
     expect(describePermissionAction('shell', { command: ['printf', '%s', 'a b', "it's", ''] }).preview)
       .toBe("printf %s 'a b' 'it'\\''s' ''");
     expect(describePermissionAction('exec', { command: 'rm -rf build', cwd: '/repo/app' }).preview)
       .toBe('rm -rf build\n# cwd: /repo/app');
     expect(describePermissionAction('Grep', { pattern: 'AKIA', path: '/Users/me' }).preview).toBe('AKIA \u2192 /Users/me');
     expect(describePermissionAction('grep', { pattern: 'TODO' }).preview).toBe('TODO');
-    // call_tool.args stringified by the caller (issue #350) is parsed like the approval policy does.
     expect(describePermissionAction('mcp:cindy_browser:call_tool', {
       name: 'browser', args: JSON.stringify({ action: 'recipe', recipeId: 'post-reply' }),
     }).preview).toBe('recipe {"recipeId":"post-reply"}');
@@ -461,7 +458,6 @@ describe('interaction shared model', () => {
       { path: '/repo/old.ts', kind: { type: 'delete' } },
     ] }).preview).toBe('update /repo/a.ts \u2192 /repo/b.ts\n@@ -1 +1 @@\ndelete /repo/old.ts');
 
-    // A failed review shows its own fixed copy, never a stale model reason.
     expect(buildPermissionReviewPresentation({
       kind: 'permission',
       requestId: 'p-down',
@@ -470,8 +466,6 @@ describe('interaction shared model', () => {
     }).autoReviewReason).toBeNull();
   });
 
-  // Regression: ordinary MCP servers were labeled plugins and hid the Host's own title.
-  // Public presentation entry; unit tier; direct and progressive calls cover both preview paths.
   it.each([
     ['mcp__cindy_scheduler__schedule_delete', { id: 'completed-followup' }, '确认任务操作', '确认任务操作', 'schedule_delete {"id":"completed-followup"}'],
     ['mcp:external-service:call_tool', { name: 'update_item', args: { id: 'item' } }, undefined, '允许使用 external-service?', 'update_item {"id":"item"}'],
@@ -656,7 +650,6 @@ describe('interaction shared model', () => {
   });
 
   it('flags model-authored free-text answer options but keeps ordinary labels', () => {
-    // 模型自己写的「其他」逃生选项是自由输入入口。
     expect(isFreeTextAskOptionLabel('其他（回复说明）')).toBe(true);
     expect(isFreeTextAskOptionLabel('其它（请补充说明）')).toBe(true);
     expect(isFreeTextAskOptionLabel('其他')).toBe(true);
@@ -670,7 +663,6 @@ describe('interaction shared model', () => {
     expect(isFreeTextAskOptionLabel('Something else…')).toBe(true);
     expect(isFreeTextAskOptionLabel('その他')).toBe(true);
     expect(isFreeTextAskOptionLabel('기타')).toBe(true);
-    // 普通选项不能被误判。
     expect(isFreeTextAskOptionLabel('其他任务')).toBe(false);
     expect(isFreeTextAskOptionLabel('其他供应商')).toBe(false);
     expect(isFreeTextAskOptionLabel('Other tasks')).toBe(false);
@@ -680,7 +672,6 @@ describe('interaction shared model', () => {
     expect(isFreeTextAskOptionLabel('Rearrange layout')).toBe(false);
     expect(isFreeTextAskOptionLabel('')).toBe(false);
     expect(isFreeTextAskOptionLabel('   ')).toBe(false);
-    // 只是提到「说明/填写」的实质选项不是逃生入口（真实卡片里的反例）。
     expect(isFreeTextAskOptionLabel('sensor_height 要改（回复说明数值）')).toBe(false);
     expect(isFreeTextAskOptionLabel('以上都不是（请说明）')).toBe(false);
     expect(isFreeTextAskOptionLabel('Specify another provider')).toBe(false);
@@ -700,7 +691,6 @@ describe('interaction shared model', () => {
       { label: 'React Native', description: '原生端' },
       { label: 'Expo' },
     ]);
-    // 全是被替换的入口时返回空列表,由调用方退回自由输入。
     expect(visibleAskOptions([{ label: '其他' }])).toEqual([]);
     expect(visibleAskOptions(undefined)).toEqual([]);
   });
@@ -920,27 +910,20 @@ describe('interaction shared model', () => {
     expect(remoteInteractionHandling({ request: { kind: 'ask_user_question', requestId: 'a1' } })).toBe('resolvable');
     expect(remoteInteractionHandling({ request: { kind: 'plan_review', requestId: 'pl1' } })).toBe('resolvable');
     expect(remoteInteractionHandling({ request: { kind: 'plugin_setup', requestId: 's1', revision: 1 } })).toBe('cancel-only');
-    // 收尾帧不再 actionable,取消也没有意义。
     expect(remoteInteractionHandling({
       request: { kind: 'plugin_setup', requestId: 's1', revision: 2, terminal: true },
     })).toBe('desktop-only');
-    // cancel-only 与 buildPluginSetupCancelDecision 对齐:拿不到合法 revision 就不是
-    // 「能取消」,否则调用方只看 handling 会误判。
     expect(remoteInteractionHandling({ request: { kind: 'plugin_setup', requestId: 's1' } })).toBe('desktop-only');
     expect(remoteInteractionHandling({ request: { kind: 'plugin_setup', requestId: 's1', revision: 1.5 } })).toBe('desktop-only');
     expect(remoteInteractionHandling({ request: { kind: 'plugin_setup', requestId: 's1', revision: -1 } })).toBe('desktop-only');
     expect(remoteInteractionHandling({ request: { kind: 'plugin_setup', requestId: 's1', revision: 0 } })).toBe('cancel-only');
     expect(remoteInteractionHandling({ request: { kind: 'issue_confirm', requestId: 'i1' } })).toBe('desktop-only');
-    // 被控端将来新增的类型默认落进「不阻塞」,不会再把手机会话锁死。
     expect(remoteInteractionHandling({ request: { kind: 'future_kind', requestId: 'f1' } })).toBe('desktop-only');
 
     expect(interactionBlocksRemoteComposer({ request: { kind: 'permission', requestId: 'p1' } })).toBe(true);
     expect(interactionBlocksRemoteComposer({ request: { kind: 'plugin_setup', requestId: 's1', revision: 1 } })).toBe(false);
     expect(interactionBlocksRemoteComposer({ request: { kind: 'future_kind', requestId: 'f1' } })).toBe(false);
     expect(interactionBlocksRemoteComposer(null)).toBe(false);
-    // Feedback review must keep normal chat available.
-    // It remains resolvable only through its confirmation, and cannot hide
-    // another pending permission's composer gate. Tier: unit, shared entry.
     const feedback = { request: { kind: 'issue_confirm', requestId: 'i1', remoteConfirmSupported: true } };
     expect(remoteInteractionHandling(feedback)).toBe('resolvable');
     expect(pendingInteractionsBlockRemoteComposer([feedback])).toBe(false);
@@ -948,7 +931,6 @@ describe('interaction shared model', () => {
       { request: { kind: 'permission', requestId: 'p1' } },
     ])).toBe(true);
 
-    // Remote file-grant confirmation is resolvable only when opted in, and never locks older clients' composer.
     const remoteGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'ghost-grant-1', remoteConfirmSupported: true } };
     const legacyGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-1' } };
     expect(remoteInteractionHandling(remoteGrant)).toBe('resolvable');
@@ -965,10 +947,8 @@ describe('interaction shared model', () => {
     const ended = { request: { kind: 'input_handoff', requestId: 'h1', revision: 4, terminal: true } };
     expect(remoteInteractionHandling(live)).toBe('resolvable');
     expect(remoteInteractionHandling(ended)).toBe('desktop-only');
-    // A Host-owned wait outlives the turn; the owner must still be able to chat.
     expect(interactionBlocksRemoteComposer(live)).toBe(false);
     expect(pendingInteractionsBlockRemoteComposer([live])).toBe(false);
-    // A question the turn is blocked on still comes first.
     expect(sortPendingInteractions([
       live,
       { request: { kind: 'permission', requestId: 'p1' } },
@@ -976,14 +956,11 @@ describe('interaction shared model', () => {
   });
 
   it('keys composer blocking off the whole pending set, not the card being viewed', () => {
-    // 混合队列:切到 plugin_setup 只是换了查看对象,那张权限卡仍在等回答 —— 输入框
-    // 不能因此放开,否则用户绕过了仍待处理的阻塞交互。
     expect(pendingInteractionsBlockRemoteComposer([
       { request: { kind: 'plugin_setup', requestId: 's1', revision: 1 } },
       { request: { kind: 'permission', requestId: 'p1' } },
     ])).toBe(true);
 
-    // 整批都是本端终结不了的卡:输入框回来。
     expect(pendingInteractionsBlockRemoteComposer([
       { request: { kind: 'plugin_setup', requestId: 's1', revision: 1 } },
       { request: { kind: 'issue_confirm', requestId: 'i1' } },
@@ -1000,8 +977,6 @@ describe('interaction shared model', () => {
       revision: 3,
     })).toEqual({ kind: 'plugin_setup', action: 'cancel', expectedRevision: 3 });
 
-    // revision 缺失 / 非法时不构造决定:被控端只接受与当前快照一致的 revision,
-    // 发出去也只会被丢弃,调用方据此不给取消入口。
     expect(buildPluginSetupCancelDecision({ kind: 'plugin_setup', requestId: 's1' })).toBeNull();
     expect(buildPluginSetupCancelDecision({ kind: 'plugin_setup', requestId: 's1', revision: 1.5 })).toBeNull();
     expect(buildPluginSetupCancelDecision({ kind: 'plugin_setup', requestId: 's1', revision: -1 })).toBeNull();
@@ -1063,7 +1038,6 @@ describe('interaction shared model', () => {
       groups: [
         {
           id: 'search-key',
-          // 组内两项 → 「任选其一」
           anyOf: true,
           steps: [
             {
@@ -1088,7 +1062,6 @@ describe('interaction shared model', () => {
         },
         {
           id: 'model',
-          // 单项组没有「任选其一」语义,提示只会让用户困惑
           anyOf: false,
           steps: [{
             id: 'model',
@@ -1124,7 +1097,6 @@ describe('interaction shared model', () => {
       revision: 1,
       terminal: true,
       steps: [
-        // 被控端新版本引入的值:降级为 null,少一个徽标而不是查表查出 key 字面量
         { id: 'a', title: 'A', phase: 'teleporting', errorCode: 'NOT_A_CODE', action: { id: 'x', kind: 'mind_control' } },
         { id: 'b', title: '   ' },
         'not-a-step',
@@ -1147,15 +1119,12 @@ describe('interaction shared model', () => {
       }],
     }]);
 
-    // 远程 URL 图标一律丢弃:只接受内联 data:image/。
     expect(buildRemotePluginSetupPresentation({
       kind: 'plugin_setup',
       requestId: 's1',
       ghost: { id: 'g', name: 'G', iconDataUrl: 'https://example.com/icon.png' },
     }).iconDataUrl).toBeNull();
 
-    // 远端重复用同一个 step id 且都缺 groupId 时,仍必须各自成组——只按 step.id 造
-    // fallback key 会把它们并回一组,与「缺 groupId 各自成组」的语义矛盾(#540 review)。
     const duplicated = buildRemotePluginSetupPresentation({
       kind: 'plugin_setup',
       requestId: 's1',
@@ -1167,8 +1136,6 @@ describe('interaction shared model', () => {
     expect(duplicated.groups.map((g) => g.id)).toEqual(['ungrouped-0', 'ungrouped-1']);
     expect(duplicated.groups.map((g) => g.steps.length)).toEqual([1, 1]);
 
-    // 合成身份与被控端真实 groupId 共用命名空间:撞名时绝不能并组,否则两批互不
-    // 相关的要求会被当成「二选一」,用户漏做另一半(#657 review)。
     const collided = buildRemotePluginSetupPresentation({
       kind: 'plugin_setup',
       requestId: 's1',
@@ -1178,12 +1145,9 @@ describe('interaction shared model', () => {
       ],
     });
     expect(collided.groups.map((g) => g.steps.map((s) => s.title))).toEqual([['无组步骤'], ['真实组步骤']]);
-    // 展示 id 仍去重,渲染层拿它当 list key。
     expect(collided.groups.map((g) => g.id)).toEqual(['ungrouped-0', 'ungrouped-0-2']);
-    // 撞名的真实组只有 1 步 → any_of 收敛为 false,不会误显示「任选其一」。
     expect(collided.groups.map((g) => g.anyOf)).toEqual([false, false]);
 
-    // 换个 kind 传进来必须返回空投影,而不是从任意 request 上刮字段让误用「看起来正常」。
     expect(buildRemotePluginSetupPresentation({
       kind: 'permission',
       requestId: 'p1',
@@ -1201,11 +1165,6 @@ describe('interaction shared model', () => {
     });
   });
 
-  // Unit regression (async question reply parsing & relocation):
-  // Root cause: async requestIds contain colons (e.g. async-question:<uuid>:0), so parsing
-  // question-reply:answered:<requestId>:<digest> must split at the last colon; relocation
-  // moves only paired answered ask_user rows (or optimistic async tails) while leaving sync
-  // questions and unmatched rows untouched.
   it('parses colon-bearing async requestIds and places answered async questions after their replies', () => {
     expect(answeredAsyncQuestionRequestId('question-reply:answered:async-question:abc-1:0:deadbeef')).toBe('async-question:abc-1:0');
     expect(answeredAsyncQuestionRequestId('question-reply:answered:q1:digest')).toBe('q1');
@@ -1239,9 +1198,6 @@ describe('interaction shared model', () => {
     ]);
   });
 
-  // Regression: partial 1-of-4 answers and empty {} closes rendered as fully answered / skipped.
-  // Entry: classifyAskUserCard (single source of truth for Desktop and Mobile history cards).
-  // Minimum: 4-question partial card, explicit skip, legacy "", empty close, withdrawal, collaborator; tier: unit.
   it('classifies answered, partial, skipped, unanswered, withdrawn, and collaborator states accurately', () => {
     const fourQuestions = [
       { id: 'q1', question: 'Q1?' },
@@ -1306,11 +1262,6 @@ describe('interaction shared model', () => {
     expect(withdrawn.canFollowUp).toBe(false);
   });
 
-  // Regression: PR #12995 option preview must stay intact, responder attribution must strip
-  // client-forged answeredBy, follow-up detection must handle colons in requestId while rejecting
-  // the keyless 'history' fallback, and context jump links must target same-turn or explicitly
-  // referenced images without crossing turns into unrelated screenshots.
-  // Entry: normalizeAskQuestions + normalizeAndStampAskUserDecision + buildAskUserFollowUpIndex + findAskQuestionContextTarget; tier: unit.
   it('preserves option preview, stamps verified responders, indexes follow-ups, and resolves lightweight context jump targets', () => {
     const normalized = normalizeAskQuestions([
       {
@@ -1320,7 +1271,6 @@ describe('interaction shared model', () => {
     ]);
     expect(normalized[0]?.options?.[0]?.preview).toBe('  +---+\n  | A |\n  +---+');
 
-    // Responder spoofing stripped & empty {} marked dismissed.
     const stamped = normalizeAndStampAskUserDecision(
       {
         kind: 'ask_user_question',
@@ -1339,7 +1289,6 @@ describe('interaction shared model', () => {
     expect(emptyClose.dismissed).toBe(true);
     expect(emptyClose.answeredBy).toBeUndefined();
 
-    // Follow-up clientId parsing handles colons in requestId and excludes keyless 'history'.
     expect(parseAskUserFollowUpClientId('question-reply:followup:async-question:abc-123:0:deadbeef')).toBe(
       'async-question:abc-123:0',
     );
@@ -1359,8 +1308,6 @@ describe('interaction shared model', () => {
     });
     expect(followUps.has('history')).toBe(false);
 
-    // Lightweight jump targets: paired tool_result -> tool_use image in same turn, explicit
-    // filename across turns, never crossing user boundary for plain text questions, and pending scrolled context.
     const blobA = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
     const timeline = [
       { clientId: 'u-1', role: 'user' },
@@ -1376,7 +1323,6 @@ describe('interaction shared model', () => {
       { clientId: 'u-4', role: 'user' },
     ];
 
-    // Text question in turn 2 must NOT link back to turn 1's unrelated image.
     expect(
       findAskQuestionContextTarget(timeline, {
         messageClientId: 'ask-text',
@@ -1386,7 +1332,6 @@ describe('interaction shared model', () => {
       }),
     ).toBeNull();
 
-    // Pending text question with newer messages after it offers a scrolled-context jump link.
     expect(
       findAskQuestionContextTarget(timeline, {
         messageClientId: 'ask-text',
@@ -1396,7 +1341,6 @@ describe('interaction shared model', () => {
       }),
     ).toEqual({ clientId: 'asst-text', kind: 'context' });
 
-    // Same-turn tool_result image links to its paired tool_use clientId.
     expect(
       findAskQuestionContextTarget(timeline, {
         messageClientId: 'ask-img',
@@ -1406,7 +1350,6 @@ describe('interaction shared model', () => {
       }),
     ).toEqual({ clientId: 'tu-new', kind: 'image' });
 
-    // Explicit filename reference can jump directly to an earlier session turn's image message.
     expect(
       findAskQuestionContextTarget(timeline, {
         messageClientId: 'ask-text',
@@ -1417,9 +1360,6 @@ describe('interaction shared model', () => {
     ).toEqual({ clientId: 'tu-old', kind: 'image' });
   });
 
-  // CodeQL #578/#579: the context jump must still recognize Markdown destinations
-  // that filename and managed-URL detection cannot see. Simplifying the regex
-  // dropped ![](preview(v2)). Entry: findAskQuestionContextTarget (unit, 1.25s file run).
   it.each([
     ['plain', '![](https://example.test/preview)'],
     ['parentheses', '![](https://example.test/preview(v2))'],

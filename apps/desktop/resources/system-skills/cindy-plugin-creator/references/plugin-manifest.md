@@ -1,8 +1,8 @@
 ## 2. ghost.json 身份卡
 
-新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.0.0 的
-[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.0.0/ghost.d.ts)和
-[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.0.0/ghost.schema.json)。
+新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.8.0 的
+[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.8.0/ghost.d.ts)和
+[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.8.0/ghost.schema.json)。
 将声明文件复制进自己的项目并用 `import type` 导入 `GhostManifest`，或在 `ghost.json` 中将
 `"$schema"` 设为 Schema 链接。清单内仍写 `"schemaVersion": 3`。Forge 打包和安装还会核对包内文件、
 字段间引用、字节数和宿主批准要求。
@@ -14,7 +14,7 @@
   "name": "我的插件",           // 展示名
   "description": "一句话说清这个插件是干嘛的(给人看:插件详情页)",  // 1–300 字
   "whenToUse": "需要生成图片、插画、配图、修图、P 图、改图时找我",  // 1–300 字,给模型看:进 agent 会话的插件花名册,是"用户不点名时 AI 能不能想起你"的关键。写成场景枚举,可反复调优;花名册会折叠连续空白,异常数据会截断;缺省时花名册回落用 description
-  "icon": "assets/icon.png",   // 建议:插件图标(包内相对路径;扩展名限 png/jpg/jpeg/webp/gif,不收 svg——svg 可携带脚本,虽经 <img> 渲染不执行,仍不给这个面)。图片由用户提供或同意后生成，禁止用纯色占位图；未设置时省略此字段，客户端显示默认符号；官方插件仓惯例放 assets/icon.png
+  "icon": "assets/icon.png",   // 建议:插件图标(包内相对路径;扩展名限 png/jpg/jpeg/webp/gif,不收 svg——svg 可携带脚本,虽经 <img> 渲染不执行,仍不给这个面;单文件上限 180 KiB,推荐 256×256–512×512 PNG/WebP 以兼容所有桌面与手机端)。图片由用户提供或同意后生成，禁止用纯色占位图；未设置时省略此字段，客户端显示默认符号；官方插件仓惯例放 assets/icon.png
   "readme": {                  // 可选:详细介绍(给人看:详情页「介绍」区,不进模型上下文);语言到包内 .md 文件,必须提供 en,见下文「详细介绍」
     "en": "README.md",
     "zh-CN": "README.zh-CN.md"
@@ -36,7 +36,7 @@
   // (仅检查插件启用状态与 tools 声明)。除非你的插件完全靠 panel 或 subscribe 驱动,
   // 否则请始终声明一个 command。
   "tools": [ /* 见 §3；下方 open_view 必须在此声明 */ ],
-  // 可选交互页面，完整示例见 §4.23；需要 minCindyVersion >= 0.1.122-beta
+  // 可选插件交互视图，完整示例见 §4.23；需要 minCindyVersion >= 0.1.122-beta
   "mcpApps": { "ui": {
     "resources": [{ "uri": "ui://records/v1", "file": "ui/page.html" }],
     "tools": { "open_view": { "resourceUri": "ui://records/v1" } }
@@ -60,6 +60,7 @@
   // 关闭 / 最大化 / 弹出按钮由主机统一提供);position:"tab" 时声明本字段拒装
   // 一级主视图是独立能力，见 §4.20。使用时直接声明：
   // "mainView": { "title": "工作台", "icon": "puzzle", "html": "main-view.html" }
+  // 自定义导航图标时，可在 mainView 中另加 "navIcon": "assets/nav.svg"，并保留 icon 作为后备。SVG 规范见 §4.20。
   // 跟对话的任务页(§4.22):页签存在每个任务自己的右侧栏里,随任务切换
   // "taskView": { "title": "模拟器", "html": "task.html" }
   // 可选 "open": "page"(缺省,撑满内容区)/ "sidebar"(作为页签进聊天区某一边,配 "side":

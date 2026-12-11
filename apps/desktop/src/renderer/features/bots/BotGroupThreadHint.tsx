@@ -1,10 +1,3 @@
-/**
- * The in-chat attention hint (docs/product-rules/bot-group-chat.md §10「话题未读与提示」): a small
- * pill above the composer at the column's right edge. Its popover shows only personal @mentions;
- * all in-group Thread browsing lives in the dedicated header 话题 button and right-side ThreadPanel.
- * With no pending mentions, clicking jumps straight to the single unread Thread or opens the
- * right-side 话题 index. Dismissal never acknowledges reads.
- */
 import { useEffect, useId, useState } from 'react';
 import { AtSign, ArrowUpRight, ChevronRight, MessagesSquare, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -20,14 +13,11 @@ import type { GroupMaskMention } from './groupMaskPresentation';
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-/** A Thread concerns the reader when they follow it or someone named them in an unread reply. */
 export function botGroupHintThreads(threads: readonly BotGroupThreadSummary[], openRootId: string | null) {
   return threads.filter(thread => thread.rootId !== openRootId && thread.unread.count > 0 && (thread.unread.mentioned || thread.following === true));
 }
 
-/** What the reader had already been told about when they dismissed the hint: each Thread's newest unread reply. */
 const seen = (threads: readonly BotGroupThreadSummary[]) => new Map(threads.map(thread => [thread.rootId, thread.unread.latest ?? 0]));
-/** Only a reply newer than what was dismissed brings the hint back; a deleted or aged-out one does not. */
 const hasNews = (threads: readonly BotGroupThreadSummary[], dismissed: ReadonlyMap<string, number>) =>
   threads.some(thread => (thread.unread.latest ?? 0) > (dismissed.get(thread.rootId) ?? -1));
 
@@ -71,10 +61,8 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
 
 export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, mentions = [], onLocateMention, onReadMentions, onRetryMentionRead, saving = false, suppressed = false }: {
   threads: readonly BotGroupThreadSummary[];
-  /** The Thread open beside the chat: already being read, so it never asks for attention. */
   openRootId: string | null;
   onOpen: (rootId: string, focusMessageId?: string) => void;
-  /** Opens the persistent right-side 话题 index when multiple threads have updates. */
   onOpenList?: (filter?: 'mine' | 'all') => void;
   mentions?: readonly GroupMaskMention[];
   onLocateMention?: (mention: GroupMaskMention) => void;
@@ -119,6 +107,12 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
       open(first.rootId, first.unread.mentioned ? first.lastMention?.messageId : undefined);
     }
   };
+  const handleDismiss = () => {
+    setDismissed(new Map([...dismissed, ...seen(hinted)]));
+    setDismissedMentions(new Set(mentions.map(entry => entry.messageId)));
+    setDismissedReadError(!!onRetryMentionRead);
+    setListOpen(false);
+  };
   return (
     <Popover open={usePopover && listOpen && !suppressed} onOpenChange={setListOpen}>
       <PopoverAnchor asChild>
@@ -134,7 +128,7 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
             {mentioned && !hasMentionInbox ? <span className="shrink-0 font-medium"><span aria-hidden className="mr-1.5 font-normal text-[var(--text-tertiary)]">·</span>{t(key('hintMentioned'))}</span> : null}
           </button>
           <Tip text={t(key('hintDismiss'))}>
-            <button type="button" aria-label={t(key('hintDismiss'))} onClick={() => { setDismissed(new Map([...dismissed, ...seen(hinted)])); setDismissedMentions(new Set(mentions.map(entry => entry.messageId))); setDismissedReadError(!!onRetryMentionRead); setListOpen(false); }}
+            <button type="button" aria-label={t(key('hintDismiss'))} onClick={handleDismiss}
               className={cn('mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS)}>
               <X size={12} aria-hidden />
             </button>

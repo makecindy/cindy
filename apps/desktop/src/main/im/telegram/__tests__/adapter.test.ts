@@ -35,7 +35,6 @@ describe('Telegram group history access scope', () => {
     } as IMMessageEvent);
     expect(result?.agentText).toContain('Private instructions');
     expect(result?.contextSnapshot).toEqual({ replyContext: '[Alice] [时间未知] quoted text', replyMessageCount: 1 });
-    // The same reply the model sees is the one Auto-review may use.
     expect(result?.replyContext).toEqual({ author: 'Alice', text: 'quoted text' });
   });
 
@@ -52,7 +51,6 @@ describe('Telegram group history access scope', () => {
     expect(bound?.agentText).not.toContain('<bot_persona>');
     expect(bound?.agentText).not.toContain('Private instructions');
     expect(bound?.agentText).toContain('quoted text');
-    // A teammate DM without a reply block needs no model-only rewrite at all.
     expect(
       await teammate.prepareAgentTurnText?.({ contextId: 'bot-1', senderId: '123', text: 'q' } as IMMessageEvent),
     ).toBeNull();
@@ -88,8 +86,6 @@ describe('Telegram group history access scope', () => {
     expect(adapter.turnPolicyOptionalForMode?.('ask', ownerPolicy!)).toBe(false);
   });
 
-  // 设置页那份个人 bot 的「谁来回复」(2026-11-24): 伙伴归属每条消息现读, 切到伙伴时主人轮次按伙伴
-  // 权限档、不挂逐轮策略; 切回 Cindy 立刻恢复个人 bot 口径(unit)。
   it('settings bot: a teammate chosen in 谁来回复 takes effect per message and can be switched back', () => {
     let companion: string | null = null;
     const adapter = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, {
@@ -125,11 +121,8 @@ describe('Telegram group history access scope', () => {
       autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
       confirmationSurface: 'channel',
     });
-    // Destructive list only: Bash rm is confirmed, a plain Write is left to the teammate's own mode.
     expect(guestPolicy!.forceConfirmToolCall('Bash', { command: 'rm -rf dist' })).toBe(true);
     expect(guestPolicy!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(false);
-    // The teammate's permission setting is the only switch: Full access drops the guest policy
-    // instead of rejecting the turn; Auto / Ask keep it.
     expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('auto', guestPolicy!)).toBe(false);
     expect(teammate.turnPolicyOptionalForMode?.('ask', guestPolicy!)).toBe(false);
@@ -190,8 +183,6 @@ describe('Telegram group history access scope', () => {
       readImage: expect.any(Function),
       lane: { provider: 'telegram-personal:bot-1', chatId: '-100', threadId: '77' },
     });
-    // owner 在群里触发也不升权: 群窗口携带成员可控文本, 注入可借 owner 轮次
-    // 跨 lane 检索并回帖泄漏(与 turnPermissionPolicyFor 同一裁决)。
     expect(
       adapter.groupHistoryAccessFor?.({
         ...base,
@@ -224,8 +215,6 @@ describe('Telegram group history access scope', () => {
     });
   });
 
-  // #7756 security review: guest DMs on companion bots used to get owner history.
-  // Unit: the real adapter must omit the lease for a non-owner DM (with/without speaker).
   it.each([undefined, { id: '999', name: 'Guest', isOwner: false }])(
     'does not grant history access to a guest DM: %j',
     (speaker) => {
@@ -290,22 +279,18 @@ describe('Telegram group history access scope', () => {
         speaker: { id: '123', name: 'Owner', isOwner: true },
       } as never),
     ).toMatchObject({ threadId: '', requesterIsOwner: true, triggerMessageId: '82' });
-    // Owner DM: the owner id is the lane, no speaker on a personal bot.
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: '123|5', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ chatKind: 'direct', chatId: '123', laneUserId: '123', requesterIsOwner: true, triggerMessageId: '5' });
-    // Teammate guest DM carries a non-owner speaker and is never treated as the owner.
     expect(
       teammate.channelToolScopeFor?.({
         contextId: 'conn-1', senderId: '77', messageId: '77|6', chatId: '77', text: 'hi',
         speaker: { id: '77', name: 'Bob', isOwner: false },
       } as never),
     ).toMatchObject({ chatKind: 'direct', chatId: '77', requesterIsOwner: false, companion: true, botId: 'conn-1' });
-    // An undecodable message id degrades to "no default target" instead of throwing.
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: 'weird', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ triggerMessageId: '' });
-    // Headless Host (supportsChannelTools: false) omits bot transport but still records owner scope for handoffs.
     const hostPersonal = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, { supportsChannelTools: false });
     const hostScope = hostPersonal.channelToolScopeFor?.({
       contextId: 'bot-1', senderId: '123', messageId: '123|9', chatId: '123', text: '发飞书给 Ricky',
@@ -317,7 +302,6 @@ describe('Telegram group history access scope', () => {
   });
 });
 
-/** codec 的 `${chatId}|${messageId}` 形态(decodeTelegramMessageId 的逆)。 */
 const TRIGGER_MESSAGE_ID = '-100200|81';
 
 describe('Telegram group history media', () => {

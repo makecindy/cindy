@@ -350,8 +350,6 @@ export function TaskTagEditor({ session, onClose }: { session: Session; onClose:
     for (const animation of dropAnimations.current) animation.cancel();
     dropAnimations.current = [];
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    // DOM order and drag transforms have changed together. Animate only the
-    // remaining visual distance, not the old transform in the new DOM slot.
     for (const row of tagListRef.current?.querySelectorAll<HTMLElement>('[data-tag-row]') ?? []) {
       const previousTop = positions.get(row.dataset.tagRow ?? '');
       if (previousTop === undefined) continue;

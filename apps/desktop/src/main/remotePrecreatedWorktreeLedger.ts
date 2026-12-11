@@ -1,9 +1,3 @@
-/**
- * 远程预创建 worktree 恢复账本的 Main 进程单一真相。
- *
- * 所有 Renderer 通过 IPC 做单条 register/forget，Main 事件循环内同步完成
- * electron-store 的读改写，避免多个窗口各自用 localStorage 整表覆盖而丢 reservation。
- */
 import { ipcMain } from 'electron';
 import Store from 'electron-store';
 
@@ -127,10 +121,6 @@ function readMergedRecords(): RemotePrecreatedWorktreeLedgerSnapshot {
     ...memoryRecords.values(),
     ...persisted,
   ]);
-  // A record without an owner can only come from an old global/localStorage
-  // ledger. Do not guess which account created it: quarantine it and fail
-  // closed instead of letting the current account delete another account's
-  // worktree.
   const hasForeignOrLegacyRecords = mergedRecords.some(
     (record) => record.dataOwnerId !== ownerId,
   );
@@ -161,8 +151,6 @@ function writeRecords(
 export function listRemotePrecreatedWorktreeLedger(): RemotePrecreatedWorktreeLedgerSnapshot {
   const snapshot = readMergedRecords();
   if (snapshot.storageReadable) {
-    // 顺手清理过期/损坏条目。写失败不把一次成功读取伪装成不可读；后续 register
-    // 会明确返回 persisted=false，阻止新的远端副作用。
     const ownerId = currentOwnerId();
     if (ownerId) writeRecords(ownerId, snapshot.records);
   }
@@ -185,8 +173,6 @@ export function registerRemotePrecreatedWorktreeLedgerRecord(
         !== remotePrecreatedWorktreeRecordKey(record),
     ),
   ]);
-  // 即使磁盘暂时不可用，也在 Main 内存镜像中承担 obligation；返回 false 只表示
-  // 尚未取得跨进程恢复保证，调用方不得创建远端 worktree。
   replaceMemoryRecords(ownerId, next);
   if (!current.storageReadable) return false;
   return writeRecords(ownerId, next);
@@ -220,7 +206,6 @@ export function forgetRemotePrecreatedWorktreeLedgerRecord(
   if (!current.storageReadable) return false;
   const next = current.records.filter((item) => !targetMatches(item, target));
   if (!writeRecords(ownerId, next)) {
-    // 删除落盘失败时继续在内存保留，防止当前进程把未确认的持久账本当成已清。
     replaceMemoryRecords(ownerId, current.records);
     return false;
   }

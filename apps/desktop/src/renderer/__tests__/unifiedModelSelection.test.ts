@@ -1,13 +1,4 @@
 import { entryModelIds, entryWireIds, readEntryPreference } from '@/components/new-chat/unifiedModelSelection';
-/**
- * 统一模型选择器(模型优先)M3 / M4 的**纯逻辑锁**:行生效配置合成、收藏副本语义、
- * 收藏 / 最近置顶 + 分组陈列、rail 派生、浮层定位、档位绝对色。
- *
- * 为什么这些必须有测试:行右侧的三元组与浮层里的每个控件显示的是**同一份合成结果**,
- * 一旦两边规则漂移,用户会看到「行上写着 high、浮层滑杆停在 medium」这种自相矛盾;
- * 而档位色按「第几档」相对取值(而不是按档位 key 绝对取值)是最容易犯、也最难目检出来的
- * 错误 —— 封顶 high 的模型会假装自己是顶档紫。
- */
 
 import { describe, expect, it } from 'vitest';
 
@@ -48,8 +39,6 @@ function capability(
 ): UnifiedAgentCapability {
   return {
     agent,
-    // 上游把行改成「归一化 id + 每引擎 wire id」后,wireModelId 是必填:测试夹具给一个
-    // 与 agent 相关的假 id 即可,本层逻辑不解释它(发请求才用)。
     wireModelId: `wire-${agent}`,
     efforts: ['low', 'medium', 'high'],
     defaultEffort: 'medium',
@@ -219,7 +208,6 @@ describe('收藏 = 配置副本', () => {
     });
     expect(config.engine).toBe('codex');
     expect(config.effort).toBe('high');
-    // 收藏行不参与「已自定义」语义(底栏是第三态「收藏配置」)。
     expect(config.customized).toBe(false);
   });
 
@@ -289,10 +277,6 @@ describe('buildUnifiedListSections', () => {
     expect(modelRows.map((row) => row.entry.modelId)).toEqual(['claude-opus-5', 'gpt-5.5']);
   });
 
-  // PR #11565 评审:被隐藏的模型不进常规分组,但仍可调用。新增的「已隐藏」区允许给它点星,
-  // 而收藏 / 最近只从常规清单解析 —— 点星显示成功,切到收藏却找不到。规则:常规分组列什么
-  // 由 entries 决定,存下来的东西能不能解析回一行由 resolveEntries 决定。最小失败输入:
-  // 一条指向不在 entries 里的模型的收藏与最近。tier: unit(纯函数)。
   it('收藏与最近按 resolveEntries 解析:被隐藏的模型不进常规分组,但存过的仍然在', () => {
     const args = {
       entries: [gpt],
@@ -308,7 +292,6 @@ describe('buildUnifiedListSections', () => {
     ]);
     expect(buildUnifiedListSections({ ...args, rail: { kind: 'recent' } })
       .flatMap((section) => section.rows.map((row) => row.entry.modelId))).toEqual(['claude-opus-5']);
-    // 不传 resolveEntries = 旧口径:解析不到就不显示(不删条目)。
     expect(buildUnifiedListSections({ ...args, resolveEntries: undefined, rail: { kind: 'favorites' } })).toEqual([]);
   });
 
@@ -326,7 +309,6 @@ describe('buildUnifiedListSections', () => {
       query: '',
       rail: { kind: 'all' },
     });
-    // 供应商决定价格:每家一组、与模型设置页同一套名字,不引入「授权登录」这种第二套口径。
     expect(sections.map((section) => section.group)).toEqual([
       { type: 'provider', providerId: 'anthropic' },
       { type: 'provider', providerId: 'openai' },
@@ -339,13 +321,11 @@ describe('buildUnifiedListSections', () => {
     const opusLate = entryOf({ modelId: 'claude-sonnet-5', sortOrder: 9 });
     const opusEarly = entryOf({ sortOrder: 1 });
     const sections = buildUnifiedListSections({
-      // openai 条目先出现 → openai 簇在前;anthropic 簇内 9/1 倒序入参。
       entries: [gpt, opusLate, opusEarly],
       favorites: [],
       query: '',
       rail: { kind: 'all' },
     });
-    // openai 先出现 → openai 组在前;anthropic 组内 9/1 入参按 sortOrder 回正。
     expect(sections[0].rows.map((row) => row.entry.modelId)).toEqual(['gpt-5.5']);
     expect(sections[1].rows.map((row) => row.entry.modelId)).toEqual([
       'claude-opus-5',
@@ -364,8 +344,6 @@ describe('buildUnifiedListSections', () => {
       favorites: [],
       query: '',
       rail: { kind: 'all' },
-      // 目录首见序 = anthropic → openai → xd;拖动序点名 openai 提前,
-      // 未收录的 xd 按首见序追加,顺序表里的未知 id 直接忽略。
       providerOrder: ['unknown-provider', 'openai', 'anthropic'],
     });
     expect(sections.map((section) => section.group?.providerId)).toEqual([
@@ -449,7 +427,6 @@ describe('buildUnifiedListSections', () => {
           rail,
         });
         expect(sections.some((section) => section.kind === 'recent')).toBe(false);
-        // 收藏区照旧置顶。
         expect(sections[0].kind).toBe('favorites');
       }
     });
@@ -464,7 +441,6 @@ describe('buildUnifiedListSections', () => {
         recommendation: { agent: 'codex', providerId: 'openai', modelId: 'gpt-5.5' },
       });
       expect(sections.map((section) => section.kind)).toEqual(['recent']);
-      // 锚点是**副本身份**(同一模型不同配置各占一行);key 由 store 的去重身份算得。
       expect(sections[0].rows[0].anchor).toEqual({
         kind: 'recent',
         key: expect.any(String),
@@ -512,7 +488,6 @@ describe('buildUnifiedListSections', () => {
       const sections = buildUnifiedListSections({
         entries: [opus, gpt],
         favorites: [],
-        // 最新三条里两条已下架 → 展示仍然是最近可用的 2 条,不多也不少。
         recentModels: [
           recentOf({ modelId: 'gone-1', usedAt: 300 }),
           recentOf({ modelId: 'gone-2', usedAt: 200 }),
@@ -604,8 +579,6 @@ describe('buildUnifiedListSections', () => {
 });
 
 describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
-  // pinned 的适用面是**无主场**(nativeAgent=null)的行:grok / 国产 / BYOM 这类
-  // 全场平等的模型,会话内默认落在当前引擎上才是无损直切。
   const dual = entryOf({
     providerId: 'xd',
     modelId: 'deepseek/deepseek-v4-pro',
@@ -631,7 +604,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
   it('pinnedEngine 顶替推荐作为缺省,但让位于用户显式 override', () => {
     const pinned = resolveUnifiedRowConfig({ entry: dual, pinnedEngine: 'codex' });
     expect(pinned.engine).toBe('codex');
-    // 落在会话引擎上是缺省而不是自定义 —— 否则会话里几乎每行都被提亮。
     expect(pinned.customized).toBe(false);
     expect(pinned.effort).toBe('high');
 
@@ -651,8 +623,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
   });
 
   it('主场在别处的行**不跟随** pinned:codex 会话里 Claude 行仍显示 claude-code 主场', () => {
-    // Chris 2026-08-14 实测:codex 会话打开面板,Claude 模型整列被标成 Codex,「像被
-    // 批量改了配置」,且选中会静默骑 bridge。主场明确的行保持主场,选中走跨引擎切换。
     const claude = entryOf({
       providerId: 'xd',
       candidates: ['claude-code', 'codex'],
@@ -662,7 +632,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
     });
     const config = resolveUnifiedRowConfig({ entry: claude, pinnedEngine: 'codex' });
     expect(config.engine).toBe('cc');
-    // 主场就是会话引擎的行照常 pinned(等价于推荐,行为不变)。
     const gpt = entryOf({
       providerId: 'xd',
       modelId: 'gpt-5.5',
@@ -672,7 +641,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
       capabilities: { 'claude-code': capability('claude-code'), codex: capability('codex') },
     });
     expect(resolveUnifiedRowConfig({ entry: gpt, pinnedEngine: 'codex' }).engine).toBe('codex');
-    // 显式 override 仍是最高优先:确要「Claude 骑 codex」的,浮层里点过胶囊就照显示。
     expect(
       resolveUnifiedRowConfig({ entry: claude, pinnedEngine: 'codex', engineOverride: 'codex' })
         .engine,
@@ -687,7 +655,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
       forceEngine: 'cc',
     });
     expect(forced.engine).toBe('cc');
-    // 不在候选内的 forceEngine 忽略(防御脏数据),回落正常链。
     const ignored = resolveUnifiedRowConfig({ entry: codexOnly, forceEngine: 'pi' });
     expect(ignored.engine).toBe('codex');
   });
@@ -703,10 +670,7 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
     expect(ids).toEqual(['deepseek/deepseek-v4-pro']);
   });
 
-  // Chris 2026-08-23:同引擎视图的准入是候选,生效引擎只做排序优先级 —— 默认 / 用户选过
-  // 本引擎的在前,仅兼容的在后;不再把后者藏掉。
   describe('同引擎视图:生效引擎是排序优先级,不是隐藏条件', () => {
-    /** 注入侧的真实形态:调用方给的是 resolveUnifiedRowConfig / resolveFavoriteRowConfig 的 engine。 */
     const engineOfRow = (
       overrides: Record<string, 'cc' | 'codex' | 'pi'> = {},
       pinnedEngine: 'cc' | 'codex' | 'pi' = 'cc',
@@ -734,7 +698,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
         .map((row) => row.entry.modelId);
 
     it('override 指到别的引擎 → 仍显示,排在优先行后面', () => {
-      // dual 候选含 cc,用户把它的引擎 override 到了 codex → 兼容段,不是消失。
       expect(idsOf([dual], engineOfRow({ 'deepseek/deepseek-v4-pro': 'codex' }))).toEqual([
         'deepseek/deepseek-v4-pro',
       ]);
@@ -773,7 +736,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
         nativeAgent: 'codex',
         capabilities: { 'claude-code': capability('claude-code'), codex: capability('codex') },
       });
-      // cc 会话里:dual 无主场被 pinned 到 cc(优先),gpt 主场在 codex(兼容)。
       expect(idsOf([gptDual, dual], engineOfRow())).toEqual([
         'deepseek/deepseek-v4-pro',
         'gpt-5.5',
@@ -820,7 +782,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
     });
 
     it('收藏解析回落到别家(条目存的引擎掉出候选)→ 该收藏行同样不显示', () => {
-      // 条目存 cc,但这个模型只在 codex 有条目 → resolveFavoriteRowConfig 回落 codex。
       const staleFav = favoriteOf({
         uid: 'fav-9',
         providerId: 'xd',
@@ -835,7 +796,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
         effectiveEngineOf: engineOfRow(),
       });
       expect(withResolver.some((s) => s.kind === 'favorites')).toBe(false);
-      // 不注入解析器时维持旧行为(只看条目自己存的引擎)—— 旧断言不被本次改动掀翻。
       const withoutResolver = buildUnifiedListSections({
         entries: [codexOnly],
         favorites: [staleFav],
@@ -846,9 +806,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
     });
 
     it('收藏解析回落到**当前引擎**(条目存的引擎掉出候选)→ 该收藏行必须显示', () => {
-      // 2026-08-19 review P2:此前先按 item.agent 硬排除,会把这条错杀出「无损」视图 ——
-      // 它存的 codex 已不在候选里,解析回落到 cc(= 当前会话引擎),点它无损、画出来也是
-      // cc。注入解析器时判据只有「解析后的生效引擎」这一个,与模型行同构。
       const ccOnly = entryOf({
         providerId: 'xd',
         modelId: 'claude-opus-5',
@@ -925,8 +882,6 @@ describe('会话内形态(同引擎过滤 / pinnedEngine)', () => {
 });
 
 describe('buildUnifiedRail', () => {
-  // 2026-11-30 用户裁决：合并后的供应商(sroute:)收在「智能路由」那一格里，不占左栏；它的成员照常各占一格。
-  // 2026-12-01 用户裁决：「最近使用」与「收藏」收进「全部」页顶上的二级页签，左栏从「全部」起步。
   it('leaves merged providers out of the rail and keeps their members', () => {
     const entries = [
       entryOf({ providerId: 'sroute:auto:openai', modelId: 'a' }),
@@ -959,7 +914,6 @@ describe('buildUnifiedRail', () => {
       { kind: 'all' },
       { kind: 'provider', providerId: 'xd' },
     ]);
-    // 草稿场景不出现这一格。
     expect(buildUnifiedRail(entries).some((item) => item.kind === 'engine')).toBe(false);
   });
 
@@ -982,7 +936,6 @@ describe('computeSelectedRowScrollTop(选中行位于 35% 高度)', () => {
   const base = { scrollTop: 0, clientHeight: 400, scrollHeight: 2000, headerInset: 0 };
 
   it('把选中行的中心对齐到可视区 35%', () => {
-    // 行 [1000,1044] → 中心 1022;可视区高 400 → 目标 scrollTop = 1022 - 140 = 882。
     expect(
       computeSelectedRowScrollTop({ ...base, rowTop: 1000, rowBottom: 1044 }),
     ).toEqual({ scrollTop: 882, oversized: false });
@@ -996,8 +949,6 @@ describe('computeSelectedRowScrollTop(选中行位于 35% 高度)', () => {
   });
 
   it('题头实底从可视高度里扣掉:居中位置随之下移半条题头', () => {
-    // badge 题头盖住顶部 38px:可视区 [scrollTop+38, +400),中心比无题头时低 (38+38/2)?
-    // 目标 = 中心 - inset - (clientHeight - inset)/2 = 1022 - 38 - 181 = 803。
     expect(
       computeSelectedRowScrollTop({ ...base, headerInset: 38, rowTop: 1000, rowBottom: 1044 })
         .scrollTop,
@@ -1058,7 +1009,6 @@ describe('computeFlyoutPlacement', () => {
   });
 
   it('垂直钳制在面板内:底部行 → 与面板底对齐,顶部行不高过面板顶(设计稿 flyFinish)', () => {
-    // 锚点在面板底部附近:浮层底不越过面板底(500),top = 500 - 300 = 200。
     const low = computeFlyoutPlacement({
       anchor: { top: 470, bottom: 500, left: 410, right: 780 },
       panel,
@@ -1067,7 +1017,6 @@ describe('computeFlyoutPlacement', () => {
     });
     expect(low.top).toBe(500 - 300);
 
-    // 锚点在面板顶(带 rowOffset 会高过面板顶):钳回面板顶(100)。
     const high = computeFlyoutPlacement({
       anchor: { top: 100, bottom: 140, left: 410, right: 780 },
       panel,
@@ -1078,7 +1027,6 @@ describe('computeFlyoutPlacement', () => {
   });
 
   it('面板贴近屏幕边缘时视口安全区仍兜底', () => {
-    // 面板底伸到视口外:面板钳制想给 top=880-300=580… 视口钳制把它压回 900-300-8。
     const placement = computeFlyoutPlacement({
       anchor: { top: 860, bottom: 880, left: 410, right: 780 },
       panel: { ...panel, top: 400, bottom: 1000 },
@@ -1104,7 +1052,6 @@ describe('档位绝对色', () => {
   it('色映射按档位 key 绝对取值 —— 封顶 high 的模型拉满仍是蓝,不是紫', () => {
     expect(effortTierColor('high')).toBe('#3B82F6');
     expect(effortTierColor('max')).toBe('#8B5CF6');
-    // 只有真正支持 max / ultra 的模型才会出现顶档紫。
     const cappedTop = ['low', 'medium', 'high'].at(-1) as string;
     expect(effortTierColor(cappedTop)).not.toBe(EFFORT_TIER_COLORS.max);
   });
@@ -1123,7 +1070,6 @@ describe('档位绝对色', () => {
     expect(hexLerp('#000000', '#ffffff', 0)).toBe('#000000');
     expect(hexLerp('#000000', '#ffffff', 1)).toBe('#FFFFFF');
     expect(hexLerp('#000000', '#ffffff', 0.5)).toBe('#808080');
-    // 越界钳制,不产生非法色值。
     expect(hexLerp('#000000', '#ffffff', 5)).toBe('#FFFFFF');
   });
 
@@ -1134,18 +1080,11 @@ describe('档位绝对色', () => {
     expect(effortTierColorAt(stops, 0.5)).toBe(
       hexLerp(effortTierColor('low'), effortTierColor('medium'), 0.5),
     );
-    // 越界坐标钳制到首 / 末档色。
     expect(effortTierColorAt(stops, 9)).toBe(effortTierColor('high'));
     expect(effortTierColorAt([], 0)).toBe(EFFORT_TIER_COLORS.medium);
   });
 });
 
-/**
- * 合并行(归一化行身份 + 每引擎 wire id)。这一层最容易做错的是**两个 id 的分工**:
- * 行身份用来「记住这一行」(anchor / override / 收藏),wire id 用来「发出去 / 读写既有
- * 按 wire id 索引的表」。混用不会立刻崩,而是悄悄写出一份谁也读不到的记忆、或者让选中的
- * 模型在列表里不高亮。
- */
 describe('合并行:行身份 vs wire id', () => {
   const merged = entryOf({
     providerId: 'openai',
@@ -1155,7 +1094,6 @@ describe('合并行:行身份 vs wire id', () => {
     recommended: 'codex',
     nativeAgent: 'codex',
     capabilities: {
-      // 同一逻辑模型:codex 上是 root 条目,cc 上是 bridge 壳 —— wire id 不同。
       codex: capability('codex', { wireModelId: 'gpt-5.6' }),
       'claude-code': capability('claude-code', { wireModelId: 'chatgpt/gpt-5.6' }),
     },
@@ -1164,7 +1102,6 @@ describe('合并行:行身份 vs wire id', () => {
   it('wireModelIdOf 按引擎取真实要发的 id,缺失回落行身份', () => {
     expect(wireModelIdOf(merged, 'codex')).toBe('gpt-5.6');
     expect(wireModelIdOf(merged, 'claude-code')).toBe('chatgpt/gpt-5.6');
-    // pi 不在候选 → 没有能力条目 → 回落行身份(调用方不该拿它发请求,但不能崩)。
     expect(wireModelIdOf(merged, 'pi')).toBe('gpt-5.6');
   });
 
@@ -1228,7 +1165,6 @@ describe('默认种子置顶与原生底座排序', () => {
   });
 
   it('没有「默认」小节:默认推荐改以种子收藏交付,列表只有收藏与供应商分组', () => {
-    // Chris 2026-08-16 裁决:去掉默认小节;seed 行留在自己的供应商组里。
     const sections = buildUnifiedListSections({
       entries: [opus, gpt, seed],
       favorites: [favoriteOf()],
@@ -1242,14 +1178,11 @@ describe('默认种子置顶与原生底座排序', () => {
 
   it('同引擎视图把原生底座 == 该引擎的行排在仅兼容的行前面', () => {
     const sections = buildUnifiedListSections({
-      // 入参顺序:opus(native cc)在前,gpt(native codex)在后。
       entries: [opus, gpt],
       favorites: [],
       query: '',
       rail: { kind: 'engine', agent: 'codex' },
     });
-    // codex 视图:native=codex 的 GPT 组先出现;opus 的 cc 原生行仅兼容 → 排在后面。
-    // (opus 只有 cc 候选,在 codex 视图里会被准入过滤掉,故这里只剩 GPT 一组。)
     expect(sections.flatMap((s) => s.rows.map((r) => r.entry.modelId))).toEqual(['gpt-5.5']);
 
     const bothCandidates = entryOf({
@@ -1272,7 +1205,6 @@ describe('默认种子置顶与原生底座排序', () => {
       query: '',
       rail: { kind: 'engine', agent: 'codex' },
     });
-    // sortOrder 上 Opus(1)在 GPT(2)之前,但 codex 会话里原生 codex 的 GPT 该排前面。
     expect(mixed.flatMap((s) => s.rows.map((r) => r.entry.modelId))).toEqual([
       'gpt-5.5',
       'claude-opus-5',
@@ -1337,8 +1269,6 @@ describe('收藏锚点只代表当前完整配置', () => {
   });
 });
 
-// #8485: legacy normalized favorites/recents must not resolve to a different
-// supplier after opaque gateway routes split. Keep records, resolve only proof.
 describe('Magpie stored model identity', () => {
   function gateway(id: string, legacyEnginePreferenceId?: string) {
     return entryOf({ providerId: 'magpie', modelId: id,
@@ -1352,7 +1282,6 @@ describe('Magpie stored model identity', () => {
     const recent = { ...favorite, usedAt: 1 };
     const before = JSON.stringify({ favorite, recent });
     expect(buildUnifiedListSections({ entries, favorites: [favorite], recentModels: [recent], query: '', rail: { kind } })).toEqual([]);
-    // A hidden collision still must not let the remaining exact bare row steal it.
     expect(buildUnifiedListSections({ entries: [entries[1]], favorites: [favorite], recentModels: [recent], query: '', rail: { kind } })).toEqual([]);
     expect(JSON.stringify({ favorite, recent })).toBe(before);
   });
@@ -1374,7 +1303,6 @@ describe('Magpie stored model identity', () => {
   });
 });
 
-// Offline remote favorites have no catalog name; storage encoding is never UI copy.
 it('shows the wire ID for an unavailable gateway shortcut without rewriting its stored identity', () => {
   const stored = favoriteOf({ modelId: JSON.stringify(['magpie-route', 'chatgpt/foo']) });
   const placeholder = unavailableFavoriteEntry(stored);
@@ -1418,8 +1346,6 @@ describe('alias identity and saved preferences', () => {
     expect(JSON.stringify({ favorite, recent })).toBe(before);
   });
 
-  // 2026-11-27 回归：本机供应商并入智能路由(sroute:)后，已存真实成员收藏与最近记录
-  // 经 resolveStoredProviderAlias 继续可见，锚点落到合并条目且选中态核对成立。
   it.each(['favorites', 'recent'] as const)('keeps merged-member %s visible via resolveStoredProviderAlias', (kind) => {
     const mergedEntry = entryOf({
       providerId: 'sroute:auto:openai',
@@ -1432,8 +1358,6 @@ describe('alias identity and saved preferences', () => {
     const recent = { ...favorite, usedAt: 1 };
     const resolveStoredProviderAlias = (providerId: string, modelId: string) =>
       providerId === 'openai' ? { providerId: 'sroute:auto:openai', modelId } : null;
-    // 2026-11-30 起成员自己那一行也在列表里：存下的记录仍然落在合并后的那一行(算作交给路由)，不落到成员那一行上
-    // (那会让老用户的收藏悄悄变成只用一个成员)。
     const memberEntry = entryOf({
       providerId: 'openai',
       modelId: 'gpt-6-luna',

@@ -96,7 +96,7 @@ describe('createStdioTransport process observer', () => {
     expect(disposed).toHaveBeenCalledOnce();
     expect(closed).not.toHaveBeenCalled();
     expect(mocks.createInterface.mock.results[0]!.value.close).not.toHaveBeenCalled();
-    child.stderr.emit('data', home + '\r'); // No final newline.
+    child.stderr.emit('data', home + '\r');
     child.emit('close', 1, null);
     expect(stderr).toHaveBeenLastCalledWith(`Error: failed to initialize sqlite state runtime under ${home}: failed to initialize state runtime at ${home}`);
     expect(closed).toHaveBeenCalledOnce();
@@ -241,7 +241,6 @@ describe('production stdio initialization recovery', () => {
           } else if (rpc.method === 'initialize') {
             child.stderr.emit('data', 'Error: failed to initialize sqlite state runtime under /x: failed to initialize state runtime at ');
             child.emit('exit', 1, null);
-            // Late pipes: timeout must revoke retry eligibility before close.
             setTimeout(() => { child.stderr.emit('data', '/x'); child.emit('close', 1, null); }, 20);
           }
         });
@@ -282,7 +281,6 @@ describe('close() 强杀兜底 (#3699)', () => {
       expect(child.kill).toHaveBeenCalledWith('SIGTERM');
       expect(child.kill).not.toHaveBeenCalledWith('SIGKILL');
 
-      // 进程无视 SIGTERM(exitCode/signalCode 保持 null)→ 宽限期后强杀。
       await vi.advanceTimersByTimeAsync(1_000);
       expect(child.kill).toHaveBeenCalledWith('SIGKILL');
       child.emit('exit', null, 'SIGKILL');
@@ -306,7 +304,7 @@ describe('close() 强杀兜底 (#3699)', () => {
       child.emit('exit', null, 'SIGTERM');
       await closing;
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(child.kill).toHaveBeenCalledTimes(1); // 仅 SIGTERM
+      expect(child.kill).toHaveBeenCalledTimes(1);
       expect(child.kill).not.toHaveBeenCalledWith('SIGKILL');
     } finally {
       vi.useRealTimers();
@@ -342,7 +340,6 @@ describe('close() 强杀兜底 (#3699)', () => {
     const failure = expect(closing).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
     await vi.advanceTimersByTimeAsync(3_000);
     await failure;
-    // #14083: a later caller must be able to signal the same live child again.
     const retry = transport.close();
     expect(transport.close()).toBe(retry);
     const retryFailure = expect(retry).rejects.toThrow('exit was not confirmed after SIGKILL');
@@ -359,7 +356,6 @@ describe('close() 强杀兜底 (#3699)', () => {
     expect(dispose).toHaveBeenCalledOnce();
     await expect(transport.close()).resolves.toBeUndefined();
     await expect(transport.close()).resolves.toBeUndefined();
-    // 迟到退出只改变后续检查，不能把原调用的严格失败变成成功。
     await expect(closing).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
     expect(child.stdin.end).toHaveBeenCalledOnce();
     expect(child.kill).toHaveBeenCalledTimes(5);

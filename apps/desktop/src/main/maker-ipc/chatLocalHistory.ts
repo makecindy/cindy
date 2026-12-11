@@ -6,7 +6,6 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 import type { BotGroupDetail } from '../../shared/botGroupChat.js';
 
 const MAX_BYTES = 8 * 1024 * 1024;
-/** Display snapshots only; every write/action still uses current server authority. */
 export function chatLocalHistory(endpoint: string, current: () => boolean, onForget?: (roomId: string) => void) {
   const root = ownerScopedUserDataPath('chat-history', createHash('sha256').update(endpoint).digest('hex'));
   const revoked = new Set<string>();
@@ -43,7 +42,7 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
         mkdirSync(root, { recursive: true, mode: 0o700 });
         atomicWriteFileSync(file(roomId), raw);
         revoked.delete(roomId);
-      } catch { /* Best-effort history never changes the result of a server read. */ }
+      } catch { }
     },
     forget(roomId: string): void {
       if (!current()) return;
@@ -52,10 +51,9 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
       revoked.add(roomId);
       if (first) onForget?.(roomId);
       try {
-        // Replace first so a recoverable Windows backup cannot resurrect a revoked page.
         atomicWriteFileSync(file(roomId), JSON.stringify({ version: 1, group: null }));
         rmSync(`${file(roomId)}.bak`, { force: true }); rmSync(file(roomId), { force: true });
-      } catch { /* The current process never serves the revoked page. */ }
+      } catch { }
     },
   };
 }

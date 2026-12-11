@@ -5,7 +5,6 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 
 const BOT_AVATAR_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
-/** Validates host-read avatar bytes instead of trusting the selected extension. */
 export function validateBotAvatarBuffer(buffer: Buffer): string {
   if (buffer.byteLength === 0 || buffer.byteLength > BOT_AVATAR_MAX_BYTES) {
     throwIpcError('INVALID_PARAMS', '头像图片必须小于 5 MB');
@@ -17,7 +16,6 @@ export function validateBotAvatarBuffer(buffer: Buffer): string {
   return mimeType;
 }
 
-/** Creation accepts bounded image bytes, never a caller-provided file path or media URL. */
 export function decodeBotAvatarImage(value: unknown): { buffer: Buffer; mimeType: string } | null {
   if (value === undefined) return null;
   if (

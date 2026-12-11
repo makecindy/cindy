@@ -25,13 +25,7 @@ const MANIFEST_FILE = '.cindy-system-skills.json';
 const VERSIONS_DIRECTORY = '.versions';
 const ACTIVE_BUNDLE_LINK = '.active';
 const BUILT_IN_SKILL_MUTATION_WAIT_MS = 5_000;
-/**
- * Compatibility floor for historical hand-incremented bundles; never lower it.
- * The version is this base plus the number of record files shipped in
- * `<bundled root>/_versions/`, see readBuiltInSkillsBundleVersion.
- */
 export const BUILT_IN_SKILLS_BUNDLE_VERSION_BASE = 108;
-/** Directory beside the bundled Skills holding one record file per bundle change. */
 export const BUILT_IN_SKILLS_VERSION_RECORDS_DIRECTORY = '_versions';
 const PLUGIN_CREATOR_FIRST_BUNDLE_VERSION = 13;
 const THEME_CREATOR_FIRST_BUNDLE_VERSION = 113;
@@ -39,7 +33,6 @@ const THEME_CREATOR_FIRST_BUNDLE_VERSION = 113;
 export interface BuiltInSkillDescriptor {
   name: string;
   absolutePath: string;
-  /** Profile-owned discovery projection (legacy field name); never a user-global path. */
   nativeClaudePath: string;
 }
 
@@ -55,15 +48,9 @@ export interface PrepareBuiltInSkillsOptions {
 
 export interface PrepareBuiltInSkillsResult {
   descriptors: BuiltInSkillDescriptor[];
-  /** True only when every descriptor is backed by the active manifest's recorded bytes. */
   projectionSafe: boolean;
   changed: boolean;
   warnings: string[];
-  /**
-   * Subset of `warnings` describing stable state that retrying cannot clear (for example,
-   * preserving a verified newer installed bundle on an older build). Callers may cache past
-   * them and report each distinct set once instead of on every run.
-   */
   persistentWarnings: string[];
 }
 
@@ -89,7 +76,6 @@ type AtomicReplaceDirectoryEntry = (source: string, destination: string) => Prom
 
 export interface RefreshBuiltInClaudeSkillLinksResult {
   changed: boolean;
-  /** False only when a Cindy-managed projection could not be made usable. */
   complete: boolean;
   warnings: string[];
 }
@@ -108,7 +94,6 @@ interface PublishedMaterializationManifest extends MaterializationManifest {
   activeBundle: string;
 }
 
-/** Releases before each creator legitimately omit that Skill. */
 function committedSkillDescriptors(
   descriptors: BuiltInSkillDescriptor[],
   manifest: MaterializationManifest,
@@ -167,12 +152,6 @@ interface VerifiedBuiltInBundleStamps {
   until: number;
 }
 
-/**
- * Bounded per-root table of metadata stamps from the last full SHA-256 verification.
- * Subsequent async reads re-verify the manifest, active symlink, and EVERY directory/file
- * `(dev, ino, mode, size, mtimeNs, ctimeNs)` asynchronously via `fsp.lstat`; any mismatch
- * invalidates the entry and falls back to full content hashing.
- */
 const verifiedBuiltInBundleStamps = new Map<string, VerifiedBuiltInBundleStamps>();
 
 function sameBigIntStat(before: fs.BigIntStats, after: fs.BigIntStats): boolean {
@@ -212,7 +191,6 @@ async function verifyCachedBundleStampsAsync(entries: ReadonlyMap<string, fs.Big
   return valid;
 }
 
-/** List discovery yields during full content verification, without trusting unverified paths. */
 export async function builtInSkillDescriptorsAsync(
   userDataDir: string,
   appDataDir?: string,
@@ -241,7 +219,6 @@ export async function builtInSkillDescriptorsAsync(
           && current.targetStat.dev === snapshot.targetStat.dev
           && current.targetStat.ino === snapshot.targetStat.ino
         ) {
-          // Refresh LRU position.
           verifiedBuiltInBundleStamps.delete(cacheKey);
           verifiedBuiltInBundleStamps.set(cacheKey, cached);
           return snapshot.descriptors;
@@ -251,12 +228,9 @@ export async function builtInSkillDescriptorsAsync(
     }
 
     const entries = new Map<string, fs.BigIntStats>();
-    // Independent Skills can yield together; keep file hashing within each
-    // directory ordered and cap I/O at four lanes.
     for (let offset = 0; offset < snapshot.descriptors.length; offset += 4) {
       const verified = await Promise.all(snapshot.descriptors.slice(offset, offset + 4).map(async descriptor => {
         try {
-          // Pin reads to the version selected before yielding, not a moving .active link.
           const directory = path.join(snapshot.target, descriptor.name);
           if (!(await fsp.lstat(directory)).isDirectory()) return false;
           if (await hashDirectory(directory, entries) !== snapshot.manifest.fingerprints[descriptor.name]) return false;
@@ -272,10 +246,6 @@ export async function builtInSkillDescriptorsAsync(
       || current.realTarget !== snapshot.realTarget
       || current.targetStat.dev !== snapshot.targetStat.dev
       || current.targetStat.ino !== snapshot.targetStat.ino) return [];
-    // No further yields: reject edits to an early Skill while a later one was
-    // hashing. Recheck metadata, not file contents, to bound synchronous I/O.
-    // Directory stamps also detect added/deleted/replaced children; ctime catches
-    // same-size writes even when a writer restores the original mtime.
     for (const [entry, before] of entries) {
       const after = fs.lstatSync(entry, { bigint: true });
       if (!sameBigIntStat(before, after)) return [];
@@ -303,8 +273,6 @@ function readBuiltInSkillSnapshot(userDataDir: string, appDataDir?: string) {
   const root = appDataDir
     ? sharedBuiltInSkillsRoot(appDataDir)
     : builtInSkillsRoot(userDataDir);
-  // These descriptors confer official identity. Never infer trust from a path's
-  // existence, including after preparation failed or another process changed it.
   try {
     const raw = readAtomicFileSync(path.join(root, MANIFEST_FILE));
     if (raw === null) return null;
@@ -314,8 +282,6 @@ function readBuiltInSkillSnapshot(userDataDir: string, appDataDir?: string) {
     const target = activeBundleTarget(root, manifest.activeBundle);
     if (!fs.lstatSync(active).isSymbolicLink()) return null;
     if (!samePath(path.resolve(root, fs.readlinkSync(active)), target)) return null;
-    // A lexical in-root link must not escape through a substituted parent,
-    // bundle, or Skill directory either.
     for (const directory of [path.dirname(target), target]) {
       if (!fs.lstatSync(directory).isDirectory()) return null;
     }
@@ -383,17 +349,12 @@ function activeBuiltInSkillsRoot(root: string): string {
     const raw = readAtomicFileSync(path.join(root, MANIFEST_FILE));
     if (raw === null) return active;
     const manifest = parseManifest(raw);
-    // Schema 2 stored bytes directly below root. Keep that legacy view only
-    // until preparation migrates it to the stable active indirection.
     return manifest?.schemaVersion === 2 && !isEmptyManifest(manifest) ? root : active;
   } catch {
-    // Preparation reports corrupt/unreadable manifests. Other readers use the
-    // stable link and never guess an immutable version directory.
     return active;
   }
 }
 
-/** Same fingerprint format as materialization, for synchronous identity readers. */
 function hashDirectorySync(root: string): string {
   const hash = createHash('sha256');
   const visit = (directory: string): void => {
@@ -442,7 +403,6 @@ async function hashDirectory(root: string, observed?: Map<string, fs.BigIntStats
   return hash.digest('hex');
 }
 
-/** Finish a verification phase before any recovery/publication can mutate it. */
 async function readSkillFingerprints(
   descriptors: readonly BuiltInSkillDescriptor[],
 ): Promise<Map<string, string | null>> {
@@ -609,13 +569,9 @@ async function ensureSkillEntry(
       const lexicalTarget = path.isAbsolute(rawTarget)
         ? rawTarget
         : path.resolve(path.dirname(linkPath), rawTarget);
-      // A direct immutable-version link can resolve to the same bytes as the
-      // stable active link. Still migrate its lexical target so future bundle
-      // changes have one publication point.
       if (samePath(lexicalTarget, desiredTarget)) return { changed: false };
     }
   } catch {
-    // Inspect the lexical entry below; a missing entry may be created.
   }
 
   try {
@@ -709,9 +665,6 @@ async function isCindyManagedSystemSkillTarget(
       return false;
     }
 
-    // Migrate links created by the first implementation even after their old
-    // profile directory was deleted. The exact appData child + Cindy profile
-    // shape is deliberately narrower than an arbitrary `system-skills` link.
     if (appDataDir) {
       const profileDir = path.dirname(targetRoot);
       const profileName = path.basename(profileDir);
@@ -788,9 +741,6 @@ async function inspectActiveBundlePointer(root: string): Promise<ActiveBundlePoi
   );
   const segments = relative.split(path.sep);
   if (segments.length !== 1 || !validActiveBundle(segments[0])) {
-    // The entry is still Cindy's pointer shape, so recover it like any other
-    // stale publication. A non-link entry remains user-owned and is rejected
-    // above rather than overwritten.
     return { kind: 'stale' };
   }
   return { kind: 'valid', bundle: segments[0] };
@@ -880,7 +830,6 @@ async function refreshBuiltInSharedSkillLinksUnlocked(
   return { changed, complete, warnings };
 }
 
-/** Refresh private skill projections. Call only inside the stable owner boundary. */
 export async function refreshBuiltInSharedSkillLinks(
   options: RefreshBuiltInSharedSkillLinksOptions,
 ): Promise<RefreshBuiltInSharedSkillLinksResult> {
@@ -915,7 +864,6 @@ function builtInCommandName(skill: AgentSkillCommand): string {
     : skill.name;
 }
 
-/** Main-owned attestation used by the renderer; names and descriptions are not trusted. */
 export function markCindyBuiltInAgentSkills(
   skills: readonly AgentSkillCommand[],
   descriptors: readonly BuiltInSkillDescriptor[],
@@ -958,7 +906,6 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-/** Async built-in attestation for IPC paths to avoid synchronous realpath calls on the main loop. */
 export async function markCindyBuiltInAgentSkillsAsync(
   skills: readonly AgentSkillCommand[],
   descriptors: readonly BuiltInSkillDescriptor[],
@@ -1002,7 +949,6 @@ export async function markCindyBuiltInAgentSkillsAsync(
   });
 }
 
-/** Mark trusted Cindy entries, then apply the live activation override to those entries only. */
 export function activeCindyBuiltInAgentSkills(
   skills: readonly AgentSkillCommand[],
   descriptors: readonly BuiltInSkillDescriptor[],
@@ -1016,7 +962,6 @@ export function activeCindyBuiltInAgentSkills(
   });
 }
 
-/** Async variant of `activeCindyBuiltInAgentSkills` for IPC listing paths. */
 export async function activeCindyBuiltInAgentSkillsAsync(
   skills: readonly AgentSkillCommand[],
   descriptors: readonly BuiltInSkillDescriptor[],
@@ -1055,7 +1000,6 @@ async function refreshBuiltInClaudeSkillLinksUnlocked(
   return { changed, complete, warnings };
 }
 
-/** Refresh private projections used by Cindy's local Claude plugin and other harnesses. */
 export async function refreshBuiltInClaudeSkillLinks(
   options: RefreshBuiltInClaudeSkillLinksOptions,
 ): Promise<RefreshBuiltInClaudeSkillLinksResult> {
@@ -1074,7 +1018,6 @@ export async function refreshBuiltInClaudeSkillLinks(
   };
 }
 
-/** Remove a legacy directory symlink or Windows junction only while its target matches `expectedTarget`. */
 async function unlinkBuiltInDirectoryLink(linkPath: string, expectedTarget: string): Promise<void> {
   if (await fsp.readlink(linkPath) !== expectedTarget) return;
   try {
@@ -1088,13 +1031,11 @@ async function unlinkBuiltInDirectoryLink(linkPath: string, expectedTarget: stri
   }
 }
 
-/** Remove only old Cindy-owned links, inspecting fanout before its source. */
 export async function migrateBuiltInGlobalSkillLinks(options: {
   userDataDir: string; appDataDir?: string; homeDir?: string;
 }): Promise<string[]> {
   const warnings: string[] = [];
   const home = options.homeDir ?? os.homedir();
-  // Descriptors here identify legacy targets, not official identity.
   const root = options.appDataDir ? sharedBuiltInSkillsRoot(options.appDataDir) : builtInSkillsRoot(options.userDataDir);
   for (const descriptor of stableBuiltInSkillDescriptors(root, options.userDataDir)) {
     const shared = path.join(home, '.agents', 'skills', descriptor.name);
@@ -1205,8 +1146,6 @@ async function removeInactiveBuiltInProjections(
   )));
   const warnings: string[] = [];
   let complete = true;
-  // Native Claude links can resolve through the shared links, so inspect and
-  // remove them first while the full stale chain is still readable.
   for (const entryPath of builtInProjectionPaths(descriptors, homeDir)) {
     try {
       const stat = await fsp.lstat(entryPath);
@@ -1264,8 +1203,6 @@ async function projectBuiltInSkillLinksUnlocked(
   options: PrepareBuiltInSkillsOptions,
   descriptors: readonly BuiltInSkillDescriptor[],
 ): Promise<{ changed: boolean; complete: boolean; warnings: string[] }> {
-  // All harnesses now share one private projection. Preparing the old shared
-  // and Claude branches twice would replace our own still-dangling entry.
   return refreshBuiltInClaudeSkillLinksUnlocked({
     userDataDir: options.userDataDir,
     appDataDir: options.appDataDir,
@@ -1274,18 +1211,6 @@ async function projectBuiltInSkillLinksUnlocked(
   });
 }
 
-/**
- * Bundle version of the Skills shipped at `bundledRoot`: the base plus one per
- * `*.md` record in its `_versions/` directory. A change to shipped Skill bytes
- * adds a new record file instead of editing a shared number, so two changes
- * never touch the same line and a merge of both is automatically newer than
- * either. `pnpm check:built-in-skills` keeps the count from going backwards
- * and from being reused for different bytes.
- *
- * A missing or empty directory is an incomplete package, not version zero:
- * guessing low would make this build treat its own Skills as older than the
- * installed ones and silently keep stale bytes.
- */
 export async function readBuiltInSkillsBundleVersion(bundledRoot: string): Promise<number> {
   const recordsRoot = path.join(bundledRoot, BUILT_IN_SKILLS_VERSION_RECORDS_DIRECTORY);
   let entries: fs.Dirent[];
@@ -1303,11 +1228,6 @@ export async function readBuiltInSkillsBundleVersion(bundledRoot: string): Promi
   return BUILT_IN_SKILLS_BUNDLE_VERSION_BASE + records;
 }
 
-/**
- * Materialize Cindy-owned Skill bytes, keep every managed Agent projection on
- * the stable active path, then publish the whole bundle through one pointer.
- * The immutable old bundle remains available throughout the transaction.
- */
 export async function prepareBuiltInSkills(
   options: PrepareBuiltInSkillsOptions,
 ): Promise<PrepareBuiltInSkillsResult> {
@@ -1327,16 +1247,11 @@ export async function prepareBuiltInSkills(
     await fsp.mkdir(root, { recursive: true });
     const homeDir = options.homeDir ?? os.homedir();
     const stableDescriptors = stableBuiltInSkillDescriptors(root, options.userDataDir);
-    // Preparation needs destinations even before a trusted bundle exists.
-    // Keep these private; public readers receive only verified descriptors.
     let descriptors = builtInSkillDescriptorsAtRoot(activeBuiltInSkillsRoot(root), options.userDataDir);
     let manifest: MaterializationManifest;
     try {
       manifest = await readManifest(root);
       if (isEmptyManifest(manifest)) {
-        // Establish a durable pre-publication pointer on first install. If the
-        // process exits after publishing version bytes but before activating
-        // them, the next launch can safely ignore that orphan and retry.
         await writeManifest(root, manifest);
       }
     } catch (error) {
@@ -1390,8 +1305,6 @@ export async function prepareBuiltInSkills(
       }
       descriptors = stableDescriptors;
     }
-    // Re-read after pointer recovery: committed bytes and the active projection
-    // are separate facts, even when they normally resolve to the same directory.
     const installedFingerprints = await readSkillFingerprints(descriptors);
     const existingDescriptors = committedSkillDescriptors(descriptors, manifest);
     projectionSafe = !isEmptyManifest(manifest) && committedBundleVerified && existingDescriptors.every((descriptor) => (
@@ -1413,9 +1326,6 @@ export async function prepareBuiltInSkills(
       }
     }
 
-    // The manifest is the authority after a crash. Repair its projections
-    // before attempting another activation so an interrupted prior run cannot
-    // leak a newer unpublished bundle into an Agent runtime.
     if (projectionSafe) {
       const activeProjection = await projectBuiltInSkillLinksUnlocked(options, existingDescriptors);
       changed = activeProjection.changed || changed;
@@ -1431,7 +1341,6 @@ export async function prepareBuiltInSkills(
       const warning =
         `kept built-in Skill bundle ${manifest.bundleVersion}; this build only carries older bundle ${bundleVersion}`;
       warnings.push(warning);
-      // Only treat the kept newer bundle as stable state when its projections were verified.
       if (projectionSafe) persistentWarnings.push(warning);
       return true;
     }
@@ -1442,8 +1351,6 @@ export async function prepareBuiltInSkills(
       fingerprint: string;
       installedFingerprint: string | null;
     }> = [];
-    // Only source reads overlap. Drain every lane and preserve descriptor order
-    // before any materialization or publication, including when a read fails.
     for (let offset = 0; offset < descriptors.length; offset += 4) {
       const outcomes = await Promise.all(descriptors.slice(offset, offset + 4).map(async (descriptor): Promise<
         { plan: (typeof plans)[number] } | { warning: string }
@@ -1512,10 +1419,6 @@ export async function prepareBuiltInSkills(
       for (const { descriptor, source, fingerprint } of plans) {
         await materializeSkill(source, path.join(pending, descriptor.name), fingerprint);
       }
-      // Every managed projection permanently targets .active/<skill>. Preparing
-      // those links cannot split the live bundle because .active still resolves
-      // to the previous version. The final pointer replacement publishes every
-      // Skill to every managed Agent together.
       await fsp.rename(pending, published);
       publishedDirectory = true;
       projectionSnapshots = await captureBuiltInProjectionState(stableDescriptors, homeDir);

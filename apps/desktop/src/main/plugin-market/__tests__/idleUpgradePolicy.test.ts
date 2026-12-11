@@ -215,19 +215,15 @@ describe('PluginIdleUpgradeCoordinator', () => {
     expect(coordinator.pendingCount()).toBe(1);
     expect(vi.getTimerCount()).toBe(1);
 
-    // Still busy on first tick -> stamps lastGlobalBusyAtMs and skips drain.
     await vi.advanceTimersByTimeAsync(PLUGIN_IDLE_UPDATE_POLL_INTERVAL_MS);
     expect(drained).toHaveLength(0);
 
-    // Task finishes -> notifyGlobalBusyActivity starts quiet period.
     syncBusy = false;
     coordinator.notifyGlobalBusyActivity();
 
-    // Before quiet period finishes, ticks must keep deferring.
     await vi.advanceTimersByTimeAsync(PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS - 1_000);
     expect(drained).toHaveLength(0);
 
-    // Once quiet period passes, the next poll tick drains and disarms the timer.
     await vi.advanceTimersByTimeAsync(PLUGIN_IDLE_UPDATE_POLL_INTERVAL_MS);
     expect(drained).toHaveLength(1);
     expect(drained[0]?.map((e) => e.key)).toEqual(['k1']);
@@ -249,7 +245,6 @@ describe('PluginIdleUpgradeCoordinator', () => {
     const racing = createCoordinator({
       syncGlobalBusy: () => syncBusy,
       asyncGlobalBusy: async () => {
-        // Simulate a turn starting while awaiting the async scheduler probe.
         syncBusy = true;
         return false;
       },
@@ -277,7 +272,6 @@ describe('PluginIdleUpgradeCoordinator', () => {
     await vi.advanceTimersByTimeAsync(PLUGIN_IDLE_UPDATE_POLL_INTERVAL_MS);
     expect(drained).toHaveLength(0);
 
-    // Account switch before cooldown finishes drops stale entries and disarms timer.
     owner = 'owner-2';
     coordinator.notifyOwnerChanged();
     expect(coordinator.pendingCount()).toBe(0);
@@ -322,12 +316,10 @@ describe('PluginIdleUpgradeCoordinator', () => {
     expect(drained[0]?.map((e) => e.key)).toEqual(['k-ready']);
     expect(coordinator.pendingCount()).toBe(2);
 
-    // Advance past plugin recent-use cooldown; p-recent drains while p-stateful waits for OS idle.
     await vi.advanceTimersByTimeAsync(PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS);
     expect(drained.flat().map((e) => e.key)).toEqual(['k-ready', 'k-recent']);
     expect(coordinator.pendingCount()).toBe(1);
 
-    // Machine locks -> p-stateful drains immediately on lock-screen without waiting an extra idle window.
     idleState = 'locked';
     idleTimeSeconds = 0;
     coordinator.notifyScreenLocked();

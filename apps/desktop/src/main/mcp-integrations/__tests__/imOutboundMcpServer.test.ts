@@ -1,0 +1,711 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
+import { hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
+import {
+  createImOutboundMcpServer,
+  encodeImTargetId,
+  evaluateImOutboundCallerPolicy,
+  IM_CHANNEL_FORMATTING,
+  ImOutboundError,
+  inferMimeType,
+  parseImTargetId,
+  type ImOutboundAdapter,
+} from '../imOutboundMcpServer.js';
+import { createSlackImOutboundHelper } from '../imOutboundSlackAdapter.js';
+
+describe('cindy_im target_id codec & MIME inference', () => {
+  it('round-trips personal and official targets (including Slack) and rejects malformed ids', () => {
+    const cases = [
+      { transport: 'official' as const, channel: 'telegram' as const, scopeId: 'bind:1', kind: 'group' as const, chatId: '-100888', threadId: '42' },
+      { transport: 'personal' as const, channel: 'discord' as const, scopeId: 'bot-1', kind: 'channel' as const, chatId: '100/200', threadId: null },
+      { transport: 'official' as const, channel: 'feishu' as const, scopeId: 'b-2', kind: 'dm' as const, chatId: 'ou_dash', threadId: null },
+      { transport: 'official' as const, channel: 'slack' as const, scopeId: 'T012345', kind: 'channel' as const, chatId: 'C09876543', threadId: null },
+    ];
+    for (const item of cases) {
+      const encoded = encodeImTargetId(item);
+      expect(parseImTargetId(encoded)).toEqual(item);
+    }
+    expect(parseImTargetId('')).toBeNull();
+    expect(parseImTargetId('invalid:telegram:1:group:-100')).toBeNull();
+    expect(parseImTargetId('official:unknown:1:group:-100')).toBeNull();
+    expect(parseImTargetId('official:telegram:1:unknown:-100')).toBeNull();
+    expect(parseImTargetId('official:telegram::group:-100')).toBeNull();
+    expect(inferMimeType('report.pdf')).toBe('application/pdf');
+    expect(inferMimeType('diagram.PNG')).toBe('image/png');
+    expect(inferMimeType('archive.bin')).toBe('application/octet-stream');
+  });
+});
+
+describe('cindy_im caller authorization policy', () => {
+  it('allows ordinary owner tasks and owner DM IM sessions', () => {
+    for (const source of ['desktop', 'scheduler', 'plugin', 'cindy-make', 'learn']) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: { source, status: 'active', feishuOpenId: null, imUserId: null, botId: null },
+          channelScope: null,
+          hasGroupHistoryAccess: false,
+          hookExternalKeys: [],
+        }),
+      ).toEqual({ allowed: true });
+    }
+
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'telegram', status: 'active', feishuOpenId: null, imUserId: '1001', botId: null },
+        channelScope: { companion: false, chatKind: 'direct', requesterIsOwner: true },
+        hasGroupHistoryAccess: false,
+        hookExternalKeys: [],
+      }),
+    ).toEqual({ allowed: true });
+
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'telegram', status: 'active', feishuOpenId: null, imUserId: null, botId: null },
+        channelScope: null,
+        hasGroupHistoryAccess: false,
+        hookExternalKeys: ['telegram:dm:bot1:1001:g1'],
+      }),
+    ).toEqual({ allowed: true });
+  });
+
+  it('fails closed on group turns (even owner-triggered), non-owners, companions, shared guests, and X/Slack', () => {
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'telegram', status: 'active', feishuOpenId: null, imUserId: 'g/-100888', botId: null },
+        channelScope: { companion: false, chatKind: 'group', requesterIsOwner: true },
+        hasGroupHistoryAccess: false,
+        hookExternalKeys: [],
+      }).allowed,
+    ).toBe(false);
+
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'desktop', status: 'active', feishuOpenId: null, imUserId: null, botId: null },
+        channelScope: null,
+        hasGroupHistoryAccess: true,
+        hookExternalKeys: [],
+      }).allowed,
+    ).toBe(false);
+
+    for (const key of ['telegram:group:bot1:-100:1001:g1', 'feishu:topic:app1:oc_1:oc_1:ou_1:g1', 'discord:ch:app1:ch1:u1:g1', 'x:mention:1']) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: { source: 'desktop', status: 'active', feishuOpenId: null, imUserId: null, botId: null },
+          channelScope: null,
+          hasGroupHistoryAccess: false,
+          hookExternalKeys: [key],
+        }).allowed,
+      ).toBe(false);
+    }
+
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'feishu', status: 'active', feishuOpenId: 'ou_guest', imUserId: null, botId: null },
+        channelScope: { companion: false, chatKind: 'direct', requesterIsOwner: false },
+        hasGroupHistoryAccess: false,
+        hookExternalKeys: [],
+      }).allowed,
+    ).toBe(false);
+
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'desktop', status: 'active', feishuOpenId: null, imUserId: null, botId: 'bot-companion' },
+        channelScope: null,
+        hasGroupHistoryAccess: false,
+        hookExternalKeys: [],
+      }).allowed,
+    ).toBe(false);
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: { source: 'telegram', status: 'active', feishuOpenId: null, imUserId: '1001', botId: null },
+        channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: true },
+        hasGroupHistoryAccess: false,
+        hookExternalKeys: [],
+      }).allowed,
+    ).toBe(false);
+
+    for (const source of ['shared', 'slack', 'x', 'bot']) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: { source, status: 'active', feishuOpenId: null, imUserId: null, botId: null },
+          channelScope: null,
+          hasGroupHistoryAccess: false,
+          hookExternalKeys: [],
+        }).allowed,
+      ).toBe(false);
+    }
+    expect(
+      evaluateImOutboundCallerPolicy({
+        sessionRow: null,
+        channelScope: null,
+        hasGroupHistoryAccess: false,
+        hookExternalKeys: [],
+      }).allowed,
+    ).toBe(false);
+  });
+});
+
+describe('cindy_im MCP server (v2 full surface)', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    for (const fn of cleanups.splice(0).reverse()) await fn();
+  });
+
+  async function createHarness(options: {
+    workingDir?: string;
+    remoteHostId?: string;
+    authorizeFile?: (ctx: unknown, file: string) => Promise<boolean>;
+    adapter?: Partial<ImOutboundAdapter>;
+  } = {}) {
+    let valid = true;
+    const adapter: ImOutboundAdapter = {
+      listTargets: vi.fn(async () => ({
+        targets: [
+          {
+            target_id: 'official:telegram:bind-1:group:-100888',
+            channel: 'telegram' as const,
+            transport: 'official' as const,
+            kind: 'group' as const,
+            name: 'Cindy 产品群',
+            chat_id: '-100888',
+            thread_id: null,
+            scope_id: 'bind-1',
+            scope_name: 'cindy_bot',
+            can_send_text: true,
+            can_send_file: true,
+            capabilities: {
+              sendText: true,
+              sendFile: true,
+              editMessage: true,
+              deleteMessage: true,
+              replyMessage: true,
+              reactions: true,
+              pinMessage: true,
+              readMessages: true,
+              sendPoll: true,
+            },
+          },
+        ],
+        channels: [{ channel: 'telegram' as const, transport: 'official' as const, available: true }],
+      })),
+      sendMessage: vi.fn(async (target) => ({
+        ok: true as const,
+        deliveryState: 'sent' as const,
+        messageId: 'm-1',
+        target_id: encodeImTargetId(target),
+        channel: target.channel,
+        transport: target.transport,
+        attributed: target.transport === 'official',
+        renderedMode: 'rich_markdown' as const,
+      })),
+      sendFile: vi.fn(async (target) => ({
+        ok: true as const,
+        deliveryState: 'sent' as const,
+        messageId: 'f-1',
+        target_id: encodeImTargetId(target),
+        channel: target.channel,
+        transport: target.transport,
+      })),
+      editMessage: vi.fn(async (target, params) => ({
+        ok: true as const,
+        edited: true as const,
+        messageId: params.messageId,
+        target_id: encodeImTargetId(target),
+        channel: target.channel,
+        transport: target.transport,
+        renderedMode: 'html_fallback' as const,
+      })),
+      deleteMessage: vi.fn(async (target, params) => ({
+        ok: true as const,
+        deleted: true as const,
+        deletedIds: params.messageIds,
+        target_id: encodeImTargetId(target),
+        channel: target.channel,
+        transport: target.transport,
+      })),
+      setReaction: vi.fn(async (target, params) => ({
+        ok: true as const,
+        messageId: params.messageId,
+        emoji: params.remove ? null : (params.emoji ?? null),
+        removed: params.remove === true,
+        target_id: encodeImTargetId(target),
+        channel: target.channel,
+        transport: target.transport,
+      })),
+      pinMessage: vi.fn(async (target, params) => ({
+        ok: true as const,
+        pinned: params.unpin !== true,
+        messageId: params.messageId,
+        target_id: encodeImTargetId(target),
+        channel: target.channel,
+        transport: target.transport,
+      })),
+      readMessages: vi.fn(async (target) => ({
+        ok: true as const,
+        messages: [
+          { messageId: '100', senderId: 'u1', senderName: 'Dash', isBot: false, text: 'hello', createdAt: 1700000000000 },
+        ],
+        source: 'local_cache' as const,
+        target_id: encodeImTargetId(target),
+        channel: target.channel,
+        transport: target.transport,
+      })),
+      sendPoll: vi.fn(async (target) => ({
+        ok: true as const,
+        deliveryState: 'sent' as const,
+        messageId: 'p-1',
+        pollId: 'poll-1',
+        target_id: encodeImTargetId(target),
+        channel: target.channel,
+        transport: target.transport,
+      })),
+      ...options.adapter,
+    };
+    const authorizeFile = vi.fn(options.authorizeFile ?? (async () => false));
+    const server = createImOutboundMcpServer({
+      getSessionContext: () => ({
+        agentKind: 'claude',
+        sessionId: 'sess-1',
+        sessionInstanceId: 'inst-1',
+        workingDir: options.workingDir ?? os.tmpdir(),
+        ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
+      }),
+      authorizeCaller: async () => ({
+        assertCurrent: () => {
+          if (!valid) throw new ImOutboundError('CALLER_CHANGED', 'Account changed');
+        },
+      }),
+      authorizeFile,
+      adapter,
+    });
+    const client = new Client({ name: 'cindy-im-test', version: '2.0.0' });
+    const [tx, sx] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(sx), client.connect(tx)]);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const output = await client.callTool({ name, arguments: args });
+      return {
+        isError: output.isError === true,
+        body: JSON.parse((output.content as Array<{ text: string }>)[0]!.text),
+      };
+    };
+    return { call, client, adapter, authorizeFile, invalidate: () => { valid = false; } };
+  }
+
+  it('registers all 9 tools, attaches per-channel formatting guidance, and handles v2 operations', async () => {
+    const h = await createHarness();
+    const { tools } = await h.client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      'delete_message',
+      'edit_message',
+      'list_targets',
+      'pin_message',
+      'read_messages',
+      'send_file',
+      'send_message',
+      'send_poll',
+      'set_reaction',
+    ]);
+
+    const listed = await h.call('list_targets', { channel: 'telegram', query: '产品' });
+    expect(listed.isError).toBe(false);
+    expect(listed.body.targets).toHaveLength(1);
+    expect(listed.body.targets[0].capabilities.sendPoll).toBe(true);
+    expect(listed.body.channels[0].formatting).toEqual(IM_CHANNEL_FORMATTING.telegram);
+    expect(listed.body.channels[0].formatting.supports_tables).toBe(true);
+
+    const targetId = 'official:telegram:bind-1:group:-100888';
+
+    const sent = await h.call('send_message', {
+      target_id: targetId,
+      text: '| A | B |\n| --- | --- |\n| 1 | 2 |',
+      reply_to_message_id: '50',
+      silent: true,
+      format: 'auto',
+      idempotency_key: 'k-1',
+    });
+    expect(sent.isError).toBe(false);
+    expect(sent.body).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'm-1', renderedMode: 'rich_markdown' });
+    expect(h.adapter.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ transport: 'official', channel: 'telegram', scopeId: 'bind-1', chatId: '-100888' }),
+      expect.objectContaining({ replyToMessageId: '50', silent: true, format: 'auto', idempotencyKey: 'k-1' }),
+      expect.any(Function),
+    );
+
+    const plainSent = await h.call('send_message', {
+      target_id: targetId,
+      text: '  indented plain\n',
+      format: 'plain',
+    });
+    expect(plainSent.isError).toBe(false);
+    expect(h.adapter.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId: '-100888' }),
+      expect.objectContaining({ text: '  indented plain\n', format: 'plain' }),
+      expect.any(Function),
+    );
+
+    const edited = await h.call('edit_message', {
+      target_id: targetId,
+      message_id: 'm-1',
+      text: '  updated  ',
+      format: 'plain',
+    });
+    expect(edited.isError).toBe(false);
+    expect(edited.body).toMatchObject({ ok: true, edited: true, messageId: 'm-1', renderedMode: 'html_fallback' });
+    expect(h.adapter.editMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId: '-100888' }),
+      expect.objectContaining({ messageId: 'm-1', text: '  updated  ', format: 'plain' }),
+      expect.any(Function),
+    );
+
+    const emptyDel = await h.call('delete_message', { target_id: targetId });
+    expect(emptyDel.isError).toBe(true);
+    expect(emptyDel.body.errorCode).toBe('INVALID_ARGS');
+
+    const batchDel = await h.call('delete_message', {
+      target_id: targetId,
+      message_id: 'm-1',
+      message_ids: ['m-1', 'm-2', 'm-3'],
+    });
+    expect(batchDel.isError).toBe(false);
+    expect(batchDel.body.deletedIds).toEqual(['m-1', 'm-2', 'm-3']);
+
+    const missingEmoji = await h.call('set_reaction', { target_id: targetId, message_id: 'm-1' });
+    expect(missingEmoji.isError).toBe(true);
+    expect(missingEmoji.body.errorCode).toBe('INVALID_ARGS');
+
+    const reacted = await h.call('set_reaction', { target_id: targetId, message_id: 'm-1', emoji: '👍' });
+    expect(reacted.isError).toBe(false);
+    expect(reacted.body).toMatchObject({ ok: true, emoji: '👍', removed: false });
+
+    const unReacted = await h.call('set_reaction', { target_id: targetId, message_id: 'm-1', remove: true });
+    expect(unReacted.isError).toBe(false);
+    expect(unReacted.body.removed).toBe(true);
+
+    const pinned = await h.call('pin_message', { target_id: targetId, message_id: 'm-1', silent: true });
+    expect(pinned.isError).toBe(false);
+    expect(pinned.body).toMatchObject({ ok: true, pinned: true });
+
+    const history = await h.call('read_messages', { target_id: targetId, limit: 15 });
+    expect(history.isError).toBe(false);
+    expect(history.body.source).toBe('local_cache');
+    expect(history.body.messages).toHaveLength(1);
+
+    const poll = await h.call('send_poll', {
+      target_id: targetId,
+      question: 'Ship today?',
+      options: ['Yes', 'Tomorrow'],
+      allows_multiple_answers: false,
+      silent: true,
+    });
+    expect(poll.isError).toBe(false);
+    expect(poll.body).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'p-1', pollId: 'poll-1' });
+
+    h.invalidate();
+    const revoked = await h.call('list_targets');
+    expect(revoked.isError).toBe(true);
+    expect(revoked.body.errorCode).toBe('CALLER_CHANGED');
+  });
+
+  it('enforces local path security and forwards v2 send_file options', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-im-files-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const work = path.join(root, 'work');
+    await fs.mkdir(work);
+    const inside = path.join(work, 'report.md');
+    const outside = path.join(root, 'secret.txt');
+    await fs.writeFile(inside, '# Weekly Report');
+    await fs.writeFile(outside, 'secret');
+
+    const h = await createHarness({ workingDir: work, authorizeFile: async () => false });
+
+    const rel = await h.call('send_file', {
+      target_id: 'official:telegram:bind-1:group:-100888',
+      path: 'report.md',
+    });
+    expect(rel.isError).toBe(true);
+    expect(rel.body.errorCode).toBe('FILE_PATH_NOT_ABSOLUTE');
+
+    const denied = await h.call('send_file', {
+      target_id: 'official:telegram:bind-1:group:-100888',
+      path: outside,
+    });
+    expect(denied.isError).toBe(true);
+    expect(denied.body.errorCode).toBe('FILE_ACCESS_DENIED');
+
+    const ok = await h.call('send_file', {
+      target_id: 'official:telegram:bind-1:group:-100888',
+      path: inside,
+      caption: '请查收',
+      reply_to_message_id: '42',
+      as_document: true,
+      silent: true,
+    });
+    expect(ok.isError).toBe(false);
+    expect(h.adapter.sendFile).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: 'telegram', chatId: '-100888' }),
+      expect.objectContaining({
+        fileName: 'report.md',
+        mimeType: 'text/markdown',
+        caption: '请查收',
+        replyToMessageId: '42',
+        asDocument: true,
+        silent: true,
+        bytes: Buffer.from('# Weekly Report'),
+      }),
+      expect.any(Function),
+    );
+
+    const realStat = await fs.stat(inside, { bigint: true });
+    const statSpy = vi.spyOn(fs, 'stat').mockResolvedValueOnce({
+      ...realStat,
+      isFile: () => true,
+      dev: 1n,
+      ino: 9007199254740993n,
+      size: realStat.size,
+    } as never);
+    const origOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...openArgs) => {
+      const fh = await origOpen(...openArgs);
+      vi.spyOn(fh, 'stat').mockResolvedValueOnce({
+        ...realStat,
+        isFile: () => true,
+        dev: 1n,
+        ino: 9007199254740992n,
+        size: realStat.size,
+      } as never);
+      return fh;
+    });
+    cleanups.push(() => {
+      statSpy.mockRestore();
+      openSpy.mockRestore();
+    });
+    const sendFileCallsBefore = (h.adapter.sendFile as ReturnType<typeof vi.fn>).mock.calls.length;
+    const swapped = await h.call('send_file', {
+      target_id: 'official:telegram:bind-1:group:-100888',
+      path: inside,
+    });
+    expect(swapped.isError).toBe(true);
+    expect(swapped.body.errorCode).toBe('FILE_ACCESS_DENIED');
+    expect(statSpy).toHaveBeenCalledWith(expect.any(String), { bigint: true });
+    expect((h.adapter.sendFile as ReturnType<typeof vi.fn>).mock.calls.length).toBe(sendFileCallsBefore);
+
+    const remote = await createHarness({ workingDir: work, remoteHostId: 'ssh-box' });
+    const remoteRes = await remote.call('send_file', {
+      target_id: 'official:telegram:bind-1:group:-100888',
+      path: inside,
+    });
+    expect(remoteRes.isError).toBe(true);
+    expect(remoteRes.body.errorCode).toBe('FILE_HOST_UNAVAILABLE');
+  });
+});
+
+describe('PersonalIdempotencyCache & withTempFile hardening', () => {
+  it('replays identical retries, rejects conflicting payloads, and retries only definite failures', async () => {
+    const cache = new PersonalIdempotencyCache(60_000, 16);
+    let calls = 0;
+
+    const fp1 = hashPayload({ text: 'hello' });
+    const fp2 = hashPayload({ text: 'different' });
+
+    const first = await cache.run('k1', fp1, async () => {
+      calls += 1;
+      return { ok: true as const, id: 'm1' };
+    });
+    const replay = await cache.run('k1', fp1, async () => {
+      calls += 1;
+      return { ok: true as const, id: 'm2' };
+    });
+    expect(first).toEqual({ ok: true, id: 'm1' });
+    expect(replay).toEqual({ ok: true, id: 'm1' });
+    expect(calls).toBe(1);
+
+    const conflict = await cache.run('k1', fp2, async () => {
+      calls += 1;
+      return { ok: true as const, id: 'm3' };
+    });
+    expect(conflict).toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+    expect(calls).toBe(1);
+
+    const uncertain = vi.fn(async () => ({ ok: false, errorCode: 'DELIVERY_UNKNOWN' }));
+    await cache.run('uncertain', fp1, uncertain);
+    expect(await cache.run('uncertain', fp1, uncertain)).toMatchObject({ errorCode: 'DELIVERY_UNKNOWN' });
+    expect(uncertain).toHaveBeenCalledTimes(1);
+
+    const failed = await cache.run('k2', fp1, async () => ({ ok: false as const, errorCode: 'NET' }));
+    expect(failed).toEqual({ ok: false, errorCode: 'NET' });
+    const retried = await cache.run('k2', fp1, async () => ({ ok: true as const, id: 'm4' }));
+    expect(retried).toEqual({ ok: true, id: 'm4' });
+  });
+
+  it('aborts before sending when beforeUse detects caller/bot invalidation after temp file write', async () => {
+    const work = vi.fn(async () => 'sent');
+    await expect(
+      withTempFile(
+        Buffer.from('payload'),
+        'a.txt',
+        () => {
+          throw new ImOutboundError('CALLER_CHANGED', 'revoked during disk write');
+        },
+        work,
+      ),
+    ).rejects.toThrow('revoked during disk write');
+    expect(work).not.toHaveBeenCalled();
+  });
+});
+
+describe('Slack adapter for cindy_im', () => {
+  it('discovers Slack tools dynamically, lists channels, sends/reads messages, and blocks untrusted upload hosts', async () => {
+    let reservation: { upload_url: string; file_id: string } | { result: string } = {
+      upload_url: 'https://evil.example.com/upload', file_id: 'F1',
+    };
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              { name: 'slack_search_channels', inputSchema: { properties: { query: { type: 'string' }, limit: { type: 'number' } } } },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' }, thread_ts: { type: 'string' } } } },
+              { name: 'slack_read_channel', inputSchema: { properties: { channel_id: { type: 'string' }, limit: { type: 'number' } } } },
+              { name: 'slack_add_reaction', inputSchema: { properties: { channel_id: { type: 'string' }, timestamp: { type: 'string' }, name: { type: 'string' } } } },
+              { name: 'slack_get_file_upload_url', inputSchema: { properties: { filename: { type: 'string' }, content_length: { type: 'integer' } } } },
+              { name: 'slack_complete_file_upload', inputSchema: { properties: { channel_id: { type: 'string' }, file_id: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_channels') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ channels: [{ id: 'C01234567', name: 'eng-alerts', is_im: false }] }) }],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_send_message') {
+        return {
+          ok: true as const,
+          result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, ts: '1700000001.000100' }) }] },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_read_channel') {
+        return {
+          ok: true as const,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  messages: [{ ts: '1700000001.000100', user: 'U1', text: 'deploy ok' }],
+                }),
+              },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_add_reaction') {
+        return { ok: true as const, result: { content: [{ type: 'text', text: '{"ok":true}' }] } };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_get_file_upload_url') {
+        expect(args.arguments).toEqual({ filename: 'a.txt', content_length: 3 });
+        return {
+          ok: true as const,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(reservation) }],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_complete_file_upload') {
+        expect(args.arguments).toEqual({ channel_id: 'C01234567', file_id: 'F1' });
+        return { ok: true as const, result: { structuredContent: { ok: true, file_id: 'F1' } } };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const fakeFetch = vi.fn();
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: fakeFetch });
+    const noop = () => {};
+
+    const targets: Parameters<typeof helper.listTargets>[0] = [];
+    const channels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(targets, channels, { query: 'eng' }, true, noop);
+
+    expect(channels[0]).toMatchObject({ channel: 'slack', transport: 'official', available: true });
+    expect(targets).toHaveLength(1);
+    expect(targets[0]).toMatchObject({
+      target_id: 'official:slack:T01:channel:C01234567',
+      name: '#eng-alerts',
+      scope_name: 'XD Inc',
+      capabilities: {
+        sendText: true,
+        sendFile: true,
+        editMessage: false,
+        deleteMessage: false,
+        reactions: true,
+        readMessages: true,
+        sendPoll: false,
+      },
+    });
+
+    const target = parseImTargetId(targets[0]!.target_id)!;
+    const sent = await helper.sendMessage(target, { text: '*deploy* complete', threadId: null }, noop);
+    expect(sent).toMatchObject({ ok: true, messageId: '1700000001.000100', renderedMode: 'markdown' });
+
+    const history = await helper.readMessages(target, { threadId: null, limit: 10 }, noop);
+    expect(history).toMatchObject({ ok: true, source: 'live_api' });
+    expect(history.ok && history.messages[0]?.text).toBe('deploy ok');
+
+    callTool.mockClear();
+    const threadHistory = await helper.readMessages(target, { threadId: '1700000001.000100', limit: 10 }, noop);
+    expect(threadHistory).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED' });
+    expect(callTool.mock.calls.some(([operation]) => operation === 'callTool')).toBe(false);
+
+    const reacted = await helper.setReaction(target, { messageId: '1700000001.000100', emoji: ':thumbsup:' }, noop);
+    expect(reacted).toMatchObject({ ok: true, emoji: 'thumbsup', removed: false });
+
+    const badUpload = await helper.sendFile(
+      target,
+      { bytes: Buffer.from('abc'), fileName: 'a.txt', mimeType: 'text/plain', threadId: null },
+      noop,
+    );
+    expect(badUpload).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(fakeFetch).not.toHaveBeenCalled();
+    const uploadUrl = 'https://files.slack.com/upload/v1/test';
+    fakeFetch.mockResolvedValue(new Response(null, { status: 200 }));
+    for (const payload of [
+      { upload_url: uploadUrl, file_id: 'F1' },
+      { result: 'Upload URL generated successfully!\n\nFile ID: F1\nUpload URL: ' + uploadUrl + '\n' },
+    ]) {
+      reservation = payload;
+      expect(await helper.sendFile(target, { bytes: Buffer.from('abc'), fileName: 'a.txt', mimeType: 'text/plain', threadId: null }, noop))
+        .toMatchObject({ ok: true, messageId: 'F1' });
+    }
+    expect(fakeFetch).toHaveBeenCalledTimes(2);
+    expect(fakeFetch).toHaveBeenLastCalledWith(uploadUrl, expect.objectContaining({
+      method: 'POST', redirect: 'error', credentials: 'omit', body: new Uint8Array(Buffer.from('abc')),
+    }));
+  });
+});

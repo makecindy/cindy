@@ -40,9 +40,6 @@ afterEach(() => {
   setActiveCatalog(BUNDLED_CATALOG);
 });
 
-// Claude 1M models default to a 400K working context window (matching Claude Code's
-// 400K auto-compact rollout) across all providers and harnesses while preserving 1M
-// physical capacity in contextWindowMax. Unit tier: in-memory active catalog only.
 describe('all Claude routes share the 400K daily context default', () => {
   it('defaults 1M Anthropic subscription models to 400K while keeping 200K models and 1M capacity intact', () => {
     setActiveCatalog(BUNDLED_CATALOG);
@@ -65,7 +62,6 @@ describe('all Claude routes share the 400K daily context default', () => {
       contextWindowMax: 200_000,
     });
 
-    // ModelDescriptor must preserve contextWindowMax so Claude Code retains the [1m] wire channel.
     const descriptors = deriveAvailableModels(getActiveCatalog(), 'claude-code');
     expect(descriptors.find((d) => d.id === 'claude-opus-4-6')).toMatchObject({
       contextWindow: 400_000,
@@ -144,7 +140,6 @@ describe('all Claude routes share the 400K daily context default', () => {
       contextWindowMax: 1_000_000,
     });
 
-    // Explicit manual user config and local overrides take precedence over 400K.
     setActiveCatalog(BUNDLED_CATALOG);
     const manual = discovery().map((m) => ({ ...m, contextWindow: 1_000_000 }));
     setCustomProviderConfigs([config(manual, 'custom:pinned'), config(discovery(), 'custom:sub2api')]);

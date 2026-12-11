@@ -1,16 +1,3 @@
-/**
- * DialogueSection — 不属于项目的对话段(**已退出展开态主列表**)。
- *
- * 侧边栏重设计 D 期(2026-08-12):旧裁决「对话是 Projects 的同级固定段、固定显示
- * 在 Projects 之后」已被有意推翻——展开态主列表改由 ProjectsSection 按
- * mainListModel 混排(项目行与散排对话按同一口径排序,「对话归为一组」为可选开关)。
- * 本组件当前仅存两个消费面:
- *   1. compareDialogueSessions / DialogueSortBy——折叠 rail 的对话面板仍用它排序;
- *   2. 组件本体暂保留给 rail 面板体系(railPanelStore)复用行渲染,不再直接出现在
- *      CCAgentSidebarUpper 的展开态 JSX 中。
- * 这些 session 可以有 workingDir, 但该目录只是对话运行/文件目录, 不作为项目分组。
- */
-
 import { useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -56,8 +43,6 @@ const DIALOGUE_SORT_OPTIONS: ReadonlyArray<{
 const HEADER_HOVER_ACTION_CLASS = cn(
   'pointer-events-none opacity-0 transition-opacity duration-150',
   'group-hover/sidebar-header:pointer-events-auto group-hover/sidebar-header:opacity-100',
-  // Pointer click focus must not pin these hover-only actions after the mouse leaves.
-  // Keyboard focus-visible still reveals them for tab navigation.
   'has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100',
 );
 
@@ -65,7 +50,6 @@ const HEADER_ACTIONS_CLASS = cn('flex items-center gap-0.5 -mt-px', HEADER_HOVER
 
 export interface DialogueSectionProps {
   sessions: Session[];
-  /** 首次载入会话列表时避免把暂时的空数组误报成真正空态。 */
   isLoading: boolean;
   activeSessionId?: string;
   runningSessionIds: ReadonlySet<string>;
@@ -82,8 +66,6 @@ export interface DialogueSectionProps {
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
   onCreateDialogue: () => void;
   createDisabled?: boolean;
-  /** 排序受控化:状态提升到 ExpandedView,折叠 rail 的对话面板与本段共用同一
-   *  排序(否则折叠后面板前 N 条与展开态刚排好的顺序不一致,codex review)。 */
   sortBy: DialogueSortBy;
   onSortByChange: (value: DialogueSortBy) => void;
 }
@@ -94,7 +76,6 @@ function statusRank(session: Session): number {
   return 2;
 }
 
-/** 导出给折叠 rail 的对话面板共用:面板行序必须与展开态该排序完全一致(codex review)。 */
 export function compareDialogueSessions(a: Session, b: Session, sortBy: DialogueSortBy): number {
   const status = statusRank(a) - statusRank(b);
   if (status !== 0) return status;
@@ -135,7 +116,6 @@ export function DialogueSection({
 }: DialogueSectionProps) {
   const { t } = useTranslation();
   const [collapsed, setCollapsed] = useState(false);
-  // 主列表显示形态(B 期):与项目段同一份设置。
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const sortedSessions = useMemo(
     () => sessions.slice().sort((a, b) => compareDialogueSessions(a, b, sortBy)),
@@ -154,7 +134,6 @@ export function DialogueSection({
     <div className="flex flex-col gap-0.5 w-full">
       <div className="group/sidebar-header flex h-6 items-center justify-between pr-0 pl-6">
         <div className="flex min-w-0 items-center gap-1">
-          {/* 段标题:淡灰 + 可点击收起/展开(与 ProjectsSection 同款,2026-07 用户定稿)。 */}
           <button
             type="button"
             onClick={() => setCollapsed((value) => !value)}
@@ -172,7 +151,6 @@ export function DialogueSection({
                 aria-expanded={!collapsed}
                 className={cn(
                   'flex h-5 w-5 shrink-0 items-center justify-center rounded-lg',
-                  // 无灰底 hover(2026-07 用户定稿):纯色加深反馈,与段标题一致。
                   'text-[var(--sidebar-list-muted)]',
                   'transition-colors hover:text-[var(--sidebar-nav-text)]',
                 )}
@@ -251,7 +229,6 @@ export function DialogueSection({
           </Tip>
         </div>
       </div>
-      {/* 段级收起走 SectionCollapse 高度动画；「显示全部」在收起动画结束后复位。 */}
       <SectionCollapse collapsed={collapsed}>
         <div className="flex flex-col gap-0.5 pt-1 pr-0 pl-3">
           <SessionEntryList

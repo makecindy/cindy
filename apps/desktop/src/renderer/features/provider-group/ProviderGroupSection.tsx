@@ -1,20 +1,3 @@
-/**
- * 「远程与分享」页的供应商组一块(docs/product-rules/provider-groups.md §10、设计稿场景 2)：
- * 组内电脑列表(来源、状态、运行数与并发上限)、添加电脑、组策略与自动换电脑。
- *
- * 行结构对所有来源一致，右侧才能真正成列：上限(与按权重时的权重)下拉 → 参与分配开关 →
- * 行内更多操作。`paused` 是同一个布尔值(shared/providerGroup.ts)，本机与远程都用开关表达，
- * 不再按来源分叉成「开关 / 暂停分配按钮」两套控件；暂停的结果由状态行文字说明，不再弹 toast。
- * 「移出组」是罕用且不可逆的操作，收进 `···` 菜单(与 ProvidersSection 的供应商级菜单同模式)；
- * 本机不能移出(§3)，该位置留空占位以保持列宽。
- *
- * 列表按电脑聚合(providerGroupPresentation.ts)：一台电脑只有一个账号时就是一行；有几个账号时先列电脑，
- * 账号收在它下面，上限、开关、移出与额度仍按账号各管各的。
- *
- * 电脑的先后在这里直接拖(2026-11-28 用户裁决：同一个供应商内部怎么分、谁先谁后都在供应商页里设置，智能路由里只写现状)：
- * 两台以上才有手柄；本机与别的电脑各占各的位置(本机那一行不能和别的电脑对调)。一台电脑上的几个账号在它下面各自再排。
- * 先后就是「按顺序」时先用谁，也是「自动」里一样急、一样闲时的先后。
- */
 import { ChevronRight, CircleMinus, Monitor, MoreHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import type { ProviderView } from '@cindy/model-providers';
@@ -79,7 +62,6 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const group = useProviderGroup(providerId, { live: true, deviceId, initialConfig });
-  // 远程页面仍传入供应商详情供上层复用；组策略展示由主干统一采用配额优先规则。
   void remoteProvider;
   const [addOpen, setAddOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -88,9 +70,6 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
   useEffect(() => {
     if (group.view) onConfigChange?.(group.view.config);
   }, [group.view, onConfigChange]);
-  // A failed or stale source may still provide navigation/config, but its running/cooling/
-  // quota values are not live status. Hiding the rows' status keeps the old snapshot from
-  // masquerading as current, matching RemoteProviderGroupMembers and SharedProviderGroupStatus.
   const statusStale = group.failed || group.expired
     || group.view?.providerContinuity?.stale === true;
   const statuses = useMemo(
@@ -151,15 +130,12 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
     const status = device.items.map((member) => statuses.get(member.key)).find((item) => item != null);
     return memberNames(t, ownerNameOf, device.items[0], status, deviceId ?? null, deviceName).label;
   };
-  // 拖到本机与别的电脑互换位置的顺序不接受(两种各占各的位置)，界面回到原样。落定后同一台电脑的几个账号排在一起，
-  // 存下来的先后与看到的一致。
   const reorderDevices = (keys: string[]) => {
     if (!config) return undefined;
     const next = orderByKeys(devices, (device) => device.key, keys);
     if (next.some((device, index) => isLocalDevice(device) !== isLocalDevice(devices[index]))) return undefined;
     return save({ ...config, members: next.flatMap((device) => device.items) });
   };
-  // 一台电脑上的几个账号只在它们原来占的那几个位置里换。
   const reorderAccounts = (device: DeviceBucket, keys: string[]) => {
     if (!config) return undefined;
     const next = orderByKeys(device.items, (member) => member.key, keys);
@@ -194,11 +170,9 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
         <h3 id="provider-group-title" className={SETTINGS_SECTION_TITLE_CLASS}>
           {t('providerGroup.section.title')}
         </h3>
-        {/* 台数按电脑算：一台电脑上的几个账号算一台(与入口的「N 台电脑」一致)。 */}
         {config && <span className="text-13 text-[var(--text-tertiary)]">{providerGroupDeviceCount(config.members)}</span>}
         <span className="flex-1" />
         {config && (
-          // Deleting the group is irreversible: danger tone (DESIGN.md §4 destructive actions).
           <Button variant="secondary" size="sm" compact tone="danger" disabled={blocked} onClick={() => void deleteGroup()}>
             {t('providerGroup.section.delete')}
           </Button>
@@ -238,7 +212,6 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
                     first={index === 0}
                     account={account?.index}
                     handle={account ? account.handle : handle}
-                    // 电脑那一层有手柄时，收在它下面的账号跟着往右让出同样的宽度，账号名仍对在电脑名下面。
                     indent={account !== undefined && handle != null}
                     disabled={blocked}
                     ownerDeviceId={deviceId ?? null}
@@ -275,8 +248,6 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
                 );
               }}
             />
-            {/* 组里的几台电脑之间怎么分就在这里设置(2026-11-28 用户裁决；组在另一台电脑上时存到那台)。本机的组旁边留一个
-                去智能路由看整张图的入口；另一台电脑上的组不在这台的智能路由里，不给入口。 */}
             <SettingsBlock>
               <RouteStrategyControl strategy={config.strategy} disabled={blocked} {...(deviceId ? {} : { providerId })}
                 className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2"
@@ -337,7 +308,6 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
 
 type DeviceBucket = ProviderGroupDeviceBucket<ProviderGroupMember>;
 
-/** 组内电脑的称呼与来源；只有一个账号的电脑行与多个账号时的电脑这一层共用，排序手柄的读屏名字也用它。 */
 function memberNames(
   t: ReturnType<typeof useTranslation>['t'],
   ownerNameOf: ReturnType<typeof useProviderShareOwnerNameOf>,
@@ -346,7 +316,6 @@ function memberNames(
   ownerDeviceId: string | null = null,
   ownerDeviceName?: string,
 ) {
-  // 分享来的电脑只用分享者的昵称称呼，不用电脑名(provider-sharing.md §6)。
   const ownerName = member.kind === 'share' ? (status?.ownerName ?? ownerNameOf(member.agentDeviceId)) : null;
   const label = member.kind === 'local'
     ? ownerDeviceId ? (ownerDeviceName ?? status?.label ?? member.key) : t('providerGroup.member.local')
@@ -371,7 +340,6 @@ function useMemberNames(
   return memberNames(t, useProviderShareOwnerNameOf(), member, status, ownerDeviceId, ownerDeviceName);
 }
 
-/** 一台电脑上有几个账号时，电脑这一层：只说是哪台、来源与版本，设置都在下面每个账号上。 */
 function MemberDeviceHeader({
   members,
   statuses,
@@ -383,7 +351,6 @@ function MemberDeviceHeader({
   statuses: readonly (ProviderGroupMemberStatus | undefined)[];
   ownerDeviceId: string | null;
   ownerDeviceName?: string;
-  /** 这台电脑的排序手柄(只有一台电脑时为 null)。 */
   handle?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -429,11 +396,8 @@ function MemberRow({
   status: ProviderGroupMemberStatus | undefined;
   strategy: RouteStrategy;
   first: boolean;
-  /** 同一台电脑上有几个账号时，这是第几个(从 1 起)：行收在电脑下面，只写账号；不传就是一台电脑一行。 */
   account?: number;
-  /** 这一行的排序手柄：一台电脑一行时是电脑的，收在电脑下面时是这个账号的；只有一项时为 null。 */
   handle?: ReactNode;
-  /** 收在电脑下面的账号：电脑那一层有手柄，这一行跟着让出同样的宽度。 */
   indent?: boolean;
   disabled: boolean;
   ownerDeviceId: string | null;
@@ -446,17 +410,12 @@ function MemberRow({
   const accountName = account === undefined
     ? null
     : providerGroupAccountName(member, status) ?? t('providerGroup.member.accountFallback', { index: account });
-  // 无障碍标签与移出确认用：账号行带上电脑名，同一台电脑的几个账号不会重名。
   const label = accountName === null ? computer : `${computer} · ${accountName}`;
   const ready = status?.state === 'available' || status?.state === 'full';
   const quotaExhausted = status?.state === 'cooling' && status.usageLimit != null;
   const running = status?.running ?? 0;
-  // 能用的时候状态词本身就报负载(「空闲」/「N 个任务运行中」)，所以每行永远看得出这台现在跑了几个；
-  // 「已满」等于跑满上限，上限就在旁边的下拉里，不必再报一遍数。其余状态(冷却、不在线、已暂停)
-  // 上面可能还有在跑的任务，补一段运行数。
   const appendRunning = running > 0 && status != null && status.state !== 'available' && status.state !== 'full';
   const reshare = member.kind === 'share' ? status?.reshare : undefined;
-  // 点名称一侧展开这台的剩余额度(2026-10-10 用户要求)；收起时不读。
   const [quotaOpen, setQuotaOpen] = useState(false);
   const quotaId = useId();
   const selfDeviceId = useOptionalAuthDeviceId();
@@ -467,10 +426,8 @@ function MemberRow({
       className={cn(accountName === null && !first && 'border-t border-[var(--settings-theme-card-border)]')}
     >
       <div className={cn('flex', accountName !== null && 'pl-4')}>
-        {/* 收在电脑下面的账号：空出图标那一列，分隔线从账号名起，看得出这几个账号在同一台电脑上。 */}
         {accountName !== null && indent && <span aria-hidden="true" className="w-7 shrink-0" />}
         {accountName !== null && (
-          // 手柄自带向左 8px 的收边(为了贴着卡片内边距)，放进图标这一列时抵掉，居中在这一列里。
           <span className="flex w-8 shrink-0 items-center justify-center">{handle && <span className="ml-2 flex">{handle}</span>}</span>
         )}
         <div
@@ -488,7 +445,6 @@ function MemberRow({
             onClick={() => setQuotaOpen((open) => !open)}
             className="group -m-1 flex min-w-[200px] flex-1 items-center gap-3 rounded-lg p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
-            {/* 组内电脑用设备图标；人像头像留给下方「用量」里真实的人。账号行的图标在电脑那一层。 */}
             {accountName === null && (
               <span
                 aria-hidden="true"
@@ -500,7 +456,6 @@ function MemberRow({
             <span className={cn('flex min-w-0 flex-1 flex-col gap-0.5', member.paused && 'opacity-60')}>
               <span className="flex flex-wrap items-baseline gap-2 text-13">
                 <span className="font-medium text-[var(--text-primary)]">{accountName ?? computer}</span>
-                {/* 版本与来源属于电脑：账号行不重复，写在电脑那一层。 */}
                 {accountName === null && <GroupMemberVersion status={status} />}
                 {accountName === null && source && <span className="text-12 text-[var(--text-secondary)]">{source}</span>}
                 <ChevronRight
@@ -523,7 +478,6 @@ function MemberRow({
                     ? t('providerGroup.member.status.pausedLocal')
                     : memberStatusText(t, status, i18n.language)}</span>
                 </span>
-                {/* 运行数是状态，上限是设置：各说一次，不再出现「0 / 10」与下拉里重复同一个上限。 */}
                 {appendRunning && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -532,7 +486,6 @@ function MemberRow({
                     </span>
                   </>
                 )}
-                {/* 分享来的电脑：它的主人是否同意给本机分享的人用(provider-sharing.md §4.3)，展开看每个人。 */}
                 {reshare && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -559,7 +512,6 @@ function MemberRow({
                 : 'providerGroup.member.assignAria', { name: label })}
               onCheckedChange={(on) => onChange({ paused: !on })}
             />
-            {/* 保留行尾按钮以对齐各行；aria-disabled 让不可移出的电脑仍能通过悬停和键盘聚焦查看原因。 */}
             {member.kind === 'local' ? (
               <Tip text={t('providerGroup.member.removeLocalBlocked')}>
                 <button

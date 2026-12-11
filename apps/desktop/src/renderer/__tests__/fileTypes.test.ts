@@ -1,9 +1,3 @@
-/**
- * fileTypes.test.ts
- * ---------------------------------------------------------------------------
- * Unit tests for the file type utilities (F-FI-2).
- */
-
 import { describe, it, expect } from 'vitest';
 import {
   categorizeFile,
@@ -17,8 +11,6 @@ import {
   detectByMagicBytes,
   isProbablyUtf8,
 } from '@/lib/fileTypeInference';
-
-// ── extractExt ──
 
 describe('extractExt', () => {
   it('extracts standard single-dot extensions', () => {
@@ -54,8 +46,6 @@ describe('extractExt', () => {
     expect(extractExt('LICENSE')).toBe('');
   });
 });
-
-// ── categorizeFile ──
 
 describe('categorizeFile', () => {
   it('categorizes image extensions', () => {
@@ -119,7 +109,6 @@ describe('categorizeFile', () => {
   });
 
   it('categorizes executable-like extensions as generic files (no client-side block)', () => {
-    // 对标 Codex Desktop:不再做类型黑名单,可执行文件归为通用 file。
     expect(categorizeFile('.exe')).toBe('file');
     expect(categorizeFile('.app')).toBe('file');
     expect(categorizeFile('.msi')).toBe('file');
@@ -133,8 +122,6 @@ describe('categorizeFile', () => {
     expect(categorizeFile('.TS')).toBe('text');
   });
 });
-
-// ── categorizeByFilename ──
 
 describe('categorizeByFilename', () => {
   it('recognizes known filenames', () => {
@@ -158,8 +145,6 @@ describe('categorizeByFilename', () => {
     expect(categorizeByFilename('foobar')).toBeNull();
   });
 });
-
-// ── getMimeType ──
 
 describe('getMimeType', () => {
   it('returns correct MIME for image extensions', () => {
@@ -211,11 +196,7 @@ describe('getMimeType', () => {
   });
 });
 
-// ── validateFiles ──
-
 describe('validateFiles', () => {
-  // 对标 Codex Desktop:renderer 不再做大小 / 数量 / 类型前置校验,
-  // validateFiles 退化为纯分类组装,errors 恒为空。
 
   const makeFile = (
     name: string,
@@ -316,9 +297,6 @@ describe('validateFiles', () => {
   });
 });
 
-// ── F-FI-8: detectByMagicBytes ──
-
-/** Build a Uint8Array starting with `head` bytes, padded to total length head+tailLen. */
 const makeBuf = (head: number[], tailLen = 0): Uint8Array => {
   const out = new Uint8Array(head.length + tailLen);
   out.set(head, 0);
@@ -336,7 +314,6 @@ describe('detectByMagicBytes', () => {
   });
 
   it('identifies JPEG header → .jpg/image', () => {
-    // FF D8 FF E0 ... (JFIF)
     const buf = makeBuf([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01], 4);
     expect(detectByMagicBytes(buf)).toEqual({
       ext: '.jpg',
@@ -364,7 +341,6 @@ describe('detectByMagicBytes', () => {
   });
 
   it('identifies WebP RIFF/WEBP header (with arbitrary 4-byte size) → .webp/image', () => {
-    // RIFF + arbitrary size + WEBP
     const buf = makeBuf(
       [0x52, 0x49, 0x46, 0x46, 0x12, 0x34, 0x56, 0x78, 0x57, 0x45, 0x42, 0x50],
       8,
@@ -391,7 +367,6 @@ describe('detectByMagicBytes', () => {
   });
 
   it('returns null for known-but-unsupported magic (e.g. ZIP local header)', () => {
-    // PK\x03\x04 — present in ZIP / DOCX / XLSX
     const buf = makeBuf([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00], 16);
     expect(detectByMagicBytes(buf)).toBeNull();
   });
@@ -414,7 +389,6 @@ describe('isProbablyUtf8', () => {
   });
 
   it('rejects GBK byte sequences (invalid UTF-8)', () => {
-    // GBK encoding of "你好" → 0xC4 0xE3 0xBA 0xC3 — invalid as UTF-8
     const buf = new Uint8Array([0xc4, 0xe3, 0xba, 0xc3]);
     expect(isProbablyUtf8(buf)).toBe(false);
   });
@@ -435,7 +409,6 @@ describe('inferFileType', () => {
   });
 
   it('returns null for binary blob with NUL but no known magic', () => {
-    // 16 bytes of arbitrary binary including NULs, no recognized header
     const buf = new Uint8Array([
       0x01, 0x02, 0x00, 0x03, 0x04, 0x00, 0x05, 0x06,
       0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
@@ -444,8 +417,6 @@ describe('inferFileType', () => {
   });
 
   it('returns null for GBK byte sequences', () => {
-    // Pad to ≥ 12 bytes so detectByMagicBytes runs but matches nothing,
-    // then the UTF-8 sniff also rejects.
     const buf = new Uint8Array([
       0xc4, 0xe3, 0xba, 0xc3, 0xca, 0xc0, 0xbd, 0xe7,
       0xc4, 0xe3, 0xba, 0xc3,
@@ -458,7 +429,6 @@ describe('inferFileType', () => {
   });
 
   it('infers short text shorter than the magic window → .txt/text', () => {
-    // "hi\n" — only 3 bytes; magic check skipped, UTF-8 sniff succeeds.
     const buf = new TextEncoder().encode('hi\n');
     expect(inferFileType(buf)).toEqual({
       ext: '.txt',
@@ -468,12 +438,10 @@ describe('inferFileType', () => {
   });
 
   it('prefers magic bytes over UTF-8 sniff (PNG buffer with embedded NUL bytes)', () => {
-    // Real PNG header → first 8 bytes magic, then IHDR chunk with NUL bytes.
-    // UTF-8 sniff would reject this (NUL bytes); magic must win.
     const buf = makeBuf(
       [
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, // PNG signature
-        0x00, 0x00, 0x00, 0x0d,                         // IHDR chunk length
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d,
       ],
       16,
     );
@@ -484,23 +452,6 @@ describe('inferFileType', () => {
   });
 });
 
-// ── F-FI-8: extension-first dispatch (useAttachments step-2 grouping) ──
-//
-// Behaviour-pinning tests for the "should we call peekFileHeader?" decision
-// in useAttachments.addFiles. The hook splits incoming files into known /
-// unknown using exactly this combination:
-//
-//     const ext = extractExt(name);
-//     const category = ext ? categorizeFile(ext) : categorizeByFilename(name);
-//     // category != null  → known   (no peek IPC)
-//     // category == null  → unknown (peek + magic-byte/UTF-8 inference)
-//
-// 用户验收标准 #4 — `photo.txt` is in fact a PNG → 仍当 text 处理，不调 peek.
-// We intentionally re-implement the predicate here as a one-liner so any
-// change to the hook's grouping logic that breaks the extension-first
-// guarantee fails this test, even without a full hook test rig (the project
-// has no jsdom / @testing-library/react setup, and the I-2 brief explicitly
-// forbids adding one).
 function shouldPeekForUnknownType(name: string): boolean {
   const ext = extractExt(name);
   const category = ext ? categorizeFile(ext) : categorizeByFilename(name);
@@ -509,26 +460,18 @@ function shouldPeekForUnknownType(name: string): boolean {
 
 describe('useAttachments step-2 grouping (extension-first dispatch)', () => {
   it('photo.txt is grouped as known text → does NOT trigger peek', () => {
-    // Verdict #1: extension wins. Even if the file's actual bytes are PNG,
-    // the .txt extension makes categorizeFile resolve to "text" and the
-    // hook must skip peekFileHeader entirely.
     expect(extractExt('photo.txt')).toBe('.txt');
     expect(categorizeFile('.txt')).toBe('text');
     expect(shouldPeekForUnknownType('photo.txt')).toBe(false);
   });
 
   it('extensionless files DO trigger peek, but unknown extensions are generic files', () => {
-    // Verdict #2: unknown extension → generic file, no peek. Extensionless
-    // unknowns still peek so magic-byte/UTF-8 inference can upgrade them.
-    // should hit the magic-byte/UTF-8 inference branch.
-    expect(shouldPeekForUnknownType('screenshot')).toBe(true);   // no ext
-    expect(shouldPeekForUnknownType('output')).toBe(true);       // no ext
-    expect(shouldPeekForUnknownType('mystery.xyz')).toBe(false); // generic file
+    expect(shouldPeekForUnknownType('screenshot')).toBe(true);
+    expect(shouldPeekForUnknownType('output')).toBe(true);
+    expect(shouldPeekForUnknownType('mystery.xyz')).toBe(false);
   });
 
   it('known extensionless filenames (Dockerfile/Makefile) skip peek', () => {
-    // Verdict #3: categorizeByFilename rescues the no-ext case for the
-    // hard-coded allowlist; these must NOT go through peek either.
     expect(shouldPeekForUnknownType('Dockerfile')).toBe(false);
     expect(shouldPeekForUnknownType('Makefile')).toBe(false);
   });

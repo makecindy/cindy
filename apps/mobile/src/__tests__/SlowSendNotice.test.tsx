@@ -11,7 +11,6 @@ vi.mock('react-native', async () => {
     View: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
   };
 });
-// The pill itself is the task page's "思考中" pill; here only its label matters.
 vi.mock('@/session/ComposerActivityPill', async () => {
   const { createElement } = await import('react');
   return {

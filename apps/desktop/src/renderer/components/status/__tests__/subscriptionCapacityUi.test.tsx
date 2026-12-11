@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Tests for Surfaces 2, 3, and Windows/Linux Tray (Surfaces 1 & 4A):
- * - Surface 2: SubscriptionCapacityStrip (Settings -> Subscription Accounts)
- * - Surface 3: attachCapacityNotesToCard + QuotaHoverCard (ready-only in popover, omitted in warming & embedded)
- * - Tray parity: expandable FactCard detail and Usage Plans 3rd tab
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -84,12 +78,10 @@ describe('Subscription capacity UI surfaces', () => {
       t,
     );
 
-    // Warming -> completely omitted in popover
     const warmingCard = attachCapacityNotesToCard(base, [WARMING], 'en-US', t);
     const { rerender } = render(<QuotaHoverCard account={warmingCard} nowMs={NOW} />);
     expect(screen.queryByTestId('quota-capacity')).toBeNull();
 
-    // Ready -> shown once under weekly window in popover
     const readyCard = attachCapacityNotesToCard(base, [READY], 'en-US', t);
     rerender(<QuotaHoverCard account={readyCard} nowMs={NOW} />);
     const lines = screen.getAllByTestId('quota-capacity');
@@ -98,7 +90,6 @@ describe('Subscription capacity UI surfaces', () => {
     expect(lines[0]!.textContent).toContain('~$200');
     expect(lines[0]!.textContent).toContain('40M');
 
-    // Embedded variant (Settings) -> omitted inside window rows (Settings renders SubscriptionCapacityStrip instead)
     rerender(<QuotaHoverCard variant="embedded" account={readyCard} nowMs={NOW} />);
     expect(screen.queryByTestId('quota-capacity')).toBeNull();
   });

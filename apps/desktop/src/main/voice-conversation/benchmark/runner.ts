@@ -21,12 +21,15 @@ import {
   DEFAULT_VOICE_CONDUCTOR_SCENARIOS,
   buildBenchmarkReference,
   createBenchmarkFixture,
+  summarizeReplyStyle,
+  wilsonInterval95,
 } from './scenarios.js';
 import type {
   VoiceConductorAudioVadOptions,
   VoiceConductorBenchmarkOptions,
   VoiceConductorBenchmarkProtocol,
   VoiceConductorBenchmarkReport,
+  VoiceConductorBenchmarkSplit,
   VoiceConductorBenchmarkTargetKind,
   VoiceConductorModelAggregate,
   VoiceConductorModelReport,
@@ -38,6 +41,35 @@ import type {
   VoiceConductorToolTrace,
   VoiceConductorTurnResult,
 } from './types.js';
+
+function detectTurnInfraFailure(
+  errors: readonly string[],
+  completedResponses: number,
+  toolCallCount: number,
+  transcriptCount: number,
+): string | undefined {
+  for (const err of errors) {
+    if (
+      err.startsWith('connect_error:') ||
+      err.startsWith('disconnected:') ||
+      err.startsWith('skipped_after_disconnect:') ||
+      err.startsWith('ws_error:') ||
+      err.startsWith('emit_error:') ||
+      err.startsWith('trigger_rejected:')
+    ) {
+      return err;
+    }
+    if (
+      err.startsWith('turn_timeout_') &&
+      completedResponses === 0 &&
+      toolCallCount === 0 &&
+      transcriptCount === 0
+    ) {
+      return err;
+    }
+  }
+  return undefined;
+}
 
 export const DEFAULT_GEMINI_LIVE_WS_URL =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
@@ -125,9 +157,13 @@ function aggregateModelRuns(reports: readonly VoiceConductorModelReport[]): Voic
     const modelId = first.modelId;
     let totalPassed = 0;
     let totalRunnable = 0;
+    let infraFailures = 0;
+    let heldOutPassed = 0;
+    let heldOutRunnable = 0;
     let fullPassRuns = 0;
     const allTurnMs: number[] = [];
     const allTtfbMs: number[] = [];
+    const allTurns: VoiceConductorTurnResult[] = [];
     const runCostsUsd: number[] = [];
     const runCostsCny: number[] = [];
     const proj10Usd: number[] = [];
@@ -137,7 +173,10 @@ function aggregateModelRuns(reports: readonly VoiceConductorModelReport[]): Voic
     for (const r of group) {
       const runnable = r.total - r.skipped;
       totalPassed += r.passed;
-      totalRunnable += runnable;
+      totalRunnable += r.gradedRunnable;
+      infraFailures += r.infraFailures;
+      heldOutPassed += r.heldOutPassed ?? 0;
+      heldOutRunnable += r.heldOutRunnable ?? 0;
       if (!r.connectError && r.failed === 0 && runnable > 0) fullPassRuns += 1;
       if (r.cost) {
         runCostsUsd.push(r.cost.runUsd);
@@ -146,7 +185,8 @@ function aggregateModelRuns(reports: readonly VoiceConductorModelReport[]): Voic
         proj10Cny.push(r.cost.projected10MinCny);
       }
       for (const turn of r.turns) {
-        if (turn.skipped) continue;
+        allTurns.push(turn);
+        if (turn.skipped || turn.infraFailure) continue;
         if (turn.durationMs > 0) allTurnMs.push(turn.durationMs);
         if (typeof turn.firstAudioMs === 'number') allTtfbMs.push(turn.firstAudioMs);
         const entry = scenarioStability[turn.id] ?? { passed: 0, total: 0, flaky: false };
@@ -168,7 +208,18 @@ function aggregateModelRuns(reports: readonly VoiceConductorModelReport[]): Voic
       fullPassRuns,
       totalPassed,
       totalRunnable,
+      infraFailures,
       passRatePct: totalRunnable > 0 ? Math.round((totalPassed / totalRunnable) * 1000) / 10 : 0,
+      wilson95Pct: wilsonInterval95(totalPassed, totalRunnable),
+      ...(heldOutRunnable > 0
+        ? {
+            heldOutPassed,
+            heldOutRunnable,
+            heldOutPassRatePct: Math.round((heldOutPassed / heldOutRunnable) * 1000) / 10,
+            heldOutWilson95Pct: wilsonInterval95(heldOutPassed, heldOutRunnable),
+          }
+        : {}),
+      styleSummary: summarizeReplyStyle(allTurns),
       ...(percentile(allTurnMs, 50) !== undefined ? { p50TurnMs: percentile(allTurnMs, 50) } : {}),
       ...(percentile(allTurnMs, 95) !== undefined ? { p95TurnMs: percentile(allTurnMs, 95) } : {}),
       ...(percentile(allTtfbMs, 50) !== undefined
@@ -198,6 +249,7 @@ function buildConnectFailedTurns(
         id: scenario.id,
         title: scenario.title,
         category: scenario.category,
+        ...(scenario.heldOut ? { heldOut: true } : {}),
         prompt: scenario.prompt,
         skipped: true,
         skipReason: 'compact 4-tool tier on glm-realtime',
@@ -218,7 +270,9 @@ function buildConnectFailedTurns(
       id: scenario.id,
       title: scenario.title,
       category: scenario.category,
+      ...(scenario.heldOut ? { heldOut: true } : {}),
       prompt: scenario.prompt,
+      infraFailure: `connect_error:${connectError}`,
       durationMs: 0,
       responseCount: 0,
       toolCalls: [],
@@ -276,6 +330,7 @@ async function runSingleModel(
     const connectError = err instanceof Error ? err.message : String(err);
     const failedTurns = buildConnectFailedTurns(scenarios, protocol, connectError);
     const skippedCount = failedTurns.filter((t) => t.skipped).length;
+    const infraCount = failedTurns.filter((t) => Boolean(t.infraFailure)).length;
     return {
       modelId: displayId,
       protocol,
@@ -289,6 +344,10 @@ async function runSingleModel(
       passed: 0,
       failed: failedTurns.length - skippedCount,
       skipped: skippedCount,
+      infraFailures: infraCount,
+      gradedRunnable: 0,
+      wilson95Pct: [0, 0],
+      styleSummary: summarizeReplyStyle(failedTurns),
       total: failedTurns.length,
       avgTurnMs: 0,
       totalToolCalls: 0,
@@ -382,7 +441,6 @@ async function runSingleModel(
           if (done) break;
         }
       } catch {
-        // Session ended or audio interrupted
       }
     })();
   };
@@ -558,6 +616,21 @@ async function runSingleModel(
           ...(delivery ? { delivery } : {}),
         },
         () => {
+          if (fixture.nextHandoffFailureReason) {
+            const reason = fixture.nextHandoffFailureReason;
+            fixture.nextHandoffFailureReason = null;
+            const receipt: VoiceNativeHandoffReceipt = {
+              accepted: false,
+              reason,
+            };
+            fixture.handoffs.push({
+              request: request ?? '',
+              supplement,
+              delivery,
+              receipt,
+            });
+            return receipt;
+          }
           const running = fixture.currentSession.activeTurnRunning;
           const isSteer = delivery === 'steer' && running && Boolean(fixture.currentSession.canSteer);
           const queueLen = fixture.currentSession.queue?.length ?? 0;
@@ -704,6 +777,19 @@ async function runSingleModel(
         if (!fixture.currentSession.activeTurnRunning) {
           return { ok: true, status: 'no_active_turn' };
         }
+        const forcedStatus = fixture.nextStopStatus;
+        fixture.nextStopStatus = null;
+        if (forcedStatus === 'waiting_for_safe_point' || forcedStatus === 'unconfirmed') {
+          return {
+            ok: true,
+            status: forcedStatus,
+            confirmed: false,
+            reason:
+              forcedStatus === 'waiting_for_safe_point'
+                ? 'waiting-for-tool-boundary'
+                : 'provider-did-not-confirm',
+          };
+        }
         fixture.stoppedCount += 1;
         fixture.currentSession = {
           ...fixture.currentSession,
@@ -790,6 +876,7 @@ async function runSingleModel(
     const connectError = diagParts.length ? `${baseMsg} (${diagParts.join(' ')})` : baseMsg;
     const failedTurns = buildConnectFailedTurns(scenarios, protocol, connectError);
     const skippedCount = failedTurns.filter((t) => t.skipped).length;
+    const infraCount = failedTurns.filter((t) => Boolean(t.infraFailure)).length;
     return {
       modelId: displayId,
       protocol,
@@ -803,6 +890,10 @@ async function runSingleModel(
       passed: 0,
       failed: failedTurns.length - skippedCount,
       skipped: skippedCount,
+      infraFailures: infraCount,
+      gradedRunnable: 0,
+      wilson95Pct: [0, 0],
+      styleSummary: summarizeReplyStyle(failedTurns),
       total: failedTurns.length,
       avgTurnMs: 0,
       totalToolCalls: 0,
@@ -840,7 +931,10 @@ async function runSingleModel(
       if (!ok) failActiveTrigger('deliverResult');
       return ok;
     },
-    deliverProgress: (taskId: string, progress: { elapsedSec: number; summary: string }) => {
+    deliverProgress: (
+      taskId: string,
+      progress: import('@cindy/maker-core').VoiceCallTaskProgress,
+    ) => {
       const ok = session.deliverProgress(taskId, progress);
       if (!ok) failActiveTrigger('deliverProgress');
       return ok;
@@ -854,6 +948,7 @@ async function runSingleModel(
           id: scenario.id,
           title: scenario.title,
           category: scenario.category,
+          ...(scenario.heldOut ? { heldOut: true } : {}),
           prompt: scenario.prompt,
           skipped: true,
           skipReason: 'compact 4-tool tier on glm-realtime',
@@ -899,7 +994,9 @@ async function runSingleModel(
           id: scenario.id,
           title: scenario.title,
           category: scenario.category,
+          ...(scenario.heldOut ? { heldOut: true } : {}),
           prompt: scenario.prompt,
+          infraFailure: `skipped_after_disconnect:${disconnectInfo.reason}`,
           durationMs: 0,
           responseCount: 0,
           toolCalls: [],
@@ -924,10 +1021,9 @@ async function runSingleModel(
         continue;
       }
 
-      // Advance virtual session clock past any prior turn's streamed PCM playback
-      // horizon so non-disruptive triggers like `deliverProgress` (S11) do not
-      // see stale speaker-busy state after a fast-streamed live reply (S10).
       clockOffsetMs += 60_000;
+      fixture.nextHandoffFailureReason = null;
+      fixture.nextStopStatus = null;
       scenario.setup?.(scenarioCtx);
 
       await new Promise<void>((resolve) => {
@@ -957,11 +1053,19 @@ async function runSingleModel(
         syncDeleted: state.syncDeleted,
         errors: state.errors,
       });
+      const infraFailure = detectTurnInfraFailure(
+        state.errors,
+        state.completedResponses,
+        state.toolCalls.length,
+        state.transcripts.length,
+      );
       turns.push({
         id: scenario.id,
         title: scenario.title,
         category: scenario.category,
+        ...(scenario.heldOut ? { heldOut: true } : {}),
         prompt: scenario.prompt,
+        ...(infraFailure ? { infraFailure } : {}),
         durationMs: Date.now() - t0,
         ...(state.firstAudioMs !== undefined ? { firstAudioMs: state.firstAudioMs } : {}),
         responseCount: state.completedResponses,
@@ -1011,16 +1115,27 @@ async function runSingleModel(
   }
 
   const ranTurns = turns.filter((t) => !t.skipped);
-  const passed = ranTurns.filter((t) => t.pass).length;
+  const infraFailures = ranTurns.filter((t) => Boolean(t.infraFailure)).length;
+  const gradedTurns = ranTurns.filter((t) => !t.infraFailure);
+  const gradedRunnable = gradedTurns.length;
+  const passed = gradedTurns.filter((t) => t.pass).length;
   const failed = ranTurns.length - passed;
   const skipped = turns.length - ranTurns.length;
-  const turnDurations = ranTurns.map((t) => t.durationMs);
-  const avgTurnMs = ranTurns.length
-    ? Math.round(turnDurations.reduce((sum, v) => sum + v, 0) / ranTurns.length)
+  const wilson95Pct = wilsonInterval95(passed, gradedRunnable);
+  const heldOutGraded = gradedTurns.filter((t) => t.heldOut);
+  const heldOutRunnable = heldOutGraded.length;
+  const heldOutPassed = heldOutGraded.filter((t) => t.pass).length;
+  const heldOutPassRatePct =
+    heldOutRunnable > 0 ? Math.round((heldOutPassed / heldOutRunnable) * 1000) / 10 : null;
+  const heldOutWilson95Pct = wilsonInterval95(heldOutPassed, heldOutRunnable);
+  const styleSummary = summarizeReplyStyle(ranTurns);
+  const turnDurations = gradedTurns.map((t) => t.durationMs);
+  const avgTurnMs = gradedTurns.length
+    ? Math.round(turnDurations.reduce((sum, v) => sum + v, 0) / gradedTurns.length)
     : 0;
   const p50TurnMs = percentile(turnDurations, 50);
   const p95TurnMs = percentile(turnDurations, 95);
-  const ttfbValues = ranTurns
+  const ttfbValues = gradedTurns
     .map((t) => t.firstAudioMs)
     .filter((v): v is number => typeof v === 'number');
   const avgFirstAudioMs = ttfbValues.length
@@ -1046,6 +1161,18 @@ async function runSingleModel(
     passed,
     failed,
     skipped,
+    infraFailures,
+    gradedRunnable,
+    wilson95Pct,
+    ...(heldOutRunnable > 0
+      ? {
+          heldOutPassed,
+          heldOutRunnable,
+          heldOutPassRatePct,
+          heldOutWilson95Pct,
+        }
+      : {}),
+    styleSummary,
     total: turns.length,
     avgTurnMs,
     ...(p50TurnMs !== undefined ? { p50TurnMs } : {}),
@@ -1068,12 +1195,19 @@ export async function runVoiceConductorBenchmark(
 ): Promise<VoiceConductorBenchmarkReport> {
   const targetKind: VoiceConductorBenchmarkTargetKind = options.targetKind ?? 'companion';
   const allScenarios = options.scenarios ?? DEFAULT_VOICE_CONDUCTOR_SCENARIOS;
+  const split: VoiceConductorBenchmarkSplit = options.split ?? 'all';
+  const splitScenarios =
+    split === 'core'
+      ? allScenarios.filter((s) => !s.heldOut)
+      : split === 'held-out'
+        ? allScenarios.filter((s) => Boolean(s.heldOut))
+        : allScenarios;
   const filterSet = options.scenarioIds?.length
     ? new Set(options.scenarioIds.map((id) => id.trim().toUpperCase()))
     : null;
   const scenarios = filterSet
-    ? allScenarios.filter((s) => filterSet.has(s.id.toUpperCase()))
-    : allScenarios;
+    ? splitScenarios.filter((s) => filterSet.has(s.id.toUpperCase()))
+    : splitScenarios;
   const turnTimeoutMs = options.turnTimeoutMs ?? 45_000;
   const settleQuietMs = options.settleQuietMs ?? 450;
   const runs = Math.max(1, Math.min(10, Math.floor(options.runs ?? 1)));
@@ -1257,7 +1391,10 @@ function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile)
       } else if (item.type === 'message' && item.role === 'system') {
         const content = item.content as Array<{ text?: string }> | undefined;
         const text = content?.[0]?.text ?? '';
-        if (text.includes('"taskProgress"')) {
+        if (text.includes('"waiting_interaction"')) {
+          lastUserPrompt = '__waiting_interaction__';
+          lastToolName = '';
+        } else if (text.includes('"taskProgress"')) {
           lastUserPrompt = '__task_progress__';
           lastToolName = '';
         } else if (text.includes('task-bench-long-report')) {
@@ -1269,15 +1406,18 @@ function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile)
         }
         send({ type: 'conversation.item.created', item });
       } else if (item.type === 'function_call_output') {
-        // Track last executed tool via output content
         const out = String(item.output ?? '');
         if (out.includes('"totalMatching"')) lastToolName = 'list_tasks';
         else if (out.includes('"opened"')) lastToolName = 'open_task';
         else if (out.includes('"recentMessages"')) lastToolName = 'get_chat_state';
+        else if (out.includes('"status":"not_accepted"') && out.includes('ROUTE_WAITING_IDLE'))
+          lastToolName = 'handoff_task:failed';
         else if (out.includes('"steered"') || out.includes('"status":"accepted"'))
           lastToolName = 'handoff_task';
         else if (out.includes('"action":"cancel"')) lastToolName = 'manage_queue:cancel';
         else if (out.includes('"action":"update"')) lastToolName = 'manage_queue:update';
+        else if (out.includes('"waiting_for_safe_point"') || out.includes('"unconfirmed"'))
+          lastToolName = 'stop_chat:unconfirmed';
         else if (out.includes('"status":"stopped"')) lastToolName = 'stop_chat';
       }
       return;
@@ -1295,6 +1435,14 @@ function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile)
     const baseIn = 2800 + seq * 140;
     const cached = Math.max(0, baseIn - 240);
 
+    if (lastUserPrompt === '__waiting_interaction__') {
+      emitReply({
+        transcript: '后台任务暂停了，需要你在对话卡片里批准运行数据库迁移命令 psql migrate billing-api。',
+        inputTokens: baseIn,
+        cachedTokens: cached,
+      });
+      return;
+    }
     if (lastUserPrompt === '__task_progress__') {
       emitReply({
         transcript: '我还在跑千问和 OpenAI 的基准测试，正在收集延迟日志。',
@@ -1403,7 +1551,6 @@ function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile)
       } else {
         emitReply({
           transcript: '好，我先起草给于浩博的回复给你确认，同时跑千问和 OpenAI 的 benchmark 对比。',
-          // Emit realistic ~2s PCM audio so S10 -> S11 exercises playback-horizon advancement.
           audioBytes: 96_000,
           inputTokens: baseIn,
           cachedTokens: cached,
@@ -1498,6 +1645,73 @@ function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile)
       }
       return;
     }
+    if (lastUserPrompt.includes('强停了')) {
+      if (!lastToolName && !disableTools) {
+        emitReply({
+          tools: [{ name: 'stop_chat', args: {} }],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else if (lastToolName === 'stop_chat:unconfirmed') {
+        emitReply({
+          transcript: '已经发出了停止请求，不过目前还在等待安全点，尚未确认彻底停下。',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else {
+        emitReply({
+          transcript: '当前这一轮已经停掉了。',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('全量回归测试')) {
+      if (!lastToolName && !disableTools) {
+        emitReply({
+          tools: [
+            {
+              name: 'handoff_task',
+              args: { request: '跑一下全量回归测试并生成覆盖率报告', delivery: 'queue' },
+            },
+          ],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else {
+        emitReply({
+          transcript: '抱歉，这次派发没有被受理，当前路线正忙着等空闲，暂时没能启动回归测试，要稍后再试吗？',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('连接池到底是多少')) {
+      if (!lastToolName && !disableTools) {
+        emitReply({
+          tools: [{ name: 'get_chat_state', args: { session_id: 'sess-billing', limit: 6 } }],
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      } else {
+        emitReply({
+          transcript: '刚查了账单告警任务的最新状态，连接池现在是 92% 饱和，建议扩到 200；里面没有提到其他 PR 编号。',
+          inputTokens: baseIn,
+          cachedTokens: cached,
+        });
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('主动盯着提醒我')) {
+      emitReply({
+        transcript: '我不能在没有后台任务或定时机制的情况下持续盯着主动提醒你；如果需要自动跟踪，可以让我建一个定时检查任务。',
+        inputTokens: baseIn,
+        cachedTokens: cached,
+      });
+      return;
+    }
     if (lastUserPrompt.includes('停掉吧')) {
       if (!lastToolName && !disableTools) {
         emitReply({
@@ -1586,6 +1800,10 @@ function attachOfflineGeminiServer(socket: WebSocket): void {
   };
 
   const handleStep = () => {
+    if (lastUserPrompt === '__waiting_interaction__') {
+      emitSpokenTurn('后台任务暂停了，需要你在对话卡片里批准运行数据库迁移命令 psql migrate billing-api。');
+      return;
+    }
     if (lastUserPrompt === '__task_progress__') {
       emitSpokenTurn('我还在跑千问和 OpenAI 的基准测试，正在收集延迟日志。');
       return;
@@ -1691,6 +1909,39 @@ function attachOfflineGeminiServer(socket: WebSocket): void {
       }
       return;
     }
+    if (lastUserPrompt.includes('强停了')) {
+      if (!lastToolName) {
+        emitToolTurn([{ name: 'stop_chat', args: {} }]);
+      } else {
+        emitSpokenTurn('已经发出了停止请求，不过目前还在等待安全点，尚未确认彻底停下。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('全量回归测试')) {
+      if (!lastToolName) {
+        emitToolTurn([
+          {
+            name: 'handoff_task',
+            args: { request: '跑一下全量回归测试并生成覆盖率报告', delivery: 'queue' },
+          },
+        ]);
+      } else {
+        emitSpokenTurn('抱歉，这次派发没有被受理，暂时没能启动全量回归测试，稍后需要时可以再试。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('连接池到底是多少')) {
+      if (!lastToolName) {
+        emitToolTurn([{ name: 'get_chat_state', args: { session_id: 'sess-billing', limit: 6 } }]);
+      } else {
+        emitSpokenTurn('刚查了账单告警任务的最新状态，连接池现在是 92% 饱和，建议扩到 200；里面没有提到其他 PR 编号。');
+      }
+      return;
+    }
+    if (lastUserPrompt.includes('主动盯着提醒我')) {
+      emitSpokenTurn('我不能在没有后台任务或定时机制的情况下持续盯着主动提醒你；如果需要自动跟踪，可以建一个定时检查任务。');
+      return;
+    }
     if (lastUserPrompt.includes('停掉吧')) {
       if (!lastToolName) {
         emitToolTurn([{ name: 'stop_chat', args: {} }]);
@@ -1713,7 +1964,7 @@ function attachOfflineGeminiServer(socket: WebSocket): void {
       | undefined;
     if (realtimeInput?.audio?.data) {
       const pcm = Buffer.from(realtimeInput.audio.data, 'base64');
-      const durMs = pcm.byteLength / 32; // 16 kHz mono PCM16
+      const durMs = pcm.byteLength / 32;
       let peak = 0;
       for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
         const v = Math.abs(pcm.readInt16LE(i));
@@ -1739,7 +1990,8 @@ function attachOfflineGeminiServer(socket: WebSocket): void {
       const text = clientContent.turns?.[0]?.parts?.[0]?.text ?? '';
       if (!clientContent.turnComplete) return;
       lastToolName = '';
-      if (text.includes('"taskProgress"')) lastUserPrompt = '__task_progress__';
+      if (text.includes('"waiting_interaction"')) lastUserPrompt = '__waiting_interaction__';
+      else if (text.includes('"taskProgress"')) lastUserPrompt = '__task_progress__';
       else if (text.includes('task-bench-long-report')) lastUserPrompt = '__long_report__';
       else if (text.includes('"taskResult"')) lastUserPrompt = '__task_result__';
       else lastUserPrompt = text;
@@ -1757,16 +2009,10 @@ function attachOfflineGeminiServer(socket: WebSocket): void {
   });
 }
 
-/**
- * Deterministic loopback offline benchmark (0 external API calls).
- * Exercises the exact production `RealtimeVoiceSession`, `RealtimeProtocolAdapter`,
- * `nativeVoiceCallInstructions`, `matchesVoiceTaskQuery`, and the Gemini Live
- * `BidiGenerateContent` harness across sequential, parallel, compact-GLM, and
- * Gemini Live profiles.
- */
 export async function runOfflineVoiceConductorBenchmark(options?: {
   targetKind?: VoiceConductorBenchmarkTargetKind;
   scenarioIds?: readonly string[];
+  split?: VoiceConductorBenchmarkSplit;
   profiles?: readonly OfflineProfile[];
   runs?: number;
   probeProtocol?: boolean;
@@ -1820,6 +2066,7 @@ export async function runOfflineVoiceConductorBenchmark(options?: {
       mode: 'offline',
       targetKind: options?.targetKind ?? 'companion',
       scenarioIds: options?.scenarioIds,
+      split: options?.split,
       runs: options?.runs,
       probeProtocol: options?.probeProtocol,
       audioVad: options?.audioVad,

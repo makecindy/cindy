@@ -1,17 +1,3 @@
-/**
- * review plugin —— RSB 内统一显示当前 Git 状态与消息级历史变更的常驻 tab。
- *
- * 数据源由可持久化 descriptor 选择；Git 来源走 git-review IPC，历史来源读取
- * 已记录的 turn change sets。plugin 自身持久化全部 diff 的默认展开状态、diff 模式、文件树显隐、
- * diff 自动换行偏好、文字差异偏好、隐藏空白变更偏好、Markdown 富文本预览偏好与分支来源的基准分支。
- *
- * 单例语义 —— 由 RightSidebarShell + AddTabDropdown 在调用层用
- * `addOrFocusSingletonTab` 保证,plugin 自己不挡(plugin API 不支持声明 singleton,
- * 单例是产品规则而非 plugin 能力)。
- *
- * 注册:模块顶层 import-side-effect。plugins/index.ts 把它 import 进来。
- */
-
 import { lazy } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { FileDiff } from 'lucide-react';
@@ -48,27 +34,16 @@ function ReviewTabBody(props: TabKindBodyProps<ReviewState>) {
 }
 
 export interface ReviewState {
-  /** 当前选中的审查来源。 */
   descriptor: ReviewSourceDescriptor;
-  /** 最近一次从消息变更卡片进入时的精确快照，切换 Git 来源后仍可返回。 */
   messageSnapshot: Extract<ReviewSourceDescriptor, { kind: 'turn-set' }> | null;
-  /** Optional one-shot positioning request supplied by a review entry point. */
   jumpTarget: ReviewJumpTarget | null;
-  /** 所有 diff 的持久化默认展开状态；单文件覆盖只保留在当前组件生命周期。 */
   diffsExpanded: boolean;
-  /** diff 展示模式。写操作仍回到原始 unified DiffLine.index。 */
   diffViewMode: DiffViewMode;
-  /** 右侧已修改文件树显隐。默认收起,用户选择通过 tab state 记住。 */
   fileTreeVisible: boolean;
-  /** diff 行是否自动换行。默认关闭,保留横向滚动。 */
   wordWrap: boolean;
-  /** 是否显示行内文字差异强调。默认关闭,避免大文件审查时增加渲染开销。 */
   wordDiff: boolean;
-  /** 是否用忽略空白模式读取 diff。默认关闭,避免影响 patch 类操作。 */
   hideWhitespace: boolean;
-  /** Markdown 文件是否默认用富文本预览替换 diff 主体。对齐 Codex,默认开启。 */
   richMarkdownPreview: boolean;
-  /** 最近选择的分支比较基线；切到其它来源或消息快照后仍保留。 */
   branchBaseRef: string | null;
 }
 
@@ -87,8 +62,6 @@ const DEFAULT_STATE: ReviewState = {
 };
 
 function ReviewTabPillTitle({ t }: { state: ReviewState; t: TFunction }) {
-  // 复用 tabs.kinds.review label(与「+」dropdown / add-tab 分组一致),
-  // 避免"pill 上叫改动 / dropdown 里叫审查"的分裂文案。
   return <>{t('rightSidebar.tabs.kinds.review')}</>;
 }
 
@@ -103,9 +76,9 @@ const plugin: TabKindPlugin<ReviewState> = {
     labelKey: 'rightSidebar.tabs.kinds.review',
     descriptionKey: 'rightSidebar.tabs.descriptions.review',
     icon: FileDiff,
-    order: 15, // file-browser=10, web-browser=20 之间
+    order: 15,
     enabled: true,
-    singleton: true, // 每个 session 至多 1 个 review tab
+    singleton: true,
   },
   TabPillTitle: ReviewTabPillTitle,
   TabPillIcon: ReviewTabPillIcon,

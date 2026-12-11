@@ -17,13 +17,9 @@ export function createPluginToolLifecycle(deps: {
       const point = event.phase === 'call' ? 'will-tool-call' : 'did-tool-result';
       const targets = deps.readSettings(sessionId)?.[point];
       if (!targets?.length) return {};
-      // `did-tool-result` 只是纯优化节点(改写/补充已跑完的工具结果):用户给它选了
-      // `skip-optimization` 时,钩子超时、抛错或预算耗尽直接用原始结果放行,不把已经
-      // 拿到的工具结果判成失败。`block` 行为不变(仍返回 deny)。
       const skipOptimization = point === 'did-tool-result' &&
         targets.some((target) => target.onFailure === 'skip-optimization');
       let verdict: ToolLifecycleVerdict = {};
-      // 链上状态:是否已有插件明确给出过正文。后续插件只改 details/isError 时不再要求 content。
       let bodyReplaced = false;
       let inputError: Error | undefined;
       try { assertToolLifecycleBudget(event); } catch (error) { inputError = error as Error; }
@@ -51,8 +47,6 @@ export function createPluginToolLifecycle(deps: {
       catch (error) {
         if (error instanceof RuntimePluginControlError && error.failure && error.reason === 'selection-changed') return {};
         if (error instanceof RuntimePluginControlError && error.action === 'block') return { decision: 'deny', reason: error.reason || 'Plugin tool hook blocked this operation' };
-        // 插件自报的拒绝(action 有归属)只按它自己的策略走;其余错误(超时/异常/预算/
-        // 钩子内部中止)在本节点选了 skip-optimization 时一律放行原结果。
         if (error instanceof RuntimePluginControlError
           ? error.action === 'skip-optimization'
           : skipOptimization) return { degraded: true };

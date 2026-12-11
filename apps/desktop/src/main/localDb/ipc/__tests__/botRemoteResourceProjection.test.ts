@@ -48,7 +48,6 @@ describe('bot remote resource projection', () => {
     });
   });
 
-  // Mobile task rows draw the follow mark from these links; the revision must move when they do.
   it('links the open tasks a teammate looks after and revises the row when they change', () => {
     const before = botRemoteCollectionItemFromSource(source);
     const after = botRemoteCollectionItemFromSource({ ...source, followingSessionIds: ['task-a', 'task-b'] });
@@ -60,8 +59,6 @@ describe('bot remote resource projection', () => {
     expect(after.revision).not.toBe(before.revision);
   });
 
-  // Inbox (2026-11-20): controllers place the row by this snooze and offer the action only when
-  // the host sends it, so a change must revise the row and an absent conversation must omit it.
   it('carries the conversation snooze and revises the row when it changes', () => {
     const before = botRemoteCollectionItemFromSource(source);
     const inboxSnooze = { snoozedUntil: '2026-11-21T01:00:00.000Z', snoozedAt: '2026-11-20T01:00:00.000Z', userSendAt: null };

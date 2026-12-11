@@ -1,28 +1,28 @@
-// ⚠️ 加载结构的硬约束(与 mathWebViewHtml.ts 同一套,改动前先读那边文件头):
-// 阻塞式外链 <script src> 在资源请求挂起(弱网,不是快速失败)时会让页面停在
-// "Loading Mermaid..." 直到浏览器自身的 TCP 超时(几十秒)。所以本文件必须保持:
-// 1. 静态文档零外链资源,图表源码作为首屏内容立即绘制;
-// 2. mermaid JS 由内联脚本动态注入,带超时;
-// 3. 固定版本资源随 Mobile 包分发,执行失败就停留在源码展示,
-//    永不长时间空转。
 import { repairMermaidSource } from '@cindy/maker-shared/mermaid-autofix';
 
 import { lightColors } from '@/theme/tokens';
 import { i18n } from '@/i18n';
-import { MOBILE_MERMAID_JS } from '@/session/richContentAssets.generated';
+import { getCachedMermaidRuntime } from '@/session/webviewRuntimeAssets';
 export { MOBILE_MERMAID_VERSION } from '@/session/richContentAssets.generated';
 
-/** 本地资源执行超时;异常时停留在源码降级。 */
 const MERMAID_LOCAL_TIMEOUT_MS = 1000;
 
-// The bundled runtime is immutable. Escape it once on first use, not on startup
-// or for every diagram/theme; only source and callbacks vary between documents.
+let cachedMermaidSource: string | undefined;
 let serializedMermaidRuntime: string | undefined;
 
-/** Mermaid 本地动态加载器,只在页面含图表时注入。 */
+function serializeMermaidRuntime(runtimeJs: string): string {
+  if (cachedMermaidSource === runtimeJs && serializedMermaidRuntime !== undefined) {
+    return serializedMermaidRuntime;
+  }
+  cachedMermaidSource = runtimeJs;
+  serializedMermaidRuntime = serializeForScript(runtimeJs);
+  return serializedMermaidRuntime;
+}
+
 export function buildMermaidLoaderJs(
   onReadyJs: string,
   onErrorJs = '',
+  mermaidJs: string | null = getCachedMermaidRuntime(),
 ): string {
   return `
     (function () {
@@ -36,7 +36,7 @@ export function buildMermaidLoaderJs(
       }
       try {
         var script = document.createElement('script');
-        script.textContent = ${serializedMermaidRuntime ??= serializeForScript(MOBILE_MERMAID_JS)};
+        script.textContent = ${serializeMermaidRuntime(mermaidJs ?? '')};
         document.head.appendChild(script);
         if (!window.mermaid) { fail(); return; }
         try { ${onReadyJs} } catch (error) { fail(); return; }
@@ -49,20 +49,16 @@ export function buildMermaidLoaderJs(
   `;
 }
 
-/** mermaid WebView 主题色与展示选项(可选,缺省走 light;调用方从 useTheme().colors 注入)。 */
 export interface MermaidWebViewColors {
   surfaceChip?: string;
   textPrimary?: string;
   textSecondary?: string;
   textTertiary?: string;
   dark?: boolean;
-  /** true 时首屏不绘制源码(保持干净背景,SVG 就绪后直接浮现,观感同图片加载);
-      源码仅在 CDN 全部失败或渲染失败时作为降级出现。详情查看器用;内联预览
-      保持源码首屏(列表里不能出现无内容白条)。 */
   deferSource?: boolean;
-  /** true 时页面允许双指缩放(详情查看);缺省锁定(内联预览,避免列表滚动误触)。 */
   zoomable?: boolean;
   preview?: boolean;
+  mermaidJs?: string;
 }
 
 export function buildMermaidWebViewHtml(
@@ -74,25 +70,18 @@ export function buildMermaidWebViewHtml(
   const textSecondary = theme.textSecondary ?? lightColors.textSecondary;
   const textTertiary = theme.textTertiary ?? lightColors.textTertiary;
   const mermaidTheme = theme.dark ? 'dark' : 'default';
-  // 详情查看允许双指放大(上限 5x);内联预览锁定缩放,避免和消息列表滚动手势打架。
   const viewportContent = theme.zoomable
     ? 'width=device-width, initial-scale=1, maximum-scale=5'
     : 'width=device-width, initial-scale=1, maximum-scale=1';
   const trimmed = source.trim();
   const deferSource = !!theme.deferSource;
-  // 空图占位文案在调用点求值(HTML 生成时),注入首屏与脚本降级两处;不硬编码。
   const emptyDiagramLabel = i18n.t('message.renderer.mermaidEmpty');
   const serializedEmptyDiagramLabel = serializeForScript(emptyDiagramLabel);
-  // deferSource:首屏留空(干净背景),源码只作降级;否则源码即首屏(弱网零白条)。
   const firstFrameHtml = deferSource
     ? ''
     : `<pre>${escapeHtmlText(trimmed) || escapeHtmlText(emptyDiagramLabel)}</pre>`;
-  // deferSource 模式下,本地资源失败 / 空源码这两条「静默停留首屏」的路径必须
-  // 显式降级到源码,否则页面永远空白。
-  const exhaustFallback = deferSource ? 'showSource();' : '';
+  const exhaustFallback = deferSource || theme.preview ? 'showSource();' : '';
   const serializedSource = serializeForScript(trimmed);
-  // RN 侧预计算确定性修复版(mermaidAutofix):原文 parse 失败时 WebView 内用它
-  // 重试一次。无可修项时注入空串,WebView 侧跳过重试直接走源码降级。
   const repaired = repairMermaidSource(trimmed);
   const serializedRepaired = serializeForScript(
     repaired === trimmed ? '' : repaired,
@@ -168,6 +157,9 @@ export function buildMermaidWebViewHtml(
         root.appendChild(notice);
       }
       root.appendChild(pre);
+      if (${theme.preview === true} && window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'mermaid-export', id: 'inline-preview', ok: false }));
+      }
     }
 
     function snapshotPreview() {
@@ -252,7 +244,7 @@ export function buildMermaidWebViewHtml(
             ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
             var dataUrl = canvas.toDataURL('image/png');
-            post({ type: 'mermaid-export', id: id, ok: true, base64: dataUrl.slice('data:image/png;base64,'.length) });
+            post({ type: 'mermaid-export', id: id, ok: true, width: canvas.width, height: canvas.height, base64: dataUrl.slice('data:image/png;base64,'.length) });
           } catch (e) {
             post({ type: 'mermaid-export', id: id, ok: false, error: String((e && e.message) || e) });
           }
@@ -268,7 +260,7 @@ export function buildMermaidWebViewHtml(
     // 执行失败停留在首屏源码,不产生空白页。
     (function () {
       if (!source.trim()) { ${exhaustFallback} return; }
-      ${buildMermaidLoaderJs('renderMermaid();', exhaustFallback)}
+      ${buildMermaidLoaderJs('renderMermaid();', exhaustFallback, theme.mermaidJs)}
     })();
   </script>
 </body>

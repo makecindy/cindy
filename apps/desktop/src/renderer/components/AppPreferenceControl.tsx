@@ -4,7 +4,7 @@ import { getUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
 import { clearProviderModelEffort, getProviderModelEffort, setProviderModelEffort } from '@/state/providerModelMemory';
 import { modelEffortSnapshot } from '@/state/modelEffortSnapshot';
 import type { Effort } from '@/lib/userPreferences.types';
-import { setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
+import { observeMemorySettingsChanges, setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
@@ -29,7 +29,6 @@ import { useExperimentalFlag } from '@/hooks/useExperimentalFeatures';
 import { getThemeFamilies, tryGetFamily } from '@/themes/families';
 import { refreshLocalThemes } from '@/themes/local-themes';
 
-/** Validate persistence separately from hook memory: legacy setters may swallow quota errors. */
 const persisted: Record<Exclude<keyof AppPreferencePatch, 'language'>, { key: string; absent?: unknown }> = {
   theme: { key: 'theme' }, themeFamily: { key: 'theme.familyId' },
   notifications: { key: 'notifications.enabled' }, sendShortcut: { key: 'chat.sendShortcutPreference', absent: 'enter' },
@@ -48,7 +47,6 @@ const persisted: Record<Exclude<keyof AppPreferencePatch, 'language'>, { key: st
   networkDebug: { key: 'experimental.debug-network' },
 };
 
-/** Mounted once in the main App. Reuses the same setters and subscribers as Settings. */
 export function AppPreferenceControl() {
   const theme = useTheme(); const locale = useLocale(); const notifications = useNotificationSettings();
   const shortcut = useComposerSendShortcutPreference(); const followUp = useComposerFollowUpPreference(); const web = useLinkOpenPreference('web');
@@ -69,7 +67,6 @@ export function AppPreferenceControl() {
   const current = useRef<{ state: Required<AppPreferencePatch>; apply: (patch: AppPreferencePatch, active: () => boolean) => Promise<void> | undefined }>({ state, apply: () => undefined });
   current.current = { state, apply: (patch, active) => {
     if (patch.themeFamily !== undefined && !tryGetFamily(patch.themeFamily)) throw new Error('UNKNOWN_THEME');
-    // The shortcut setter can reject a voice-input conflict, before other fields change.
     if (patch.sendShortcut !== undefined && !shortcut.setPreference(patch.sendShortcut).ok) throw new Error('SHORTCUT_CONFLICT');
     const applyOtherFields = () => {
       if (patch.followUpBehavior !== undefined) followUp.setPreference(patch.followUpBehavior);
@@ -89,7 +86,6 @@ export function AppPreferenceControl() {
         ? undefined : swallow.setEnabled(patch.swallowActivationClick);
       if (patch.networkDebug !== undefined) {
         networkDebug.setEnabled(patch.networkDebug);
-        // Same main-side switch the About row syncs; development builds keep it on.
         void window.electronAPI?.ccSetDebugNet?.(import.meta.env.DEV ? true : patch.networkDebug);
       }
       const localeSave = patch.language === undefined
@@ -111,12 +107,7 @@ export function AppPreferenceControl() {
     });
     return applyOtherFields();
   } };
-  useEffect(() => window.electronAPI?.appPreferenceControl?.onSettingsChanged(event => {
-    if (event.section !== 'memory' || !isDataOwnerPushStampCurrent(event.ownerStamp)) return;
-    void window.electronAPI.maker.memoryGetSettings().then(settings => {
-      if (isDataOwnerPushStampCurrent(event.ownerStamp)) setMakerMemoryEnabled(settings.maker);
-    }).catch(() => {});
-  }), []);
+  useEffect(observeMemorySettingsChanges, []);
   useEffect(() => {
     const bridge = window.electronAPI?.appPreferenceControl;
     if (!bridge) return;
@@ -174,7 +165,6 @@ export function AppPreferenceControl() {
         let language: AppPreferencePatch['language'];
         if (request.operation === 'update') {
           const patch = appPreferenceSchema.parse(request.patch);
-          // A change read before this window saved something newer applies nothing.
           const expected = request.expected === undefined ? {} : appPreferenceSchema.parse(request.expected);
           if (Object.entries(expected).some(([key, value]) => current.current.state[key as keyof typeof expected] !== value)) {
             bridge.reply({ requestId: request.requestId, ok: false, code: 'CONFLICT' }); return;

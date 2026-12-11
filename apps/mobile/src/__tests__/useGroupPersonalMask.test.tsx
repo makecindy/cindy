@@ -1,22 +1,27 @@
 // @vitest-environment jsdom
-// Tier: unit. Production hook boundary: human-only read acknowledgements and
-// membership revocation while a settings mutation is in flight (transport tests do not cover React lifetime).
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskState } from '@cindy/maker-shared/botGroupChat';
 
-const h = vi.hoisted(() => ({ client: { mask: vi.fn(), maskMentions: vi.fn() }, online: true }));
+const h = vi.hoisted(() => ({ client: { mask: vi.fn(), maskMentions: vi.fn() }, online: true,
+  network: null as ((state: { isConnected: boolean }) => void) | null }));
+vi.mock('expo-network', () => ({ addNetworkStateListener(listener: typeof h.network) {
+  h.network = listener;
+  return { remove() { h.network = null; } };
+} }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ getPresenceAvailability: () => h.online }) }));
 vi.mock('@/chat/useChatServer', () => {
-  const api = { owner: 'owner', current: () => true, client: h.client };
+  const api = { owner: 'owner', current: () => true, client: h.client,
+    writeMaskMentionRead: (room: string, batch: { readIds: string[]; operationId: string }) =>
+      h.client.maskMentions(room, undefined, batch.readIds, batch.operationId, false) };
   return { useChatClient: () => api };
 });
-import { useGroupPersonalMask } from '@/session/useGroupPersonalMask';
+import { resetMobileMentionReadStoreForTests, useGroupPersonalMask } from '@/session/useGroupPersonalMask';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined, result: ReturnType<typeof useGroupPersonalMask>, server: ChatMaskState;
@@ -30,15 +35,14 @@ beforeEach(() => {
   const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
   onTestFinished(() => enabled.mockRestore());
   vi.clearAllMocks(); h.online = true;
+  resetMobileMentionReadStoreForTests();
   server = { revision: 1, status: 'enabled', manualRunning: false, homeDeviceId: 'mac', self: { id: 'human', name: 'Alex', avatarUrl: null }, companions: [],
     settings: { companionId: 'bot', enabled: true, access: 'chat', trigger: 'always', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 15, collectTodos: true, digest: 'manual' } };
   h.client.mask.mockImplementation(async () => server);
   h.client.maskMentions.mockResolvedValue({ mentions: [{ messageId: 'question', sequence: '1', authorName: 'Jamie', text: '@Alex please confirm' }], hasMore: false });
 });
-afterEach(() => { act(() => root?.unmount()); root = undefined; });
+afterEach(() => { act(() => root?.unmount()); root = undefined; resetMobileMentionReadStoreForTests(); });
 
-// Unit, group-open latency: opening the screen started the same read from two effects, so
-// the mask and its mentions were requested twice before anything had changed.
 it('reads the mask once on opening and again only when the group changes', async () => {
   await render();
   expect(h.client.mask).toHaveBeenCalledTimes(1);
@@ -50,8 +54,6 @@ it('reads the mask once on opening and again only when the group changes', async
   expect(h.client.maskMentions).toHaveBeenCalledTimes(2);
 });
 
-// Unit: the production hook must keep permanent delegation on while typing,
-// while its existing explicit switch still persists off. Prior tests cover reads/retries only.
 it.each(['always', 'scheduled', 'manual'] as const)('preserves the %s participation policy and explicit disable', async trigger => {
   server.settings.trigger = trigger;
   h.client.mask.mockImplementation(async (_room, action) => {
@@ -68,14 +70,11 @@ it.each(['always', 'scheduled', 'manual'] as const)('preserves the %s participat
   expect(result.state?.status).toBe('off');
 });
 
-// Unit timing regression at the production hook: fixed-trigger tests miss stale
-// queued/retried participation after a mode switch. A separate failed read must
-// stay retryable when that obsolete presence action is discarded.
 it.each(['queued', 'failed'] as const)('drops %s participation after switching to permanent and retains another retry', async mode => {
   server.settings.trigger = 'scheduled';
   let failRead = true;
   h.client.maskMentions.mockImplementation(async (_room, _before, readIds) => {
-    if (readIds && failRead) throw new Error('NETWORK_ERROR');
+    if (readIds && failRead) throw new Error('SERVER_ERROR');
     return { mentions: [{ messageId: 'question', sequence: '1' }], hasMore: false };
   });
   h.client.mask.mockImplementation(async (_room, action) => {
@@ -129,8 +128,6 @@ it('discards late receipts and queued grants after access disappears, even when 
   expect(h.client.mask.mock.calls.filter(call => call[1])).toHaveLength(1);
 });
 
-// Independent mutations used to clear the shared failure ref. Exercise the real
-// hook with a failed save followed by successful presence/read, then retry it.
 it.each(['participate', 'read'] as const)('retains a failed save after %s succeeds', async operation => {
   server.settings.trigger = 'scheduled';
   let fail = true;
@@ -171,8 +168,6 @@ it('replaces a failed setting with a newer explicit intent without replaying the
   expect(h.client.mask.mock.calls.filter(call => call[1]?.type === 'save')).toHaveLength(2);
 });
 
-// Unit: a supported server with an existing binding still supplies the mention
-// inbox independently of personal reply settings on the paused release.
 it('loads and acknowledges mentions without fetching personal settings while paused', async () => {
   vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(false);
   await render();
@@ -181,4 +176,39 @@ it('loads and acknowledges mentions without fetching personal settings while pau
   await act(async () => result.markRead(['question']));
   expect(h.client.maskMentions.mock.calls.some(call => call[2]?.includes('question'))).toBe(true);
   expect(h.client.mask).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('replays the same mention receipt on recovery (left room: %s)', async leftRoom => {
+  let offline = true;
+  let unread = true;
+  h.client.maskMentions.mockImplementation(async (_room, _before, readIds) => {
+    if (readIds) {
+      if (offline) throw new Error('NETWORK_ERROR');
+      unread = false;
+    }
+    return {
+      mentions: unread ? [{ messageId: 'offline-q', sequence: '1', authorName: 'Jamie', text: '@Alex offline' }] : [],
+      hasMore: false,
+    };
+  });
+  await render();
+  expect(result.mentions.map(m => m.messageId)).toEqual(['offline-q']);
+
+  await act(async () => result.markRead(['offline-q']));
+  expect(result.mentions).toEqual([]);
+  expect(result.error).toBe(false);
+
+  if (leftRoom) {
+    await vi.waitFor(() => expect(h.network).not.toBeNull());
+    await act(async () => root?.unmount());
+    root = undefined;
+  }
+  offline = false;
+  await act(async () => { if (leftRoom) h.network?.({ isConnected: true }); else await result.reload(); });
+  const writes = h.client.maskMentions.mock.calls.filter(call => call[2]);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]![2]).toEqual(['offline-q']);
+  expect(writes[1]![3]).toBe(writes[0]![3]);
+  expect(result.mentions).toEqual([]);
+  expect(result.error).toBe(false);
 });

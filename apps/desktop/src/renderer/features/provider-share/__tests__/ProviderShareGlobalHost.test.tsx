@@ -15,6 +15,7 @@ import type {
   ProviderShareReceivedSnapshot,
 } from '../../../../shared/providerShare';
 import { ProviderShareGlobalHost } from '../ProviderShareGlobalHost';
+import { requestProviderShareJoin } from '../joinIntent';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
 
@@ -239,7 +240,6 @@ describe('ProviderShareGlobalHost', () => {
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'approve' }));
 
-    // main 重连后重新推送同一条申请：本次运行已弹过，不再弹。
     act(() => {
       for (const listener of bus.requested) {
         listener({ request, share: { shareId: 'share-1', providerId: 'xd', providerLabel: 'Cindy AI' } });
@@ -291,7 +291,40 @@ describe('ProviderShareGlobalHost', () => {
     );
   });
 
-  // provider-sharing.md §4.1 第 4 步：审批弹窗跟着生成链接的电脑。
+  it('delivers reversed decisions to the open request and the original closed request', async () => {
+    currentOwner = ownerState([]);
+    const linkFor = (id: string) => `https://fixture.test/provider-share/join#${id}`;
+    const previewFor = (id: string) => ({
+      ...receivedShare, shareId: `share-${id}`, providerLabel: `Provider ${id}`,
+      owner: { ...receivedShare.owner, displayName: `Owner ${id}` },
+      state: 'unused' as const, expiresAt: request.expiresAt,
+    });
+    const pendingFor = (id: string) => ({
+      requestId: `request-${id}`, pairingCode: id === 'A' ? '1111' : '2222',
+      status: 'pending' as const, expiresAt: request.expiresAt,
+    });
+    renderHost();
+    await waitFor(() => expect(bus.settled.size).toBeGreaterThan(0));
+    for (const id of ['A', 'B']) {
+      bus.command.mockResolvedValueOnce(previewFor(id));
+      act(() => requestProviderShareJoin(linkFor(id)));
+      const send = await screen.findByRole('button', { name: 'providerShare.apply.send' });
+      bus.command.mockResolvedValueOnce(pendingFor(id));
+      fireEvent.click(send);
+      expect((await screen.findByTestId('provider-share-pairing-code')).textContent).toBe(pendingFor(id).pairingCode);
+    }
+    const deliver = (id: string, status: 'approved' | 'rejected') => act(() => {
+      for (const listener of bus.settled) listener({ state: { ...pendingFor(id), status }, preview: previewFor(id) });
+    });
+    deliver('B', 'approved');
+    const title = await screen.findByText(/providerShare\.apply\.doneTitle:/);
+    expect(title.textContent).toContain('Owner B');
+    deliver('A', 'rejected');
+    const { toast } = await import('@/lib/toast');
+    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('Owner A'), expect.anything());
+    expect(screen.getByText(/providerShare\.apply\.doneTitle:/).textContent).toContain('Provider B');
+  });
+
   it('does not pop requests on this computer\'s share when another computer generated the link', async () => {
     currentOwner = { ...ownerState(), quietRequestIds: ['req-1'] };
     renderHost();
@@ -380,7 +413,6 @@ describe('ProviderShareGlobalHost', () => {
       const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
       expect(approve.disabled).toBe(true);
       fireEvent.click(approve);
-      // 弹窗会读本机组设置(list)，这里只确认没把同意转给那台电脑。
       expect(groupCommand).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'remote-manage' }));
       const reject = screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement;
       expect(reject.disabled).toBe(false);
@@ -571,7 +603,6 @@ describe('ProviderShareGlobalHost', () => {
     renderHost();
     const dialog = await screen.findByTestId('provider-share-approve-dialog');
     const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
-    // Non-shareSupported engine keeps Approve disabled.
     await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalled());
     expect(approve.disabled).toBe(true);
 

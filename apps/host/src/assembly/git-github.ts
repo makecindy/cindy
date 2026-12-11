@@ -1,0 +1,71 @@
+import { openSystemBrowser } from '../browser-open.mjs';
+import { createHostGithubService, type GithubHostDeps } from '../git-context/github.js';
+import { GIT_GITHUB_RESULT_FIELDS, gitGithubIpcBindings, gitGithubReplyClaim } from '../ipc-bindings/git-github.js';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { setPrRefsChangedListener } from '../../../desktop/src/main/git-context/prRefsStore.js';
+import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
+
+export interface HostGithubAssemblyPorts extends Pick<GithubHostDeps,
+  'owner' | 'isBoundaryPending' | 'profileHoldGeneration' | 'held' | 'serverApi'> {
+  readonly deviceId: () => string;
+  readonly captureGitlabCredentialReader?: GithubHostDeps['captureGitlabCredentialReader'];
+  readonly readGitlabToken?: GithubHostDeps['readGitlabToken'];
+  readonly realm: () => string | null | undefined;
+  readonly onHold: (listener: () => void) => void;
+  readonly onOwnerStop: (listener: () => void) => void;
+}
+
+const connectedChannel = 'git-context:github-connected';
+const headChangedChannel = 'git-context:changed';
+const refsChangedChannel = 'git-context:pr-refs-changed';
+const services = new WeakMap<HostAssemblyContext, ReturnType<typeof createHostGithubService>>();
+
+function githubFor(ctx: HostAssemblyContext) {
+  const existing = services.get(ctx);
+  if (existing) return existing;
+  const ports = ctx.github;
+  const github = createHostGithubService({
+    owner: ports.owner, isBoundaryPending: ports.isBoundaryPending,
+    profileHoldGeneration: ports.profileHoldGeneration, held: ports.held,
+    deviceId: ports.deviceId, readGitlabToken: ports.readGitlabToken, captureGitlabCredentialReader: ports.captureGitlabCredentialReader,
+    profileDir: ctx.profileDir, assertWritable: ctx.assertWritable, serverApi: ports.serverApi,
+    region() {
+      const realm = ports.realm();
+      return realm === 'cn' || realm === 'global' ? realm : resolveHostRegion();
+    },
+    openExternal: async url => { await openSystemBrowser(url); },
+    changed: ownerStamp => ctx.publish({ type: 'plugin_push', channel: connectedChannel, ownerStamp }),
+    headChanged: (gitWatchStream, ownerStamp, payload) =>
+      ctx.publish({ type: 'plugin_push', channel: headChangedChannel, gitWatchStream, ownerStamp, payload }),
+  });
+  setPrRefsChangedListener((sessionId, client) => {
+    const ownerStamp = ports.owner();
+    const current = getCurrentDbClientSnapshot();
+    if (current?.client === client && current.userId === ownerStamp.dataOwnerId && !ports.isBoundaryPending()) {
+      ctx.publish({ type: 'plugin_push', channel: refsChangedChannel, ownerStamp, payload: { sessionId } });
+    }
+  });
+  ports.onHold(() => { github.cancelBackground(); github.watches.pause(); });
+  ports.onOwnerStop(() => { github.cancelBackground(); github.watches.clear(); });
+  services.set(ctx, github);
+  return github;
+}
+
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly github: HostGithubAssemblyPorts; }
+}
+
+export const gitGithubFamily = {
+  ports: { github: 'eager' },
+  ...gitGithubReplyClaim(githubFor),
+  resultFields: GIT_GITHUB_RESULT_FIELDS,
+  bind: ctx => gitGithubIpcBindings({ github: githubFor(ctx) }),
+  nativeOwnerPushChannels: [connectedChannel, headChangedChannel, refsChangedChannel],
+} satisfies HostFamilyAssembly;
+
+export const connectAssembledGitWatch = (ctx: HostAssemblyContext, stream: string, owner: HostIpcOwnerStamp) =>
+  githubFor(ctx).watches.connect(stream, owner);
+
+export const resumeAssembledGitWatches = (ctx: HostAssemblyContext) => githubFor(ctx).watches.resume();

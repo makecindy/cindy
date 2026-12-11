@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["local-db:bots:skills:core", "local-db:bots:skills:delete", "local-db:bots:skills:list", "local-db:bots:skills:read", "local-db:bots:skills:save", "local-db:bots:skills:set-enabled"]
+}

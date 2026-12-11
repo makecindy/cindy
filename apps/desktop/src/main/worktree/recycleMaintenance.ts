@@ -14,6 +14,7 @@ import {
 } from './recycleJournal';
 import { listSnapshotRefs, releaseSnapshotRef, SNAPSHOT_REF_PREFIX } from './contentSnapshot';
 import { isEmptiedWorktree } from './emptiedWorktree';
+import { isExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
@@ -22,7 +23,9 @@ import { recycleManagedWorktree } from './managedRecycle';
 import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
 import * as store from './worktreeStore';
 import { physicalWorktreeKey, withWorktreeResourceLock, withWorktreeResourceLocks } from './resourceLock';
-import { formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity } from './resourceSafety';
+import {
+  detectWorktreeGitLock, formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
+} from './resourceSafety';
 import { subscribeWorktreeRecycleEvents } from './recycleEvents';
 import { retryPendingWorktreeRuntimeLeaseReleases } from './runtimeLeases';
 
@@ -35,7 +38,6 @@ const STARTUP_DELAY_MS = WORKTREE_RECYCLE_STARTUP_DELAY_MS;
 const SNAPSHOT_CLEANUP_BUDGET_MS = 5_000;
 const SNAPSHOT_GIT_TIMEOUT_MS = 1_000;
 const MIGRATION_PROBE_GIT_TIMEOUT_MS = 5_000;
-// Amortize the full evidence reads without holding all archive paths at once.
 const ARCHIVE_CLEANUP_BATCH_SIZE = 16;
 const retryDelay = (attempt: number): number => Math.min(30 * 60_000, 5_000 * 2 ** Math.min(attempt, 9));
 
@@ -46,10 +48,9 @@ export interface WorktreeMaintenanceOptions {
   onAttemptComplete?(): Promise<void>;
 }
 
-/** Paused for the directory's identity, location, submodule, or merge conflict, not for the old archive flow: never retried. */
 const unsafeResourceReasons = new Set([
   'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
-  'unmerged-conflict', 'submodule-unsupported',
+  'unmerged-conflict', 'submodule-unsupported', 'git-locked',
 ]);
 
 function candidateForDeviceIdDriftRetry(record: WorktreeRecycleRecord): boolean {
@@ -68,11 +69,6 @@ function candidateForSparseOrSubmoduleRetry(record: WorktreeRecycleRecord): bool
     && record.reason === 'recycle-failed';
 }
 
-/**
- * Older clients ran fallback `fs.rm` through Electron's ASAR-patched `node:fs/promises`,
- * leaving `.asar` residue (such as `default_app.asar`) paused in `removing` with `ENOTEMPTY`.
- * Grant one fresh failure budget now that removal uses physical `original-fs`.
- */
 function grantsAsarRemovalRetry(record: WorktreeRecycleRecord): boolean {
   return !record.asarRmRetry
     && record.phase === 'removing'
@@ -100,6 +96,13 @@ function candidateForMissingGitMaintenance(record: WorktreeRecycleRecord): boole
     && typeof record.directoryIdentity === 'string';
 }
 
+function candidateForGitLockRelabel(record: WorktreeRecycleRecord): boolean {
+  return record.reason === 'recycle-failed'
+    && ['pending', 'snapshotted', 'removing'].includes(record.phase)
+    && recyclePolicy(record).state === 'paused'
+    && typeof record.directoryIdentity === 'string';
+}
+
 async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolean> {
   try {
     const stat = await fs.lstat(worktreePath);
@@ -112,14 +115,14 @@ async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolea
   try {
     const { stdout } = await gitExec(['config', '--bool', '--get', 'core.sparseCheckout'], worktreePath, gitOpts);
     if (stdout.trim() === 'true') return true;
-  } catch { /* sparse-checkout unset or unreadable */ }
+  } catch { }
   try {
     const { stdout } = await gitExec(['ls-files', '--stage', '-z'], worktreePath, {
       ...gitOpts,
       maxBuffer: GIT_LISTING_MAX_BUFFER,
     });
     if (stdout.split('\0').some((entry) => entry.startsWith('160000 '))) return true;
-  } catch { /* ignore probe failure */ }
+  } catch { }
   try {
     const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-dir'], worktreePath, gitOpts);
     const gitDir = stdout.trim();
@@ -127,28 +130,16 @@ async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolea
       await fs.lstat(path.join(gitDir, 'modules'));
       return true;
     }
-  } catch { /* no modules metadata */ }
+  } catch { }
   return false;
 }
 
-/**
- * Older clients paused requests after archive failures (timeouts, a disk filled by archives,
- * Windows EPERM/EBUSY/ENAMETOOLONG while packing). None of that work exists any more, so each
- * such request gets one fresh failure budget; a fault that persists pauses it again.
- */
 function grantsLegacyArchiveRetry(record: WorktreeRecycleRecord): boolean {
   return !record.legacyArchiveRetry && !record.snapshot?.untracked
     && ['pending', 'snapshotted', 'removing'].includes(record.phase)
     && recyclePolicy(record).state === 'paused' && record.reason !== undefined && !unsafeResourceReasons.has(record.reason);
 }
 
-/**
- * Before index-sized listings got a larger output ceiling, every request in a repository with
- * ~1M files failed its pre-snapshot checks and paused as a generic failure. Nothing was saved or
- * deleted yet (no snapshot, still pending), so a request whose archive retry was already spent by
- * such a client gets one more fresh failure budget. Any grant made by this client marks both, so
- * a failure here pauses the request again for good.
- */
 function grantsLargeListingRetry(record: WorktreeRecycleRecord): boolean {
   return !record.largeListingRetry && record.phase === 'pending' && !record.snapshot
     && recyclePolicy(record).state === 'paused'
@@ -159,7 +150,6 @@ function grantsRetry(record: WorktreeRecycleRecord): boolean {
   return grantsLegacyArchiveRetry(record) || grantsLargeListingRetry(record);
 }
 
-/** Event-driven, single-flight maintenance with one timer for the earliest pending deadline. */
 export class WorktreeRecycleMaintenance {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private timerAt = Infinity;
@@ -260,7 +250,6 @@ export class WorktreeRecycleMaintenance {
     if (record.phase === 'restored' || record.phase === 'restoring' || record.meta.ephemeral) return false;
     const current = store.get(record.meta.sessionId);
     if (record.phase === 'removed' && !current) return false;
-    // Runtime-release hints can wake reference waits, never a paused failure budget.
     return !current || worktreeGeneration(current) === record.generation;
   }
 
@@ -282,12 +271,6 @@ export class WorktreeRecycleMaintenance {
     return Math.max(record.nextAttemptAt, this.attempts.get(this.key(record))?.notBefore ?? 0);
   }
 
-  /**
-   * Recycling no longer builds recovery archives. Once per start, delete archives nothing can
-   * decrypt, and give requests that older clients paused (usually an archive timeout or a disk
-   * filled by archives) one fresh failure budget, as well as requests paused by oversized Git
-   * listings before their snapshot. Paused-by-user or identity faults stay put.
-   */
   private async retireRecoveryArchives(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
     let granted = false;
     try {
@@ -315,11 +298,6 @@ export class WorktreeRecycleMaintenance {
     return granted;
   }
 
-  /**
-   * Unpause historical `directory-replaced` pauses caused solely by APFS/volume `stat.dev`
-   * reassignment across reboots, after verifying on disk that inode, birthtime, and baseRepo
-   * volume match the exact same directory. Genuine directory replacements remain paused.
-   */
   private async unpauseDeviceIdDriftRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
     let granted = false;
     for (const candidate of records) {
@@ -355,12 +333,6 @@ export class WorktreeRecycleMaintenance {
     return granted;
   }
 
-  /**
-   * Unpause historical pre-snapshot `recycle-failed` pauses in sparse-checkout repositories or
-   * repositories with Git submodules once on startup. Sparse-checkout and uninitialized-submodule
-   * worktrees now recycle cleanly; initialized submodules immediately reclassify as
-   * `submodule-unsupported` instead of staying stuck on a generic failure.
-   */
   private async unpauseSparseOrSubmoduleRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
     let granted = false;
     for (const candidate of records) {
@@ -416,11 +388,6 @@ export class WorktreeRecycleMaintenance {
     return granted;
   }
 
-  /**
-   * Unpause historical `unmerged-conflict` pauses once on startup now that recovery snapshots
-   * capture and restore unresolved merge/rebase/cherry-pick state losslessly. A conflict that
-   * still cannot be captured safely pauses again with `conflictSnapshotRetry` spent.
-   */
   private async unpauseConflictSnapshotRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
     let granted = false;
     for (const candidate of records) {
@@ -448,10 +415,6 @@ export class WorktreeRecycleMaintenance {
     return granted;
   }
 
-  /**
-   * Once per start, retry pauses whose directory a temporary-folder purge has since emptied
-   * down to bare folders. Other old missing-Git pauses get a specific reason without retrying.
-   */
   private async reconcileMissingGitPauses(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
     let changed = false;
     for (const candidate of records) {
@@ -487,6 +450,39 @@ export class WorktreeRecycleMaintenance {
     return changed;
   }
 
+  private async reconcileGitLockPauses(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let changed = false;
+    for (const candidate of records) {
+      if (!candidateForGitLockRelabel(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForGitLockRelabel(record)) return;
+          let stat;
+          try { stat = await fs.lstat(record.meta.path, { bigint: true }); } catch { return; }
+          if (!stat.isDirectory() || stat.isSymbolicLink()
+            || !(await isSameDirectoryIdentity(record.directoryIdentity!, formatDirectoryIdentity(stat), record.meta.baseRepo))) return;
+          const lockName = await detectWorktreeGitLock(record.meta);
+          if (!lockName) return;
+          record.reason = 'git-locked';
+          await writeRecycleRecord(record);
+          log.info('reclassified paused worktree recycle as git-locked', {
+            resourceId: record.id,
+            lockName,
+          });
+          changed = true;
+        });
+      } catch (error) {
+        log.warn('worktree git-lock reclassification postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return changed;
+  }
+
   private async releaseObsoleteSnapshots(): Promise<void> {
     try {
       const db = getDbClient();
@@ -512,6 +508,7 @@ export class WorktreeRecycleMaintenance {
     if (pendingLeaseReleases > 0) this.schedule(Date.now() + retryDelay(1));
     let records = await listRecycleRecords();
     if (this.initialPass) {
+      if (await this.reconcileGitLockPauses(records)) records = await listRecycleRecords();
       if (await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
       if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
@@ -522,8 +519,6 @@ export class WorktreeRecycleMaintenance {
     if (this.initialPass) await this.releaseObsoleteSnapshots();
     const wakeIds = new Set(this.wakeIds);
     this.wakeIds.clear();
-    // A resource may have been released while Cindy was closed: recheck waits
-    // once on startup, but never reset a persisted fault/keep decision.
     if (this.initialPass) {
       for (const record of records) if (recyclePolicy(record).state === 'waiting') wakeIds.add(record.id);
       this.initialPass = false;
@@ -531,13 +526,10 @@ export class WorktreeRecycleMaintenance {
     for (const record of records) if (wakeIds.has(record.id)) this.attempts.delete(this.key(record));
     const due = records.filter((record) => this.eligible(record, wakeIds.has(record.id))
       && (wakeIds.has(record.id) || this.deadline(record) <= Date.now()));
-    // Empty queues and not-yet-due requests never open task databases.
     if (due.length) {
       for (const record of due) {
         const previous = this.attempts.get(this.key(record));
         const checks = (previous?.checks ?? 0) + 1;
-        // A missing owner is not a failed removal. Keep a bounded-rate metadata
-        // recheck so account/database visibility can recover without a resource event.
         this.attempts.set(this.key(record), {
           count: previous?.count ?? 0, checks, notBefore: Date.now() + retryDelay(checks),
         });
@@ -546,7 +538,6 @@ export class WorktreeRecycleMaintenance {
     }
     if (this.stopped || !this.options.isReady()) return;
     this.scanFailures = 0;
-    // Removal and other instances may have changed these records while we waited.
     const latest = due.length ? await listRecycleRecords() : records;
     for (const record of latest) if (this.eligible(record)) this.schedule(this.deadline(record));
     if (!this.stopWatching && this.watchFailures < MAX_ATTEMPTS) this.schedule(this.watchRetryAt);
@@ -577,7 +568,6 @@ export class WorktreeRecycleMaintenance {
             || (latest.phase === 'removed' && !store.get(latest.meta.sessionId))
             || (!wakeIds.has(record.id) && latest.nextAttemptAt > Date.now())) continue;
           const ownerRows = rowsByOwner.get(record.meta.sessionId) ?? [];
-          // Unknown is not an orphan, including after switching the selected account.
           if (!ownerRows.length || ownerRows.some((row) => row.source === 'bot'
             || (row.status !== 'archived' && row.status !== 'deleted'))) continue;
           this.chargeAttempt(record);
@@ -587,7 +577,6 @@ export class WorktreeRecycleMaintenance {
           if (currentRow) {
             await this.options.recycleCurrentSession(record.meta.sessionId, currentRow.status!);
           } else {
-            // Other databases supply evidence only; never close their tasks through the selected DB.
             await recycleManagedWorktree(record.meta, {
               canRemove: async () => {
                 if (this.stopped || !this.options.isReady() || getDbClient() !== db) return false;
@@ -611,16 +600,6 @@ export class WorktreeRecycleMaintenance {
   }
 }
 
-/**
- * Delete snapshot refs nothing can restore from: the worktree was restored, or it was removed
- * and every known database marks its task deleted. Startup-only, like the savepoint sweep, so
- * the regular recycle path never reads task databases; a status change itself never deletes
- * recovery evidence. Archived tasks keep their snapshots because they can be unarchived; a
- * task missing from the databases is unknown, not deleted. Task databases are read only when a
- * removed record needs its owner checked. Costs one Git process per repository with
- * candidates, plus one per ref actually deleted. Metadata is indexed in bounded batches;
- * the Git phase has a time budget, leaving unfinished refs for the next startup.
- */
 interface ArchiveGenerationGroup {
   id: string;
   generation: string;
@@ -717,8 +696,6 @@ function classifyArchiveGroup(
       ? 'needs-owner'
       : 'keep';
   }
-  // Path was reused by a newer generation: historical copies of this older generation remain
-  // restorable unless none were marked kept and its own task is confirmed deleted everywhere.
   return group.phases.size === 1 && group.phases.has('removed') ? 'needs-owner' : 'keep';
 }
 
@@ -766,6 +743,7 @@ async function readCurrentRootByGroup(
 export async function releaseObsoleteRecoverySnapshots(
   readRows: () => Promise<readonly LocalWorktreeReference[]>,
   canContinue: () => boolean = () => true,
+  isDirectory: (dirPath: string) => Promise<boolean> = isExistingDirectory,
 ): Promise<number> {
   const records = await listRecycleRecordsWithHistory();
   if (!records || !canContinue()) return 0;
@@ -776,7 +754,6 @@ export async function releaseObsoleteRecoverySnapshots(
     presentArchives = new Set();
   }
   if (!canContinue()) return 0;
-  // History keeps an older copy of the same record, so decide per ref across all copies.
   const copies = new Map<string, {
     baseRepo: string; commit: string; restored: boolean; removed: boolean; owners: Set<string>;
   }>();
@@ -838,7 +815,6 @@ export async function releaseObsoleteRecoverySnapshots(
   }
   if (!canContinue()) return 0;
   const rows = needsOwners ? await readRows() : [];
-  // All databases must agree. A missing owner remains unknown, never deleted.
   const deletedOwners = new Map<string, boolean>();
   for (const row of rows) {
     const id = row.id;
@@ -878,8 +854,6 @@ export async function releaseObsoleteRecoverySnapshots(
     if (!candidates) { candidates = []; byRepo.set(copy.baseRepo, candidates); }
     candidates.push({ ref, commit: copy.commit });
   }
-  // Do not budget the evidence scan: a partial journal must never authorize deletion.
-  // The existing Git helper may spend its bounded process-tree cleanup grace after timeout.
   const deadlineAtMs = performance.now() + SNAPSHOT_CLEANUP_BUDGET_MS;
   const gitOptions = { timeoutMs: SNAPSHOT_GIT_TIMEOUT_MS, deadlineAtMs };
   let released = 0;
@@ -901,29 +875,26 @@ export async function releaseObsoleteRecoverySnapshots(
         }));
         let latestDeletedOwners = new Map<string, boolean>();
         if (dispositions.some(({ disposition }) => disposition.kind === 'needs-owners')) {
-          try { latestDeletedOwners = buildDeletedOwnersMap(await readRows()); } catch { /* Unknown owners keep their archive. */ }
+          try { latestDeletedOwners = buildDeletedOwnersMap(await readRows()); } catch { }
         }
         for (const { file, entry, disposition } of dispositions) {
           if (!canContinue() || performance.now() >= deadlineAtMs) return;
           if (!archiveDispositionSatisfied(disposition, latestDeletedOwners)) continue;
-          // A newly discovered path can only authorize deletion if this batch
-          // actually holds its physical lock. Unreferenced files go to the age-based sweep.
           try {
             const keys = await Promise.all([...entry.paths].map(physicalWorktreeKey));
             if (!keys.every(isHeld) || !canContinue() || performance.now() >= deadlineAtMs) continue;
             if (await removeObsoleteRecoveryArchive(file)) released++;
           } catch {
-            // An unavailable archive must not prevent the others from being checked.
           }
         }
       });
     } catch {
-      // Leave this batch for the next sweep if its locks or journal are unavailable.
     }
   }
   await runWithLowPriorityGit(async () => {
     for (const [baseRepo, candidates] of byRepo) {
       if (!canContinue() || performance.now() >= deadlineAtMs) break;
+      if (!(await isDirectory(baseRepo))) continue;
       let existing: Map<string, string>;
       try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
       for (const candidate of candidates) {
@@ -936,7 +907,6 @@ export async function releaseObsoleteRecoverySnapshots(
   return released;
 }
 
-/** Starts once both task storage and runtime-close services are usable. */
 export function startWorktreeRecycleMaintenance(options: WorktreeMaintenanceOptions): void {
   maintenance ??= new WorktreeRecycleMaintenance(options);
   maintenance.options = options;
@@ -948,7 +918,6 @@ export function stopWorktreeRecycleMaintenance(): void {
   maintenance = null;
 }
 
-/** Read-only classification: upgrading never turns historical registrations into deletion requests. */
 export async function auditRegisteredWorktrees(): Promise<void> {
   const diagnostics = await loadWorktreeReferenceDiagnostics();
   const entries = [];
@@ -981,7 +950,6 @@ export async function auditRegisteredWorktrees(): Promise<void> {
   log.info('worktree registry audit completed', summary);
 }
 
-/** Fallback for failures before the journal can be written (for example a locked volume). */
 export function isWorktreeRecycleRetrySuspended(record: WorktreeRecycleRecord): boolean {
   return maintenance?.isRetrySuspended(record) ?? false;
 }

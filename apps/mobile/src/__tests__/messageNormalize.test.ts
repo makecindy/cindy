@@ -47,8 +47,6 @@ describe('normalizeRemoteMessages', () => {
       systemCardData: { fromModel: 'owner-model', toModel: 'automation-model', modelOnly: true },
     });
   });
-  // #6351: historical failure metadata must survive remote normalization even
-  // when usage accounting is later attached to the same failed text row.
   it('keeps failed sampling prose readable without inferring a completed reply from its cost', () => {
     const output = normalizeRemoteMessages([
       message({ id: 'failed', role: 'assistant', content: 'Opening from a failed attempt',
@@ -246,8 +244,6 @@ describe('normalizeRemoteMessages', () => {
     expect(items[3].turnCostUsd).toBeUndefined();
   });
 
-  // 桌面算不出模型报价的轮次只落 turnUsageDetails:操作行据此退回显示本轮 token,
-  // 且它同样是 turn 收尾信号(否则那条消息挂不出操作行)。
   it('extracts assistant turn tokens when desktop could not price the turn', () => {
     const items = normalizeRemoteMessages([
       message({
@@ -291,20 +287,14 @@ describe('normalizeRemoteMessages', () => {
     expect(items[0]).toMatchObject({
       kind: 'assistant',
       turnTotalTokens: 2_107_700,
-      // 无报价轮也必须被认成收尾,否则操作行整条不出现。
       turnCompleted: true,
     });
     expect(items[0].turnMoney).toBeUndefined();
-    // 有钱的轮次两者并存:金额优先展示,token 明细留给 tooltip / 回退判定。
     expect(items[1]).toMatchObject({ turnCostUsd: 0.42, turnTotalTokens: 1_000 });
     expect(items[2].turnTotalTokens).toBeUndefined();
     expect(items[3].turnTotalTokens).toBeUndefined();
   });
 
-  // 整轮累计与当前 segment 是两个独立事实(不变量正本见
-  // apps/desktop/src/shared/turnCostPayload.ts):操作行只挂在收尾正文上,它要承载整轮
-  // 总额;收尾 segment 缺报价的轮次更是只有 userTurnCost —— 不读它就会用 token 把已经
-  // 花掉的钱顶掉。
   it('prefers the user-round total over the trailing segment cost', () => {
     const items = normalizeRemoteMessages([
       message({
@@ -330,7 +320,6 @@ describe('normalizeRemoteMessages', () => {
       }),
     ]);
 
-    // 无当前分段金额,但整轮已经花过钱 → 显示金额,不回退 token。
     expect(items[0]).toMatchObject({
       turnCostUsd: 1.25,
       turnTotalTokens: 2_100_000,
@@ -342,7 +331,6 @@ describe('normalizeRemoteMessages', () => {
       approximate: true,
       kind: 'value-estimate',
     });
-    // 两者都有时取整轮累计(与桌面 displayedMoney 同口径)。
     expect(items[1].turnCostUsd).toBe(1.8);
   });
 
@@ -657,9 +645,7 @@ describe('normalizeRemoteMessages', () => {
     ]);
 
     expect(items).toHaveLength(2);
-    // 结果未到:未 settled(流式中渲染层显示进行中)。
     expect(items[0]).toMatchObject({ kind: 'tool', toolSettled: false });
-    // orca 空结果内容被隐藏,但工具已完成 —— settled 必须为 true,防永久转圈。
     expect(items[1]).toMatchObject({ kind: 'tool', secondaryBody: undefined, toolSettled: true });
   });
 
@@ -919,7 +905,6 @@ describe('normalizeRemoteMessages', () => {
     expect(items[0]).toMatchObject({ kind: 'ask_user', body: 'Q: Choose?\nA: A\n\nQ: Choose?\nA: B' });
   });
 
-  // Pending history becomes unanswered only after the host has synchronized its live queue.
   it('keeps orphaned questions readable without duplicating live cards', () => {
     const row = message({ id: 'orphan', role: 'ask_user', content: {
       requestId: 'question-id', status: 'pending', questions: [{ question: 'Install this version?' }],
@@ -968,9 +953,6 @@ describe('normalizeRemoteMessages', () => {
     });
   });
 
-  // Regression: 1-of-4 partial ask_user rows and empty {} rows must classify unanswered items
-  // distinctly from explicit skips, keep collaborator attribution, and preserve option preview.
-  // Entry: normalizeRemoteMessages; tier: unit.
   it('classifies partial and empty ask_user history accurately with collaborator attribution and option preview', () => {
     const items = normalizeRemoteMessages([
       message({
@@ -1046,7 +1028,6 @@ describe('normalizeRemoteMessages', () => {
 
     expect(items.map((item) => item.kind)).toEqual(['thinking', 'plan_review']);
     expect(items[0]).toMatchObject({ label: 'thinking 2s', body: 'checking files' });
-    // 已完成的 thinking 无流式标记。
     expect(items[0].isStreaming).toBeUndefined();
     expect(items[1]).toMatchObject({
       label: 'plan_review:revised',
@@ -1065,42 +1046,35 @@ describe('normalizeRemoteMessages', () => {
     ]);
 
     expect(items.map((item) => item.kind)).toEqual(['thinking']);
-    // ThinkingCard 的「思考中 Xs」实时计时以 message.isStreaming 为运行判定,
-    // normalizeThinking 丢掉该标记会让计时器永远不启动(PR #643 review 实锤)。
     expect(items[0].isStreaming).toBe(true);
   });
 
   it('drops omitted thinking placeholders (empty text + zero duration) from both live and restored paths', () => {
     const items = normalizeRemoteMessages([
-      // Opus 4.8+ / Fable 5 的 omitted 占位块:空文本 + 零时长 → 不渲染(对齐桌面 #467)。
       message({
         id: 'omitted',
         role: 'thinking',
         content: { kind: 'thinking', text: '', durationMs: 0, isRedacted: false },
         createdAt: '2026-01-01T00:00:01.000Z',
       }),
-      // 字段缺失的 legacy 行同样命中判定(text/durationMs 双缺省)。
       message({
         id: 'legacy-empty',
         role: 'thinking',
         content: { kind: 'thinking' },
         createdAt: '2026-01-01T00:00:02.000Z',
       }),
-      // 有真实时长的空文本块保留(时长是真实信息)。
       message({
         id: 'timed-empty',
         role: 'thinking',
         content: { kind: 'thinking', text: '', durationMs: 2000, isRedacted: false },
         createdAt: '2026-01-01T00:00:03.000Z',
       }),
-      // redacted 块保留(走「思考内容已隐藏」展示)。
       message({
         id: 'redacted',
         role: 'thinking',
         content: { kind: 'thinking', text: '', durationMs: 0, isRedacted: true },
         createdAt: '2026-01-01T00:00:04.000Z',
       }),
-      // 有内容的块照常保留。
       message({
         id: 'real',
         role: 'thinking',
@@ -1151,8 +1125,6 @@ describe('normalizeRemoteMessages', () => {
         systemCardType: 'cmd',
         systemCardData: { command: '/context', output: 'Context ok' },
       }),
-      // 回归(#96 review):learn 卡必须在重新归一化后仍被识别为 system 卡,
-      // 否则 /learn 的启动结果卡在消息合并/重拉后会退化成空气泡。
       message({
         id: 'local-learn',
         role: 'system',
@@ -1209,7 +1181,6 @@ describe('normalizeRemoteMessages', () => {
     expect(items[0]).toMatchObject({ kind: 'system', label: 'error' });
     expect(items[0].body).toContain('还没有配置可用的 API Key');
     expect(items[0].body).toContain('设置 → 模型供应商');
-    // 未分类错误使用本地化摘要，技术原文留给详情。
     expect(items[1].body).toBe(i18n.t('session.tail.replyFailed'));
     expect(items[1].rawError).toBe('something exploded');
   });
@@ -1222,8 +1193,6 @@ describe('normalizeRemoteMessages', () => {
     expect(items[0]).toMatchObject({ kind: 'system', label: 'error', body: i18n.t('session.tail.outputLimit') });
   });
 
-  // Legacy hosts persisted the overflow reason but lost the encrypted-content
-  // code in additionalDetails. The actual history normalizer must recover copy.
   it('localizes a legacy compact error whose details were discarded', () => {
     const [item] = normalizeRemoteMessages([message({
       id: 'compact', role: 'error',
@@ -1319,7 +1288,6 @@ describe('normalizeRemoteMessages', () => {
       ['scheduled', { scheduleId: 'sch-1', scheduleName: 'PR 心跳' }],
       ['scheduled-unnamed', { scheduleId: 'sch-2' }],
       ['other-origin', undefined],
-      // 共享任务访客收到的脱敏来源:仍是自动化消息(「由自动化发送」+ 自动化收起阈值),不带 id / 名字。
       ['redacted-for-guest', {}],
       ['name-without-id', {}],
       ['assistant-ignored', undefined],
@@ -1389,7 +1357,6 @@ describe('normalizeRemoteMessages', () => {
         ['unknown-platform', undefined, undefined, undefined],
         ['assistant-ignored', undefined, undefined, undefined],
       ]);
-    // 作者账号只用于判断「是不是我的消息」(气泡配色),不作权限依据。
     expect(items.map((item) => item.sharedAuthorAccountId)).toEqual(['acct-guest', undefined, undefined]);
   });
 
@@ -1452,8 +1419,6 @@ describe('normalizeRemoteMessages', () => {
     ]);
   });
 
-  // Unit, message-source.md「协同任务里 Agent 发来的消息」: only the host's orca stamp turns a row into
-  // an agent message (reply-side sender row); a hand-typed envelope keeps the old card.
   it('marks only host-stamped Orca rows with their sender', () => {
     const envelope = JSON.stringify({ orcaSource: 'worker', content: '[Auto-bridged: worker 异常终止]\n\nQuota' });
     const items = normalizeRemoteMessages([
@@ -1470,9 +1435,6 @@ describe('normalizeRemoteMessages', () => {
     ]);
   });
 
-  // Unit regression (message-source.md「来源对话段定位」2026-12-05):
-  // normalizeRemoteMessages preserves sanitized senderMessageClientId on sessionOrigin & agentSender,
-  // and drops it when the origin is redacted or a merged batch.
   it('preserves senderMessageClientId on session and Orca origins and drops it on redacted or batch origins', () => {
     const envelope = JSON.stringify({ orcaSource: 'worker', content: 'Done' });
     const items = normalizeRemoteMessages([
@@ -1574,8 +1536,6 @@ describe('normalizeRemoteMessages', () => {
     ]);
   });
 
-  // #9266 unit regression: imSource.im='imessage' used to lose its card/align.
-  // Extend the real normalize entry's existing long-body/attachment matrix.
   it.each(['telegram', 'slack', 'x', 'feishu', 'lark', 'discord', 'wechat', 'wecom', 'dingtalk', 'imessage'])(
     'renders local %s IM source as a Cindy card while keeping ordinary user actions and content',
     (im) => {
@@ -1592,8 +1552,6 @@ describe('normalizeRemoteMessages', () => {
           },
         },
       })]);
-      // 正文保持完整落库内容(不按 hook 的 20k 上限截断),分叉 / 回退据此恢复草稿;
-      // kind 仍是 user,渲染层保留复制 / 分叉 / 回退 / 删除 / 分享等普通用户操作。
       expect(item).toMatchObject({ body: text, kind: 'user', label: 'user', align: 'agent' });
       expect(item.hookSource).toMatchObject({ im, userTextContent: true });
       expect(item.attachments).toEqual(expect.arrayContaining([expect.objectContaining({ uri: url })]));
@@ -1625,9 +1583,6 @@ describe('normalizeRemoteMessages', () => {
     expect(unknown).toMatchObject({ body: 'plain', align: 'user' });
   });
 
-  // unit: message-source.md「插件转发的 IM 消息」(2026-11-16). Real normalize entry: a Host-stamped relay
-  // from a known platform shows the owner-style IM card with only the plugin's visible text (the
-  // stored body keeps its reference block); unknown platforms and relay-free rows keep the plugin bubble.
   it('renders a known-platform plugin relay as an IM card with only the plugin text', () => {
     const text = '发布时间定了吗？';
     const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
@@ -1715,8 +1670,6 @@ describe('normalizeRemoteMessages', () => {
   });
 
   it('marks synthetic trigger user rows (hidden continuation prompts) with an empty body', () => {
-    // 桌面「失败后继续」发出的隐藏续跑 prompt:保留为 turn 边界(label='user'),
-    // 但打标 + body 置空,渲染层据此剔除,用户永远看不到裸英文指令。
     const items = normalizeRemoteMessages([
       message({
         id: 'synthetic-json',
@@ -1743,7 +1696,6 @@ describe('normalizeRemoteMessages', () => {
       ['synthetic-raw', true, ''],
       ['normal', false, '正常消息'],
     ]);
-    // turn 边界语义:仍是 kind='user' + label='user'(markTurnFinalAssistants 依赖)
     expect(items[0].kind).toBe('user');
     expect(items[0].label).toBe('user');
   });
@@ -1791,8 +1743,6 @@ describe('normalizeRemoteMessages', () => {
     });
   });
 
-  // Unit / PR #6611: quota recovery before the first dispatch must keep the
-  // original bubble and add the same activity as an active-turn continuation.
   it('keeps the original input alongside a quota-reset activity after reload', () => {
     const info = { reason: 'usage-limit-reset', attempt: 1, maxAttempts: 3, sessionTotal: 0 };
     const items = normalizeRemoteMessages([
@@ -1817,7 +1767,6 @@ describe('context rebuild boundaries', () => {
     expect(boundary).toMatchObject({ type: 'message', message: {
       kind: 'system', body: '', systemCardData: { reason, handoff: 'Private handoff' },
     } });
-    // Intermediate assistant work can be folded; the following answer stays outside the marker.
     expect(items.at(-1)).toMatchObject({ type: 'message', message: { body: 'After' } });
   });
 
@@ -1831,8 +1780,6 @@ describe('context rebuild boundaries', () => {
     ]);
   });
 
-  // Unit, 2026-11-18 decision. The raw persisted metadata is copied field by
-  // field, so a projected-card fixture alone cannot catch a dropped coverage.
   it('carries coverage from a persisted rebuild to the transcript boundary', () => {
     const [item] = normalizeRemoteMessages([message({
       id: 'rebuild', role: 'assistant', content: '', agentMeta: { contextRebuild: { handoffCoverage: 'condensed' } },
@@ -1844,6 +1791,17 @@ describe('context rebuild boundaries', () => {
     const [item] = normalizeRemoteMessages([message({ id: 'ordinary', role: 'assistant', content: 'Keep this text', agentMeta: { contextRebuild } })]);
     expect(item.body).toBe('Keep this text');
     expect(item.systemCardType).toBeUndefined();
+  });
+});
+
+describe('normalizeRemoteMessages — task moved between computers', () => {
+  it('shows the persisted move divider instead of an empty assistant bubble', () => {
+    const taskMove = { direction: 'out', from: 'Laptop', to: 'Studio' };
+    expect(normalizeRemoteMessages([
+      message({ id: 'move', role: 'assistant', content: '', agentMeta: { taskMove } }),
+    ])).toMatchObject([{
+      kind: 'system', body: '', label: 'system:task-move', systemCardType: 'task-move', systemCardData: taskMove,
+    }]);
   });
 });
 
@@ -1948,9 +1906,6 @@ it.each(['steer', 'new', 'completion'])('pairs companion introduction across ste
   expect(ids.indexOf('task') > ids.indexOf('intro')).toBe(kind === 'steer');
 });
 
-// Bug: answering a Codex question added a bubble holding the reply markup sent to the model.
-// The question card already shows the answer, so its row stays out of the conversation;
-// a reply saved in the model format (older rows, supplements) reads as question and answer.
 it('keeps an answer shown on its question card out of the conversation', () => {
   const modelCopy = '<send_user_message_question_reply>\n[{"questionItemId":"q1","question":"Install?","answer":"Yes"}]\n</send_user_message_question_reply>';
   const rows = [
@@ -1978,8 +1933,6 @@ it('keeps durable coordination hidden on phone history without hiding user-facin
 });
 
 
-// Unit regression: historical machine inputs used to expose JSON escapes in bubbles/copy.
-// Same bytes from a human must remain untouched; source content still drives replay.
 it('projects forwarded machine history without rewriting human text or persisted bytes', () => {
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n\\n保留 `\\\\n`"';
   const rows = normalizeRemoteMessages([

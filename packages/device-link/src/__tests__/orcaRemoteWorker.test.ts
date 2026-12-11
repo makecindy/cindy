@@ -23,9 +23,6 @@ const base = {
   lead: { leadSessionId: 'lead-1', leadTitle: '整理产品访谈报告', workerLabel: '转写' },
 };
 
-// Optional Host input correlation must survive the wire without breaking older requests.
-// Review bug: a report for A cleared queued B. Unit tier: real parser, one bridge request;
-// existing open/release tests do not cover this input-specific settlement metadata.
 describe('parseOrcaRemoteWorkerBridgeRequest', () => {
   const request = { sessionId: 'remote-1', leadSessionId: 'lead-1', tool: 'send_to_lead', args: { worker_id: 'worker-1' } };
   it('accepts legacy requests and copies bounded input correlation', () => {
@@ -46,8 +43,6 @@ describe('parseOrcaRemoteWorkerBridgeRequest', () => {
   );
 });
 
-// #13225: the receiving computer must preserve the explicit ACP route instead of rejecting it
-// as an unknown agent. Unit tier, existing wire parser, no network required.
 it('keeps the plugin-engine route separate from the Worker execution computer', () => {
   expect(parseOrcaRemoteWorkerOpenRequest({
     ...base, agentKind: 'acp', providerId: 'acp-plugin:example:engine',
@@ -59,7 +54,6 @@ it('keeps the plugin-engine route separate from the Worker execution computer', 
 });
 
 describe('orca remote worker channels', () => {
-  // Shared-task guests are refused by the desktop shared-task gate (not in its channel list).
   it('registers caps / open / release on the same-account allowlist', () => {
     for (const channel of [
       ORCA_REMOTE_WORKER_CAPS_CHANNEL,
@@ -81,8 +75,6 @@ describe('orca remote worker channels', () => {
 });
 
 describe('parseOrcaRemoteWorkerOpenRequest', () => {
-  // Unit protocol regression: the execution computer must receive the selected
-  // model computer. Previously the parser silently dropped that route.
   it.each([null, 'provider-pc', 'share:approved'])('preserves the independent Agent location %s', agentDeviceId => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, agentDeviceId })).toMatchObject({ agentDeviceId });
   });
@@ -108,8 +100,19 @@ describe('parseOrcaRemoteWorkerOpenRequest', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, model: '  ', workingDir: '' })).toEqual(base);
   });
 
+  it('preserves optional companion botId and model default flag', () => {
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, botId: 'bot_win_1', useCompanionModelDefaults: true })).toEqual({
+      ...base,
+      botId: 'bot_win_1',
+      useCompanionModelDefaults: true,
+    });
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, useCompanionModelDefaults: true })).toEqual(base);
+  });
+
   it.each([
     ['unsafe session id', { ...base, sessionId: '../x' }],
+    ['unsafe bot id', { ...base, botId: '../bot' }],
+    ['non-boolean useCompanionModelDefaults', { ...base, botId: 'bot_1', useCompanionModelDefaults: 'yes' }],
     ['unknown agent', { ...base, agentKind: 'gpt' }],
     ['unsupported permission mode', { ...base, permissionMode: 'ask' }],
     ['missing title', { ...base, title: ' ' }],

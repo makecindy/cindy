@@ -1,25 +1,3 @@
-/**
- * Production entry: LinuxTextInsertionClient, executeLinuxX11GuardedPaste,
- * buildLinuxX11HelperEnv, resolveLinuxPythonBin, normalizeLinuxFocusedFrame,
- * and resolveLinuxTextInsertionHelperPath in main/voice-input/linuxTextInsertion.ts.
- *
- * Basis: Linux X11 global voice input parity — verifies fixed-path python3
- * resolution (no PATH fallback), minimal helper spawn env allowlist, X11 active
- * window/PID/WM_CLASS capture, DIP frame conversion, guarded clipboard paste
- * with synchronous rollback on focus drift / held modifiers / readback mismatch /
- * helper failure, delayed clipboard restore on success, and non-replaying
- * failure handling on paste-verified.
- *
- * Gap: Linux previously used XTest key-by-key typing + AT-SPI2 gating, which
- * broke CJK IMEs, multiline/tab payloads, non-group-1 layouts, and Chromium/Electron
- * apps without AT-SPI2 focus exposure, and forwarded full process.env.
- *
- * Minimal failing input: paste-verified returning target_changed / modifiers_held,
- * clipboard readback mismatch, full process.env containing secrets, or missing
- * /usr/bin/python3 & /bin/python3.
- *
- * Tier: unit (< 100ms, injected transport/clipboard/access, zero Python/X11 spawn).
- */
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -428,8 +406,6 @@ describe('PythonLinuxX11HelperTransport teardown', () => {
     child.exitCode = null;
     child.signalCode = null;
     child.kill = vi.fn((signal?: NodeJS.Signals) => {
-      // Mirrors Node.js ChildProcess.kill(): child.killed flips true as soon as SIGTERM
-      // is dispatched, even if the child traps/ignores SIGTERM and has not exited yet.
       child.killed = true;
       void signal;
       return true;
@@ -437,12 +413,6 @@ describe('PythonLinuxX11HelperTransport teardown', () => {
     return child;
   }
 
-  // Production entry: PythonLinuxX11HelperTransport.stop() -> teardownChild().
-  // Basis: Node sets child.killed=true immediately on SIGTERM; escalating to SIGKILL after
-  // 1500ms must check exitCode===null && signalCode===null so hung helpers are actually killed.
-  // Gap: teardownChild previously guarded SIGKILL with !child.killed, making SIGKILL unreachable.
-  // Minimal failing input: child ignores SIGTERM (killed=true, exitCode=null, signalCode=null).
-  // Tier: unit (< 100ms, fake timers + mock ChildProcess, zero process spawn).
   it('escalates SIGTERM to SIGKILL when the child does not exit within 1500ms', async () => {
     vi.useFakeTimers();
     try {

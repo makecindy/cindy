@@ -48,7 +48,6 @@ const FAREWELL_PHRASES = new Set([
   'thatsall',
 ]);
 
-/** Match the entire recognized utterance against the mobile call controls. */
 export function remoteVoiceExitIntent(raw: string): 'command' | 'farewell' | null {
   const normalized = raw.trim().toLowerCase().replace(PUNCTUATION, '');
   if (!normalized || normalized.length > 24) return null;

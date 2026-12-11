@@ -33,7 +33,6 @@ function emit(progress: DbSlimmingStartupProgress | null): void {
     try {
       listener(progress ? { ...progress } : null);
     } catch {
-      // A presentation listener must never affect database maintenance.
     }
   }
 }

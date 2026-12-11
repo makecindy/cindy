@@ -1,7 +1,3 @@
-/**
- * dirty.ts 快照 ref 回归(P1):auto-stash 后把 stash 条目转存 refs/xdt/snapshots/<sid>。
- * stash 栈条目保留为冗余备份,避免按 stash index drop 时被进程外 stash 操作干扰。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,7 +53,6 @@ function pushedStashEntry(sha = SHA, cwd = WT): string {
   return `${sha}\tOn xdt/wt1: ${pushedStashMessage(cwd)}`;
 }
 
-/** update-ref 写入(3 参无 -d) / 删除(-d)分开断言。 */
 function refWrites(calls: string[][]): string[][] {
   return calls.filter((a) => a[0] === 'update-ref' && a[1] !== '-d');
 }
@@ -93,6 +88,11 @@ describe('ignored file protection', () => {
       await expect(
         listNonReproducibleIgnoredFiles(baseRepo, worktree),
       ).resolves.toEqual(['.settings', '.secret']);
+      expect(gitExecMock).toHaveBeenCalledWith(
+        ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
+        worktree,
+        expect.objectContaining({ disableFsMonitor: true }),
+      );
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -122,8 +122,6 @@ describe('autoStashDirtyWorktree snapshot transfer', () => {
   });
 
   it('locates own entry by exact suffix match, not includes (wt1 vs wt1-extra)', async () => {
-    // 栈里有更新的 `worktree=wt1-extra` 条目:includes 匹配会先命中它,把别的
-    // worktree 的 sha 写进本会话快照 ref(review 反馈:快照串号)
     const EXTRA = `${SHA2}\tOn xdt/wt1-extra: xdt-auto-stash: session s1 worktree=wt1-extra`;
     gitExecMock.mockImplementation(async (args: string[]) => {
       if (args[0] === 'stash' && args[1] === 'list') {
@@ -209,7 +207,6 @@ describe('autoStashDirtyWorktree snapshot transfer', () => {
     const calls = gitExecMock.mock.calls.map(argsOf);
     expect(calls).toContainEqual(['stash', 'apply', SHA]);
     expect(refWrites(calls)).toContainEqual(['update-ref', CONSUMED_REF, SHA]);
-    // 本轮内容只在 stash 栈,上一轮旧 ref 已过期 → 清,防止恢复 apply 过期内容
     expect(refDeletes(calls)).toEqual([['update-ref', '-d', REF]]);
   });
 
@@ -244,7 +241,6 @@ describe('autoStashDirtyWorktree snapshot transfer', () => {
   });
 
   it('concurrent invocations are serialized (no interleaved stash ops)', async () => {
-    // 两路并发回收:全程互斥锁下,第二路的 stash push 必须在第一路转存完成后才开始
     const order: string[] = [];
     let release1!: () => void;
     const gate1 = new Promise<void>((r) => {
@@ -340,26 +336,27 @@ describe('getSnapshotSha / snapshotRefForSession', () => {
     await expect(getRestorableAutoStashSha('/repo', 's1', 'wt1')).resolves.toBeNull();
   });
 
-  // Incomplete staged checkout (--no-checkout + aborted/failed background checkout)
-  // leaves missing tracked files as ` D <path>` against a temp HEAD index. Any real
-  // user modification, untracked file, staged addition, initialized submodule, or
-  // git error must fail closed.
   it('treats only missing-from-checkout entries (and uninitialized submodules) as clean in isIncompleteCheckoutWorktreeDirty', async () => {
     const tmpWt = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wt-dirty-'));
     const gitDir = path.join(tmpWt, '.git-meta');
     fs.mkdirSync(gitDir, { recursive: true });
     try {
       gitExecMock
-        .mockResolvedValueOnce({ stdout: '', stderr: '' }) // diff --cached
-        .mockResolvedValueOnce({ stdout: '', stderr: '' }) // read-tree HEAD
-        .mockResolvedValueOnce({ stdout: `${gitDir}\n`, stderr: '' }) // rev-parse --git-dir
-        .mockResolvedValueOnce({ stdout: '160000 1111111111111111111111111111111111111111 0\tlibs/sub\0', stderr: '' }) // ls-files --stage
-        .mockResolvedValueOnce({ stdout: ' D README.md\0 D libs/sub\0', stderr: '' }); // status
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: `${gitDir}\n`, stderr: '' })
+        .mockResolvedValueOnce({ stdout: '160000 1111111111111111111111111111111111111111 0\tlibs/sub\0', stderr: '' })
+        .mockResolvedValueOnce({ stdout: ' D README.md\0 D libs/sub\0', stderr: '' });
 
       await expect(isIncompleteCheckoutWorktreeDirty(tmpWt)).resolves.toBe(false);
+      const cachedCall = gitExecMock.mock.calls[0];
       const readTreeCall = gitExecMock.mock.calls[1];
+      const stageCall = gitExecMock.mock.calls[3];
       const statusCall = gitExecMock.mock.calls[4];
+      expect((cachedCall?.[2] as { disableFsMonitor?: boolean })?.disableFsMonitor).toBe(true);
       expect(readTreeCall?.[0]).toEqual(['read-tree', 'HEAD']);
+      expect((readTreeCall?.[2] as { disableFsMonitor?: boolean })?.disableFsMonitor).toBe(true);
+      expect((stageCall?.[2] as { disableFsMonitor?: boolean })?.disableFsMonitor).toBe(true);
       expect(statusCall?.[0]).toEqual([
         'status',
         '--porcelain=v1',
@@ -370,6 +367,7 @@ describe('getSnapshotSha / snapshotRefForSession', () => {
       const indexPath = (readTreeCall?.[2] as { extraEnv?: Record<string, string> })?.extraEnv?.GIT_INDEX_FILE;
       expect(indexPath).toBeTruthy();
       expect((statusCall?.[2] as { extraEnv?: Record<string, string> })?.extraEnv?.GIT_INDEX_FILE).toBe(indexPath);
+      expect((statusCall?.[2] as { disableFsMonitor?: boolean })?.disableFsMonitor).toBe(true);
       expect(fs.existsSync(path.dirname(indexPath!))).toBe(false);
     } finally {
       fs.rmSync(tmpWt, { recursive: true, force: true });
@@ -406,13 +404,12 @@ describe('getSnapshotSha / snapshotRefForSession', () => {
     try {
       gitExecMock.mockReset();
       gitExecMock
-        .mockResolvedValueOnce({ stdout: '', stderr: '' }) // diff --cached
-        .mockResolvedValueOnce({ stdout: '', stderr: '' }) // read-tree HEAD
-        .mockResolvedValueOnce({ stdout: `${gitDir}\n`, stderr: '' }); // rev-parse --git-dir (modules/ exists)
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: `${gitDir}\n`, stderr: '' });
 
       await expect(isIncompleteCheckoutWorktreeDirty(tmpWt)).resolves.toBe(true);
 
-      // Even without `<gitdir>/modules`, a populated gitlink directory must fail closed.
       fs.rmSync(path.join(gitDir, 'modules'), { recursive: true, force: true });
       fs.mkdirSync(path.join(tmpWt, 'libs', 'sub'), { recursive: true });
       fs.writeFileSync(path.join(tmpWt, 'libs', 'sub', 'user.txt'), 'precious');
@@ -430,8 +427,6 @@ describe('getSnapshotSha / snapshotRefForSession', () => {
   });
 });
 
-// Protects archive preflight classification: distinguishes real file edits, unmerged conflicts,
-// budget timeouts, Git errors, orphan REBASE_HEAD markers, and true active Git operations.
 describe('inspectWorktreeStatus and Git operation state classification', () => {
   beforeEach(() => {
     gitExecMock.mockReset();
@@ -453,6 +448,7 @@ describe('inspectWorktreeStatus and Git operation state classification', () => {
       WT,
       expect.objectContaining({
         repairSafeDirectory: false,
+        disableFsMonitor: true,
         extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
       }),
     );

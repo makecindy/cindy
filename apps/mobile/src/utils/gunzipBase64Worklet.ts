@@ -1,11 +1,3 @@
-/**
- * base64 → gunzip → UTF-8 text, self-contained so it can run on a background worklet runtime.
- *
- * pako cannot be captured by a worklet, and a large result decoded with it on the JS thread
- * blocks every timer and press handler. Everything here therefore lives inside one 'worklet'
- * function with no outer references. Off a native runtime the directive is an inert string,
- * which lets tests compare this directly against Node's zlib.
- */
 export type GunzipWorkletResult =
   | { ok: true; text: string }
   | { ok: false; limitExceeded: boolean; message: string };
@@ -14,7 +6,6 @@ export function gunzipBase64Worklet(base64: string, maxChars: number): GunzipWor
   'worklet';
   const LIMIT = 'decompressed text exceeds limit';
   try {
-    // --- base64 ---
     let end = base64.length;
     while (end > 0 && base64.charCodeAt(end - 1) === 61) end -= 1;
     const input = new Uint8Array(Math.floor((end * 3) / 4));
@@ -38,7 +29,6 @@ export function gunzipBase64Worklet(base64: string, maxChars: number): GunzipWor
       }
     }
 
-    // --- gzip header (RFC 1952) ---
     if (written < 18 || input[0] !== 0x1f || input[1] !== 0x8b || input[2] !== 8) {
       throw new Error('not a gzip stream');
     }
@@ -55,8 +45,6 @@ export function gunzipBase64Worklet(base64: string, maxChars: number): GunzipWor
     }
     if (flags & 2) pos += 2;
 
-    // --- inflate (RFC 1951) ---
-    // UTF-8 uses at most 3 bytes per UTF-16 code unit, so this bound never rejects valid text.
     const maxBytes = maxChars * 3;
     let out = new Uint8Array(Math.min(Math.max(written * 4, 1 << 16), maxBytes + 1));
     let outLength = 0;
@@ -193,7 +181,6 @@ export function gunzipBase64Worklet(base64: string, maxChars: number): GunzipWor
         const back = DISTANCE_BASE[distanceIndex] + bits(DISTANCE_EXTRA[distanceIndex]);
         if (back > outLength) throw new Error('invalid distance');
         reserve(length);
-        // Overlapping copies are defined byte by byte; `copyWithin` would not repeat the run.
         for (let i = 0; i < length; i += 1) {
           out[outLength] = out[outLength - back];
           outLength += 1;
@@ -201,7 +188,6 @@ export function gunzipBase64Worklet(base64: string, maxChars: number): GunzipWor
       }
     }
 
-    // --- gzip trailer: CRC32 of the output, then ISIZE (output length modulo 2^32). ---
     pos -= Math.floor(held / 8);
     if (pos + 8 > written) throw new Error('truncated gzip stream');
     const expectedCrc = (input[pos] | (input[pos + 1] << 8) | (input[pos + 2] << 16)
@@ -219,7 +205,6 @@ export function gunzipBase64Worklet(base64: string, maxChars: number): GunzipWor
       | (input[pos + 7] << 24)) >>> 0;
     if (expected !== outLength >>> 0) throw new Error('gzip length mismatch');
 
-    // --- UTF-8 → UTF-16 ---
     const parts: string[] = [];
     let units: number[] = [];
     let chars = 0;

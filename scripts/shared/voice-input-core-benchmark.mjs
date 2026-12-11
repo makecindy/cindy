@@ -272,11 +272,6 @@ export function buildQwenCorpusTextFromHints(hintsInput) {
   return text ? text.slice(0, 800).trim() : undefined;
 }
 
-/**
- * Formats compact OpenAI transcription prompt hints. Defaults to hotwords-only
- * so full historical sentences do not trigger prompt-echo hallucinations on
- * unclear audio.
- */
 export function buildOpenAiPromptFromHints(hintsInput, options = {}) {
   const hints = normalizeAsrHints(hintsInput);
   if (!hints) return undefined;
@@ -340,8 +335,6 @@ export function slicePcmChunks(buf, sampleRate, chunkMs) {
 }
 
 function makeSyllableLikeSpeechPcm16(sampleRate, durationMs, targetRms) {
-  // Speech-like amplitude-modulated harmonic signal (~4 Hz syllable rate) for
-  // deterministic cross-platform offline tests without requiring macOS `say`.
   const count = Math.round((sampleRate * durationMs) / 1000);
   const raw = new Float64Array(count);
   let sumSq = 0;
@@ -764,7 +757,6 @@ async function evalAcousticAndSpeaker(coreModule) {
     };
   });
 
-  // StopSoundActivity fast-stop under steady Gaussian noise
   const stopFastFinish = [
     { id: 'quiet-room-rms10', noiseRms: 10 },
     { id: 'office-ac-rms120', noiseRms: 120 },
@@ -784,7 +776,6 @@ async function evalAcousticAndSpeaker(coreModule) {
     return { id, noiseRms, quietTailMs, fastStopEligible: quietTailMs >= 2000 };
   });
 
-  // Voiced detector false chunks under RMS 340 fan noise
   const fanChunks = slicePcmChunks(makeGaussianNoisePcm16(sampleRate, 3000, 340, 301), sampleRate, 40);
   let fanFalseVoicedChunks = 0;
   if (typeof coreModule.AdaptiveVoicedDetector === 'function') {
@@ -801,7 +792,6 @@ async function evalAcousticAndSpeaker(coreModule) {
     }
   }
 
-  // SpeakerGate short initial utterance vs bystander
   const enrolled = new Float32Array([1, 0, 0, 0]);
   const makeEmb = (cos) => new Float32Array([cos, Math.sqrt(Math.max(0, 1 - cos * cos)), 0, 0]);
   const runSpeakerGate = async (speechMs, embedResult) => {
@@ -1130,7 +1120,6 @@ async function evalLongSpeechAndRotation(coreModule) {
 }
 
 export async function evalFeatureGuards(coreModule) {
-  // Failed audio retention
   let failedAudioRetention = { supported: false };
   if (typeof coreModule.FailedVoiceAudioAccumulator === 'function') {
     const speechBuf = makeSinePcm16(16000, 2000, 440, 1500);
@@ -1150,7 +1139,6 @@ export async function evalFeatureGuards(coreModule) {
     };
   }
 
-  // ASR hints budget
   let asrHints = { supported: false };
   if (typeof coreModule.buildAsrRecognitionHints === 'function') {
     const entries = Array.from({ length: 200 }, (_, i) => ({
@@ -1178,7 +1166,6 @@ export async function evalFeatureGuards(coreModule) {
     };
   }
 
-  // activeApp sanitization + warmup prefix identity
   let activeApp = { supported: false };
   if (typeof coreModule.sanitizeActiveAppContext === 'function') {
     const sanitized = coreModule.sanitizeActiveAppContext({

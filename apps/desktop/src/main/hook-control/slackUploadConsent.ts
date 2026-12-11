@@ -33,8 +33,6 @@ export class SlackUploadAuthorizer {
   ): Promise<SlackUploadConsentResult> {
     const { teamId, slackUserId, sessionId, signal } = input;
     if (this.active || signal.aborted || !input.current()) return 'unavailable';
-    // A reconnect can replay the existing link before the retried tool call.
-    // The scoped server request below still has to acknowledge this subject.
     const pending = manager.snapshot().pendingBind;
     let url: string | null = null;
     if (pending?.state === 'pending') {
@@ -146,7 +144,7 @@ export class SlackUploadAuthorizer {
       if (!r.ok) return 'unavailable';
       if (lifetime.signal.aborted) return reason;
       const result = r.result as { status?: string; teamId?: string; scope?: string } | null;
-      if (result?.status === 'already_authorized') return 'authorized'; // Caller rechecks the live subject and scopes.
+      if (result?.status === 'already_authorized') return 'authorized';
       if (
         result?.status !== 'authorization_required' ||
         result.teamId !== teamId ||

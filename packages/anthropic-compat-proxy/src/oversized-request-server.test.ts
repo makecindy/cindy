@@ -16,9 +16,6 @@ const recoverInlineAttachments = (body: Parameters<typeof recover>[0], limit: nu
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); await closeTestConnections(); });
 
-// PR #10663: ingress recovery caches a parsed body before the text-only guard.
-// Existing ingress tests did not combine a guard with a local parsed-body bridge.
-// Unit tier; one image crossing an 8 KiB window must not reintroduce tools upstream.
 it('invalidates the spooled parsed body after a text-only guard before local bridging', async () => {
   const received: unknown[] = [];
   const upstream = createServer(async (req, res) => {
@@ -56,9 +53,6 @@ it('invalidates the spooled parsed body after a text-only guard before local bri
   expect(received[0]).not.toHaveProperty('tools');
 });
 
-// PR #10663: early 413 recovery used raw compressed bytes without their encoding.
-// Unit tier; one gzip error, complete or cut off, with no recoverable attachment.
-// A partial error must become an explicit local error, never a truncated gzip stream.
 it.each(['complete', 'partial'] as const)('returns a readable %s gzip 413 when recovery is unavailable', async mode => {
   const error = { error: { message: 'The upstream request is too large.' } };
   const compressed = gzipSync(JSON.stringify(error));
@@ -256,10 +250,6 @@ it('spools a request beyond the configured ingress window before request-size co
   expect(received).toEqual([Buffer.from('{}')]);
 });
 
-// Regression: the disabled controller used to replace legacy ingress recovery and
-// reject recoverable histories. Production proxy + recovery, scaled to 8 KiB;
-// unit tier, ephemeral loopback fixture. Also protects the legacy 413 retry budget
-// when non-image text alone is larger than the new 44% target.
 it.each(['ingress', 'upstream-413', 'upstream-400'] as const)(
   'disabled size control matches legacy %s bytes while retaining preprocessing', async mode => {
     let received: Buffer[] = [];
@@ -330,8 +320,6 @@ it.each(['ingress', 'upstream-413', 'upstream-400'] as const)(
   },
 );
 
-// Production HTTP entry: unknown formats and controller exceptions must preserve
-// bytes and must not leak exception messages into skip diagnostics (unit tier).
 it.each(['format-unknown', 'error'] as const)('logs %s without changing the forwarded request', async reason => {
   let received: Buffer | undefined;
   const upstream = createServer(async (req, res) => {
@@ -361,9 +349,6 @@ it.each(['format-unknown', 'error'] as const)('logs %s without changing the forw
   if (reason === 'format-unknown') expect(control).not.toHaveBeenCalled();
 });
 
-// Real ingress + upstream 413 + media recovery: the learned route budget was
-// missing from the spool branch. An 8 KiB ingress window reproduces CC/Pi's
-// 32 MiB path without a large fixture; unit tier, ephemeral loopback servers.
 it.each(['anthropic', 'chat', 'responses'] as const)('reuses a learned 413 budget on the next spooled %s request', async format => {
   const received: Buffer[] = [];
   const upstream = createServer(async (req, res) => {
@@ -418,16 +403,13 @@ it.each(['anthropic', 'chat', 'responses'] as const)('reuses a learned 413 budge
   expect(spooledPolicy).toMatchObject({ triggerBytes: learnedTrigger, targetBytes: learnedTarget, reason: 'learned', allowRemoval: true,
     route: { providerId: 'test-provider', modelId: 'gpt-test', deniedMimeTypes: ['image/webp'] } });
   await send(initial);
-  expect(policies.at(-1)).toEqual(spooledPolicy); // Same route/policy through the memory path.
-  expect(received[3]).toEqual(received[1]); // Retry and later replay of the same history match.
+  expect(policies.at(-1)).toEqual(spooledPolicy);
+  expect(received[3]).toEqual(received[1]);
   const small = wire(1, true);
   await send(small);
   expect(received.at(-1)).toEqual(small);
 });
 
-// Approved Codex HTTP fallback cap: scale MiB to KiB so all four real ingress
-// paths run cheaply. The host assembly test separately locks production 42 MiB.
-// Unit tier, real collector/replay/recovery and an ephemeral loopback upstream.
 it.each(['controlled', 'disabled', 'unowned-above', 'unowned-below'] as const)(
   'applies the 42 MiB fallback contract through scaled ingress: %s', async mode => {
     const received: Buffer[] = [];
@@ -503,12 +485,6 @@ it.each(['controlled', 'disabled', 'unowned-above', 'unowned-below'] as const)(
   },
 );
 
-// Real retry/forwarding state machine, tiny inline fixtures. Learned rules must
-// be committed on success, apply to later tasks on the same route, and replay
-// from the same original history as the retry (not the already-cut wire body).
-// PR #10693: unrelated scenarios shared one timeout and exceeded 5s on Windows.
-// Keep each stateful history intact, but give independent rules fresh fixtures.
-// Unit tier; all three protocols still use the production HTTP proxy/controller.
 it.each((['responses', 'anthropic', 'chat'] as const).flatMap(format => [
   'replay and route isolation', 'unusable advertised limits', 'progressive tightening',
   'independent byte and count limits', 'tiny count-only retries', 'unknown count limits',
@@ -567,7 +543,6 @@ it.each((['responses', 'anthropic', 'chat'] as const).flatMap(format => [
     expect(await send(1)).toEqual(wire(1));
     expect(await send(60, 200, 'route-b')).toEqual(wire(60));
 
-    // Route C has no prior rule. Failed retries must not teach anything.
     reject = { count: 50, failRetry: true };
     await send(60, 503, 'route-c');
     expect(await send(60, 200, 'route-c')).toEqual(wire(60));
@@ -578,7 +553,7 @@ it.each((['responses', 'anthropic', 'chat'] as const).flatMap(format => [
     for (const advertised of [100, 60]) {
       reject = { count: advertised };
       const recovered = await send(60, 200, `route-limit-${advertised}`);
-      expect(imageCount(recovered)).toBe(12); // Greater than OR equal to actual count is not a usable limit.
+      expect(imageCount(recovered)).toBe(12);
       expect(await send(60, 200, `route-limit-${advertised}`)).toEqual(recovered);
     }
     return;
@@ -587,15 +562,13 @@ it.each((['responses', 'anthropic', 'chat'] as const).flatMap(format => [
   if (scenario === 'progressive tightening') {
     reject = { count: 50 };
     expect(imageCount(await send(60))).toBe(31);
-    // A stricter second rejection must replay the original 60 images, not just
-    // the 31 images sent on the preceding attempt: 30 -> 13 gives 24 at the tail.
     reject = { count: 30 };
     const tightened = await send(60);
     expect(imageCount(tightened)).toBe(24);
     expect(await send(60)).toEqual(tightened);
-    reject = { count: 80 }; // Above the actual 24 images: treat the limit as unknown and tighten again.
+    reject = { count: 80 };
     const tighterAgain = await send(60);
-    expect(imageCount(tighterAgain)).toBe(4); // 24 * 44% -> trigger 10, target 4; replay the original 60.
+    expect(imageCount(tighterAgain)).toBe(4);
     expect(await send(60)).toEqual(tighterAgain);
     return;
   }
@@ -606,13 +579,12 @@ it.each((['responses', 'anthropic', 'chat'] as const).flatMap(format => [
     expect(both.length).toBeLessThanOrEqual(32000);
     expect(imageCount(both)).toBeLessThanOrEqual(50);
     expect(await send(60, 200, 'route-d')).toEqual(both);
-    expect(imageCount(await send(60, 200, 'route-d', 3))).toBe(31); // Below the byte cap, count still applies.
-    expect((await send(6, 200, 'route-d', 5000)).length).toBeLessThanOrEqual(32000); // Below count cap, bytes still apply.
+    expect(imageCount(await send(60, 200, 'route-d', 3))).toBe(31);
+    expect((await send(6, 200, 'route-d', 5000)).length).toBeLessThanOrEqual(32000);
     return;
   }
 
   if (scenario === 'tiny count-only retries') {
-    // #13363: the Anthropic gateway reports both the observed count and the cap.
     if (format === 'anthropic') {
       const retry = await send(7, 200, 'agnes', 3);
       expect(received).toHaveLength(2);
@@ -622,7 +594,7 @@ it.each((['responses', 'anthropic', 'chat'] as const).flatMap(format => [
     }
     reject = { count: 50 };
     const tinyRetry = await send(60, 200, 'route-e', 3);
-    expect(imageCount(tinyRetry)).toBe(31); // Placeholders can make this retry larger in bytes.
+    expect(imageCount(tinyRetry)).toBe(31);
     expect(tinyRetry.length).toBeGreaterThan(wire(60, 3).length);
     expect(await send(60, 200, 'route-e', 3)).toEqual(tinyRetry);
     return;
@@ -631,7 +603,7 @@ it.each((['responses', 'anthropic', 'chat'] as const).flatMap(format => [
   expect(scenario).toBe('unknown count limits');
   reject = {};
   const unknownCount = await send(60, 200, 'route-f');
-  expect(imageCount(unknownCount)).toBe(12); // No L: 60 * 44% -> trigger 26, target 11.
+  expect(imageCount(unknownCount)).toBe(12);
   expect(await send(60, 200, 'route-f')).toEqual(unknownCount);
 });
 
@@ -689,16 +661,13 @@ it('keeps the stricter rule when an earlier, looser retry completes last', async
   const earlier = await send('earlier');
   try {
     const tighter = await send('tighter'); expect(tighter.status).toBe(200); await tighter.text();
-    expect(count(received.find(item => item.lane === 'tighter')!.body)).toBe(60); // Merely receiving 200 headers did not learn the earlier rule.
+    expect(count(received.find(item => item.lane === 'tighter')!.body)).toBe(60);
     expect(count(received.at(-1)!.body)).toBe(24);
   } finally { finishEarlier(); await earlier.text(); }
   const check = await send('check'); expect(check.status).toBe(200); await check.text();
   expect(count(received.at(-1)!.body)).toBe(24);
 });
 
-// Retry must count the rejected wire protocol, then replay the original protocol
-// and reapply translation/model routing. Otherwise unknown count limits become 0
-// and the learned route gets stored under the upstream model alias.
 it('replays and learns across protocol translation and an upstream model alias', async () => {
   const received: Buffer[] = [];
   const upstream = createServer(async (req, res) => {
@@ -740,9 +709,6 @@ it('replays and learns across protocol translation and an upstream model alias',
   expect(received[2]).toEqual(received[1]);
 });
 
-// Regression: gateways can report 100 MB even when rejecting a 14 MiB request.
-// Exercise real 413 forwarding and the production replay controller, including
-// the next request and the no-images terminal case. Unit tier; 3 image blocks.
 it('shrinks a 14 MiB rejection with a misleading 100 MB limit and learns the tighter rule', async () => {
   const received: Buffer[] = [];
   let reject = true;
@@ -783,12 +749,9 @@ it('shrinks a 14 MiB rejection with a misleading 100 MB limit and learns the tig
   const text = Buffer.from(JSON.stringify({ input: 'no images to remove' }));
   const before = received.length;
   expect(await send(text, 413)).toBe(error);
-  expect(received).toHaveLength(before + 1); // No retry loop when no image can be removed.
+  expect(received).toHaveLength(before + 1);
 });
 
-// Regression: distinct >8 MiB replaySource must spill to disk instead of pinning
-// RAM while awaiting upstream response, preserve byte-exact 413 retry recovery,
-// and clean up its temp spool immediately once 2xx response headers arrive.
 it('spools oversized replaySource to disk for 413 retry and releases spool on 2xx streaming headers', async () => {
   const spoolRoot = await mkdtemp(joinPath(tmpdir(), 'cindy-replay-test-'));
   cleanup.push(() => rm(spoolRoot, { recursive: true, force: true }));
@@ -824,8 +787,6 @@ it('spools oversized replaySource to disk for 413 retry and releases spool on 2x
   const compressedByAttempt: number[] = [];
   const preprocessor: InlineImagePreprocessor = {
     async prepare({ bytes }) {
-      // Shrink 3.3 MiB PNG -> 600 KiB WebP on attempt 1 so replaySource (>8 MiB)
-      // differs from outBody and triggers disk spooling before forwarding.
       return { bytes: bytes.subarray(0, 600 * 1024), mimeType: 'image/webp', width: 10, height: 10, changed: true, cacheKey: `spool-${bytes[0]}` };
     },
   };
@@ -844,7 +805,6 @@ it('spools oversized replaySource to disk for 413 retry and releases spool on 2x
   const proxy = await withReplaySpoolRoot(proxyOpts, spoolRoot, () => createAnthropicCompatProxy(proxyOpts));
   cleanup.push(() => proxy.dispose());
 
-  // 3 x 2.25 MiB raw -> ~9.0 MiB JSON (> 8 MiB REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES).
   const raw = Buffer.from(JSON.stringify({
     model: 'gpt-spool-test',
     stream: true,
@@ -855,15 +815,13 @@ it('spools oversized replaySource to disk for 413 retry and releases spool on 2x
   }));
   expect(raw.length).toBeGreaterThan(8 * 1024 * 1024);
 
-  // 1) 413 retry must read back the exact original raw body from the replay spool.
   const retryResp = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
   expect(retryResp.status).toBe(200);
   expect(await retryResp.text()).toBe('data: ok\n\n');
   expect(received).toHaveLength(2);
-  expect(compressedByAttempt).toEqual([raw.length, raw.length]); // Retry replayed full original from disk spool.
+  expect(compressedByAttempt).toEqual([raw.length, raw.length]);
   expect(received[1].length).toBeLessThan(received[0].length);
 
-  // 2) Active 200 SSE stream must release and delete its replay spool before stream ends.
   mode = 'stream-200';
   const streamPromise = fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
   await streamHeadersSent;
@@ -876,9 +834,6 @@ it('spools oversized replaySource to disk for 413 retry and releases spool on 2x
   await streamResp.text();
 });
 
-// Regression: ReplaySourceStore.release() invoked while a replay spool read or
-// directory deletion is in flight must keep the store registered and wait until
-// both the read and rm complete before resolving (prevents dispose() races).
 it('awaits in-flight replay spool reads and directory deletion before ReplaySourceStore.release resolves', async () => {
   const spoolRoot = await mkdtemp(joinPath(tmpdir(), 'cindy-replay-test-'));
   cleanup.push(() => rm(spoolRoot, { recursive: true, force: true }));
@@ -923,14 +878,11 @@ it('awaits in-flight replay spool reads and directory deletion before ReplaySour
 
   let releaseSettled = false;
   const releasePromise = store.release().then(() => { releaseSettled = true; });
-  // Flush microtasks — release() must remain pending until the active read finishes.
   await Promise.resolve();
   await Promise.resolve();
   expect(releaseSettled).toBe(false);
   expect(await listReplayDirs()).toEqual(createdDirs);
 
-  // Once the read finishes, rm starts; store must stay in registry until rm completes
-  // so a concurrent dispose() calling release() also awaits the in-flight deletion.
   finishRead();
   const readBytes = await readPromise;
   expect(readBytes?.length).toBe(big.length);

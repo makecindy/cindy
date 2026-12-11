@@ -30,7 +30,6 @@ const state = vi.hoisted(() => ({
   windows: [] as FakeWindow[],
   displays: [] as Array<{ id: number; bounds: Bounds; workArea: Bounds }>,
   events: [] as string[],
-  /** Optional per-load hook: return a promise to hold or fail a page load. */
   load: null as null | ((window: FakeWindow) => Promise<void> | void),
   confirm: vi.fn(),
   themeMode: 'system' as 'system' | 'light' | 'dark',
@@ -62,8 +61,6 @@ vi.mock('electron', () => ({
     bounds: Bounds;
     webContents = Object.assign(new EventEmitter(), {
       setWindowOpenHandler: vi.fn(),
-      // The overlay width follows the label that was actually loaded; the
-      // confirmation reports its height.
       executeJavaScript: vi.fn(async () =>
         this.html.includes('disconnectChoiceDetail')
           ? 150
@@ -165,7 +162,6 @@ const navigate = (window: FakeWindow, url: string) => {
   window.webContents.emit('will-navigate', event);
   return event;
 };
-/** Answers the disconnect confirmation as its form / Cancel link would navigate. */
 const answer = (window: FakeWindow, choice: 'disconnect' | 'revoke' | 'cancel') => {
   if (choice === 'revoke') navigate(window, 'https://cindy-overlay.invalid/choose/toggle-revoke');
   return navigate(
@@ -175,7 +171,6 @@ const answer = (window: FakeWindow, choice: 'disconnect' | 'revoke' | 'cancel') 
       : `https://cindy-overlay.invalid/choose/disconnect?${choice === 'revoke' ? 'revoke=1' : ''}`,
   );
 };
-/** Clicks the Disconnect link of the page the window currently shows. */
 const clickDisconnect = (window: FakeWindow) => {
   const href = /<a href="([^"]+)"/.exec(window.html)?.[1].replaceAll('&amp;', '&');
   return navigate(window, href!);
@@ -209,7 +204,6 @@ it('filters the overlay from capture before its first visible frame', async () =
   expect(window.setAlwaysOnTop).toHaveBeenCalledWith(true, 'screen-saver');
   expect(state.events).toEqual(['exclude:101', 'show:101']);
   expect(window.html).toContain('remoteDesktop.beingViewed');
-  // Measured pill width, centred under the top of the shared display's work area.
   expect(window.getBounds()).toEqual({ x: 640, y: 37, width: 160, height: 36 });
 });
 
@@ -257,7 +251,6 @@ it('keeps a dragged overlay on the shared display and remembers it for the run',
   overlay.update(target);
   await settle();
   expect(state.windows[1].getBounds()).toEqual({ x: 1260, y: 500, width: 180, height: 36 });
-  // A lease on another display starts from that display's default spot.
   overlay.update({ ...target, displayId: '2' });
   await settle();
   expect(state.windows[1].getBounds()).toEqual({ x: 2310, y: 12, width: 180, height: 36 });
@@ -311,7 +304,6 @@ it('renders the viewing device name as escaped markup and skips unchanged target
   expect(window.html).not.toContain('<b>');
   expect(window.html).toContain('remoteDesktop.disconnect');
   expect(window.getBounds()).toMatchObject({ x: 600, width: 240 });
-  // Only constant code is ever executed in the page.
   expect(new Set(window.webContents.executeJavaScript.mock.calls.map(([code]) => code)).size).toBe(
     1,
   );
@@ -338,25 +330,21 @@ it('disconnects the device named on the clicked page, revoking it only when tick
   expect(disconnect).not.toHaveBeenCalled();
   expect(revoke).not.toHaveBeenCalled();
 
-  // The lease moves to another viewer, but its page is still loading.
   let finishLoad!: () => void;
   state.load = (loading) =>
     loading === window ? new Promise<void>((resolve) => (finishLoad = resolve)) : undefined;
   overlay.update(laptop);
-  // The periodic sync repeats the same target while it loads.
   overlay.update(laptop);
   await settle();
   expect(window.loadURL).toHaveBeenCalledTimes(2);
   clickDisconnect(window);
   await settle();
-  // A second click while the choice is open raises it instead of stacking another.
   clickDisconnect(window);
   await settle();
   expect(state.windows).toHaveLength(3);
   expect(state.windows[2].moveTop).toHaveBeenCalledOnce();
   answer(state.windows[2], 'revoke');
   await settle();
-  // Revoking ends the session too.
   expect(disconnect).toHaveBeenCalledExactlyOnceWith('phone');
   expect(revoke).toHaveBeenCalledExactlyOnceWith('phone');
 
@@ -366,13 +354,10 @@ it('disconnects the device named on the clicked page, revoking it only when tick
   await settle();
   answer(state.windows[3], 'disconnect');
   await settle();
-  // Left unticked, the session ends without revoking.
   expect(disconnect).toHaveBeenLastCalledWith('laptop');
   expect(revoke).toHaveBeenCalledTimes(1);
 });
 
-// 2026-10-18 incident: a parentless native alert runs app-modally on macOS, so
-// Main stopped serving heartbeats and injected input until the lease expired.
 it('asks only the local user: hidden from capture, passed through, never focused', async () => {
   vi.useFakeTimers();
   try {
@@ -383,19 +368,14 @@ it('asks only the local user: hidden from capture, passed through, never focused
     await settle();
     const confirmation = state.windows[1];
     expect(state.confirm).not.toHaveBeenCalled();
-    // Filtered like the overlay before its first visible frame, and shown without focus,
-    // so injected keys cannot answer it.
     expect(confirmation.setContentProtection).toHaveBeenCalledWith(true);
     expect(state.events.slice(-2)).toEqual(['exclude:101,102', 'show:102']);
     expect(confirmation.options).toMatchObject({ focusable: false, acceptFirstMouse: true });
     expect(confirmation.focus).not.toHaveBeenCalled();
     expect(confirmation.setAlwaysOnTop).toHaveBeenCalledWith(true, 'screen-saver', 1);
-    // Revoking is opt-in: the checkbox starts unticked.
     expect(confirmation.html).toContain('<input type="checkbox" name="revoke" value="1">');
-    // Centred on the shared display's work area.
     expect(confirmation.getBounds()).toEqual({ x: 520, y: 388, width: 400, height: 150 });
 
-    // The viewer's pointer passes through it as through the overlay.
     const done = overlay.viewerPointer([{ x: 700, y: 450 }]);
     done();
     expect(confirmation.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
@@ -426,38 +406,31 @@ it("lets the viewer's pointer pass through for each batch's whole injection", as
     const { overlay } = fixture();
     overlay.update(phone);
     await settle();
-    // Centred pill: x 600–839, y 37–72.
     const window = state.windows[0];
     const ignored = () => window.setIgnoreMouseEvents.mock.lastCall?.[0];
     const over = { x: 700, y: 50 };
     const clear = { x: 700, y: 200 };
 
-    // A batch that takes longer than the rest delay keeps passing through until it is done.
     const slow = overlay.viewerPointer([over]);
     vi.advanceTimersByTime(5000);
     expect(ignored()).toBe(true);
     slow();
-    // Resting over it then returns it to local clicks after the delay.
     vi.advanceTimersByTime(999);
     expect(ignored()).toBe(true);
     vi.advanceTimersByTime(1);
     expect(ignored()).toBe(false);
 
-    // A click over it followed by a move away in the same batch still passes through,
-    // and a later batch entirely clear of it hands it back at once.
     overlay.viewerPointer([over, clear])();
     expect(ignored()).toBe(true);
     overlay.viewerPointer([clear])();
     expect(ignored()).toBe(false);
 
-    // Moving about over it keeps re-arming the countdown from each batch's completion.
     overlay.viewerPointer([over])();
     vi.advanceTimersByTime(600);
     overlay.viewerPointer([over])();
     vi.advanceTimersByTime(600);
     expect(ignored()).toBe(true);
 
-    // A lease that ends mid-batch leaves nothing behind for the next overlay.
     const late = overlay.viewerPointer([over]);
     overlay.update(null);
     overlay.update(phone);
@@ -473,21 +446,16 @@ it("lets the viewer's pointer pass through for each batch's whole injection", as
   }
 });
 
-// 2026-11-22 user report: the viewer, who cannot see the overlay, still hit its Disconnect.
-// Pass-through can lose the race with a click injected as it turns on, and a following batch
-// clear of the overlay turns it off before that click's navigation reaches Main.
 it("ignores Disconnect clicks that may be the viewer's own", async () => {
   vi.useFakeTimers();
   try {
     const { overlay, disconnect } = fixture();
     overlay.update(phone);
     await settle();
-    // Centred pill: x 600–839, y 37–72; the confirmation covers x 520–919, y 388–537.
     const window = state.windows[0];
     const over = { x: 700, y: 50 };
     const clear = { x: 100, y: 200 };
 
-    // Clicked while a batch over it is injecting, or just after it moved clear: no confirmation.
     const batch = overlay.viewerPointer([over]);
     clickDisconnect(window);
     batch();
@@ -496,14 +464,12 @@ it("ignores Disconnect clicks that may be the viewer's own", async () => {
     await settle();
     expect(state.windows).toHaveLength(1);
 
-    // Once the viewer's pointer has been away for the rest delay, the local click works.
     vi.advanceTimersByTime(1000);
     clickDisconnect(window);
     await settle();
     const confirmation = state.windows[1];
     expect(confirmation.destroyed).toBe(false);
 
-    // The confirmation's Disconnect is guarded the same way and stays open.
     overlay.viewerPointer([{ x: 800, y: 500 }])();
     answer(confirmation, 'disconnect');
     await settle();
@@ -518,9 +484,6 @@ it("ignores Disconnect clicks that may be the viewer's own", async () => {
   }
 });
 
-// Review #11939: existing tests had every window visible before injection and trusted
-// form state. Exercise update/viewerPointer/navigation through real public handlers;
-// minimum unit inputs: one unfinished batch across show, or a stale revoke=1 submission.
 it.each(['overlay', 'confirmation'] as const)(
   'protects a %s that appears during an unfinished pointer batch',
   async (surface) => {
@@ -572,8 +535,6 @@ it.each(['viewer', 'local'] as const)(
       const confirmation = state.windows[1];
       const doc = new DOMParser().parseFromString(confirmation.html, 'text/html');
       const script = doc.querySelector('script')!.textContent!;
-      // Security contract: only the shipped constant script is permitted, never
-      // arbitrary inline script or interpolated device/label data.
       expect(
         doc.querySelector('meta[http-equiv="Content-Security-Policy"]')!.getAttribute('content'),
       ).toContain(`script-src 'sha256-${createHash('sha256').update(script).digest('base64')}'`);
@@ -583,11 +544,10 @@ it.each(['viewer', 'local'] as const)(
         },
       });
       confirmation.webContents.executeJavaScript.mockImplementation(async (code: string) => {
-        await Promise.resolve(); // Like Electron IPC: after the native click default action.
+        await Promise.resolve();
         return new Function('document', code)(doc);
       });
       if (source === 'viewer') overlay.viewerPointer([{ x: 700, y: 450 }])();
-      // Clicking label text also dispatches the input's cancellable click.
       doc.querySelector('label')!.click();
       await settle();
       expect(doc.querySelector('input')!.checked).toBe(source === 'local');
@@ -614,7 +574,6 @@ it('does not trust a revoke checkbox changed by a racing viewer click', async ()
     overlay.viewerPointer([{ x: 700, y: 450 }])();
     navigate(confirmation, 'https://cindy-overlay.invalid/choose/toggle-revoke');
     vi.advanceTimersByTime(1000);
-    // A renderer-local checkbox toggle must never upgrade the later local action.
     navigate(confirmation, 'https://cindy-overlay.invalid/choose/disconnect?revoke=1');
     await settle();
     expect(disconnect).toHaveBeenCalledWith('phone');
@@ -657,7 +616,6 @@ it('stops recreating after repeated renderer crashes until the lease ends', asyn
 
 it('does not charge a lease for loads aborted by a newer page or an earlier lease', async () => {
   const { overlay } = fixture();
-  // An earlier lease ends mid-load; its aborted load must not count later.
   let abortFirst!: (error: Error) => void;
   state.load = () => new Promise<void>((_, reject) => (abortFirst = reject));
   overlay.update(phone);
@@ -667,7 +625,6 @@ it('does not charge a lease for loads aborted by a newer page or an earlier leas
   abortFirst(new Error('ERR_ABORTED'));
   await settle();
   expect(state.events.at(-1)).toBe('show:102');
-  // A newer label aborts the pending one; the overlay stays up.
   const window = state.windows[1];
   let abortPending!: (error: Error) => void;
   state.load = () => new Promise<void>((_, reject) => (abortPending = reject));
@@ -683,7 +640,6 @@ it('does not charge a lease for loads aborted by a newer page or an earlier leas
     await settle();
     state.windows.at(-1)!.webContents.emit('render-process-gone');
   }
-  // Two real crashes so far: one more recreation is still allowed.
   overlay.update(laptop);
   await settle();
   expect(state.windows.at(-1)!.isVisible()).toBe(true);

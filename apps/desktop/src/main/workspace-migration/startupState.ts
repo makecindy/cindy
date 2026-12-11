@@ -29,7 +29,6 @@ function emit(progress: WorkspaceMigrationStartupProgress | null): void {
     try {
       listener(progress ? { ...progress } : null);
     } catch {
-      // Presentation listeners must never interfere with workspace migration.
     }
   }
 }

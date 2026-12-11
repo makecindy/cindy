@@ -85,6 +85,7 @@
   "connecting": "연결 중…",
   "reconnecting": "다시 연결 중…",
   "connectionTimeout": "연결 시간이 초과되었습니다. 네트워크와 컴퓨터의 온라인 상태를 확인한 후 다시 연결하세요.",
+  "lockScreenServiceRequired": "대상 Windows 컴퓨터가 잠겨 있으며 ‘잠금 화면 제어’가 활성화되어 있지 않습니다(Cindy 업데이트 또는 재시작 후 다시 승인해야 합니다). 먼저 컴퓨터의 잠금을 해제한 다음 Cindy의 ‘설정 → 원격 연결 → 원격 데스크톱 → 잠금 화면 제어’에서 다시 승인하고 재연결하세요.",
   "screenNotRunning": "기기가 꺼져 있습니다. 컴퓨터에서 기기를 시작한 후 다시 연결하세요.",
   "liveScreenTitle": "기기 화면",
   "liveScreenConnecting": "기기 화면에 연결 중…",

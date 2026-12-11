@@ -1,5 +1,3 @@
-/** Provider-neutral binding, preferences, and recent-session query contract. */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -166,8 +164,6 @@ describe('provider.bind frames', () => {
   });
 
   it('round-trips the x provider through bind and prefs frames', () => {
-    // 'x' is an append-only HOOK_PROVIDERS value: the frames are identical to
-    // Telegram's, only the provider id (and its connect-URL host) differ.
     roundTrip(makeProviderBindStart({ requestId: 'request-x-1', provider: 'x' }));
     roundTrip(
       makeProviderBindCancel({ requestId: 'request-x-2', provider: 'x', attemptId: 'attempt-x' }),
@@ -205,9 +201,6 @@ describe('provider.bind frames', () => {
   });
 
   it('carries the feishu bind code only on a pending attempt', () => {
-    // Feishu / Lark pending attempts carry both the web authorization URL and
-    // a short code the user can send to the bot when web authorization is
-    // unavailable (users outside the app tenant).
     const feishuPending: ProviderBindStatusPayload = {
       ...PENDING,
       provider: 'feishu',
@@ -237,8 +230,6 @@ describe('provider.bind frames', () => {
   });
 
   it('round-trips the discord bind code attempt and confirmed binding', () => {
-    // Official Discord binds by a one-time code the user sends to the bot (DM or
-    // /bind); connectUrl only installs the app, it never carries the secret.
     const discordPending: ProviderBindStatusPayload = {
       ...PENDING,
       provider: 'discord',
@@ -554,7 +545,6 @@ describe('query.kind=sessions', () => {
   });
 });
 
-// The select_device action is the opt-in capability; selection acknowledgments never imply a binding.
 describe('working computer selection', () => {
   it('round-trips an exact binding request and boolean result, rejecting incomplete identities', () => {
     const payload = { requestId: 'select-1', provider: 'feishu' as const, bindingId: 'binding-1' };
@@ -567,8 +557,6 @@ describe('working computer selection', () => {
 });
 
 
-// Multi-account snapshots grant task authority. The production parser must reject
-// ambiguous/nested identities rather than letting the UI authorize an unrelated account.
 describe('Feishu store multi-account contract', () => {
   it('round-trips distinct identities and rejects nested, duplicate, cross-app or mismatched snapshots', () => {
     const first: ProviderBindStatusPayload = { ...CONFIRMED, provider: 'feishu', tenantKey: 'tenant-a' };
@@ -585,11 +573,7 @@ describe('Feishu store multi-account contract', () => {
   });
 });
 
-// The application set is the authority for multiple bot accounts. Old single-app
-// frames still round-trip; ambiguous projections and cross-app bindings cannot.
 describe('Feishu application coexistence contract', () => {
-  // Review regression / unit: both container and row are independently valid,
-  // but the same app cannot have different brand/type identities inside one frame.
   it.each(['brand', 'appType'] as const)('rejects contradictory nested app %s metadata', (field) => {
     const app = { appId: CONFIRMED.scopeId!, brand: 'feishu' as const, appType: 'store' as const, botName: 'Cindy', organization: null };
     const contradictory = field === 'brand' ? { ...app, brand: 'lark' as const } : { ...app, appType: 'self_built' as const };
@@ -604,7 +588,6 @@ describe('Feishu application coexistence contract', () => {
     const other = { ...app, appId: 'cli_org', appType: 'self_built' as const, botName: 'Acme Cindy', tenantName: 'Feishu Acme' };
     const applications = [{ app, bindings: [first] }, { app: other, bindings: [org] }];
     roundTrip(makeProviderBindState({ ...first, applications }));
-    // Presentation labels may reflect the saved owner; app identity stays stable.
     const enriched = { ...first, appInfo: { ...app, botName: null, organization: 'saved-owner' } };
     roundTrip(makeProviderBindState({ ...enriched, applications: [{ app, bindings: [enriched] }, applications[1]!] }));
     roundTrip(makeProviderBindState(first));
@@ -623,7 +606,6 @@ describe('Feishu application coexistence contract', () => {
   });
 });
 
-// Display metadata must not contradict the authoritative legacy projection.
 describe('Feishu working computer metadata', () => {
   it('round-trips optional names and rejects malformed or contradictory metadata', () => {
     const row = { ...CONFIRMED, provider: 'feishu' as const, workingDevice: { name: 'Office PC', isCurrent: false } };
@@ -637,7 +619,6 @@ describe('Feishu working computer metadata', () => {
   });
 });
 
-// An empty authoritative app set revokes all prior identities, not a stale snapshot.
 it('accepts an empty Feishu application set only with an empty legacy projection', () => {
   const empty: ProviderBindStatusPayload = { ...CONFIRMED, provider: 'feishu', state: 'none', bindingId: null,
     principalId: null, principalName: null, scopeId: null, scopeName: null, remediationUrl: null, actions: [], applications: [], bindings: [] };

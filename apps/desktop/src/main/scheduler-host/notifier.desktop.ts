@@ -11,6 +11,7 @@ import {
 } from '@cindy/maker-shared/schedule-model';
 import { showDesktopSessionEvent } from '../notificationService';
 import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot';
+import { readScheduleNotificationTeammate } from '../localDb/sessionNotificationPreview';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { isSessionProjectMutedSync } from '../projectNotificationMuteStore';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../device-link';
@@ -21,10 +22,6 @@ export interface DesktopNotifierDeps extends ScheduleNotifierDeps {
   getMainWindow: () => BrowserWindow | null;
 }
 
-/**
- * Derive a concise, localized failure cause for desktop OS notifications so users
- * see *why* an automation failed right in the alert instead of a generic error line.
- */
 export function formatDesktopScheduleFailureBody(run: ScheduleRun): string | undefined {
   if (run.status !== 'failed') return undefined;
   const missingPlugin = scheduleRunMissingPlugin(run);
@@ -90,6 +87,7 @@ export class DesktopNotifier extends ScheduleNotifier {
       isRunProjectMuted: async ({ sessionId, workingDir }) => isSessionProjectMutedSync(
         sessionId ? await getSessionRowSnapshot(sessionId) : { workingDir },
       ),
+      resolveMobileTeammate: target => readScheduleNotificationTeammate(target),
       showSessionNotification: payload => showDesktopSessionEvent(deps.getMainWindow, payload),
       formatFailureNotificationBody: run => formatDesktopScheduleFailureBody(run),
       sendMobileSessionNotify: payload => sendMobileSessionNotify(payload),

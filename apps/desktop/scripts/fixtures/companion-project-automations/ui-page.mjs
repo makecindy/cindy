@@ -1,4 +1,3 @@
-// The real Desktop controls consume the same read-only settings block shape as the Host fixture.
 export default {
   name: 'companion-project-automations',
   entry: './companion-project-automations-fixture.tsx',

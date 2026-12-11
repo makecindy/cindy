@@ -7,8 +7,6 @@ import {
 import { managementCommandSchema, type ManagementCommand } from './settingsManagement';
 import { cloudSettingsDomainSchema, type CloudSettingsDomain } from './cloudSettings';
 
-// Account admission is a read-only, versioned CIS result, never an authorization
-// grant for subsequent requests. No instance IDs, credentials or caller identity.
 export const cloudInstanceAccessSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
@@ -16,8 +14,6 @@ export const cloudInstanceAccessSchema = z
   });
 export type CloudInstanceAccess = z.infer<typeof cloudInstanceAccessSchema>;
 
-// Local IPC and the proposed CIS native caller envelope. Business commands use
-// settingsWeb unchanged. CIS must implement this caller envelope before release.
 export const cloudClientCapabilitiesSchema = z.object({
   runtimeId: z.string().uuid(),
   domains: z.array(z.string().min(1).max(128)).max(64),
@@ -68,7 +64,6 @@ export const cloudClientReceiptSchema = cloudClientHandleSchema
 export const cloudClientManageSchema = cloudClientHandleSchema
   .extend({ command: managementCommandSchema })
   .strict();
-/** How many cloud instances the owner has and may have; CIS decides the limit. */
 export const cloudInstanceCapacitySchema = z
   .strictObject({
     limit: z.number().int().min(0).max(1_000_000),
@@ -80,9 +75,7 @@ export interface CloudSettingsRendererApi {
   instanceList(
     input: Record<string, never>,
   ): Promise<import('./cloudInstanceControl').CloudInstanceView[]>;
-  /** Null when this CIS does not report a limit; then no further instance is offered. */
   instanceCapacity(input: Record<string, never>): Promise<CloudInstanceCapacity | null>;
-  /** The first instance; with `another`, one more while below the limit. */
   instanceClaim(input: {
     another?: true;
   }): Promise<import('./cloudInstanceControl').CloudInstanceView[]>;

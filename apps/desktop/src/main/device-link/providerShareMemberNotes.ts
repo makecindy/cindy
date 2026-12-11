@@ -1,4 +1,3 @@
-/** 分享者的私人备注，按账号与成员隔离；不进入分享服务、日志或受邀者目录。 */
 import { realpath } from 'node:fs/promises';
 import { readBoundedFileFollowLinks } from '../utils/readBoundedFile.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';

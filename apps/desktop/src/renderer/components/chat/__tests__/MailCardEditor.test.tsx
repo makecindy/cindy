@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { GhostCardPreview, MailCardEditor } from '../GhostToolCard';
+import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
-import { ingestCardPush } from '@/cindy-brain/ghostCardStore';
+import { ingestCardPending, ingestCardPush } from '@/cindy-brain/ghostCardStore';
 import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
@@ -27,21 +27,20 @@ vi.mock('@/contexts/PrRefsContext', () => ({ useTaskPrArchiveEligibility: () => 
 vi.mock('../GhostCardModelSelect', () => ({ GhostCardModelSelect: () => null }));
 vi.mock('../GhostCardSessionLink', () => ({ GhostCardSessionLink: () => null }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+const hostReports = { onCardPending: () => () => {}, getCardPendingSnapshot: async () => ({}) };
 
-// User regression (unit): syncing between pointerdown/click lost Send, and
-// sending changed the editor key. Existing tests never rerendered these states.
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   let finish!: (result: { ok: boolean }) => void;
   const dispatch = vi.fn(() => new Promise<{ ok: boolean }>(resolve => { finish = resolve; }));
-  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
   const mail: MailCardData = {
     accountId: 'account', draftId: 'draft', key: '30000000-0000-0000-0000-000000000000',
     from: 'sender', fields: [
       ...['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
       { name: 'bodyHtml', kind: 'mail-html', label: 'Body', value: '<p>Hello</p>' },
     ],
-    attachments: [], state: 'draft', status: 'Synced', sendLabel: 'Send', fromLabel: 'From',
+    attachments: [], state: 'draft', status: 'Synced', sendLabel: 'Send', sendingLabel: 'Sending…', fromLabel: 'From',
   };
   const props = { callId: 'stable-editor', sessionId: 'stable-session', height: 80 };
   const view = render(<MailCardEditor {...props} html={renderMailCard(mail)} />);
@@ -58,23 +57,27 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(1);
   view.rerender(<MailCardEditor {...props} html={renderMailCard(mail)} />);
-  // A save echo must retain both visual feedback and the delivery lock.
-  expect(send.style.opacity).toBe('0.5');
+  expect(send.getAttribute('aria-busy')).toBe('true');
+  expect(send.textContent).toBe('Sending…');
   expect(send.style.pointerEvents).toBe('none');
   fireEvent.click(send);
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(1);
   await act(async () => finish({ ok: true }));
-  // Another view can cancel preparation by editing. The acked view must
-  // remain editable even if the provider only publishes syncing/draft again.
+  expect(send.getAttribute('aria-busy')).toBe('true');
+  const sendAction = `mail:send:${mail.key}`;
+  act(() => ingestCardPending(props.callId, { clickId: 'stableclick1', actionId: sendAction, label: 'Sending…', phase: 'pending' }));
+  act(() => ingestCardPending(props.callId, null));
   const changed = { ...mail, fields: mail.fields.map(f => f.name === 'subject' ? { ...f, value: 'Other view edit' } : f) };
   view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...changed, state: 'syncing' })} />);
   expect((screen.getByLabelText('subject') as HTMLInputElement).disabled).toBe(false);
   expect(send.getAttribute('aria-disabled')).toBeNull();
+  expect(send.textContent).toBe('Send');
   fireEvent.click(send);
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(2);
   await act(async () => finish({ ok: false }));
+  expect(send.getAttribute('aria-busy')).toBeNull();
   view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...mail, state: 'error', status: 'Save failed' })} />);
   fireEvent.click(send);
   await act(async () => {});
@@ -92,7 +95,6 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   }
 });
 
-// Regression: an old useId must not block chat after the failed editor is gone.
 it('releases a failed view on unmount and allows the remounted editor to sync', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
@@ -115,8 +117,6 @@ it('releases a failed view on unmount and allows the remounted editor to sync', 
   expect(pendingGhostCardFormDelivery(props.sessionId)).toBeUndefined();
 });
 
-// User regression (unit): a transient failed mail:change previously left Send
-// silently dead in the same editor view even though Send carries the full form.
 it('still delivers Send with full form values after a transient edit sync failure in the same view', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
@@ -139,8 +139,6 @@ it('still delivers Send with full form values after a transient edit sync failur
   expect(pendingGhostCardFormDelivery('retry-send-session')).toBeUndefined();
 });
 
-// Regression boundary (unit): two views of one draft. Form-only tests do not
-// cover the send bridge: sending from the stale view must use the delivered edit.
 it('sends the latest delivered text when the other view has not repainted yet', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const mail: MailCardData = { accountId: 'account', draftId: 'draft', key: '10000000-0000-0000-0000-000000000000',
@@ -175,10 +173,6 @@ it('sends the latest delivered text when the other view has not repainted yet', 
   expect(dispatch.mock.calls[1][3].body).toBe('Edited in sidebar');
 });
 
-// #9118 (unit): exercise the shared production GhostCardCanvas through its
-// existing editor entry. Prior tests only loaded complete iframe documents.
-// A Document with no root during srcdoc replacement must not crash the task;
-// the subsequent load must still bind actions exactly once.
 it('waits for the iframe root and body and binds actions after each document loads', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValue({ ok: true });
@@ -211,9 +205,6 @@ it('waits for the iframe root and body and binds actions after each document loa
   }
 });
 
-// Review of PR 9147: a card replaced in place by content without any PR marker must withdraw its own
-// auto-archive eligibility, or the task-level "pending" and "seen" state outlives the card's declaration.
-// Production entry: the card canvas, rerendered with the new card HTML (card-update).
 it('withdraws auto-archive when the card is replaced by content without PR markers', () => {
   prStatuses.set('octo/repo#9', { ok: true, owner: 'octo', repo: 'repo', prNumber: 9, status: 'merged', title: 'T', htmlUrl: '', branch: 'b', unresolvedCount: 0, checks: { total: 0, passed: 0, failed: 0, pending: 0, skipped: 0 } });
   const disable = enableGhostCardTaskAutoArchive('review-session');
@@ -234,9 +225,6 @@ it('withdraws auto-archive when the card is replaced by content without PR marke
   prStatuses.clear();
 });
 
-// Rule (2026-11-14): the PR card's copy button matches the title-bar PR popover. The plugin hides it, the host
-// reveals it, and a click copies the declared link on the host side without dispatching to the plugin.
-// Production entry: the card canvas with sanitizer-shaped HTML.
 it('reveals the copy-link button and copies its link without dispatching a card action', async () => {
   const writeText = vi.fn(() => Promise.resolve());
   const dispatch = vi.fn();
@@ -256,9 +244,6 @@ it('reveals the copy-link button and copies its link without dispatching a card 
   expect(dispatch).not.toHaveBeenCalled();
 });
 
-// PR #10521 regression (unit): existing copy coverage never combined open-only with copy-link
-// or changed the language on a live iframe. The real editor must preserve visibility across
-// merged/closed → open → merged and update accessible labels without duplicating copy events.
 it.each(['merged', 'closed'])('keeps copy visibility under PR status control (%s) and refreshes labels', async (ended) => {
   const props = { callId: 'copy-status', sessionId: 'copy-status-session', height: 80,
     html: '<button data-ghost-pr-open-only="octo/repo#9" data-ghost-copy-link="https://github.com/octo/repo/pull/9" style="display:none"></button>' };
@@ -292,9 +277,6 @@ it.each(['merged', 'closed'])('keeps copy visibility under PR status control (%s
   }
 });
 
-// Performance optimization (unit): non-mail cards (e.g. PR settings toggle) must update the loaded
-// iframe DOM in place without changing srcdoc, clear the click lock immediately on card-update, and
-// preserve filled Lucide icons on untouched header buttons.
 it('reconciles non-mail card updates in place without reloading srcdoc and clears click locks', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValue({ ok: true });
@@ -311,13 +293,14 @@ it('reconciles non-mail card updates in place without reloading srcdoc and clear
   const iconSlot = gear.querySelector('[data-ghost-icon="settings"]')!;
   fireEvent.click(gear);
   expect(gear.getAttribute('aria-disabled')).toBe('true');
-  expect(gear.style.opacity).toBe('0.5');
+  expect(gear.getAttribute('aria-busy')).toBe('true');
 
   view.rerender(<MailCardEditor {...props} html={opened} />);
   expect(frame.srcdoc).toBe(initialSrcDoc);
   expect(frame.contentDocument!.querySelector('button[data-ghost-action="prui:settings"]')).toBe(gear);
   expect(gear.querySelector('[data-ghost-icon="settings"]')).toBe(iconSlot);
   expect(gear.getAttribute('aria-disabled')).toBeNull();
+  expect(gear.getAttribute('aria-busy')).toBeNull();
   expect(gear.style.opacity).toBe('');
   expect(gear.getAttribute('aria-label')).toBe('收起 PR 设置');
   const repoTab = frame.contentDocument!.querySelector<HTMLButtonElement>('button[data-ghost-action="prset:scope:repo"]')!;
@@ -327,8 +310,6 @@ it('reconciles non-mail card updates in place without reloading srcdoc and clear
   expect(dispatch).toHaveBeenLastCalledWith('pr-fast-card', 'prset:scope:repo');
 });
 
-// Unit regression (#14199): reusing a card image node must keep the click aligned with the
-// task gallery. A second image appended to a live iframe used to reopen the first one.
 it('opens the appended card image at its current position in the task gallery', () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const callId = 'photo-card';
@@ -359,10 +340,6 @@ it('opens the appended card image at its current position in the task gallery', 
   }
 });
 
-// Regression: clicking an external web link in a plugin card must open directly in the system
-// browser without showing a confirmation modal. Gap: previous desktop card tests only tested the
-// deleted confirmation component in isolation. Minimal failing input: clicking a non-GitHub
-// data-ghost-link opened an alertdialog instead of calling electronAPI.openExternal. Tier: unit.
 it('opens plugin card external web links directly without confirmation dialog', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const openExternal = vi.fn().mockResolvedValue({ success: true });
@@ -384,4 +361,190 @@ it('opens plugin card external web links directly without confirmation dialog', 
   await act(async () => {});
   expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
   expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+it.each(['new error', 'same error after syncing'])('locks an error-card retry until the host reports %s', async (outcome) => {
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
+  const mail: MailCardData = {
+    accountId: 'account', draftId: 'draft', key: '60000000-0000-0000-0000-000000000000',
+    from: 'sender@example.test',
+    fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
+    attachments: [], state: 'error', status: 'Send failed', sendLabel: 'Send', sendingLabel: 'Sending…', fromLabel: 'From',
+  };
+  const props = { callId: `retry-send-${outcome.length}`, sessionId: 'retry-session', height: 96 };
+  const html = renderMailCard(mail);
+  const view = render(<MailCardEditor {...props} html={html} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+
+  const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!.textContent;
+  const send = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:send:${mail.key}"]`)!;
+  const body = () => screen.getByLabelText('body') as HTMLInputElement;
+
+  fireEvent.click(send());
+  expect(send().getAttribute('aria-busy')).toBe('true');
+  expect(send().textContent).toBe('Sending…');
+  expect(body().disabled).toBe(true);
+  fireEvent.click(send());
+  await act(async () => {});
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  act(() => ingestCardPending(props.callId, { clickId: `retryclick${outcome.length}`, actionId: `mail:send:${mail.key}`, label: 'Sending…', phase: 'pending' }));
+
+  view.rerender(<MailCardEditor {...props} html={html} />);
+  expect(send().getAttribute('aria-busy')).toBe('true');
+  expect(send().getAttribute('aria-disabled')).toBe('true');
+
+  const resultStatus = outcome === 'new error' ? 'Retry failed' : mail.status;
+  if (outcome === 'same error after syncing') {
+    view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...mail, state: 'syncing', status: 'Syncing…' })} />);
+    expect(send().getAttribute('aria-busy')).toBe('true');
+    expect(body().disabled).toBe(true);
+  }
+  view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...mail, status: resultStatus })} />);
+  act(() => ingestCardPending(props.callId, null));
+  expect(status()).toBe(resultStatus);
+  expect(send().getAttribute('aria-busy')).toBeNull();
+  expect(send().getAttribute('aria-disabled')).toBeNull();
+  expect(send().textContent).toBe('Send');
+  expect(body().disabled).toBe(false);
+});
+
+it('keeps Send and Send now processing past the short lock until the host reports, and says when it is slow', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const dispatch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
+    const mail: MailCardData = {
+      accountId: 'account', draftId: 'draft', key: '50000000-0000-0000-0000-000000000000',
+      from: 'sender@example.test',
+      fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name === 'body' ? 'Hello' : '' })),
+      attachments: [], state: 'draft', status: 'Synced to Gmail', sendLabel: 'Send', sendingLabel: 'Sending…', deleteLabel: 'Delete draft', fromLabel: 'From',
+    };
+    const props = { callId: 'smooth-send', ghostId: 'xd-sites', toolName: 'gmail', toolInput: {}, height: 96, running: false, sessionId: 'smooth-session' };
+    const view = render(<GhostToolCard {...props} html={renderMailCard(mail)} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+    fireEvent.load(frame);
+
+    const sendBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:send:${mail.key}"]`)!;
+    const deleteBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:delete:${mail.key}"]`)!;
+    const notice = () => screen.queryByRole('status')?.textContent ?? null;
+
+    fireEvent.change(screen.getByLabelText('body'), { target: { value: 'Hello updated' } });
+    fireEvent.click(sendBtn());
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+    expect(sendBtn().textContent).toBe('Sending…');
+    expect(deleteBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(deleteBtn().style.opacity).toBe('0.5');
+    expect((screen.getByLabelText('body') as HTMLInputElement).disabled).toBe(true);
+
+    await act(async () => {});
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    const sendAction = `mail:send:${mail.key}`;
+    act(() => ingestCardPending(props.callId, { clickId: 'smoothsend1', actionId: sendAction, label: 'Sending…', phase: 'pending' }));
+    view.rerender(<GhostToolCard {...props} html={renderMailCard({ ...mail, state: 'syncing', status: 'Syncing…' })} />);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+    expect(sendBtn().textContent).toBe('Sending…');
+    const ownEditEcho: MailCardData = {
+      ...mail, state: 'draft', status: 'Waiting to sync',
+      fields: mail.fields.map(f => f.name === 'body' ? { ...f, value: 'Hello updated' } : f),
+    };
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(ownEditEcho)} />);
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+    await act(async () => { vi.advanceTimersByTime(9000); });
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+    expect(notice()).toBeNull();
+    act(() => ingestCardPending(props.callId, { clickId: 'smoothsend1', actionId: sendAction, label: 'Sending…', phase: 'slow' }));
+    expect(notice()).toBe('chat.ghostCall.actionSlow');
+    expect(sendBtn().getAttribute('aria-busy')).toBe('true');
+
+    const countdown: MailCardData = {
+      ...mail,
+      state: 'sending',
+      status: '10 秒后发送',
+      pendingSend: { deadline: Date.now() + 10000, label: '{seconds} 秒后发送', cancelLabel: '撤销', sendNowLabel: '立即发送' },
+    };
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(countdown)} />);
+    act(() => ingestCardPending(props.callId, null));
+    const nowBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:now:${mail.key}"]`)!;
+    const cancelBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:cancel:${mail.key}"]`)!;
+    expect(notice()).toBeNull();
+    expect(nowBtn().getAttribute('aria-disabled')).toBeNull();
+    expect(cancelBtn().getAttribute('aria-disabled')).toBeNull();
+
+    fireEvent.click(nowBtn());
+    expect(nowBtn().getAttribute('aria-busy')).toBe('true');
+    expect(nowBtn().textContent).toBe('Sending…');
+    expect(cancelBtn().getAttribute('aria-disabled')).toBe('true');
+    await act(async () => {});
+    const nowAction = `mail:now:${mail.key}`;
+    act(() => ingestCardPending(props.callId, { clickId: 'smoothnow1', actionId: nowAction, label: 'Sending…', phase: 'pending' }));
+    await act(async () => { vi.advanceTimersByTime(9000); });
+    expect(nowBtn().getAttribute('aria-busy')).toBe('true');
+
+    act(() => ingestCardPending(props.callId, { clickId: 'smoothnow1', actionId: nowAction, label: 'Sending…', phase: 'unconfirmed' }));
+    expect(nowBtn().getAttribute('aria-busy')).toBeNull();
+    expect(cancelBtn().getAttribute('aria-disabled')).toBeNull();
+    expect(notice()).toBe('chat.ghostCall.actionUnconfirmed');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps a click busy while it is still on its way, and counts the short lock from delivery', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    let deliver!: (result: { ok: boolean }) => void;
+    const dispatch = vi.fn(() => new Promise<{ ok: boolean }>(resolve => { deliver = resolve; }));
+    vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+    render(<MailCardEditor callId="slow-link-card" sessionId="slow-link" height={80}
+      html={'<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Publish</button>'} />);
+    const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+    frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+    fireEvent.load(frame);
+    const button = frame.contentDocument!.querySelector<HTMLElement>('[data-ghost-action="pr:publish"]')!;
+    fireEvent.click(button);
+    expect(button.textContent).toBe('Publishing…');
+    await act(async () => { vi.advanceTimersByTime(20000); });
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.textContent).toBe('Publishing…');
+    await act(async () => deliver({ ok: true }));
+    await act(async () => { vi.advanceTimersByTime(7000); });
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    expect(button.getAttribute('aria-busy')).toBeNull();
+    expect(button.textContent).toBe('Publish');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('swaps a CSS-drawn button label for the processing text and restores it with the next card', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
+  const card = (note: string) => `<style>button::before{content:attr(aria-label)}</style><p>${note}</p>` +
+    '<button data-ghost-action="pr:publish" aria-label="Create PR" data-ghost-pending-label="Publishing…"></button>';
+  const props = { callId: 'aria-label-card', sessionId: 'aria-label', height: 80 };
+  const view = render(<MailCardEditor {...props} html={card('ready')} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  const button = () => frame.contentDocument!.querySelector<HTMLElement>('[data-ghost-action="pr:publish"]')!;
+  fireEvent.click(button());
+  await act(async () => {});
+  expect(button().getAttribute('aria-label')).toBe('Publishing…');
+  expect(button().textContent).toBe('');
+  expect(button().querySelector('[data-xdt-busy-spinner]')).not.toBeNull();
+  act(() => ingestCardPending(props.callId, { clickId: 'arialabel01', actionId: 'pr:publish', label: 'Publishing…', phase: 'pending' }));
+  view.rerender(<MailCardEditor {...props} html={card('checked')} />);
+  expect(button().getAttribute('aria-label')).toBe('Publishing…');
+  act(() => ingestCardPending(props.callId, null));
+  expect(button().getAttribute('aria-label')).toBe('Create PR');
+  expect(button().querySelector('[data-xdt-busy-spinner]')).toBeNull();
+  expect(button().getAttribute('aria-busy')).toBeNull();
 });

@@ -23,8 +23,6 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-// ── 内存 fakes ───────────────────────────────────────────────────────────────
-
 class FakeStore implements LearnRunStoreLike {
   runs = new Map<string, LearnRunPublic>();
   async load(): Promise<void> {}
@@ -154,8 +152,6 @@ function makeHarness(overrides: HarnessOverrides = {}): Harness {
         cleanupCalls.push(runId);
       },
       renameProposalDir: async (absPath, newName) => path.join(path.dirname(absPath), newName),
-      // 冻结 fake:返回冻结区路径;collectProposal 以"当前 scanResult"为冻结副本
-      // 内容(测试用 setScan 表达点击时刻/冻结时刻的真实文件集)。
       freezeProposal: async (runId, dirName) => {
         freezeCalls.push({ runId, dirName });
         return path.join(stagingRoot, `${runId}.apply`, dirName);
@@ -228,15 +224,12 @@ describe('LearnController 状态机', () => {
     const { runId } = await h.controller.startLearn({ input: 'learn my deploy flow', sourceKind: 'freetext' });
 
     await h.waitForStatus(runId, 'distilling');
-    // 证据实际命中 → usedSessionEvidence
     expect(h.store.get(runId)!.usedSessionEvidence).toBe(true);
-    // 发给模型的是完整 prompt,落库的是干净 /learn 文案
     expect(h.session.sent[0]).toContain('LOCAL USAGE EVIDENCE');
     expect(h.session.sent[0]).toContain('USER PROFILE');
     expect(h.session.sent[0]).toContain('prefers concise answers');
     expect(h.session.sent[0]).toContain('INSTALLED SKILLS INDEX');
     expect(h.session.sent[0]).toContain('learn my deploy flow');
-    // freetext 模式不注入当前会话块
     expect(h.session.sent[0]).not.toContain('THE CURRENT CONVERSATION');
 
     h.session.emit({ type: 'text', data: { text: 'created my-skill', isFinal: true } });
@@ -267,6 +260,34 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'text', data: { text: 'created my-skill', isFinal: true } });
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
+  });
+
+  it.each(['cancel', 'dispose'] as const)('does not send Learn after %s during handoff lookup', async (stop) => {
+    const lookupStarted = Promise.withResolvers<void>();
+    const handoff = Promise.withResolvers<string | null>();
+    const persistUserMessage = vi.fn(async () => {});
+    const consumePendingHandoff = vi.fn();
+    const h = makeHarness({
+      peekPendingHandoff: () => {
+        lookupStarted.resolve();
+        return handoff.promise;
+      },
+      persistUserMessage,
+      consumePendingHandoff,
+    });
+    const { runId } = await h.controller.startLearn({ input: 'learn a workflow', sourceKind: 'freetext' });
+
+    await lookupStarted.promise;
+    if (stop === 'cancel') await h.controller.cancel(runId);
+    else await h.controller.dispose();
+    handoff.resolve('synthetic handoff');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(h.session.aborted).toBe(true);
+    expect(h.session.sent).toEqual([]);
+    expect(persistUserMessage).not.toHaveBeenCalled();
+    expect(consumePendingHandoff).not.toHaveBeenCalled();
+    expect(h.store.get(runId)?.status).toBe('cancelled');
   });
 
   it('蒸馏 send 未接受时回滚 git baseline 并失败收口', async () => {
@@ -415,7 +436,6 @@ describe('LearnController 状态机', () => {
   it('超时 → abort + failed', async () => {
     const h = makeHarness({ turnTimeoutMs: 30 });
     const { runId } = await h.controller.startLearn({ input: 'x', sourceKind: 'freetext' });
-    // 30ms 超时可能先于状态轮询,不断言中间态,直接等终态。
     const run = await h.waitForStatus(runId, 'failed');
     expect(run.error).toContain('timed out');
     expect(h.session.aborted).toBe(true);
@@ -442,7 +462,7 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
 
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const result = await h.controller.apply(runId);
     expect(result.name).toBe('my-skill');
     expect(h.applyCalls[0]).toMatchObject({
@@ -500,7 +520,6 @@ describe('LearnController 状态机', () => {
     await h.waitForStatus(runId, 'awaiting-review');
     expect(h.store.get(runId)!.proposalFiles).toEqual(['SKILL.md']);
 
-    // 用户在蒸馏会话里继续说话,模型改完(又一轮 done)→ watcher 重扫
     h.setScan({
       candidates: [
         {
@@ -694,13 +713,11 @@ describe('LearnController 状态机', () => {
     });
     h.setScan(goodScan());
     const { runId } = await h.controller.startLearn({ input: 'x', sourceKind: 'freetext' });
-    // 管线卡在证据检索上 → 此刻 cancel(collecting 阶段,无活跃 session)
     await vi.waitFor(() => {
       expect(releaseSearch).toBeDefined();
     });
     await h.controller.cancel(runId);
     expect(h.store.get(runId)!.status).toBe('cancelled');
-    // 放行检索,管线继续跑 —— 不得创建会话、不得改写终态
     releaseSearch!();
     await new Promise((r) => setTimeout(r, 30));
     expect(h.session.sent).toHaveLength(0);
@@ -715,13 +732,11 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
 
-    // 点击 apply 时 staging 已被改坏(比如上一轮对话删了 SKILL.md)
     h.setScan({ candidates: [] });
     await expect(h.controller.apply(runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
     expect(h.applyCalls).toHaveLength(0);
     expect(h.store.get(runId)!.status).toBe('awaiting-review');
 
-    // 提案含 symlink 违规同样拒绝
     h.setScan({
       candidates: [
         {
@@ -734,9 +749,8 @@ describe('LearnController 状态机', () => {
     });
     await expect(h.controller.apply(runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
 
-    // 恢复有效后正常落盘
     h.setScan(goodScan());
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const result = await h.controller.apply(runId);
     expect(result.name).toBe('my-skill');
   });
@@ -749,7 +763,6 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
 
-    // 冻结后校验失败(冻结副本含 symlink 违规)→ 拒绝 + unfreeze 放回
     h.setScan({
       candidates: [
         {
@@ -764,10 +777,8 @@ describe('LearnController 状态机', () => {
     expect(h.freezeCalls).toEqual([{ runId, dirName: 'my-skill' }]);
     expect(h.unfreezeCalls).toHaveLength(1);
 
-    // 成功路径:applyProposal 收到的是冻结区路径(蒸馏会话可写范围之外),
-    // 且成功后不 unfreeze(目录已 final-switch 落盘)
     h.setScan(goodScan());
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     await h.controller.apply(runId);
     const lastApply = h.applyCalls.at(-1) as { proposalDir: string };
     expect(lastApply.proposalDir).toBe(path.join('/', 'fake-staging', `${runId}.apply`, 'my-skill'));
@@ -793,7 +804,7 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
 
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const applying = h.controller.apply(runId);
     await vi.waitFor(() => {
       expect(releaseCollect).toBeDefined();
@@ -824,7 +835,6 @@ describe('LearnController 状态机', () => {
     });
     expect(await h.controller.listRuns()).toEqual([]);
     await expect(h.controller.apply('r-other')).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    // 缺 owner 的历史 run 不过滤(兼容)
     await h.store.put({
       runId: 'r-legacy',
       status: 'failed',
@@ -869,7 +879,6 @@ describe('LearnController 状态机', () => {
     await h.waitForStatus(runId, 'awaiting-review');
     expect(h.store.get(runId)!.usedSessionEvidence).toBe(false);
 
-    // 用户在会话里让模型改名 → rescan 后新名命中已装 skill
     const renamedMd = SKILL_MD.replace('name: my-skill', 'name: renamed-skill');
     h.setScan({
       candidates: [
@@ -894,12 +903,9 @@ describe('LearnController 状态机', () => {
         dir.startsWith(path.join('/', 'fake-staging')) || dir === path.join('/', 'installed', 'my-skill'),
       computeDiff: async () => [
         { path: 'SKILL.md', kind: 'added', isBinary: false, oldContent: '', newContent: 'x' },
-        // 仅提案侧的噪声:装不进去,不展示
         { path: '.claude/settings.json', kind: 'added', isBinary: false, oldContent: '', newContent: '{}' },
         { path: '.env', kind: 'added', isBinary: false, oldContent: '', newContent: 'SECRET=1' },
-        // 仅旧目录侧:整目录替换会把它删掉 → 必须以 removed 展示
         { path: 'AGENTS.md', kind: 'removed', isBinary: false, oldContent: 'old agents rules', newContent: '' },
-        // 两侧都有:提案侧剥除后最终效果是删除旧文件 → 转 removed 展示
         { path: 'node_modules/x.js', kind: 'modified', isBinary: false, oldContent: 'v1', newContent: 'v2', newSize: 2 },
       ] as never,
       computeExcludedOldSideRemovals: async () => [
@@ -996,7 +1002,7 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
 
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const applying = h.controller.apply(runId);
     await vi.waitFor(() => {
       expect(releaseApply).toBeDefined();
@@ -1022,7 +1028,7 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
 
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const applying = h.controller.apply(runId);
     await vi.waitFor(() => {
       expect(releaseApply).toBeDefined();
@@ -1073,7 +1079,7 @@ describe('LearnController 状态机', () => {
       updatedAt: 2,
     });
 
-    await h.controller.getProposalDiff('r1'); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff('r1');
     const applying = h.controller.apply('r1');
     await vi.waitFor(() => {
       expect(releaseApply).toBeDefined();
@@ -1103,9 +1109,8 @@ describe('LearnController 状态机', () => {
       createdAt: 1,
       updatedAt: 1,
     });
-    await h.controller.getProposalDiff('r1'); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff('r1');
 
-    // 市场安装占住同名共享锁 → apply fail-fast,提案放回 staging、run 仍可重试
     const releaseMarket = tryAcquireSkillInstallLock('my-skill', 'market-install')!;
     try {
       await expect(h.controller.apply('r1')).rejects.toMatchObject({ code: 'LEARN_BUSY' });
@@ -1122,7 +1127,6 @@ describe('LearnController 状态机', () => {
     expect(h.applyCalls).toHaveLength(0);
     expect(h.store.get('r1')!.status).toBe('awaiting-review');
 
-    // 不同名的市场安装不阻塞;同名锁释放后重试成功
     const releaseUnrelated = tryAcquireSkillInstallLock('unrelated-skill', 'market-install')!;
     try {
       const result = await h.controller.apply('r1');
@@ -1141,14 +1145,12 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
 
-    // 用户发了修订,模型开工(text 事件)但尚未 done —— staging 可能已被改写,
-    // 而 diff 面板展示的还是旧内容
     h.session.emit({ type: 'text', data: { text: 'rewriting…' } });
     await expect(h.controller.apply(runId)).rejects.toMatchObject({ code: 'LEARN_BUSY' });
     expect(h.applyCalls).toHaveLength(0);
 
     h.session.emit({ type: 'done' });
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const result = await h.controller.apply(runId);
     expect(result.name).toBe('my-skill');
   });
@@ -1163,7 +1165,7 @@ describe('LearnController 状态机', () => {
 
     h.session.emit({ type: 'account_usage', data: { remainingPercent: 50 } });
 
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const result = await h.controller.apply(runId);
     expect(result.name).toBe('my-skill');
   });
@@ -1203,7 +1205,7 @@ describe('LearnController 状态机', () => {
     await vi.waitFor(() => {
       expect(releaseRescan).toBeDefined();
     });
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const applying = h.controller.apply(runId);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(scanCallsWhileBlocked).toBe(1);
@@ -1211,8 +1213,6 @@ describe('LearnController 状态机', () => {
 
     h.setBeforeScan(null);
     releaseRescan!();
-    // rescan 落定后提案指纹已变(renamed-skill)—— 等待中的 apply 装的将是用户
-    // 没审查过的内容,按 reviewed 基线门拒绝;重新打开审查后才可落盘。
     await expect(applying).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
 
     await h.controller.getProposalDiff(runId);
@@ -1229,7 +1229,6 @@ describe('LearnController 状态机', () => {
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');
 
-    // staging 内容变了但没有 done(watcher 未重扫,指纹还是旧的)
     const tampered = `${SKILL_MD}\nEXTRA LINE NOT REVIEWED\n`;
     h.setScan({
       candidates: [
@@ -1241,17 +1240,16 @@ describe('LearnController 状态机', () => {
         },
       ],
     });
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     await expect(h.controller.apply(runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
     expect(h.applyCalls).toHaveLength(0);
 
-    // 走完一轮 done → 重扫更新指纹 → 同内容可应用
     const fpBefore = h.store.get(runId)!.proposalFingerprint;
     h.session.emit({ type: 'done' });
     await vi.waitFor(() => {
       expect(h.store.get(runId)!.proposalFingerprint).not.toBe(fpBefore);
     });
-    await h.controller.getProposalDiff(runId); // 登记 reviewed 基线(apply 前置门)
+    await h.controller.getProposalDiff(runId);
     const result = await h.controller.apply(runId);
     expect(result.name).toBe('my-skill');
   });
@@ -1300,10 +1298,8 @@ describe('LearnController 状态机', () => {
     await h.waitForStatus(runId, 'awaiting-review');
 
     await h.controller.getProposalDiff(runId);
-    // 只 fingerprint 第一个候选的话,这次改动检测不到(Codex review 场景)
     fps.set(claudeDir, 'B2');
     await expect(h.controller.apply(runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
-    // 重新审查后基线刷新,可正常应用
     await h.controller.getProposalDiff(runId);
     const result = await h.controller.apply(runId);
     expect(result.name).toBe('my-skill');
@@ -1496,9 +1492,7 @@ describe('LearnController 状态机', () => {
     await h.waitForStatus(runId, 'distilling');
     expect(h.session.sent[0]).toContain('THE CURRENT CONVERSATION');
     expect(h.session.sent[0]).toContain('run pnpm test first');
-    // 会话全文即个人上下文 ⇒ personal(即使检索/画像都空)
     expect(h.store.get(runId)!.usedSessionEvidence).toBe(true);
-    // 空 query 不触发主题检索
     expect(searchSpy).not.toHaveBeenCalled();
     h.session.emit({ type: 'done' });
     await h.waitForStatus(runId, 'awaiting-review');

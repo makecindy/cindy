@@ -4,10 +4,6 @@ import { randomUUID } from 'node:crypto';
 
 const MARKER = 'resume-interrupted-tasks-on-startup.json';
 
-/**
- * Request one startup pass that resumes tasks interrupted by an application update.
- * Returns a cancellation callback that clears only this marker when a relaunch aborts.
- */
 export function requestStartupInterruptedResumeMarker(userDataDir: string): (() => void) | undefined {
   const file = path.join(userDataDir, MARKER);
   const temporary = `${file}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
@@ -22,17 +18,18 @@ export function requestStartupInterruptedResumeMarker(userDataDir: string): (() 
     fs.writeFileSync(temporary, contents, { mode: 0o600 });
     fs.renameSync(temporary, file);
   } catch {
-    try { fs.unlinkSync(temporary); } catch { /* best effort */ }
+    try { fs.unlinkSync(temporary); } catch { }
     return undefined;
   }
   return () => {
     try {
       if (fs.readFileSync(file, 'utf8') === contents) fs.unlinkSync(file);
     } catch {
-      /* best effort */
     }
   };
 }
+
+const latchedMarkers = new Map<string, { requested: boolean; rendererConsumed: boolean }>();
 
 export function consumeStartupInterruptedResumeMarker(userDataDir: string): boolean {
   const file = path.join(userDataDir, MARKER);
@@ -44,4 +41,24 @@ export function consumeStartupInterruptedResumeMarker(userDataDir: string): bool
   } catch {
     return false;
   }
+}
+
+export function latchStartupInterruptedResumeMarker(userDataDir: string): boolean {
+  const existing = latchedMarkers.get(userDataDir);
+  if (existing) return existing.requested;
+  const requested = consumeStartupInterruptedResumeMarker(userDataDir);
+  latchedMarkers.set(userDataDir, { requested, rendererConsumed: false });
+  return requested;
+}
+
+export function consumeLatchedStartupInterruptedResumeMarkerForRenderer(userDataDir: string): boolean {
+  const requested = latchStartupInterruptedResumeMarker(userDataDir);
+  const entry = latchedMarkers.get(userDataDir);
+  if (!requested || !entry || entry.rendererConsumed) return false;
+  entry.rendererConsumed = true;
+  return true;
+}
+
+export function resetStartupInterruptedResumeMarkerLatchForTests(): void {
+  latchedMarkers.clear();
 }

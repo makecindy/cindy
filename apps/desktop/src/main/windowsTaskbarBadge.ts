@@ -6,7 +6,6 @@ import { loadWindowsTaskbarNative, type WindowsTaskbarNative } from './windowsTa
 const log = createLogger('windowsTaskbarBadge');
 const states = new WeakMap<BrowserWindow, BadgeState>();
 
-/** The latest projection survives addon loading and Shell/DPI changes, never an old count. */
 interface BadgeState {
   count: number;
   description: string;
@@ -55,8 +54,6 @@ function warnOnce(state: BadgeState, error: unknown): void {
 function paint(win: BrowserWindow, state: BadgeState): void {
   if (state.native) {
     try {
-      // One HICON is shared by all taskbars. Render for the densest display so
-      // none has to upscale; the Shell can downsample on lower-DPI monitors.
       const scale = Math.min(8, Math.max(1, ...screen.getAllDisplays().map((d) => d.scaleFactor)));
       state.native.setOverlayIcon(
         win.getNativeWindowHandle(),
@@ -66,8 +63,6 @@ function paint(win: BrowserWindow, state: BadgeState): void {
       return;
     } catch (error) {
       warnOnce(state, error);
-      // A Shell restart can temporarily reject COM calls. Keep the bridge for
-      // the next projection or TaskbarButtonCreated event, with no retry loop.
     }
   }
   try {
@@ -83,7 +78,6 @@ function paint(win: BrowserWindow, state: BadgeState): void {
       const message = native.taskbarButtonCreatedMessage();
       if (message) {
         win.hookWindowMessage(message, () => {
-          // Paint after Electron's own handling of the Shell message completes.
           setImmediate(() => {
             if (!win.isDestroyed()) paint(win, state);
           });

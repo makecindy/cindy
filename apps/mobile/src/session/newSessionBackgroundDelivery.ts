@@ -19,7 +19,6 @@ interface DeliveryWindow {
 
 const windows = new Map<string, DeliveryWindow>();
 
-/** One bounded execution window for an explicit, already persisted first send. */
 export function beginNewSessionBackgroundDelivery(
   owner: MobileAuthOwnerGeneration,
   deviceId: string,

@@ -1,0 +1,161 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Crypto from 'expo-crypto';
+import { fetch as expoFetch } from 'expo/fetch';
+import i18n from 'i18next';
+import { useSyncExternalStore } from 'react';
+import { AppState, Platform } from 'react-native';
+import { readPrivacyConsentPermission } from '@/analytics/analyticsConsentStore';
+import { APP_BINARY_VERSION, AUTH_REGION, IS_TESTFLIGHT_BUILD } from '@/config/env';
+import { isTestFlightBuild } from '@/platform/appDistribution';
+import { hydrateBetaChannel, isBetaChannel, subscribeBetaChannel } from '@/update/betaChannelStore';
+import { hydrateCanaryChannel, isCanaryChannel, subscribeCanaryChannel } from '@/update/canaryChannelStore';
+import { startSevereJsStallMonitor } from './jsStallWatchdog';
+import { setStructuredDiagnosticSink } from './structuredDiagnosticEvents';
+import {
+  createMobileStructuredDiagnostics,
+  type AutoDiagnosticsAuthScope,
+  type AutoDiagnosticsState,
+  type DiagnosticActionResult,
+  type DiagnosticFetch,
+  type MobileStructuredDiagnostics,
+} from './structuredDiagnostics';
+
+const NETWORK_TYPES = new Set(['wifi', 'cellular', 'ethernet', 'vpn', 'bluetooth', 'wimax', 'other', 'none', 'unknown']);
+
+let networkType = 'unknown';
+let channelStoresReady = false;
+let testFlightKnown = false;
+let nativeTestFlight = false;
+let channelPreparation: Promise<void> | null = null;
+let deviceLinkStatus: string | null = null;
+let controller: MobileStructuredDiagnostics | null = null;
+let activeStarts = 0;
+
+function scheduleTimer(callback: () => void, delayMs: number): () => void {
+  const timer = setTimeout(callback, delayMs);
+  return () => clearTimeout(timer);
+}
+
+const diagnosticFetch: DiagnosticFetch = (url, init) => expoFetch(url, init);
+
+function getController(): MobileStructuredDiagnostics {
+  controller ??= createMobileStructuredDiagnostics({
+    queueStorage: AsyncStorage,
+    preferenceStorage: AsyncStorage,
+    rawTarget: process.env.EXPO_PUBLIC_CINDY_LOG_UPLOAD_TARGET ?? '',
+    region: AUTH_REGION,
+    platform: Platform.OS === 'ios' ? 'ios' : 'android',
+    appVersion: APP_BINARY_VERSION,
+    osVersion: String(Platform.Version),
+    fetch: diagnosticFetch,
+    randomBytes: Crypto.getRandomBytes,
+    randomId: Crypto.randomUUID,
+    now: Date.now,
+    scheduleTimer,
+    readChannel: () => (channelStoresReady && testFlightKnown
+      ? {
+        isTestFlight: IS_TESTFLIGHT_BUILD || nativeTestFlight,
+        isBeta: isBetaChannel(),
+        isCanary: isCanaryChannel(),
+        appVersion: APP_BINARY_VERSION,
+      }
+      : null),
+    readUploadPermission: readPrivacyConsentPermission,
+    getLocale: () => i18n.resolvedLanguage ?? i18n.language ?? null,
+    readSnapshotCounters: () => ({
+      appState: AppState.currentState ?? 'unknown',
+      networkType,
+      ...(deviceLinkStatus ? { status: deviceLinkStatus } : {}),
+    }),
+    startStallMonitor: startSevereJsStallMonitor,
+  });
+  return controller;
+}
+
+function prepareChannel(): Promise<void> {
+  if (channelPreparation) return channelPreparation;
+  void isTestFlightBuild().then((value) => {
+    nativeTestFlight = value === true;
+    testFlightKnown = true;
+    getController().refreshDefault();
+  }).catch(() => undefined);
+  channelPreparation = Promise.allSettled([hydrateBetaChannel(), hydrateCanaryChannel()]).then(() => {
+    channelStoresReady = true;
+  });
+  return channelPreparation;
+}
+
+function normalizeNetworkType(value: unknown): string {
+  const lowered = typeof value === 'string' ? value.toLowerCase() : 'unknown';
+  return NETWORK_TYPES.has(lowered) ? lowered : 'other';
+}
+
+export function startMobileStructuredDiagnostics(): () => void {
+  const diagnostics = getController();
+  activeStarts += 1;
+  let stopped = false;
+  setStructuredDiagnosticSink((input) => {
+    diagnostics.record(input);
+  });
+  void prepareChannel()
+    .then(() => (stopped ? undefined : diagnostics.start()))
+    .then(() => {
+      if (!stopped) diagnostics.refreshDefault();
+    })
+    .catch(() => undefined);
+  const appState = AppState.addEventListener('change', (next) => diagnostics.handleAppStateChange(next));
+  const unsubscribeBeta = subscribeBetaChannel(() => diagnostics.refreshDefault());
+  const unsubscribeCanary = subscribeCanaryChannel(() => diagnostics.refreshDefault());
+  let network: { remove(): void } | undefined;
+  const applyNetwork = (state: { isConnected?: boolean | null; isInternetReachable?: boolean | null; type?: unknown }) => {
+    networkType = normalizeNetworkType(state.type);
+    diagnostics.setOnline(state.isConnected !== false && state.isInternetReachable !== false);
+  };
+  void import('expo-network').then(({ addNetworkStateListener, getNetworkStateAsync }) => {
+    if (stopped) return;
+    network = addNetworkStateListener(applyNetwork);
+    void getNetworkStateAsync().then((state) => {
+      if (!stopped) applyNetwork(state);
+    }).catch(() => undefined);
+  }).catch(() => undefined);
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    activeStarts -= 1;
+    if (activeStarts === 0) setStructuredDiagnosticSink(null);
+    appState.remove();
+    unsubscribeBeta();
+    unsubscribeCanary();
+    network?.remove();
+  };
+}
+
+export function setMobileDiagnosticsAuthScope(scope: AutoDiagnosticsAuthScope): void {
+  getController().setAuthScope(scope);
+}
+
+export function setMobileDiagnosticsDeviceLinkStatus(status: string | null): void {
+  deviceLinkStatus = status;
+}
+
+export function markMobileStartupEndpointsResolved(): void {
+  testFlightKnown = true;
+  getController().refreshDefault();
+}
+
+export function useAutoDiagnosticsState(): AutoDiagnosticsState {
+  const diagnostics = getController();
+  return useSyncExternalStore(diagnostics.subscribe, diagnostics.getState, diagnostics.getState);
+}
+
+export function setAutoDiagnosticsEnabled(enabled: boolean): Promise<boolean> {
+  return getController().setUserEnabled(enabled);
+}
+
+export function sendAutoDiagnosticsSnapshot(): Promise<DiagnosticActionResult> {
+  return getController().sendSnapshot();
+}
+
+export function uploadStructuredDiagnosticRecord(): Promise<DiagnosticActionResult> {
+  return getController().uploadRecord();
+}

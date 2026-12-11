@@ -163,27 +163,20 @@ describe('ordinary Claude idle runtime release', () => {
     await vi.advanceTimersByTimeAsync(120_000); expect(f.deps.close).toHaveBeenCalledOnce();
   });
 
-  // Regression: unanswered pending async questions previously reset state.since on every scan and
-  // pinned idle CLI subprocesses indefinitely. Pending questions must only extend the idle cap
-  // to Math.max(base * 4, 120)m without resetting state.since, while answer_in_flight stays blocked.
-  // Entry: createClaudeIdleReleaseWatcher; tier: unit.
   it('releases idle sessions with pending async questions after the bounded cap while keeping answer_in_flight protected', async () => {
     const f = fixture();
     vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
       questions: [{ request_id: 'q-pending', question: 'Still waiting?', status: 'pending' }],
     });
     await f.watcher.scanNow();
-    // Repeated scans before 120m must preserve the session AND not reset state.since.
     f.advance(30); await f.watcher.scanNow();
     f.advance(60); await f.watcher.scanNow();
     f.advance(29); await f.watcher.scanNow();
     expect(f.deps.close).not.toHaveBeenCalled();
-    // At 120m total idle (30 + 60 + 29 + 1), the bounded cap triggers release.
     f.advance(1); await f.watcher.scanNow();
     expect(f.deps.close).toHaveBeenCalledOnce();
     f.watcher.stop();
 
-    // answer_in_flight actively delivering a user answer must never be reclaimed past 120m.
     const inFlight = fixture();
     vi.mocked(inFlight.session.manageAsyncUserQuestions).mockReturnValue({
       questions: [{ request_id: 'q-flight', question: 'Answering', status: 'answer_in_flight' }],
@@ -292,11 +285,9 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       const eligible = db.prepare(ORDINARY_PLUGIN_ENGINE_TASK_SQL);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
 
-      // Active short-interval schedule (e.g. 5m PR follow-up) keeps the ACP runtime warm.
       db.exec(`INSERT INTO schedules VALUES ('s-short', 'task', 'active', 0, 300000, NULL, NULL)`);
       expect(eligible.get('task', 'native-history')).toBeUndefined();
 
-      // Paused, expired, manual, or slow (>60m, no event trigger) schedules do not block reclamation.
       db.exec(`UPDATE schedules SET status = 'paused' WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
       db.exec(`UPDATE schedules SET status = 'expired' WHERE id = 's-short'`);
@@ -306,7 +297,6 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       db.exec(`UPDATE schedules SET manual = 0, interval_ms = ${PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS + 1} WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
 
-      // Active PR-triggered and webhook-triggered schedules keep the ACP runtime warm even without a short interval.
       db.exec(`UPDATE schedules SET interval_ms = NULL, pr_trigger = '{"repo":"o/r","pr":1}' WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toBeUndefined();
       db.exec(`UPDATE schedules SET pr_trigger = NULL, webhook_trigger = '{"enabled":true}' WHERE id = 's-short'`);
@@ -408,16 +398,12 @@ it.each([false, true])('preserves task data and resumes native identity after re
     now: () => now, released: vi.fn(), warn: log.warn,
   });
   try {
-    // Real Session cards must remain answerable across idle scans. Closing an
-    // apparently idle Session used to expire them even without a running turn.
     first.setInteractionListener(() => new Promise(() => {}));
     const question = first.askUserQuestionAsync([{ question: 'Keep working?' }]);
     await watcher.scanNow(); now = 30 * 60_000; await watcher.scanNow();
     expect(handles[0].close).not.toHaveBeenCalled();
     expect(first.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(1);
     first.manageAsyncUserQuestions({ action: 'withdraw', request_ids: [question.request_id], reason: 'Resolved in test' });
-    // The watcher must still delegate its final atomic check to Session while
-    // an otherwise invisible host RPC (compact / rewind) is in flight.
     handles[0].hasPendingHostOperation = () => true;
     now += 30 * 60_000; await watcher.scanNow();
     expect(handles[0].close).not.toHaveBeenCalled();
@@ -437,7 +423,6 @@ it.each([false, true])('preserves task data and resumes native identity after re
     expect(rows.get('task')).toEqual(stored);
     expect(storage.delete).not.toHaveBeenCalled();
     expect(removeAttachmentsAndWorkspace).not.toHaveBeenCalled();
-    // The host lazy-send path reads persisted metadata before invoking Maker.createSession.
     const persisted = (await maker.getSessionMeta('task'))!;
     const resumed = await maker.createSession({ ...opts, resumeSessionId: persisted.sdkSessionId });
     expect(resumed).not.toBe(first);
@@ -505,7 +490,6 @@ it('keeps a real Codex Session while native work lives, then releases and resume
   try {
     await watcher.scanNow(); now = 30 * 60_000; await watcher.scanNow();
     expect(handles[0].close).not.toHaveBeenCalled();
-    // A probe that cannot answer is treated as busy by Session itself.
     liveWork = async () => { throw Error('terminal list unavailable'); };
     now += 30 * 60_000; await watcher.scanNow();
     expect(handles[0].close).not.toHaveBeenCalled();
@@ -528,10 +512,6 @@ it('keeps a real Codex Session while native work lives, then releases and resume
   }
 });
 
-// Plugin engine (ACP) tasks: each holds one engine process that never exited when idle, so every
-// task ever opened kept its process (2026-11-25). Release goes through
-// real Maker/Session: a runtime whose agent cannot reopen the conversation, or does not say, is
-// kept; a reopenable one is released and the next send resumes the same native session.
 it.each([
   { name: 'cannot reopen', canResume: false, released: false },
   { name: 'does not say', canResume: undefined, released: false },
@@ -600,9 +580,6 @@ it.each([
   }
 });
 
-// The input gates every idle-release watcher reads, shared by the desktop and the Node Host,
-// against the real input coordinator: a queue that cannot be restored, a restored follow-up
-// and a queued auto-resume each keep the runtime; an empty restored queue does not.
 describe('idle release input gates', () => {
   const queued = (clientId: string, patch: Partial<AgentInputQueuedMessage> = {}): AgentInputQueuedMessage => ({
     clientId, text: 'next', persistedContent: 'next', model: 'claude-opus-4-7', effort: 'medium',
@@ -643,9 +620,6 @@ describe('idle release input gates', () => {
   });
 });
 
-// The ordinary-task check and the runtime close the desktop and the Node Host share: the check asks
-// the database the caller reads now with the engine's SQL; the close retires only an idle current
-// runtime, except when retrying a close that failed into error.
 describe('idle release shared check and close', () => {
   it('checks ordinary scope with the given SQL and closes idle-only unless retrying an error', async () => {
     const queryOne = vi.fn(async (_sql: string, params?: unknown[]) => (params?.[0] === 'task' ? { id: 'task' } : undefined));

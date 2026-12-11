@@ -1,22 +1,3 @@
-/**
- * PiAgent × cindy-bridge 端到端集成测试 —— 证明「模型经桥调 cindy MCP 工具」
- * 与「ask 权限门放行/拒绝」两条链真通。
- *
- * 拓扑(全本地,无网络):
- *   真 pi 二进制  ──RPC──▶ PiAgent
- *        │ HTTP(streamable MCP, SDK) ──▶ 假 MCP server(覆盖多 server、多参数形状与同名工具)
- *        │ HTTP(anthropic SSE)       ──▶ 假网关(脚本化三轮:先发现、再经稳定网关调用，
- *        │                                拿到真实 tool_result 后再出最终 text)
- *   PiAgent.interactionResolver ◀── extension_ui_request(权限询问)
- *
- * 断言:
- *   1. 模型启动面只有两个稳定网关 schema，不再含每个 mcp__<server>__<tool>
- *   2. list_tools → call_tool 真正打到假 MCP server，多工具连续调用仍全部可达
- *   3. ask 档下 Host 仍看到真实 MCP identity；allow/deny 与错误修正链保持成立
- *
- * pi 二进制缺失时 skip。
- */
-
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdtempSync, existsSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { buildBotReferenceHref, projectAgentFacingText } from '@cindy/maker-shared/agent-input-projection';
 import piSystemPrompt from '../../../../../../apps/desktop/src/main/maker-host/pi-system-prompt.md?raw';
 
 import { createXdtHelperMcpServer } from '../../../../../lizi-mcps/src/lizi_xdtHelperMcpServer.js';
@@ -186,6 +168,24 @@ function latestToolResultContent(request: Record<string, unknown>): string {
 
 function scriptedAnthropicTurn(requestBody: string): string {
   const toolResultCount = countToolResults(requestBody);
+  if (requestBody.includes('buddy-reference-fixture')) {
+    const request = JSON.parse(requestBody);
+    const userText = (request.messages as Array<{ role: string; content: unknown }>).
+      filter(message => message.role === 'user').flatMap(message => typeof message.content === 'string'
+        ? [message.content] : Array.isArray(message.content)
+          ? message.content.filter(block => block.type === 'text').map(block => block.text as string) : []).join('\n');
+    if (userText.includes('Only report their status.')) return anthropicTextTurn(1, 'The buddies are idle.');
+    if (toolResultCount === 0) return anthropicToolTurn(1, 'cindy_mcp_list_tools', {
+      server: 'cindy_helper', tool: 'call_tool',
+    });
+    const calls = [...userText.matchAll(/server="cindy_helper", tool="call_tool", and args=(\{[^\n]+\}\}) once/g)]
+      .map(match => JSON.parse(match[1]));
+    const next = calls[toolResultCount - 1];
+    return next ? anthropicToolTurn(toolResultCount + 1, 'cindy_mcp_call_tool', {
+      server: 'cindy_helper', tool: 'call_tool',
+      args: { ...next, args: { ...next.args, message: 'Isolated fixture greeting' } },
+    }) : anthropicTextTurn(toolResultCount + 1, 'Fixture delivery finished.');
+  }
   if (requestBody.includes('hand off simulator QR directly')) {
     return toolResultCount === 0
       ? anthropicToolTurn(1, 'request_input_handoff', { purpose: 'Scan to sign in', image: 'simulator-qr.png' })
@@ -208,14 +208,9 @@ function scriptedAnthropicTurn(requestBody: string): string {
     const step = calls[toolResultCount];
     return step ? anthropicToolTurn(toolResultCount + 1, step.name, step.input) : anthropicTextTurn(toolResultCount + 1, 'Controls verified');
   }
-  // #10691: malformed plugin calls -> actionable feedback -> corrected calls.
-  // This scripts model output; it tests real Pi routing, not model decision quality.
   if (requestBody.includes('correct plugin gateway arguments')) {
     const request = JSON.parse(requestBody) as { system?: Array<{ text?: string }> };
     const system = (request.system ?? []).map(part => part.text ?? '').join('\n');
-    // Consume the published wire example from the actual model request. A
-    // missing/misnested example must fail at the real gateway, not merely at a
-    // source-text assertion. This does not simulate an LLM's selection quality.
     const example = system.match(/\{"server":"[^"]+","tool":"[^"]+","args":\{"ghost_id":"[^"]+"\}\}/)?.[0];
     const infoCall = example ? JSON.parse(example) as { server: string; tool: string; args: Record<string, unknown> }
       : { server: 'cindy', tool: 'ghost_info', args: {} };
@@ -364,9 +359,6 @@ function scriptedAnthropicTurn(requestBody: string): string {
       : anthropicTextTurn(2, 'unavailable servers reported');
   }
   if (requestBody.includes('parallel uninspected double call')) {
-    // 同一轮 message 里并行发两个未披露调用：pi 会先依次跑完两个 tool_call hook
-    // （都看到未披露 → 都跳过权限），再依次执行两个 execute。回归 zqchris 指出的
-    // TOCTOU 口子：第二个 execute 不能因为「此时已披露」就在没问过用户的情况下执行。
     if (toolResultCount === 0) {
       return anthropicParallelToolTurn(1, [
         { name: 'cindy_mcp_call_tool', input: { server: 'cindy_echo', tool: 'echo', args: { text: 'parallel-a' } } },
@@ -439,6 +431,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   let agentHome = '';
   const orcaCalls: Array<Record<string, unknown>> = [];
   const controlCalls: Array<Record<string, unknown>> = [];
+  const buddyReferenceDeliveries: Array<{ targetSessionId: string; message: string }> = [];
   const handoffCalls: Array<Record<string, unknown>> = [];
   const pluginWireCalls: Array<{ name: string; arguments: unknown }> = [];
   let controlSize = 16;
@@ -450,8 +443,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   const contactsLookupCalls: Array<{ query: string }> = [];
   const teammateLookupCalls: Array<Record<string, unknown>> = [];
   const botMemoryCalls: Array<Record<string, unknown>> = [];
-  // 记录假 MCP server 收到的请求 URL —— 断言真 pi(经 cindy-bridge fetch)把
-  // host 下发的 `?session=<id>` 原样带到每个 MCP 请求上(orca 身份路由的 pi 侧半)。
   const seenMcpUrls: string[] = [];
   const seenRemoteHeaders: Array<{ authorization?: string; apiKey?: string }> = [];
   const paginatedListCursors: Array<string | undefined> = [];
@@ -469,7 +460,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   beforeAll(async () => {
     agentHome = mkdtempSync(path.join(tmpdir(), 'pi-mcp-int-'));
 
-    // 假网关:按 user prompt + tool_result 数量脚本化发现、调用、纠错与终答。
     gateway = createServer(async (req, res) => {
       const body = await readBody(req);
       modelRequestBodies.push(body);
@@ -481,7 +471,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     const gAddr = gateway.address();
     if (typeof gAddr === 'object' && gAddr) gatewayUrl = `http://127.0.0.1:${gAddr.port}`;
 
-    // 假 MCP server(streamable-HTTP + bearer + 多路工具),与 codexHttpBridge 同构。
     mcpHttp = createServer(async (req: IncomingMessage, res: ServerResponse) => {
       seenMcpUrls.push(req.url ?? '');
       const auth = req.headers.authorization ?? '';
@@ -657,7 +646,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
             }],
           };
         } else if (body.method === 'tools/call') {
-          // 超过 50ms startup budget 后才回工具结果，证明探测完成后切回长 request budget。
           await new Promise((resolve) => setTimeout(resolve, 120));
           const text = body.params?.arguments?.text;
           echoCalls.push({ text });
@@ -667,8 +655,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         }
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         res.write(`event: message\r\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result })}\r\n\r\n`);
-        // 合法 Streamable HTTP server 可在返回当前 response 后继续保持 SSE 流；client
-        // 必须在 event 到达时返回并取消流，而不是等待这里结束。
         await new Promise((resolve) => setTimeout(resolve, 250));
         if (!res.destroyed && !res.writableEnded) res.end();
         return;
@@ -697,7 +683,13 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         return;
       }
       if (req.url?.includes('/controls')) {
-        const server = createXdtHelperMcpServer({ inputHandoff: {
+        const server = createXdtHelperMcpServer({
+          sendToSession: async input => {
+            if (!input.targetSessionId?.startsWith('buddy-reference-fixture-')) throw new Error('Unexpected fixture recipient');
+            buddyReferenceDeliveries.push({ targetSessionId: input.targetSessionId, message: input.message });
+            return { ok: true, targetSessionId: input.targetSessionId, agentKind: 'pi', wakeKind: 'queued',
+              targetTitle: null, targetLastUserSendAt: null };
+          }, inputHandoff: {
           start: async () => ({ ok: true, requestId: 'window-handoff' }),
           startImage: async (_context, input) => {
             handoffCalls.push({ ...input });
@@ -902,12 +894,8 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
           { id: 'pi-test-model', displayName: 'Pi Test', contextWindow: 200_000, efforts: [], defaultEffort: null },
         ],
       },
-      // 本 fixture 的假网关只实现 Anthropic Messages；协议路由由独立 Responses 集成覆盖。
       resolvePiGatewayModelApi: () => 'anthropic-messages',
       resolvePiAgentHome: () => agentHome,
-      // host MCP bridge 出口:指向本测试的假 MCP server。把 ctx.sessionId 打进
-      // `?session=` —— 既验 PiAgent.startSession 把 opts.sessionId 透传进 ctx,
-      // 又让假 server 能观察到真 pi 是否原样转发该 query(见 seenMcpUrls 断言)。
       preparePiExtraSpawnConfig: async (_providers, ctx): Promise<PiExtraSpawnConfig> => {
         if (bridgeMode === 'plugins') return {
           mcpBridge: { token: MCP_TOKEN, servers: [{ name: 'cindy', url: mcpUrl + '/plugins' }] },
@@ -916,8 +904,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
           mcpBridge: { token: MCP_TOKEN, servers: [{ name: 'cindy_helper', url: mcpUrl + '/controls' }] },
         };
         if (bridgeMode === 'recovery') {
-          // #10775: one startup descriptor repeats a server. A second identity
-          // at the same endpoint uses its own credential and must connect too.
           const server = { name: 'recovery', url: mcpUrl + '/recovery' };
           return {
             mcpBridge: { token: MCP_TOKEN, servers: [server, server, {
@@ -932,7 +918,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         if (bridgeMode === 'remote') {
           return {
             mcpBridge: {
-              // 故意给一个错误的 local token，证明 direct remote 不会把它当 Authorization。
               token: 'must-not-be-sent-to-remote',
               servers: [{
                 name: 'cindy_echo',
@@ -1099,8 +1084,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         | 'plugins' | 'controls' | 'local' | 'orca' | 'local-multi' | 'bot-memory' | 'remote' | 'remote-sse' | 'remote-paginated' | 'recovery' = 'local',
     prompt = 'call the echo tool',
     localHostOnly: boolean | 'native' = false,
-    // 披露记录按 sessionId 落盘，所以要真正走到「首次未披露」必须给独立会话；
-    // 否则同文件前序用例已落盘的披露会让首次调用直接执行，掩盖门的行为。
     sessionId = `mcp-itest-${permissionMode}`,
   ): Promise<{
     events: AgentEvent[];
@@ -1152,8 +1135,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     }
   }
 
-  // #10691 integration: Pi native validation -> production bridge/approval hook
-  // -> SDK MCP. Assert raw tools/call, not just handlers: SDK errors happen earlier.
   it.each(['ask', 'bypassPermissions'] as const)('corrects plugin wrappers without dispatching or approving invalid calls (%s)', { timeout: 90_000 }, async mode => {
     pluginWireCalls.length = 0;
     const approvals: Array<{ toolName: string; input: unknown }> = [];
@@ -1178,19 +1159,13 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     expect(latestToolResultContent(requests.at(-1)!)).toContain('CALENDARS[primary]');
     expect((requests[0].system as Array<{ text?: string }>).map(part => part.text ?? '').join('\n'))
       .toContain(piSystemPrompt.trim());
-    // Tool definitions and the system prefix stay stable for the whole task.
     for (const request of requests) {
       expect(request.tools).toEqual(requests[0].tools);
       expect(request.system).toEqual(requests[0].system);
     }
   });
 
-  // Integration: public native MCP registration must connect the existing HTTP
-  // fixture and withdrawal must remove it from the native active declarations.
   it('registers and removes an HTTP server through the native tool catalog', { timeout: 30_000 }, async () => {
-    // A native user package keeps Pi's normal built-in extension discovery on.
-    // The default isolated fixture uses --no-extensions and has no MCP consumer;
-    // registration alone does not promise an asynchronous connection.
     const packageRoot = path.join(agentHome, 'catalog-user-package');
     mkdirSync(packageRoot, { recursive: true });
     writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ name: 'catalog-fixture', version: '1.0.0', pi: { extensions: ['index.mjs'] } }));
@@ -1199,7 +1174,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     const handle = await new PiAgent({ ...buildDeps('local', recordingLogger(diagnostics)), resolvePiNativePackagePaths: async () => [packageRoot] }).startSession({ sessionId: 'native-mcp-catalog', workingDir: agentHome,
       model: 'pi-test-model', permissionMode: 'bypassPermissions' });
     try {
-      // Enter a normal turn so Pi has fired session_start for its MCP consumer.
       const initialized = (async () => { for await (const event of handle.events()) {
         if (event.type === 'error') throw new Error(JSON.stringify(event.data));
         if (event.type === 'done') return;
@@ -1221,10 +1195,34 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     } finally { await handle.close(); }
   });
 
-  // Integration: the real Pi binary must traverse both discovery layers with
-  // the production helper schemas. Scripted model only; no claim of model choice quality.
-  // #10721: an unmatched query at either layer must explain which existing filter to try.
-  // The adjacent successful search only exercises matching, not recovery.
+  it.each([1, 2, 0])('executes projected buddy calls through real Pi with a scripted model (%s recipients)', { timeout: 90_000 }, async recipients => {
+    buddyReferenceDeliveries.length = 0;
+    const count = recipients || 2;
+    const chips = Array.from({ length: count }, (_, index) => {
+      const botId = `buddy-reference-fixture-${index}`;
+      return { botId, href: buildBotReferenceHref(botId) };
+    });
+    const text = chips.map(chip => `[Buddy](${chip.href})`).join(' ') +
+      (recipients ? ' Send each buddy a short greeting.' : ' Only report their status.');
+    const agentReferences = chips.map(chip => {
+      const wire = `[Buddy](${chip.href})`;
+      return { kind: 'bot' as const, start: text.indexOf(wire), end: text.indexOf(wire) + wire.length,
+        ...chip, name: 'Fixture buddy', hostSnapshot: { availability: 'ready' as const, activity: 'idle' as const,
+          activeDelegations: 0, mainSessionId: chip.botId } };
+    });
+    const prompt = projectAgentFacingText({ text, agentReferences, sendToSession: { agentKind: 'pi', supportsRemote: false } });
+    const approvals: string[] = [];
+    const { requests } = await runOneTurn('ask', async request => {
+      if (request.kind === 'permission') approvals.push(request.toolName);
+      return { kind: 'permission', behavior: 'allow' };
+    }, 'controls', prompt, false, `buddy-reference-fixture-caller-${recipients}`);
+    expect(buddyReferenceDeliveries).toEqual(chips.slice(0, recipients).map(chip => ({
+      targetSessionId: chip.botId, message: 'Isolated fixture greeting',
+    })));
+    expect(approvals).toEqual(Array.from({ length: recipients }, () => 'mcp__cindy_helper__call_tool'));
+    if (recipients) expect(latestToolResultContent(requests.at(-1)!)).toContain('queued');
+  });
+
   it('discovers and calls Cindy controls through the real Pi gateway', { timeout: 90_000 }, async () => {
     controlCalls.length = 0; controlSize = 16;
     const approvals: string[] = [];
@@ -1251,9 +1249,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     expect(events.some(event => event.type === 'text' && (event.data as { text?: string }).text?.includes('Controls verified'))).toBe(true);
   });
 
-  // Integration: production helper -> real Pi bridge -> host callback. The old
-  // gateway-only entry required discovery and had no image schema; verify direct
-  // discovery and real permission identity, not online model selection quality.
   it('calls screenshot handoff directly with its real MCP permission identity', { timeout: 90_000 }, async () => {
     handoffCalls.length = 0;
     const approvals: string[] = [];
@@ -1289,8 +1284,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     expect(requestBodies.at(-1)).toContain('writes=' + recoveryWrites);
   });
 
-  // PR2 integration: Pi has no private Worker schema. Exercise the real shared schema through
-  // tools/list, schema disclosure, approval identity, tools/call, and the resulting model input.
   it('preserves new_worktree and spawn metadata through the dynamic Orca MCP gateway', {timeout: 90_000}, async () => {
     orcaCalls.length = 0;
     const approvals: Array<{toolName: string; input: unknown}> = [];
@@ -1311,10 +1304,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     expect(startupNames).not.toContain('mcp__cindy_orca__create_worker');
   });
 
-  // 测试价值：真实 Pi 的启动工具面与调用链均受本机伙伴权限约束；旧 MCP 测试保留原生工具。
-  // 最小输入：独立客户端的 echo；tier integration，真实二进制与本机 socket，无供应商网络。
-  // 2026-10-22 维护者裁决：两种工具策略均保留 Cindy 装配与原生 preset，仍不装载私人记忆。
-  // 通过实际模型请求验证追加段与多次工具调用的稳定前缀，不读取生产源码或复制提示词常量。
   it('local client tool isolation exposes only the client gateway and executes its tool', { timeout: 90_000 }, async () => {
     echoCalls.length = 0;
     const { requests, events, requestBodies } = await runOneTurn('bypassPermissions', async () => ({kind:'permission',behavior:'allow'}), 'local', 'local host tool isolation', true);
@@ -1328,8 +1317,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     expect(events.some(e=>e.type==='text' && (e.data as {text?:string}).text?.includes('Client tool complete'))).toBe(true);
   });
 
-  // core-product-principles §3.1 / pi-harness §3.1: explicitly selecting native
-  // execution preserves Pi's tools; application MCP isolation is not a safety downgrade.
   it('keeps native Pi tools when an application explicitly selects native execution', { timeout: 90_000 }, async () => {
     echoCalls.length = 0;
     const { requests, requestBodies } = await runOneTurn('bypassPermissions', async () => ({ kind: 'permission', behavior: 'allow' }), 'local', 'local host tool isolation', 'native');
@@ -1384,8 +1371,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         'cindy_mcp_call_tool',
       ]);
 
-      // 真 pi(经 cindy-bridge)必须把 host 下发的 `?session=<sessionId>` 原样带到
-      // MCP 请求上 —— 这是 orca 身份路由能在真 pi 上生效的 pi 侧前提。
       expect(seenMcpUrls.length).toBeGreaterThan(0);
       expect(seenMcpUrls.every((u) => u.includes('session=mcp-itest-ask'))).toBe(true);
 
@@ -1422,8 +1407,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
           expect(blocks[1].source).toMatchObject({ type: 'base64', media_type: 'image/png' });
           expect(blocks[2].text).toBe('Correct the highlighted field');
         } else {
-          // Pi 1.4 moves images after tool results in the same user message.
-          // Assert the actual image still reaches the model, not just a marker.
           expect(result.content).toContain('Screenshot of the failing input');
           expect(result.content).toContain('Correct the highlighted field');
           const containing = messages.find(message => message.content.includes(result))!;
@@ -1737,7 +1720,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
           permissionCount += 1;
           expect(req.kind).toBe('permission');
           if (req.kind === 'permission') {
-            // 首次调用即便未 inspect 也要按完整 gateway 工具身份过权限（分类只认解析成功）。
             expect(req.toolName).toBe('mcp__cindy_echo__echo');
             expect(req.input).toEqual({ text: 'hello-pi' });
           }
@@ -1745,14 +1727,11 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         },
         'local',
         'call without schema inspection',
-        // localHostOnly 占位：本用例只要会话隔离，不要 local host 工具配置。
         false,
         sessionId,
       );
 
       expect(permissionAsked).toBe(true);
-      // A compact definition lets the caller fix its first attempt without a discovery turn.
-      // The corrected retry still needs approval and is the only call that reaches the server.
       expect(permissionCount).toBe(1);
       expect(echoCalls).toEqual([{ text: 'hello-pi' }]);
       expect(requests).toHaveLength(3);
@@ -1780,8 +1759,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
       const { requestBodies } = await runOneTurn(
         'ask',
         async (req) => {
-          // TOCTOU 回归：两个 hook 都看到未披露、都跳过权限；第二个 execute 不得
-          // 因为「此时已披露」而在没问过用户的情况下直接执行。
           permissionCount += 1;
           return { kind: 'permission', behavior: 'allow' };
         },
@@ -1793,17 +1770,12 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
 
       expect(permissionCount).toBe(0);
       expect(echoCalls).toEqual([]);
-      // Each unapproved attempt returns its definition without calling the server.
       const signposts = requestBodies.filter((body) => body.includes('Tool call did not run'));
       expect(signposts.length).toBeGreaterThanOrEqual(1);
       await waitFor(() => opaqueTurnCaptures.length >= 1);
     },
   );
 
-  // #7632 integration regression: PiAgent.startSession -> real Pi -> authenticated IPv6 MCP
-  // must bypass HTTP_PROXY. The previous real-Pi test covered only 127.0.0.1; an empty
-  // inherited NO_PROXY plus http://[::1] is the minimal case that could leak credentials
-  // after removing the bracketed token from Pi's automatic NO_PROXY additions.
   for (const loopbackHost of ['127.0.0.1', '::1'] as const) {
     it(
       `direct remote HTTP on ${loopbackHost}: keeps authenticated MCP traffic out of HTTP_PROXY`,
@@ -1826,7 +1798,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
             });
           });
         } catch (error) {
-          // IPv6 loopback is optional on CI hosts; other bind failures remain test failures.
           if (['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes((error as NodeJS.ErrnoException).code ?? '')) {
             context.skip();
             return;

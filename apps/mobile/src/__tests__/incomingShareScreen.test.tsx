@@ -322,9 +322,6 @@ it('returns to an already-open new-task screen without overwriting its route par
   expect(mock.dismissTo).toHaveBeenCalledExactlyOnceWith('/sessions/new');
 });
 
-// 入口/结果：IncomingShareScreen 返回 POP_TO 实际选中的新建页，保留电脑和目录。
-// #15369：原用例只有一个新建页，挡不住旧页参数覆盖。最小反例：两个活动新建页使用不同电脑，
-// 且当前分享页之后还有不参与返回的路由。tier: unit。
 it('forwards the params of the nearest new-task screen in the active stack', async () => {
   mock.readDevices.mockResolvedValue({ devices: [desktop('first'), desktop('second')] });
   const existingParams = { deviceId: 'second', deviceName: 'second', workingDir: '/repo/current' };
@@ -355,7 +352,6 @@ it('pins the handed-off batch and supports switching between multiple queued sha
   expect(queueButton.textContent).toBe('1 / 2');
   expect(container.textContent).toContain('https://example.invalid/second');
 
-  // Switch to the older queued share and back to the newest.
   await act(() => queueButton.click());
   expect(queueButton.textContent).toBe('2 / 2');
   expect(container.textContent).toContain('https://example.invalid/shared');

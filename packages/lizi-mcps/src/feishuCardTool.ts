@@ -21,14 +21,15 @@ const input = z.strictObject({
     z.strictObject({ kind: z.literal('members'), openIds: z.array(z.string()).min(1).max(100) })]).optional().describe('默认由本轮应答人操作，提交作为原任务的普通输入。'),
 });
 export type FeishuCardToolInput = z.infer<typeof input>;
-function cardErrorMessage(code: string) {
+function cardErrorMessage(code: string, op: FeishuCardToolInput['op']) {
   let notice: string;
   switch (code) {
     case 'CARD_SCHEDULE_NEEDS_CONFIRMATION':
-      return '这项计划的飞书投递需要主人在计划详情确认。本次结果保留在任务内。';
+      return '这项计划的飞书投递需要用户在计划详情确认。本次结果保留在任务内。';
     case 'CARD_SCHEDULE_UNSUPPORTED':
       return '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。';
     case 'CARD_SCOPE_UNAVAILABLE':
+      if (op !== 'create') return '请用文字补充最新结果，不要重试这次卡片操作。';
       return '只有正在进行的飞书 / Lark 对话可以新建交互卡片。本轮无法执行这次卡片操作，请直接用文字回复。';
     case 'FEISHU_99991672':
     case 'CARD_PERMISSION_MISSING_STORE_APP':
@@ -41,7 +42,11 @@ function cardErrorMessage(code: string) {
       notice = '你的飞书机器人还没开通“创建与更新卡片”权限，请在飞书开发者后台开通，如有提示再发布新版本。';
       break;
     default:
-      return undefined;
+      if (code === 'CARD_DELIVERY_UNKNOWN' || code === 'CARD_SEND_UNKNOWN' || code === 'OUTCOME_UNKNOWN') return op === 'create'
+        ? '卡片可能已经发出，请勿重发，用文字继续回复。'
+        : '卡片可能已经更新，请勿重试，用文字补充最新结果。';
+      if (op !== 'create') return '请用文字补充最新结果，不要重试这次卡片操作。';
+      return '请勿重试同一张卡片，直接用文字回复；需要对方选择时用普通提问（ask_user_question）。';
   }
   return '请改用文字完成这次回复；需要对方选择时可改用普通提问（ask_user_question），并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。';
 }
@@ -54,7 +59,8 @@ export function registerFeishuCardTool(server: McpServer, run: (v: FeishuCardToo
     try { return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data: await run(args) }) }] }; }
     catch (err) {
       const code = err instanceof Error && (/^FEISHU_\d{1,12}$/.test(err.message) || /^[A-Z_]+$/.test(err.message)) ? err.message : 'CARD_DELIVERY_UNKNOWN';
-      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: cardErrorMessage(code) }) }] };
+      const guidanceCode = err instanceof Error && err.cause === 'CARD_DELIVERY_UNKNOWN' ? 'CARD_DELIVERY_UNKNOWN' : code;
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: cardErrorMessage(guidanceCode, args.op) }) }] };
     }
   });
 }

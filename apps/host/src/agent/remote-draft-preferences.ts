@@ -4,21 +4,28 @@ import {
   getRemoteNewMakerDefaults,
   getRemoteNewMakerDefaultsByVendor,
   getNewTaskDraftSelection,
+  sanitizeRemoteSelectedPluginEngine,
   setNewMakerDraftCache,
   setProviderModelMemoryCache,
   type NewMakerDraftSnapshot,
   type ProviderModelMemorySnapshot,
 } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChain.js';
+import { sanitizeLocalCustomModelGroupSelection } from '../../../desktop/src/shared/modelGroups.js';
+import {
+  isPluginEngineEffort,
+  isPluginEnginePermissionModeId,
+  pluginEngineKeyFromProviderId,
+} from '../../../desktop/src/shared/pluginEngines.js';
+import {
+  isSharedPermissionMode,
+  resolvePermissionModeForOptions,
+  type SharedPermissionMode,
+} from '@cindy/maker-shared/permission-mode';
 import { ownerScopedPath, isOwnerBoundaryPending } from '../../../desktop/src/main/ownerContext.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
 
-/**
- * Host-owned New Maker mirror. A Node Host has no renderer to own this state, so
- * controller writes are applied to the same main-side cache used by the desktop
- * reader instead of being acknowledged without persisting anything.
- */
 const emptySnapshot = (): NewMakerDraftSnapshot => ({
   lastByVendor: {},
   fastModeByModel: {},
@@ -41,6 +48,44 @@ function isBooleanRecord(value: unknown): value is Record<string, boolean> {
   return isRecord(value) && Object.values(value).every(item => typeof item === 'boolean');
 }
 
+const BUILTIN_VENDOR_PERMISSION_MODES: Record<'cc' | 'codex' | 'pi', readonly string[]> = {
+  cc: ['ask', 'default', 'acceptEdits', 'auto', 'bypassPermissions'],
+  codex: ['ask', 'default', 'auto', 'bypassPermissions'],
+  pi: ['ask', 'default', 'auto', 'bypassPermissions'],
+};
+
+function isPersistableDraftPermissionMode(value: unknown): value is SharedPermissionMode {
+  return isSharedPermissionMode(value) && value !== 'plan';
+}
+
+function resolveVendorPermissionMode(vendor: 'cc' | 'codex' | 'pi', mode: SharedPermissionMode): string {
+  return resolvePermissionModeForOptions(mode, BUILTIN_VENDOR_PERMISSION_MODES[vendor], 'ask');
+}
+
+function applyPermissionModeToSnapshot(next: NewMakerDraftSnapshot, mode: SharedPermissionMode): void {
+  next.permissionMode = mode;
+  const nextLastByVendor = { ...next.lastByVendor };
+  for (const vendor of ['cc', 'codex', 'pi'] as const) {
+    const existing = nextLastByVendor[vendor];
+    if (!existing) continue;
+    nextLastByVendor[vendor] = {
+      ...existing,
+      permissionMode: resolveVendorPermissionMode(vendor, mode),
+    };
+  }
+  next.lastByVendor = nextLastByVendor;
+  if (next.selectedPluginEngine) {
+    const pluginPermission = isPluginEnginePermissionModeId(mode) && mode !== 'plan' ? mode : undefined;
+    next.selectedPluginEngine = {
+      providerId: next.selectedPluginEngine.providerId,
+      modelId: next.selectedPluginEngine.modelId,
+      ...(pluginPermission ? { permissionMode: pluginPermission } : {}),
+      ...(next.selectedPluginEngine.effort ? { effort: next.selectedPluginEngine.effort } : {}),
+      ...(next.selectedPluginEngine.deviceId ? { deviceId: next.selectedPluginEngine.deviceId } : {}),
+    };
+  }
+}
+
 function normalizeBuiltInRoute(raw: unknown): NewMakerDraftSnapshot['selectedRoute'] {
   const route = normalizeBotModelChain([raw])[0];
   return route && (route.harness === 'claude' || route.harness === 'codex' || route.harness === 'pi')
@@ -55,10 +100,13 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     for (const vendor of ['cc', 'codex', 'pi'] as const) {
       const prefs = raw.lastByVendor[vendor];
       if (!isRecord(prefs)) continue;
+      const vendorPermission = isPersistableDraftPermissionMode(prefs.permissionMode)
+        ? resolveVendorPermissionMode(vendor, prefs.permissionMode)
+        : undefined;
       lastByVendor[vendor] = {
         ...(typeof prefs.model === 'string' ? { model: prefs.model } : {}),
         ...(typeof prefs.effort === 'string' ? { effort: prefs.effort } : {}),
-        ...(typeof prefs.permissionMode === 'string' ? { permissionMode: prefs.permissionMode } : {}),
+        ...(vendorPermission ? { permissionMode: vendorPermission } : {}),
         ...(prefs.providerId === null || typeof prefs.providerId === 'string' ? { providerId: prefs.providerId } : {}),
       };
     }
@@ -76,8 +124,14 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     }
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
+  const selectedModelGroup = sanitizeLocalCustomModelGroupSelection(raw.selectedModelGroup);
+  const selectedPluginEngine = sanitizeRemoteSelectedPluginEngine(raw.selectedPluginEngine);
+  const permissionMode = isPersistableDraftPermissionMode(raw.permissionMode) ? raw.permissionMode : undefined;
   return {
     ...(selectedRoute ? { selectedRoute } : {}),
+    ...(selectedModelGroup ? { selectedModelGroup } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
+    ...(selectedPluginEngine ? { selectedPluginEngine } : {}),
     lastByVendor,
     ...(isBooleanRecord(raw.modelChosenByVendor) ? { modelChosenByVendor: raw.modelChosenByVendor } : {}),
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
@@ -95,7 +149,6 @@ const store = createAsyncJsonSettings<NewMakerDraftSnapshot>({
   label: 'Host New Maker draft preferences',
 });
 
-/** The loaded snapshot of one account; providerModelMemory lives inside it. */
 let loaded: { scope: string; snapshot: NewMakerDraftSnapshot } | null = null;
 
 function currentScope(): string {
@@ -107,7 +160,6 @@ function assertScope(scope: string): void {
   if (currentScope() !== scope) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
 }
 
-/** Feed the shared reader (newMakerDefaultsCache) the Desktop also answers from. */
 function adopt(scope: string, snapshot: NewMakerDraftSnapshot): void {
   loaded = { scope, snapshot };
   setProviderModelMemoryCache(snapshot.providerModelMemory ?? {});
@@ -122,7 +174,6 @@ async function loadSnapshot(): Promise<void> {
   if (loaded?.scope !== scope) adopt(scope, snapshot);
 }
 
-/** First read after a Host restart hydrates the same reader used by Desktop. */
 export async function getHostNewMakerDefaults(agent: 'claude-code' | 'codex' | 'pi') {
   await loadSnapshot();
   return getRemoteNewMakerDefaults(agent);
@@ -138,10 +189,6 @@ export async function getHostNewTaskDraftSelection(agent: 'claude-code' | 'codex
   return getNewTaskDraftSelection(currentScope(), agent);
 }
 
-/**
- * Apply one change to this account's snapshot. The change runs on a copy, in order with every other
- * write, and the shared reader only sees it once the file has been replaced.
- */
 async function mutate(change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
   const scope = currentScope();
   const next = await store.update(current => {
@@ -165,6 +212,97 @@ function requireAgent(value: unknown): 'claude-code' | 'codex' | 'pi' {
 
 export async function applyHostNewMakerDraftPref(raw: unknown) {
   const pref = requireObject(raw);
+  if (pref.agentDeviceId !== undefined) {
+    throwIpcError('INVALID_PARAMS', 'agentDeviceId requires a desktop draft');
+  }
+  const hasModelGroup = 'modelGroup' in pref && pref.modelGroup !== undefined;
+  let modelGroup: { type: 'route'; id: string } | null | undefined;
+  if (hasModelGroup) {
+    if (pref.active !== true || pref.taskProviderId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'modelGroup requires active draft without taskProviderId');
+    }
+    if (pref.modelGroup === null) {
+      modelGroup = null;
+    } else {
+      const valid = sanitizeLocalCustomModelGroupSelection(pref.modelGroup);
+      if (!valid) {
+        throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local custom route selection');
+      }
+      modelGroup = valid;
+    }
+  }
+  const hasPermissionMode = 'permissionMode' in pref && pref.permissionMode !== undefined;
+  let permissionMode: SharedPermissionMode | undefined;
+  if (hasPermissionMode) {
+    if (pref.active !== true || pref.taskProviderId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'permissionMode requires active draft without taskProviderId');
+    }
+    if (!isPersistableDraftPermissionMode(pref.permissionMode)) {
+      throwIpcError('INVALID_PARAMS', 'permissionMode must be a valid new-task permission mode');
+    }
+    permissionMode = pref.permissionMode;
+  }
+  if (pref.agent === undefined && pref.modelId === undefined && (hasModelGroup || hasPermissionMode)) {
+    await mutate(next => {
+      if (hasModelGroup) {
+        if (modelGroup === null) delete next.selectedModelGroup;
+        else {
+          next.selectedModelGroup = modelGroup;
+          delete next.selectedPluginEngine;
+        }
+      }
+      if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
+    });
+    return getHostNewMakerDefaults('claude-code');
+  }
+  if (pref.agent === 'acp') {
+    if (pref.active !== true || pref.taskProviderId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'acp requires active draft without taskProviderId');
+    }
+    const providerId = requireString(pref.providerId, 'providerId').trim();
+    if (!pluginEngineKeyFromProviderId(providerId)) {
+      throwIpcError('INVALID_PARAMS', 'acp requires a valid plugin engine providerId');
+    }
+    const modelId = requireString(pref.modelId, 'modelId').trim();
+    if (!modelId) throwIpcError('INVALID_PARAMS', 'modelId required');
+    let effort: string | undefined;
+    if (pref.effort !== undefined) {
+      const rawEffort = requireString(pref.effort, 'effort');
+      if (!isPluginEngineEffort(rawEffort)) {
+        throwIpcError('INVALID_PARAMS', 'effort must be a valid plugin engine effort');
+      }
+      effort = rawEffort;
+    }
+    let deviceId: string | undefined;
+    if (pref.deviceId !== undefined) {
+      const rawDeviceId = requireString(pref.deviceId, 'deviceId').trim();
+      if (!rawDeviceId || rawDeviceId.length > 256) {
+        throwIpcError('INVALID_PARAMS', 'deviceId must be a non-empty string of at most 256 chars');
+      }
+      deviceId = rawDeviceId;
+    }
+    await mutate(next => {
+      const previous = next.selectedPluginEngine;
+      const sameEngineModel =
+        previous?.providerId === providerId &&
+        previous.modelId === modelId &&
+        (previous.deviceId ?? undefined) === deviceId;
+      const resolvedEffort = effort ?? (sameEngineModel ? previous?.effort : undefined);
+      const carriedPermission = permissionMode ?? previous?.permissionMode ?? next.permissionMode;
+      next.selectedPluginEngine = {
+        providerId,
+        modelId,
+        ...(isPluginEnginePermissionModeId(carriedPermission) && carriedPermission !== 'plan'
+          ? { permissionMode: carriedPermission }
+          : {}),
+        ...(isPluginEngineEffort(resolvedEffort) ? { effort: resolvedEffort } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      };
+      delete next.selectedModelGroup;
+      if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
+    });
+    return getHostNewMakerDefaults('claude-code');
+  }
   const agent = requireAgent(pref.agent);
   const providerId = pref.providerId === undefined ? undefined : requireString(pref.providerId, 'providerId');
   if (pref.active !== true && !providerId) throwIpcError('INVALID_PARAMS', 'providerId required');
@@ -194,17 +332,19 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       const previous = next.lastByVendor[vendor] ?? {};
       const marks = pref.markModelChoice !== false;
       const alreadyChosen = next.modelChosenByVendor?.[vendor] === true;
-      // As the desktop draft (newMakerDraft.ts patchVendorPrefsInternal): a write that does not mark a
-      // choice (an effort or Fast change on the current model) never replaces a model or source the
-      // user chose, and never clears that mark. A different model's effort is dropped with it.
       const keepsChoice = !marks && alreadyChosen;
       const keepsEffort = keepsChoice && modelId !== previous.model;
+      const inheritedPermission =
+        previous.permissionMode === undefined && isPersistableDraftPermissionMode(next.permissionMode)
+          ? resolveVendorPermissionMode(vendor, next.permissionMode)
+          : undefined;
       next.lastByVendor = {
         ...next.lastByVendor,
         [vendor]: {
           ...previous,
           ...(keepsChoice ? {} : { model: modelId, providerId: providerId ?? null }),
           effort: effort !== undefined && !keepsEffort ? effort : previous.effort,
+          ...(inheritedPermission ? { permissionMode: inheritedPermission } : {}),
         },
       };
       if (marks) next.modelChosenByVendor = { ...next.modelChosenByVendor, [vendor]: true };
@@ -240,12 +380,17 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         effort,
         fastMode: pref.fast,
       });
+      delete next.selectedPluginEngine;
     }
+    if (hasModelGroup) {
+      if (modelGroup === null) delete next.selectedModelGroup;
+      else next.selectedModelGroup = modelGroup;
+    }
+    if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
   });
   return getHostNewMakerDefaults(agent);
 }
 
-/** Simulate a fresh process without deleting the persisted file. */
 export function resetHostDraftPreferencesReadCacheForTest(): void {
   loaded = null;
   setProviderModelMemoryCache({});

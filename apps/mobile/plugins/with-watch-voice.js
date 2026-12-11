@@ -3,12 +3,6 @@ const path = require('node:path');
 const plist = require('@expo/plist');
 const { withXcodeProject } = require('@expo/config-plugins');
 
-/**
- * Opt-in Expo config plugin (`CINDY_MOBILE_WATCH=1`) that wires the watchOS
- * Companion App target (`<bundleId>.watchkitapp`) into the generated iOS Xcode
- * project. Kept strictly out of default builds in `app.config.js` until Apple
- * Developer watch App IDs and provisioning profiles are registered.
- */
 const TARGET = 'CindyWatch';
 const WATCH_SOURCES = [
   'CindyWatchApp.swift',
@@ -35,7 +29,6 @@ function watchAppInfo(config) {
     CFBundleVersion: '$(CURRENT_PROJECT_VERSION)',
     WKApplication: true,
     WKCompanionAppBundleIdentifier: config.ios.bundleIdentifier,
-    // Active realtime voice calls keep AVAudioSession alive across wrist lowering.
     WKBackgroundModes: ['audio'],
     NSMicrophoneUsageDescription:
       'Cindy needs microphone access on Apple Watch for realtime voice chat.',
@@ -52,8 +45,6 @@ function configureWatchProject(project, config, platformRoot, projectRoot) {
   for (const file of WATCH_SOURCES) {
     fs.copyFileSync(path.join(watchPluginDir, file), path.join(directory, file));
   }
-  // Copy shared Swift codec & state core directly from the iOS native module
-  // so iPhone and Watch compile the exact same protocol/codec implementation.
   for (const file of SHARED_CORE_SOURCES) {
     fs.copyFileSync(path.join(sharedModuleDir, file), path.join(directory, file));
   }

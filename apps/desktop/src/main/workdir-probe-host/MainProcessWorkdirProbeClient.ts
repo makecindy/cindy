@@ -1,14 +1,3 @@
-/**
- * Main-process async directory probes.
- *
- * Electron utility processes are deliberately not used here: on affected
- * Windows machines the utility process can be started successfully but never
- * deliver its first message. The fs/promises calls stay asynchronous and are
- * bounded by a small in-flight pool plus an end-to-end deadline. A timed-out
- * operation keeps its slot until the underlying I/O settles because Node does
- * not expose cancellation for fs promises.
- */
-
 import { mkdir, realpath, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -104,8 +93,6 @@ export class MainProcessWorkdirProbeClient {
     if (this.disposed) {
       return Promise.reject(this.unavailable('probe host is disposed', dir, kind, 'disposed'));
     }
-    // A guarded write belongs to one recovery generation. A later attempt must
-    // not inherit an earlier attempt's stale guard or already-dispatched write.
     const dedupeKey = kind === 'mkdir' && isCurrent ? Symbol(key) : `${kind}:${key}`;
     const existing = this.inFlightByPath.get(dedupeKey);
     if (existing) return existing as Promise<WorkdirProbeResult>;
@@ -136,11 +123,6 @@ export class MainProcessWorkdirProbeClient {
     return promise;
   }
 
-  /**
-   * Run an arbitrary async filesystem check on the same bounded concurrency
-   * pool and deadline discipline as `probe()`. A timed-out call rejects its
-   * caller promptly while retaining its active slot until `work()` settles.
-   */
   runBounded<T>(
     dir: string,
     key: string | symbol,
@@ -309,8 +291,6 @@ export class MainProcessWorkdirProbeClient {
   ): Promise<WorkdirProbeResult> {
     try {
       if (kind === 'mkdir') {
-        // No await between the last owner/recovery check and the actual write.
-        // Node cannot cancel filesystem I/O once it has been dispatched.
         if (isCurrent?.() === false) return { ok: false, code: 'WORKDIR_PROBE_UNAVAILABLE' };
         await this.fs.mkdir(dir);
         return { ok: true, isDirectory: true };

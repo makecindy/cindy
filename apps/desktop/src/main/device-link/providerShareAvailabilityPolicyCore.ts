@@ -12,7 +12,6 @@ export function createAvailabilityPolicy(
   disableShareAvailability: (shareId: string) => Promise<void>,
   options?: { assertWritable?: () => void },
 ) {
-/** Remember before publishing, so a restart/offline settings edit cannot forget a cloud grant. */
 const registry = createOverrideSettingsFile<{ shares: Record<string, string> | null }>({
   filePath: () => ownerScopedUserDataPath('provider-share-availability.json'), scopeKey: activeOwnerScopeKey,
   defaults: () => {
@@ -49,7 +48,6 @@ async function rememberAvailabilityShare(shareId: string, providerId: string): P
     return { shares: { ...value.shares, [shareId]: providerId } };
   });
 }
-/** Cloud revocation must precede acknowledging a narrower local permission. */
 function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work: () => Promise<T>): Promise<T> {
   const owner = activeOwnerScopeKey();
   const run = async () => {

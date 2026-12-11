@@ -150,7 +150,6 @@ describe('SortableList native drop disposition', () => {
     expect(onReorder).toHaveBeenCalledWith(['b', 'a']);
   });
 
-  // 折叠项目列表需要起止索引区分上拖/下拖方向；传入 onReorderMove 时只触发它而不重复调用 onReorder。
   it('reports movedId and indices through onReorderMove without double-calling onReorder', () => {
     const onReorder = vi.fn();
     const onReorderMove = vi.fn();

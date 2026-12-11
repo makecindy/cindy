@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import sharp from 'sharp';
+import { getSharp } from '../lazySharp.js';
 import {
   INLINE_IMAGE_TARGET_BYTES,
   type AndroidDeviceStateResult,
@@ -98,6 +98,7 @@ async function compressInlineScreenshot(data: AndroidDeviceStateResult): Promise
     return { data: data.screenshot_base64, mimeType: data.screenshot_mime_type };
   }
 
+  const sharp = getSharp();
   let smallest: Buffer | null = null;
   for (const side of INLINE_SCREENSHOT_SIDES) {
     for (const quality of INLINE_SCREENSHOT_QUALITIES) {

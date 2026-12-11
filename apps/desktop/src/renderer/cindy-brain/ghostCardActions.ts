@@ -1,16 +1,3 @@
-/**
- * Plugin card clicks, wherever the card's task runs.
- *
- * A card of a task on this computer goes to the local dispatcher as before. A card of a task on
- * another computer goes to that computer through the same `plugin-results` action and interaction
- * page lease the phone uses: the click is checked and dispatched there, by the plugin installed
- * there. Confirmations and model pickers the plugin opens while handling the click are read from
- * that page for a short time after each click and answered from this window.
- *
- * Model routes: a card, its plugin, and the host-scoped `GhostCardModelSelect` (`deviceId`)
- * all describe a model's location and `modelGroup` relative to the card's own computer
- * (no `agentDeviceId` = that computer). Remote clicks forward the host-relative choice as-is.
- */
 import {
   PLUGIN_COLLECTION,
   PLUGIN_PAGE_PRIMITIVE,
@@ -29,13 +16,10 @@ export interface GhostCardActionInput {
   prompt?: string;
   formValues?: Record<string, string>;
   formChange?: boolean;
-  /** Relative to the card's own host computer (no `agentDeviceId` = that computer). */
   modelSelection?: GhostCardModelSelection;
-  /** Remote mail cards only: a file uploaded from this computer for `mail:attach`. */
   mailAttachment?: { url: string; name: string };
 }
 
-/** Route one card action to the computer that owns the card. Never throws. */
 export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
@@ -47,11 +31,9 @@ export async function dispatchGhostCardAction(
       return await dispatchRemote(callId, entry.ghostId, entry.html, entry.remote, actionId, input);
     }
     if (isUnloadedRemoteCard(callId)) return { ok: false };
-    // Local attachments use this computer's native picker inside the dispatcher.
     if (input.mailAttachment) return { ok: false };
     const api = window.electronAPI?.ghosts;
     if (!api?.dispatchCardAction) return { ok: false };
-    // Same IPC call as before this module existed: only the arguments a click actually has.
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
     return await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
@@ -60,11 +42,7 @@ export async function dispatchGhostCardAction(
   }
 }
 
-// ── Remote dispatch ───────────────────────────────────────────────────────────
-
-/** The host closes an unused interaction page after two minutes; reopen well before that. */
 const LEASE_IDLE_MS = 90_000;
-/** Plugins ask for confirmation or a model right after a click; look for such requests this long. */
 const PROMPT_WINDOW_MS = 20_000;
 const POLL_INTERVAL_MS = 1_000;
 
@@ -146,7 +124,6 @@ async function dispatchRemote(
       },
     }]);
   } catch {
-    // The card may have changed there, or the page lapsed: show the current card, start afresh next time.
     if ((await leases.get(key)?.catch(() => null)) === lease) dropLease(key, lease);
     refreshRemoteCard(callId);
     return { ok: false };
@@ -154,8 +131,6 @@ async function dispatchRemote(
   startPolling(key, lease, callId);
   return { ok: true };
 }
-
-// ── Requests the plugin makes while handling a click ──────────────────────────
 
 export type RemoteCardPrompt =
   | { kind: 'confirm'; callId: string; confirm: PluginPageConfirm }
@@ -167,7 +142,6 @@ interface Poller {
   until: number;
   timer?: ReturnType<typeof setTimeout>;
   prompt?: RemoteCardPrompt;
-  /** Answered requests still listed by the host until its next state change. */
   answered: Set<string>;
 }
 
@@ -228,14 +202,12 @@ function startPolling(key: string, lease: Lease, callId: string): void {
   poller.timer = setTimeout(() => void tick(), POLL_INTERVAL_MS / 2);
 }
 
-/** The pending request for a card, if its plugin is waiting for an answer from this window. */
 export function getRemoteCardPrompt(callId: string): RemoteCardPrompt | undefined {
   for (const poller of pollers.values()) if (poller.prompt?.callId === callId) return poller.prompt;
   return undefined;
 }
 
 const claimedPrompts = new WeakSet<RemoteCardPrompt>();
-/** The same card can be shown twice (task page and title bar); only one view answers a request. */
 export function claimRemoteCardPrompt(prompt: RemoteCardPrompt): boolean {
   if (claimedPrompts.has(prompt)) return false;
   claimedPrompts.add(prompt);
@@ -258,7 +230,6 @@ function settle(key: string, poller: Poller, answeredId: string): void {
     poller.prompt = undefined;
     notifyPrompts();
   }
-  // The answer usually continues the plugin's work, which may ask again.
   if (pollers.get(key) === poller) poller.until = Math.max(poller.until, Date.now() + PROMPT_WINDOW_MS);
 }
 
@@ -276,7 +247,6 @@ export async function answerRemoteCardConfirm(prompt: Extract<RemoteCardPrompt, 
   }
 }
 
-/** `route` is relative to the card's host computer; null cancels. Accepted false keeps the menu open for another choice. */
 export async function answerRemoteCardModel(
   prompt: Extract<RemoteCardPrompt, { kind: 'model' }>,
   route: GhostCardModelSelection | null,
@@ -296,7 +266,6 @@ export async function answerRemoteCardModel(
   }
 }
 
-/** Test only. */
 export function __resetGhostCardActionsForTest(): void {
   for (const key of [...pollers.keys()]) stopPolling(key);
   leases.clear();

@@ -8,9 +8,6 @@ import {
 } from '../remoteDisabledCooldown.js';
 import { sharedTaskHostPeer } from '../sharedTaskPeer.js';
 
-// Regression coverage for deterministic REMOTE_DISABLED polling backoff:
-// verifies error classification, 5m->10m->20m->30m exponential cooldown,
-// host/scoped peer clearing, clock rollback safety, and bounded map capacity.
 describe('isRemoteDisabledError', () => {
   it.each([
     ['structured REMOTE_DISABLED code', Object.assign(new Error('disabled'), { code: 'REMOTE_DISABLED' }), true],
@@ -28,9 +25,6 @@ describe('isRemoteDisabledError', () => {
   });
 });
 
-// Unit, A4 5.1: deterministic refusal classifier also covers ACCESS_REVOKED and
-// CONTROL_DISABLED so per-device cooldown suppresses repeat probes for all
-// non-transient authorization refusals while leaving offline/timeout unaffected.
 describe('isDeterministicRemoteRefusalError', () => {
   it.each([
     ['REMOTE_DISABLED code', Object.assign(new Error('disabled'), { code: 'REMOTE_DISABLED' }), true],

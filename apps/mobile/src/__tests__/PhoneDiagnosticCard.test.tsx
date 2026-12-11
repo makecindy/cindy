@@ -157,10 +157,6 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); });
 
-// Unit: real card user actions (not source-text assertions). The existing
-// input-handoff/card tests do not cover permission to record, upload, retry,
-// current-task attachment delivery, or an in-place revision while uploading.
-// Minimal inputs: disabled recording, refusal, or outstanding upload.
 describe('phone diagnostic consent card', () => {
   it('only opens recording after user approval and never uploads merely by enabling', async () => {
     await mount();
@@ -180,8 +176,6 @@ describe('phone diagnostic consent card', () => {
     expect(fixture.resolve).toHaveBeenCalledWith(requestId, { kind: 'phone_diagnostics', action: 'declined' });
     expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
   });
-  // Unit: a lost decline receipt must keep the original consent action visible so
-  // the user can meaningfully retry without accidentally starting an upload.
   it.each([false, true])('keeps the decline label after a network failure (recording=%s)', async enabled => {
     fixture.enabled = enabled;
     fixture.resolve.mockRejectedValueOnce(new Error('offline'));
@@ -221,9 +215,6 @@ describe('phone diagnostic consent card', () => {
     expect(fixture.file.delete).toHaveBeenCalledOnce();
   });
 
-  // Unit: the redesigned card's real choices must control both the uploaded
-  // range and the visible message/filename. Existing tests only checked that
-  // an attachment arrived, not that its label reflected the user's consent.
   it.each([
     { range: 'recent', elapsed: 30 * 60_000, message: '手机诊断日志（最近 30 分钟）' },
     { range: 'all', elapsed: 7 * 86400_000, message: '手机诊断日志（全部记录）' },
@@ -233,8 +224,6 @@ describe('phone diagnostic consent card', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(timestamp);
     fixture.enabled = true;
     fixture.openedAt = range === 'opened' ? timestamp - elapsed : undefined;
-    // Immediately after enabling, estimation may still be pending. The upload
-    // action must not require users to wait for an estimate or reproduce timer.
     if (range === 'opened') fixture.read.mockImplementationOnce(() => new Promise(() => {}));
     try {
       await mount();
@@ -274,9 +263,6 @@ describe('phone diagnostic consent card', () => {
       expect(fixture.read).toHaveBeenCalledTimes(2);
     } finally { now.mockRestore(); }
   });
-  // A restarted desktop can explicitly answer that the request no longer exists.
-  // The card must disappear rather than offer an impossible retry, regardless
-  // of whether a durable attachment message was already accepted.
   it.each(['declined', 'uploaded'] as const)('closes a stale request after %s', async action => {
     fixture.enabled = action === 'uploaded';
     fixture.resolve.mockResolvedValueOnce({ accepted: false });
@@ -299,8 +285,6 @@ describe('phone diagnostic consent card', () => {
     expect(fixture.enqueue).toHaveBeenCalledOnce();
     expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
   });
-  // Unit: a lost durable enqueue receipt followed by the host transcript
-  // push must not cause a second upload or enqueue on the user's retry.
   it('settles an accepted message after its enqueue receipt is lost', async () => {
     fixture.enabled = true;
     fixture.enqueue.mockRejectedValueOnce(new Error('Durable input was cancelled'));
@@ -316,8 +300,6 @@ describe('phone diagnostic consent card', () => {
     expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
   });
 
-  // Unit: decline can fail while the initial estimate is outstanding. The
-  // original estimate must still settle so the user can choose upload.
   it('keeps an ongoing estimate when declining fails', async () => {
     fixture.enabled = true;
     let finishEstimate!: (bytes: number) => void;

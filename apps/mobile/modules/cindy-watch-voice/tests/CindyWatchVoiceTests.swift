@@ -40,7 +40,6 @@ final class CindyWatchVoiceTests: XCTestCase {
     let decoded = try XCTUnwrap(CindyWatchAudioFrame.decode(wire))
     XCTAssertEqual(decoded, frame)
 
-    // Corrupt magic byte must be rejected cleanly.
     var corrupt = wire
     corrupt[0] = 0x00
     XCTAssertNil(CindyWatchAudioFrame.decode(corrupt))
@@ -55,14 +54,12 @@ final class CindyWatchVoiceTests: XCTestCase {
         continue
       }
       if count == 1_280 {
-        // 80 ms @ 16 kHz: 2,560 bytes PCM16 -> 644 bytes self-contained IMA-ADPCM (~4:1).
         XCTAssertEqual(packet.count, 644)
       }
       let decoded = CindyWatchImaAdpcm.decode(packet: packet)
       XCTAssertEqual(decoded?.count, count * 2, "sampleCount=\(count)")
     }
 
-    // Golden cross-language vector: 5 deterministic PCM16 samples must match TypeScript test vector.
     let samples: [Int16] = [0, 1000, 2000, -1500, 500]
     var pcm = Data(capacity: samples.count * 2)
     for s in samples {
@@ -86,23 +83,19 @@ final class CindyWatchVoiceTests: XCTestCase {
       route: .watchSpeaker
     )
 
-    // Quiet ambient room fills pre-roll without flooding uplink.
     let quiet80ms = makeSilencePcm16(sampleCount: 1_280)
     let r0 = chunker.pushPcm16(quiet80ms)
     XCTAssertTrue(r0.chunks.isEmpty)
     XCTAssertFalse(r0.speechActive)
 
-    // Continuous speech triggers onset after attackMs (120 ms -> 2 x 80 ms) and prepends pre-roll!
     let speech80ms = makeSinePcm16(sampleCount: 1_280, amplitude: 3_000)
     let r1 = chunker.pushPcm16(speech80ms)
     XCTAssertFalse(r1.speechStarted)
     let r2 = chunker.pushPcm16(speech80ms)
     XCTAssertTrue(r2.speechStarted)
     XCTAssertTrue(r2.speechActive)
-    // Pre-roll frames (quiet + first speech frame) + current speech frame.
     XCTAssertEqual(r2.chunks.count, 3)
 
-    // Trailing silence stays in hangover until >= 1400 ms so server_vad commits reliably.
     var ended = false
     for _ in 0..<18 {
       let step = chunker.pushPcm16(quiet80ms)
@@ -111,7 +104,6 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertTrue(ended)
     XCTAssertFalse(chunker.speechActive)
 
-    // Watch speaker route rejects moderate echo (~500 RMS) during playback, triggers on loud user voice.
     chunker.setAssistantSpeaking(true)
     let echo80ms = makeSinePcm16(sampleCount: 1_280, amplitude: 600)
     for _ in 0..<5 {
@@ -146,7 +138,6 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertTrue(liveActions.contains(.startCapture))
     XCTAssertTrue(core.shouldStreamUplink())
 
-    // Lowering wrist during live call keeps call alive while shedding high-frequency UI work.
     let lowerActions = core.handleWristChanged(.lowered)
     XCTAssertEqual(core.state.phase, .listening)
     XCTAssertTrue(core.state.lowPowerUi)
@@ -154,7 +145,6 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertTrue(core.shouldStreamUplink())
     XCTAssertTrue(lowerActions.contains(.cancelWristMutedIdle))
 
-    // Speaking -> barge-in immediately stops playback and bumps playbackGeneration to fence stale frames.
     _ = core.handlePlaybackProgress(itemId: "item-1", playedMs: 320, finished: false)
     XCTAssertEqual(core.state.phase, .speaking)
     XCTAssertTrue(core.shouldAcceptDownlink(generation: 1))
@@ -168,7 +158,6 @@ final class CindyWatchVoiceTests: XCTestCase {
       [.stopPlayback, .sendInterrupt(callId: "call-watch-1", playbackGeneration: 2, itemId: "item-1", playedMs: 320)]
     )
 
-    // Walking away from iPhone enters reconnecting grace window, then pauses cleanly on expiry.
     let awayActions = core.handleProximityChanged(.awayStandalone)
     XCTAssertEqual(core.state.phase, .reconnecting)
     XCTAssertTrue(awayActions.contains(.schedulePhoneReconnectGrace))
@@ -180,12 +169,10 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertTrue(core.state.canResumeWhenPhoneReturns)
     XCTAssertTrue(expiredActions.contains(.stopPlayback))
 
-    // Starting a new call while iPhone is still away fails explicitly instead of faking standalone support.
     _ = core.requestStartCall(audioMode: .watchAudio)
     XCTAssertEqual(core.state.phase, .error)
     XCTAssertEqual(core.state.error, .phoneAway)
 
-    // Returning near iPhone clears the phone_away error so user can reconnect cleanly.
     _ = core.handleProximityChanged(.nearbyReachable)
     XCTAssertEqual(core.state.phase, .idle)
     XCTAssertNil(core.state.error)

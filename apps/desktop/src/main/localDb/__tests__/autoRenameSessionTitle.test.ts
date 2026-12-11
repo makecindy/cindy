@@ -28,9 +28,6 @@ import { autoRenameSessionTitleInDrizzle } from '../autoRenameSessionTitle';
 import { sessionCreateToRow } from '../mapper';
 import { getSessionFsSnapshot } from '../sessionFsSnapshot';
 
-// 测试价值：验证宿主级自动改名守门（autoRenameSessionTitleInDrizzle）的原子 SQL 行为与
-// 统一只读任务快照（getSessionFsSnapshot）的真实 SQLite 读出，依据 docs/host-capabilities-plan.md Phase 1；
-// 既有测试未覆盖 title_source/标签/非活跃联合守门；tier: unit，内存 SQLite，零真实库访问。
 describe('autoRenameSessionTitleInDrizzle and unified getSessionFsSnapshot', () => {
   let sqlite: Database.Database;
   let drizzleDb: DbClient['drizzle'];

@@ -1,6 +1,5 @@
 import type { Provider, ProviderPreset } from "./types.js";
 
-/** Official connection choices; saved connection names remain user-owned. */
 export function mimoPresetName(
   id: string | undefined,
   locale: string,
@@ -22,7 +21,6 @@ export function mimoPresetName(
     : `${brand} API`;
 }
 
-/** Billing identity comes from the official endpoint, never a user-editable name. */
 export function isMimoTokenPlanUrl(value: string): boolean {
   try {
     const url = new URL(value);

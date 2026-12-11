@@ -1,10 +1,3 @@
-/**
- * ssh/reload_config.ts — ssh_reload_config tool
- *
- * 等同设置页「重新读取 ~/.ssh/config」。Agent 手动编辑 SSH 配置后用它让
- * Cindy 立即看到改动，不用请用户去设置里点刷新。
- */
-
 import type { SshMcpDeps } from '../types.js';
 import type { SshToolRegistry } from './registry.js';
 import { errorPayload, hostBrief, okPayload } from './_shared.js';

@@ -1,9 +1,3 @@
-/**
- * cindy_helper history 的 device-link adapter。
- *
- * Wire 查询始终限定到一个远程 session；本模块负责保留公开 history 契约的
- * 过滤/分页参数，并把隧道错误收敛成 MCP 可稳定分支的业务错误码。
- */
 import {
   DeviceLinkError,
   DL_HISTORY_MESSAGES_CHANNEL,
@@ -19,7 +13,6 @@ import type {
 
 import type { RemoteHistoryMessagesRequest } from '../localDb/ipc/history.js';
 
-/** Dependencies are injected in tests; production uses the main-process readers. */
 export interface ChatHistoryReaderDeps {
   readLocal(args: GetMessagesArgs): Promise<HistoryPage<HistoryMessage>>;
   invokeRemote(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
@@ -36,7 +29,6 @@ interface QualifiedSessionId {
   qualifiedId: string;
 }
 
-/** Keep remote MCP history rows bounded before they cross the device-link relay. */
 export const REMOTE_HISTORY_CONTENT_CHAR_LIMIT = 8_000;
 
 function shouldPreserveStructuredHistoryContent(
@@ -68,7 +60,6 @@ export function parseEncodedIpcError(message: string): { code: string; message: 
   return match ? { code: match[1], message: match[2] || message } : null;
 }
 
-/** Convert device-link and remote IPC failures into the public history error vocabulary. */
 export function classifyRemoteHistoryError(
   code: string,
   message: string,
@@ -123,7 +114,6 @@ function isHistoryPage(value: unknown): value is HistoryPage<HistoryMessage> {
     ));
 }
 
-/** Read local history or route one explicitly qualified session to its source device. */
 export async function readChatHistoryMessages(
   args: GetMessagesArgs,
   deps: ChatHistoryReaderDeps,

@@ -5,6 +5,7 @@
   "openInstallFailedBody": "Copy the install address manually and open it in Safari.",
   "bundleAvailableBody": "A new version is available. Download and install the full app package to update.",
   "testFlightAvailableBody": "A new TestFlight build ({{version}}) is available. Open TestFlight to update.",
+  "testFlightNativeAvailableBody": "A new TestFlight build ({{version}}) includes native updates. Open TestFlight to update.",
   "releaseNotes": "\nWhat's new:\n{{notes}}",
   "forcedTitle": "Update Required",
   "goUpdate": "Update",
@@ -51,5 +52,12 @@
     "loadFailedTitle": "Couldn’t Load Release Notes",
     "loadFailedBody": "Check your connection and try again.",
     "retry": "Retry"
+  },
+  "testFlight": {
+    "drawerTitle": "TestFlight Update",
+    "nativeUpdateSubtitle": "{{version}} · Native update",
+    "viewAction": "View",
+    "dismiss": "Dismiss update notice",
+    "updateAvailableBadge": "Update"
   }
 }

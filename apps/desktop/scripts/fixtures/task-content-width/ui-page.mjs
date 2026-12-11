@@ -62,9 +62,6 @@ export default {
     await page.locator('[data-scroll-container]').evaluateAll(elements => elements.forEach(el => { el.scrollTop = 0; }));
   },
   async check(page, ui) {
-    // UI tier. Feedback #12: a 1920px desktop was still capped at 914px.
-    // Existing narrow-pane fixtures never measured a wide task column or the
-    // relationship between prose, wide blocks and the composer.
     const measure = async (index = 0) => page.evaluate(index => {
       const paneElement = document.querySelectorAll('[data-task-pane]')[index];
       const pane = paneElement.getBoundingClientRect();
@@ -86,7 +83,7 @@ export default {
       return { pane: pane.width, column: column.width, composer: composer.width, prose: prose.width,
         proseLines: Math.round(prose.height / lineHeight),
         table: table?.getBoundingClientRect().width, tableViewport: tableViewport?.clientWidth, headerLines,
-        bubble: bubble?.getBoundingClientRect().width,
+        bubble: bubble?.getBoundingClientRect().width, bubbleRow: bubble?.parentElement.clientWidth,
         shortTable: shortTable?.getBoundingClientRect().width,
         code: markdown.querySelector('pre')?.getBoundingClientRect().width,
         cssViewport: innerWidth, pageScale: visualViewport?.scale, dpr: devicePixelRatio,
@@ -110,7 +107,8 @@ export default {
       assert.ok(m.withinPane && m.overflow <= 1 && Math.abs(m.centerDelta) <= 1, JSON.stringify(m));
       assert.ok(Math.abs(m.composer - m.column - 20) <= 1, JSON.stringify(m));
       if (ui.data.companion) {
-        assert.ok(m.bubble > 0 && m.bubble <= 721 && m.prose < m.bubble, JSON.stringify(m));
+        const expectedBubble = Math.min(m.bubbleRow * 0.86, m.bubbleRow - 120);
+        assert.ok(Math.abs(m.bubble - expectedBubble) <= 1 && m.prose < m.bubble, JSON.stringify(m));
       } else {
         assert.ok(Math.abs(m.prose - m.column) <= 1, `Prose stays in the content column: ${JSON.stringify(m)}`);
       }
@@ -120,8 +118,6 @@ export default {
       if (m.table !== undefined) {
         assert.ok(m.tableViewport <= m.prose + 1 && m.table >= m.tableViewport - 1,
           `The table scrollport shares the content column: ${JSON.stringify(m)}`);
-        // UI regression2026-11-19: a280px task pane stacked seven labels
-        // character by character; the earlier wide-column checks missed it.
         if (m.pane < 700) assert.equal(m.headerLines, 1, `Narrow table labels remain readable: ${JSON.stringify(m)}`);
       }
       if (ui.data.shortTable) {
@@ -133,9 +129,6 @@ export default {
       return m;
     };
     if (ui.data.splitWidth) {
-      // User requested extremely narrow views. Top-level task panes stop at400,
-      // but the real inner task splitter permits280. Exercise its actual gutter
-      // instead of shrinking an impossible native desktop window to280px.
       const gutter = page.locator('[data-split-branch] > [role="separator"]').first();
       const canvas = await page.locator('[data-split-canvas]').boundingBox();
       const box = await gutter.boundingBox();
@@ -231,8 +224,6 @@ export default {
     const scroll = page.locator('[data-scroll-container]').first();
     const box = await scroll.boundingBox();
     await page.mouse.move(box.x + box.width / 2, Math.min(box.y + box.height / 2, ui.viewport.height - 150));
-    // Use actual user scroll intent; assigning scrollTop can be reconciled back
-    // to MessageStream's saved viewport anchor before the next screenshot.
     await page.mouse.wheel(0, 10000);
     console.log('TASK_SCROLL', JSON.stringify(await scroll.evaluate(el => {
       const pre = el.querySelector('pre').getBoundingClientRect();

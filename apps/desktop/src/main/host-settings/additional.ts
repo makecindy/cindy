@@ -25,7 +25,6 @@ import { DEFAULT_DISABLED_PLUGIN_IDS } from '../maker-host/plugins/types.js';
 
 type Values = Record<string, SettingsEditableValue>;
 type State = HostSettingState<Values> & { workspaceId?: string; workspaceLabel?: string; choices?: Record<string, Array<{ value: SettingsEditableValue; label: string }>> };
-// Correlated native types are checked by the fixed schema before every commit.
 const stores = {
   collaboration: getCollaborationSettingsStore, agentResource: getAgentResourceSettingsStore,
   gitSafety: getGitSafetySettingsStore, memory: getMemorySettingsStore,
@@ -36,7 +35,6 @@ const stores = {
   linuxWindow: getWindowBehaviorSettingsStore, telegramBehavior: getTelegramBehaviorSettingsStore,
   terminal: getTerminalSettingsStore,
 };
-// Retired domains stay in the wire catalog for existing callers and always read as unavailable.
 const retiredDomains = new Set<AdditionalSettingsDomain>(RETIRED_ADDITIONAL_SETTINGS_DOMAINS);
 const toolDomains = new Set(['builtinTools', 'browserTools', 'computerTools', 'androidTools']);
 function toolReader() { return new SettingsReader({ userDataPath: ownerScopedUserDataPath(), logger: { warn() {} } }); }
@@ -80,7 +78,6 @@ export function inspectAdditionalSettings(domain: AdditionalSettingsDomain, work
     if (toolDomains.has(domain)) return projectTools(domain, toolReader().inspectUserDefaults());
     if (domain === 'linuxWindow' && process.platform !== 'linux') return { status: 'unavailable', revision: null };
     if (domain === 'piCompaction' && inspectPiCompactionSettings(ownerScopedUserDataPath()).status !== 'ready') return { status: 'unavailable', revision: null };
-    // Desktop preferences live in the app window and are only read asynchronously (readAdditionalSettings).
     if (isDesktopPreferenceDomain(domain)) return { status: 'unavailable', revision: null };
     return project(domain, storeFor(domain).inspect());
   } catch { return { status: 'unreadable', revision: null }; }

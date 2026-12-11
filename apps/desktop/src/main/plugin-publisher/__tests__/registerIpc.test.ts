@@ -75,8 +75,6 @@ beforeEach(() => {
 });
 
 describe('plugin-publisher IPC owner boundary', () => {
-  // #1541 reopens UI publishing to the organization. The renderer may only name an installed
-  // plugin: a file path (forgeable by an XSS) must never reach the publisher.
   it('starts UI publishing from an installed plugin and never accepts a file path', async () => {
     const sender = { id: 9 };
     await expect(handler('plugin-publisher:start-installed')({ sender }, { instanceId: 'local/demo' }))
@@ -127,7 +125,6 @@ describe('plugin-publisher IPC owner boundary', () => {
     expect(handler('plugin-publisher:cancel')(event, 'transfer-1')).toEqual({
       cancelled: false,
     });
-    // Excludes checking a transfer before the account boundary settles.
     expect(snapshotForOwnerMock).not.toHaveBeenCalled();
     expect(cancelForOwnerMock).not.toHaveBeenCalled();
   });

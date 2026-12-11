@@ -1,14 +1,3 @@
-/**
- * lifecycle.test.ts
- * ---------------------------------------------------------------------------
- * 单测覆盖 runQuitDisposers 的三阶段编排语义:
- *   - sync 串行, 抛错不影响后续
- *   - async 并发, 整体超时兜底
- *   - post-async 串行, 必须晚于 async (用于 db close 这种依赖 async 产物的清理)
- *
- * installQuitHandler 通过模拟 Electron 事件和进程退出验证诊断；测试进程不会退出。
- */
-
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,8 +9,6 @@ import { EventEmitter } from 'node:events';
 const scanFork = vi.hoisted(() => vi.fn());
 const electronPaths = vi.hoisted(() => ({ userData: '' }));
 
-// lifecycle.ts 里 import { app } from 'electron' —— 用最小 stub 喂给它。
-// getPath / getVersion / crashReporter 供退出诊断用例初始化真实 run marker。
 vi.mock('electron', () => ({
   utilityProcess: { fork: scanFork },
   app: {
@@ -61,8 +48,6 @@ vi.mock('../reviewer/reviewArtifactConfirmWindowRegistry.js', () => ({
     reviewArtifactConfirmWebContentsIds.has(webContentsId),
 }));
 
-// lifecycle 只消费这个查询函数；owner-scoped Electron session 会让 adapter
-// 依赖 owner 持久化与进程锁，不应把整条运行时链带进退出编排单测。
 vi.mock('../cindy-brain/runtime/electronSandboxAdapter', () => ({
   isGhostSandboxWebContentsId: () => false,
 }));
@@ -75,9 +60,6 @@ const mocks = vi.hoisted(() => ({
   },
   disableDevTerminalMirror: vi.fn(),
   flushMainLogSync: vi.fn(),
-  // 默认 spawn stub —— beginShutdown 会布防真实 watchdog, 不 mock 的话
-  // render-process-gone 等用例会真的 spawn `sleep 20; kill -9 <vitest pid>`,
-  // 慢跑/watch 模式下会把测试进程杀掉。
   spawn: vi.fn(() => ({ unref: vi.fn() })),
 }));
 
@@ -95,9 +77,6 @@ vi.mock('../logger', async () => {
   };
 });
 
-// 每个用例独立的 watchdog 脚本落盘目录 (mkdtemp 唯一路径, 用完即删)。既满足
-// 测试资源规则, 也让 win32 宿主上 installQuitHandler 的启动期预生成不会写入
-// 真实 os.tmpdir (freshLifecycle 里用本目录预 seed 缓存)。
 let watchdogTmpDir: string;
 beforeEach(() => {
   watchdogTmpDir = mkdtempSync(join(tmpdir(), 'lifecycle-wd-'));
@@ -106,13 +85,9 @@ afterEach(() => {
   rmSync(watchdogTmpDir, { recursive: true, force: true });
 });
 
-// 因为 registry 是 module-level state, 每个用例需要 reset。简单做法: 用
-// vi.resetModules + 动态 import, 拿一份全新的 module 实例。
 async function freshLifecycle() {
   vi.resetModules();
   const lifecycle = await import('../lifecycle');
-  // win32 宿主上把 watchdog 脚本缓存 seed 到本用例的 mkdtemp 目录; 非 win32
-  // 宿主上是 no-op (需要 win32 路径的用例自己显式传 platform + tmpDir)。
   lifecycle.prepareShutdownWatchdogScript({ tmpDir: watchdogTmpDir });
   return lifecycle;
 }
@@ -211,8 +186,6 @@ describe('runQuitDisposers', () => {
     expect(log).toEqual(['a-sync', 'b-async', 'c-post']);
   });
 
-  // Unit: an observer learns about every quit step that failed or ran out of time, with no
-  // dependence on the log wording; a clean chain reports none.
   it('tells the quit observer about each step that did not finish cleanly', async () => {
     const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
     const observer = { fault: vi.fn(), completed: vi.fn() };
@@ -234,7 +207,6 @@ describe('runQuitDisposers', () => {
   it.each([false, true])('keeps real bootstrap Codex and DB dependencies until Maker settles or times out (timeout=%s)', async (timesOut) => {
     vi.useFakeTimers();
     const { onQuit, runQuitDisposers } = await freshLifecycle();
-    // 读取真实注册顺序和 phase，避免测试中的手写编排与 bootstrap 漂移。
     const source = ts.createSourceFile('bootstrap-electron.ts', readFileSync(join(__dirname, '../bootstrap-electron.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
     const names = new Set(['shutdown-maker', 'lsp-pool', 'pi-subagent-final-sweep', 'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close']);
     const registrations: Array<{ name: string; phase: 'sync' | 'async' | 'post-async' }> = [];
@@ -288,7 +260,6 @@ describe('runQuitDisposers', () => {
 
     await runQuitDisposers(1000);
 
-    // 并发跑应当 ~50ms, 串行会是 ~100ms。给点余量, < 90ms 即视为并发。
     expect(Date.now() - start).toBeLessThan(90);
   });
 
@@ -296,8 +267,7 @@ describe('runQuitDisposers', () => {
     const { onQuit, runQuitDisposers } = await freshLifecycle();
     let postRan = false;
 
-    // 永不 resolve 的 async disposer
-    onQuit('hang', () => new Promise(() => { /* never */ }), 'async');
+    onQuit('hang', () => new Promise(() => { }), 'async');
     onQuit('post', () => { postRan = true; }, 'post-async');
 
     const start = Date.now();
@@ -305,7 +275,6 @@ describe('runQuitDisposers', () => {
     const elapsed = Date.now() - start;
 
     expect(postRan).toBe(true);
-    // 超时 50ms, 实际不应远超 (无其它阻塞)
     expect(elapsed).toBeLessThan(200);
   });
 
@@ -313,8 +282,7 @@ describe('runQuitDisposers', () => {
     const { onQuit, runQuitDisposers } = await freshLifecycle();
     let laterRan = false;
 
-    // 永不 resolve 的 post-async disposer (生产事故形态: 无界 await 卡死退出)
-    onQuit('hang-post', () => new Promise(() => { /* never */ }), 'post-async');
+    onQuit('hang-post', () => new Promise(() => { }), 'post-async');
     onQuit('later-post', () => { laterRan = true; }, 'post-async');
 
     const start = Date.now();
@@ -322,7 +290,6 @@ describe('runQuitDisposers', () => {
     const elapsed = Date.now() - start;
 
     expect(laterRan).toBe(true);
-    // 单个 post-async 预算 50ms, 实际不应远超 (无其它阻塞)
     expect(elapsed).toBeLessThan(500);
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('post-async disposer "hang-post" timed out after 50ms'),
@@ -334,7 +301,7 @@ describe('runQuitDisposers', () => {
     let postRan = false;
 
     onQuit('rejects', async () => { throw new Error('async-boom'); }, 'async');
-    onQuit('ok', async () => { /* fine */ }, 'async');
+    onQuit('ok', async () => { }, 'async');
     onQuit('post', () => { postRan = true; }, 'post-async');
 
     await runQuitDisposers(500);
@@ -373,10 +340,6 @@ describe('armShutdownHardKillWatchdog', () => {
       Record<string, unknown>,
     ];
     expect(cmd).toBe('/bin/sh');
-    // 杀前身份校验(review P1 两轮):命令行匹配区分不了同一 App 的两次运行
-    // (更新器重启的新实例复用 PID 会被误杀), 所以布防时先捕获进程创建时间
-    // (lstart), 补刀前重取比对;不一致 = PID 已易主, 放弃。execPath grep 保留
-    // 作第二道校验。
     expect(args).toEqual([
       '-c',
       'started="$(ps -p 12345 -o lstart= 2>/dev/null)"; '
@@ -413,12 +376,9 @@ describe('armShutdownHardKillWatchdog', () => {
       string[],
       Record<string, unknown>,
     ];
-    // wscript 是 GUI 子系统程序: 天生无控制台、无窗口, detached 逃出 libuv 的
-    // kill-on-close job 才能活过父进程。SystemRoot 绝对路径, 不依赖 PATH。
     expect(cmd).toBe(
       `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\wscript.exe`,
     );
-    // 路径在 mkdtemp 唯一目录下, 不可被同 tmpdir 下其他进程预测或篡改。
     expect(scriptPath).toMatch(/cindy-wd-/);
     expect(scriptPath).toMatch(/watchdog\.js$/);
     expect(args).toEqual([
@@ -432,19 +392,13 @@ describe('armShutdownHardKillWatchdog', () => {
     expect(opts).toEqual({ detached: true, windowsHide: true, stdio: 'ignore' });
     expect(child.unref).toHaveBeenCalledTimes(1);
 
-    // 脚本已预生成落盘, 且保留原 PowerShell 实现同强度的身份校验 (review P1
-    // 两轮的 PID 复用防线): 布防时捕获 CreationDate, 杀前重取比对 + execPath。
     expect(existsSync(scriptPath)).toBe(true);
     const content = readFileSync(scriptPath, 'utf8');
     expect(content).toContain('CreationDate');
     expect(content).toContain('ExecutablePath');
     expect(content).toContain('WScript.Sleep(graceMs)');
     expect(content).toContain('.Terminate()');
-    // 回归锁 (2026-08 实证): 隐藏拉起 PowerShell 会被 360 等安全软件当高危动作
-    // 拦截, 每次正常退出都弹风控 —— 这条路径永远不许再出现 powershell。
     expect(content.toLowerCase()).not.toContain('powershell');
-    // WSH 按系统 ANSI 代码页读文件 + JScript 只有 ES3: 必须纯 ASCII, 且不能有
-    // const/let/箭头函数 (踩坑实证: 尾逗号/新语法在 //B 下静默失败, 兜底形同虚设)。
     expect(content).toMatch(/^[\x00-\x7f]*$/);
     expect(content).not.toMatch(/\b(const|let)\b|=>/);
   });
@@ -461,7 +415,6 @@ describe('armShutdownHardKillWatchdog', () => {
     expect(first!).toMatch(/cindy-wd-/);
     expect(first!).toMatch(/watchdog\.js$/);
     expect(existsSync(first!)).toBe(true);
-    // 幂等: 第二次 (即使传别的目录) 复用已生成的路径, 不重复写盘
     expect(
       prepareShutdownWatchdogScript({ platform: 'win32', tmpDir: join(watchdogTmpDir, 'other') }),
     ).toBe(first);
@@ -479,8 +432,6 @@ describe('armShutdownHardKillWatchdog', () => {
   });
 
   it('win32: watchdog 脚本写盘失败 → 共享 spawn 失败预算, 耗尽打缺席标记, 不 throw', async () => {
-    // 不走 freshLifecycle: 那里会预 seed 脚本缓存, 而本用例要的就是"prepare
-    // 一直失败"(目标目录不存在) 的路径。
     vi.resetModules();
     const { armShutdownHardKillWatchdog } = await import('../lifecycle');
     const child = { once: vi.fn(), unref: vi.fn() };
@@ -496,7 +447,6 @@ describe('armShutdownHardKillWatchdog', () => {
       }),
     ).not.toThrow();
 
-    // 写盘失败发生在 spawn 之前: spawn 从未被调用, 预算耗尽后打缺席标记
     expect(spawn).not.toHaveBeenCalled();
     expect(mocks.logger.error).toHaveBeenCalledWith(
       expect.stringContaining('external kill backstop ABSENT'),
@@ -515,8 +465,6 @@ describe('armShutdownHardKillWatchdog', () => {
   });
 
   it('async spawn "error" event is warn-logged, not an uncaughtException (review P1)', async () => {
-    // spawn 可能在返回后经 'error' 事件异步报失败 (ENOENT/EACCES); 必须挂
-    // listener 留痕, 否则 watchdog 静默未布防且错误落入 uncaughtException。
     const { armShutdownHardKillWatchdog } = await freshLifecycle();
     const { spawn, child } = fakeSpawn();
 
@@ -558,9 +506,6 @@ describe('armShutdownHardKillWatchdog', () => {
   });
 
   it('async spawn "error" retries within the 3-attempt budget, then marks the backstop ABSENT (review ×2)', async () => {
-    // 异步启动失败(ENOENT/EACCES)时 watchdog 实际不在位:预算内立即重试
-    // (吸收 EAGAIN 类瞬时抖动);全部失败 = 环境级问题,进程内不可能布防任何
-    // 外部补刀——打明确的缺席标记(error 级)供退出尸检定位,不再无限重试。
     const { armShutdownHardKillWatchdog } = await freshLifecycle();
     const children: Array<{ once: ReturnType<typeof vi.fn>; unref: ReturnType<typeof vi.fn> }> = [];
     const spawn = vi.fn(() => {
@@ -571,26 +516,21 @@ describe('armShutdownHardKillWatchdog', () => {
 
     armShutdownHardKillWatchdog({ spawn, pid: 1, platform: 'darwin' });
     expect(spawn).toHaveBeenCalledTimes(1);
-    // 第 1、2 个 child 异步报错 → 各自立即重试
     (children[0].once.mock.calls[0][1] as (err: Error) => void)(new Error('EACCES'));
     expect(spawn).toHaveBeenCalledTimes(2);
     (children[1].once.mock.calls[0][1] as (err: Error) => void)(new Error('EACCES'));
     expect(spawn).toHaveBeenCalledTimes(3);
-    // 第 3 个也报错:预算耗尽 → 缺席标记,不再重试
     (children[2].once.mock.calls[0][1] as (err: Error) => void)(new Error('EACCES'));
     expect(spawn).toHaveBeenCalledTimes(3);
     expect(mocks.logger.error).toHaveBeenCalledWith(
       expect.stringContaining('external kill backstop ABSENT'),
       expect.any(Error),
     );
-    // 预算耗尽后再布防:no-op(环境已证实无法 spawn)
     armShutdownHardKillWatchdog({ spawn, pid: 1, platform: 'darwin' });
     expect(spawn).toHaveBeenCalledTimes(3);
   });
 
   it('sync spawn failure consumes the shared budget and marks ABSENT on exhaustion (review)', async () => {
-    // 同步 throw 与异步 error 共享 3 次预算:同一环境级失败在一次布防里就地
-    // 重试到耗尽并打缺席标记;之后其它入口的布防调用 no-op,不再空转。
     const { armShutdownHardKillWatchdog } = await freshLifecycle();
     const failingSpawn = vi.fn(() => {
       throw new Error('spawn-boom');
@@ -623,7 +563,6 @@ describe('installQuitHandler render-process-gone', () => {
     details: { reason: string; exitCode: number },
   ) => void;
 
-  /** 装好 handler 后把 app.on 捕到的 render-process-gone 回调挖出来。 */
   async function installAndGrabHandler(mainContents?: object) {
     const snapshot = snapshotProcessListeners([
       'SIGINT',
@@ -645,7 +584,6 @@ describe('installQuitHandler render-process-gone', () => {
     installQuitHandler(50);
     const { app } = await import('electron');
     const onMock = vi.mocked(app.on);
-    // app.on 的类型是重载联合,TS 会把 event 收窄到第一个重载的字面量;按数据看待。
     const call = (onMock.mock.calls as unknown as Array<[string, unknown]>).find(
       ([event]) => event === 'render-process-gone',
     );
@@ -658,13 +596,12 @@ describe('installQuitHandler render-process-gone', () => {
     };
   }
 
-  // #12758: the window may finish cleanup before Electron delivers the global event.
   it.each(['cleanup first', 'crash first'])('preserves the main crash reason with %s', async (order) => {
     const { openWindow, handler, fatal, app, restore } = await installAndGrabHandler();
     try {
       const contents = { id: 42, isDestroyed: () => true, getType: () => 'window' };
       const window = openWindow(contents);
-      window.emit('close'); // No committed quit: a close request may only hide the window.
+      window.emit('close');
       if (order === 'cleanup first') window.emit('closed');
       handler(undefined, contents, { reason: 'oom', exitCode: 9 });
       if (order === 'crash first') window.emit('closed');
@@ -698,8 +635,6 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
-  // Unit regression for #12758: Electron can deliver the global event after
-  // native accessors stop working. Only the current main renderer is fatal.
   it.each(['unknown', 'destroyed', 'main'] as const)('handles inaccessible %s contents', async (role) => {
     const contents = {
       id: 42,
@@ -755,7 +690,6 @@ describe('installQuitHandler render-process-gone', () => {
         { id: 42, isDestroyed: () => false, getType: () => 'webview' },
         { reason: 'oom', exitCode: 1 },
       );
-      // beginShutdown 是异步链;等一拍再断言"什么都没发生"。
       await new Promise((r) => setTimeout(r, 20));
       expect(app.exit).not.toHaveBeenCalled();
       expect(mocks.logger.warn).toHaveBeenCalledWith(
@@ -794,9 +728,6 @@ describe('installQuitHandler render-process-gone', () => {
         expect.stringContaining('resource usage render-process-gone'),
       );
       expect(mocks.logger.error).not.toHaveBeenCalled();
-      // Unit regression for the real Windows direct-renderer crash: local
-      // cleanup ran, but the app-wide event still disposed DB/device-link.
-      // Other auxiliary tests never registered the transport factory's owner.
       const { markCaptureWindowWebContents } = await import('../remote-desktop/captureWindowRegistry');
       const capture = { id: 46, isDestroyed: () => false, getType: () => 'window' };
       markCaptureWindowWebContents(capture as unknown as Electron.WebContents);
@@ -854,7 +785,6 @@ describe('installQuitHandler render-process-gone', () => {
       await vi.waitFor(() => {
         expect(app.exit).toHaveBeenCalledWith(1);
       });
-      // beginShutdown 应布防外部硬杀 watchdog (走默认 spawn, 被顶部 mock 接住)
       expect(mocks.spawn).toHaveBeenCalledTimes(1);
     } finally {
       restore();
@@ -898,9 +828,6 @@ describe('installQuitHandler', () => {
     }
   });
 
-  // #11354: ws reports a timed-out HTTP upgrade as a plain Error without a `code`.
-  // A flaky proxy drops the Discord gateway handshake while that channel already owns
-  // its retry loop, so this error must not take the whole app down with it.
   it('keeps running when a channel reports a ws handshake timeout without an error code', async () => {
     const snapshot = snapshotProcessListeners([
       'SIGINT',
@@ -937,8 +864,6 @@ describe('installQuitHandler', () => {
     }
   });
 
-  // Guard the match above: any other uncoded Error still shuts down, so a typo or a
-  // different ws failure cannot silently turn a real crash into a background log line.
   it('still shuts down for an uncoded WebSocket error that is not a handshake timeout', async () => {
     const snapshot = snapshotProcessListeners([
       'SIGINT',
@@ -964,10 +889,6 @@ describe('installQuitHandler', () => {
     }
   });
 
-  // #7210: exercise the installed before-quit handler and classify its real persisted marker.
-  // The existing exception tests start with an idle app. A pending disposer is the minimal
-  // condition needed to reproduce the race in this unit test. The fatal-shutdown
-  // notification drives log backfill and must be emitted once even if two exceptions arrive.
   it.each([
     {
       name: 'fatal exception during cleanup',
@@ -1074,14 +995,12 @@ describe('installQuitHandler', () => {
     }
   });
 
-  // Issue #9600: Electron terminates the process right after 'session-end' returns, so the
-  // handler's own marker write is the only exit record the next start will see.
   it('win32 session-end records the exit reason so the next start does not see a crash', async () => {
     const snapshot = snapshotProcessListeners(['SIGINT', 'SIGTERM', 'exit', 'uncaughtException', 'unhandledRejection']);
     const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     electronPaths.userData = watchdogTmpDir;
-    vi.useFakeTimers({ toFake: ['setInterval'] }); // run-marker heartbeat must not outlive the tmp dir
+    vi.useFakeTimers({ toFake: ['setInterval'] });
     try {
       const lifecycle = await freshLifecycle();
       const diagnostics = await import('../startup-diagnostics');
@@ -1118,12 +1037,6 @@ describe('installQuitHandler', () => {
     }
   });
 
-  // 回归依据：全网定时任务前置检查钩子 (cindy-schedule-hook) 按 pre-run-hook.ts 协议以
-  // exit 2 正常跳过本轮时，Electron child-process-gone 在 Windows 上报 reason='crashed'
-  // exitCode=2，在 macOS/Linux 上报 reason='abnormal-exit' exitCode=512 (waitpid 2<<8)。
-  // 覆盖缺口：此前 lifecycle.test.ts 未覆盖 child-process-gone 分支，导致正常跳过被记为 ERROR。
-  // 最小失败输入：installQuitHandler() 注册的 child-process-gone 收到 cindy-schedule-hook 的跳过事件。
-  // tier: unit（经真实 installQuitHandler 入口驱动，无真实子进程）。
   describe('child-process-gone: cindy-schedule-hook protocol skip downgrade', () => {
     async function emitChildProcessGone(
       platformValue: NodeJS.Platform,
@@ -1361,13 +1274,6 @@ describe('installQuitHandler', () => {
     });
   });
 
-  // 回归依据：生产 v0.1.159 win32（CN-YNGN-RESW / CN-5QNZ-8QKF）崩溃热路径下异步 WriteStream 未同步刷盘，
-  // 导致 notifyFatalShutdown（crash-immediate）读盘与 app.exit 前核心崩溃日志丢失。
-  // 同时必须守住 arm-first 不变量：外部硬杀 watchdog 始终先于同步刷盘布防，防止坏盘卡死时无人兜底。
-  // 覆盖缺口：此前 lifecycle.test.ts 未断言 watchdog -> flushMainLogSync -> notifyFatalShutdown -> app.exit 的顺序契约，
-  // 也未覆盖 win32 session-end 与退出中途 uncaughtException 的同步刷盘调用。
-  // 最小失败输入：经真实 installQuitHandler 分别触发 uncaughtException、render-process-gone、session-end 与非致命分支。
-  // tier: unit（Electron/logger/spawn mock，无真实子进程）。
   describe('fatal and exit hot-path synchronous log flushing order', () => {
     it.each(['uncaughtException', 'render-process-gone'] as const)(
       'arms watchdog before flushMainLogSync, flushes before notifyFatalShutdown and app.exit on %s',
@@ -1424,7 +1330,6 @@ describe('installQuitHandler', () => {
           expect(firstFlushIdx).toBeGreaterThan(watchdogIdx);
           expect(notifyIdx).toBeGreaterThan(firstFlushIdx);
           expect(exitIdx).toBeGreaterThan(notifyIdx);
-          // disposer 结束之后、app.exit(1) 之前也必须再次同步刷盘。
           expect(events.slice(notifyIdx + 1, exitIdx)).toContain('flush-sync-mode');
         } finally {
           mocks.spawn.mockImplementation(() => ({ unref: vi.fn() }));
@@ -1464,12 +1369,10 @@ describe('installQuitHandler', () => {
           >
         ).find(([event]) => event === 'render-process-gone')!;
 
-        // 非致命路径：瞬时网络错误与 webview guest 崩溃均不触发同步刷盘。
         onUncaught(Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), 'uncaughtException');
         onRenderGone({}, { id: 999, isDestroyed: () => false, getType: () => 'webview' }, { reason: 'oom', exitCode: 1 });
         expect(mocks.flushMainLogSync).not.toHaveBeenCalled();
 
-        // win32 session-end：返回前必须同步刷出主日志。
         const [, onWindowCreated] = (
           vi.mocked(app.on).mock.calls as unknown as Array<[string, (e: unknown, w: EventEmitter) => void]>
         ).find(([event]) => event === 'browser-window-created')!;
@@ -1478,7 +1381,6 @@ describe('installQuitHandler', () => {
         win.emit('session-end', { reasons: ['shutdown'] });
         expect(events).toEqual(['flush-sync-mode']);
 
-        // 退出中途发生 uncaughtException：在 notifyFatalShutdown 之前同步刷盘。
         events.length = 0;
         let releaseQuit!: () => void;
         const holdQuit = new Promise<void>((r) => { releaseQuit = r; });

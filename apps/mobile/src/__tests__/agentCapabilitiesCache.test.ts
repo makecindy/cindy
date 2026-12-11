@@ -88,8 +88,6 @@ describe('agentCapabilitiesCache', () => {
     )?.availableModels[0].id).toBe('fresh');
   });
 
-  // Regression #14296: a mounted page and a newly opened page used to keep old
-  // capabilities forever after the disconnect. Exercise real cache reads with fake time.
   it.each([
     { name: 'host deadline', stamp: { stale: true, remainingMs: 1_000 }, lifetime: 1_000 },
     { name: 'legacy deadline', stamp: undefined, lifetime: PROVIDER_METADATA_TRUST_MS },

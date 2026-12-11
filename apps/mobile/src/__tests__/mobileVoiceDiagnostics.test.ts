@@ -207,7 +207,6 @@ describe('mobile voice diagnostics', () => {
 
   it('tells runs apart, logs ASR readiness, and treats no_change as a normal outcome', async () => {
     const originalCrypto = globalThis.crypto;
-    // React Native has no crypto.randomUUID; ids then share a fixed prefix.
     Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true });
     try {
       const runIds: unknown[] = [];
@@ -257,7 +256,6 @@ describe('mobile voice diagnostics', () => {
       asr: new SpeakingAsr(),
       refiner: {
         async refine(): Promise<RefinementResult> {
-          // A malformed model response surfaces as an error quoting its output.
           throw new Error(`Refiner returned invalid JSON: ${REFINED}`);
         },
       },
@@ -287,6 +285,9 @@ describe('mobile voice diagnostics', () => {
         new Error('Volcengine SAUC ASR connection timed out after 5000ms'),
       ),
     ).toBe('timeout');
+    expect(classifyMobileVoiceFailure('Realtime audio route configuration changed.')).toBe('engine_configuration_changed');
+    expect(classifyMobileVoiceFailure('Realtime microphone delivery fell behind.')).toBe('capture_overflow');
+    expect(classifyMobileVoiceFailure('Realtime voice input was interrupted by the system.')).toBe('system_interruption');
     expect(classifyMobileVoiceFailure(new Error(SPOKEN))).toBe('other');
   });
 

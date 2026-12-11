@@ -1,13 +1,6 @@
-/**
- * 从最近一轮消息里的文件编辑产物提取改动路径。
- *
- * 这是 renderer 已经拿到的会话产物，不需要额外扫描磁盘或给文件挂 watcher。
- * Review 的「最近一轮」过滤与本地 HTML 预览刷新共用同一套口径。
- */
-
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
-// CC 大写(file_path 字段)+ pi 小写(path 字段,见 toolUseDescriptor.ts 数据来源约定)。
 const EDIT_TOOL_NAMES = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit', 'write']);
 
 function slashPath(p: string): string {
@@ -72,9 +65,19 @@ function collectCodexFileChangePaths(input: Record<string, unknown> | null): str
 }
 
 function extractToolFilePaths(msg: ChatMessage): string[] {
-  if (msg.role !== 'tool_use' || !msg.toolName) return [];
+  if (msg.role !== 'tool_use' || !msg.toolName || msg.mcpToolName) return [];
   const input = (msg.toolInput as Record<string, unknown> | null) ?? null;
-  if (msg.toolName === 'file_change') return collectCodexFileChangePaths(input);
+  if (msg.toolName === 'file_change') {
+    const paths = collectCodexFileChangePaths(input);
+    if (paths.length || !msg.acp) return paths;
+  }
+  if (msg.acp) {
+    const descriptor = describeToolUse(msg.toolName, input, { acp: msg.acp, includeCommandIntent: false });
+    if (descriptor.kind === 'file') {
+      return descriptor.action !== 'read' && descriptor.filePath ? [descriptor.filePath] : [];
+    }
+    if (descriptor.kind !== 'generic') return [];
+  }
   if (!EDIT_TOOL_NAMES.has(msg.toolName)) return [];
   const filePath = input?.file_path ?? input?.path;
   return typeof filePath === 'string' && filePath ? [filePath] : [];
@@ -111,11 +114,6 @@ export function collectLastTurnPaths(
   return paths;
 }
 
-/**
- * 一条工具调用消息触碰的文件(工作目录相对路径)。
- *
- * 不是编辑工具 / 路径不在 workdir 内 → 空数组。
- */
 export function editedPathsOfToolCall(
   message: ChatMessage,
   workdir: string | null,
@@ -130,7 +128,6 @@ export function editedPathsOfToolCall(
   return paths;
 }
 
-/** 两个工作目录相对路径是否指向同一个文件(按平台做大小写归一)。 */
 export function isSameWorkdirPath(
   a: string,
   b: string,

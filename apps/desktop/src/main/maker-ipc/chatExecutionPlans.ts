@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { botGroupStopRunEpoch, canStopBotGroupPlan, canStopBotGroupWork } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupManagementActor } from '@cindy/maker-shared/botGroupPresentation';
 import { readBotGroupThreadShareCard } from '../../shared/botGroupChat.js';
-import type { ChatExecutionCorePorts, Execution, ServerPlan } from './chatExecutionCore.js';
+import type { ChatExecutionCorePorts, RoomExecution, ServerPlan } from './chatExecutionCore.js';
 import { ordinaryExecution } from './chatExecutionRequests.js';
 import { ChatResponseError, chatErrorDiagnostic, retryableResponse } from './chatServerErrors.js';
 import { chatId as id, type ChatRequest, type Member, type Message } from './chatServerGroupCore.js';
@@ -11,12 +11,10 @@ import { chatId as id, type ChatRequest, type Member, type Message } from './cha
 type PlanPorts = Pick<ChatExecutionCorePorts, 'actors' | 'changed' | 'current' | 'groupRoom' | 'hasPlanning'
   | 'projection' | 'recentSnapshot' | 'replacePlanIntent' | 'request' | 'runtime' | 'selfId' | 'trackAutoContinueRoom' | 'workspaces'>;
 
-/** A person's request that 「继续讨论」 may restart; a re-posted thread reply is not a new request. */
 export const discussionSource = (m: Message) => !m.deleted && m.origin !== 'system' && m.author.kind === 'human'
   && !m.content.some(b => b.namespace === 'cindy.plan') && !readBotGroupThreadShareCard(m);
 
 
-/** Group round controls and the same-device hand-off of a finished plan step. */
 export function createChatExecutionPlans(
   ports: PlanPorts,
   cancelLocalRun: (executionId: string, epoch?: number) => Promise<void> | undefined,
@@ -36,8 +34,6 @@ export function createChatExecutionPlans(
     const plans = await api<ServerPlan[]>(`/conversations/${room}/plans?ids=${i.planId}`);
     const plan = plans.find(p => p.id === i.planId); if (!plan) throw new Error('PLAN_CLOSED');
     const botId = i.botId ? ports.actors.find(a => a.externalId === i.botId)?.id ?? id.parse(i.botId) : undefined;
-    // The shared UI uses dismiss for both an unstarted proposal and ending a paused plan.
-    // Chat Server distinguishes these actions; preserve the local service's waiting semantics.
     const serverAction = action === 'dismiss' && plan.status === 'waiting' ? 'stop' : i.action ?? action;
     const snapshot = await ports.recentSnapshot(room);
     if (serverAction === 'stop' && !canStopBotGroupPlan(plan, ports.selfId, (bot, requester) => mayStopWork(snapshot.members, bot, requester))) throw new Error('ROLE_REQUIRED');
@@ -45,27 +41,16 @@ export function createChatExecutionPlans(
       const step = plan.steps.find(step => step.position === i.position);
       if (!step || !mayStopWork(snapshot.members, step.botId, plan.creator_id)) throw new Error('ROLE_REQUIRED');
     }
-    // Someone else's plan is managed as the account's owner/admin member, which may be its own teammate.
     const manager = plan.creator_id === ports.selfId ? undefined : chatGroupManagementActor(snapshot.members, ports.selfId);
     const asManager = manager === ports.selfId ? undefined : manager;
     await api(`/conversations/${room}/plans/${plan.id}`, 'POST', { operationId: randomUUID(), expectedRevision: plan.revision,
       action: serverAction, position: i.position, botId, ...(serverAction === 'skip' ? { executionId: i.executionId } : {}) }, asManager);
     changed(room); return { ok: true as const };
   }
-  /**
-   * 分工 started here with this computer's 自动交接 on: once a step is done, start the next one as
-   * 继续 would. A failed step, a stopped 分工 and the last step still wait (bot-group-chat.md §7.4).
-   * The expected revision keeps a concurrent 继续 or edit from starting a step twice.
-   */
   const autoContinueRuns = new Map<string, boolean>();
-  /**
-   * The account is the creator on each of its computers, so the card remembers where it was
-   * asked for (a phone through this computer counts as here).
-   */
   function startedHere(plan: ServerPlan, workspace: ReturnType<ReturnType<ChatExecutionCorePorts['workspaces']>['read']>) {
     return plan.kind === 'work' && plan.creator_id === ports.selfId && workspace?.startedHere?.includes(plan.id) === true;
   }
-  /** The card already exists: failing to remember it only leaves it to manual 继续. */
   function markStartedHere(roomId: string, planId: string) {
     try {
       const settings = workspaces().read(roomId) ?? { projectDir: null, plans: {} };
@@ -73,9 +58,7 @@ export function createChatExecutionPlans(
       if (settings.autoContinue) ports.trackAutoContinueRoom?.(roomId, true);
     } catch (error) { deps.log?.warn('Group 分工 origin could not be saved', { groupId: roomId, ...chatErrorDiagnostic(error) }); }
   }
-  // Null reserves an attempt and stays after success or definitive refusal. An uncertain Host write keeps its operation ID.
   const autoContinued = new Map<string, { revision: number; operationId: string } | null>();
-  /** Host can await one check and schedule failures without waiting for another group event. */
   async function checkAutoContinue(roomId: string, workRequest?: ChatRequest) {
     if (!current()) return;
     if (!workspaces().read(roomId)?.autoContinue) { ports.trackAutoContinueRoom?.(roomId, false); return; }
@@ -96,7 +79,6 @@ export function createChatExecutionPlans(
       autoContinued.set(key, null);
       if (autoContinued.size > 1000) autoContinued.delete(autoContinued.keys().next().value!);
       try {
-        // Recheck the switch even when the server still reports the same revision.
         if (!workspaces().read(roomId)?.autoContinue) { autoContinued.delete(key); return; }
         await request(`/conversations/${roomId}/plans/${plan.id}`, 'POST', { operationId, expectedRevision: plan.revision, action: 'continue' });
         changed(roomId);
@@ -124,7 +106,6 @@ export function createChatExecutionPlans(
     })
       .finally(() => autoContinueRuns.delete(roomId));
   }
-  // Personal companions belong to their owner; the group's Cindy belongs to this turn's requester.
   async function stopRound(roomId: unknown, scopeInput?: unknown) {
     if (scopeInput === 'all') throw new Error('ROLE_REQUIRED');
     const room = await ports.groupRoom(id.parse(roomId));
@@ -146,7 +127,7 @@ export function createChatExecutionPlans(
           refusedPlans.set(plan.id, error);
         }
       }
-      const executions = await api<Execution[]>(`/conversations/${room}/executions`);
+      const executions = await api<RoomExecution[]>(`/conversations/${room}/executions`);
       for (const e of executions.filter(e => ['queued', 'running', 'needs_input'].includes(e.status) && !(e.plan_id && stoppedPlans.has(e.plan_id)))) {
         if (!mayStopWork(s.members, e.bot_id, e.requester_id)) {
           const member = s.members.find(m => m.id === e.bot_id);
@@ -163,8 +144,6 @@ export function createChatExecutionPlans(
           if (cancellation) await cancellation;
         }
       }
-      // A rejection can race another stop or completion. Require an explicit settled
-      // state: absence from a recent list is not proof that the target has ended.
       if (refusedPlans.size) {
         const latest = await api<ServerPlan[]>(`/conversations/${room}/plans`);
         for (const [planId, error] of refusedPlans) {
@@ -176,7 +155,7 @@ export function createChatExecutionPlans(
         }
       }
       if (refusedExecutions.size) {
-        const latest = await api<Execution[]>(`/conversations/${room}/executions`);
+        const latest = await api<RoomExecution[]>(`/conversations/${room}/executions`);
         for (const [executionId, error] of refusedExecutions) {
           if (!latest.some(e => e.id === executionId && ['succeeded', 'failed', 'cancelled', 'stopping'].includes(e.status))) {
             if (error instanceof ChatResponseError && error.status === 409) throw new Error('REVISION_CONFLICT');
@@ -196,7 +175,7 @@ export function createChatExecutionPlans(
   async function continueRound(groupId: unknown) {
     const room = await ports.groupRoom(id.parse(groupId));
     const history = await api<Message[]>(`/conversations/${room}/messages?limit=100`);
-    const executions = await api<Execution[]>(`/conversations/${room}/executions`);
+    const executions = await api<RoomExecution[]>(`/conversations/${room}/executions`);
     const sourceId = executions.find(e => !e.plan_id && ordinaryExecution(e))?.source_message_id ?? history.find(discussionSource)?.id;
     if (!sourceId) throw new Error('MESSAGE_NOT_FOUND');
     await api(`/conversations/${room}/messages/${sourceId}/continue`, 'POST', { operationId: randomUUID() });

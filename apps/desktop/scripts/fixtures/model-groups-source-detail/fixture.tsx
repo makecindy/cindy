@@ -3,6 +3,8 @@ import { mountPage } from '../../ui-page/harness';
 import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/components/settings/ModelGroupsAutoRoutes';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
+import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import { providerTaskKey, type ProviderTaskRouteIndex } from '../../../src/renderer/components/settings/providerTaskRows';
 import type { ModelGroupResolveResult, ModelGroupsConfig, ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
 import type { SubscriptionPoolView } from '../../../src/shared/subscriptionAccounts';
 
@@ -68,6 +70,30 @@ Object.assign(window, {
   },
 });
 
+const taskRouteIndex: ProviderTaskRouteIndex = {
+  selfDeviceId: null,
+  local: localProviders,
+  remote: new Map([['share:alex', catalog(shareProviders)]]),
+  shares: [{ shareId: 'alex', providerId: 'openai' }],
+  engines: [],
+  visible: new Set([providerTaskKey(null, 'byok-1'), providerTaskKey('share:alex', 'openai')]),
+  foldedInto: new Map(),
+  groupMembers: new Map(),
+};
+
+const fixtureSessions = [
+  ['routed-session', '检查接口超时', 'byok-1', undefined],
+  ['shared-session', '整理发布记录', 'openai', 'share:alex'],
+  ['direct-session', '直接使用 OpenAI-Codex', 'byok-1', undefined],
+].map(([id, title, providerId, agentDeviceId]) => ({
+  id, title, providerId, agentDeviceId, agentKind: 'codex', model: 'gpt-6.2-sol', status: 'active', workspaceKind: 'dialogue',
+  updatedAt: '2026-12-09T10:00:00Z',
+  ...(id !== 'direct-session' ? { modelGroupBinding: {
+    selection: { type: 'route', id: 'src:gpt-6.2-sol' }, routeName: 'OpenAI',
+    parentId: 'auto:openai', parentName: 'OpenAI', isSourceRoute: true, autoSwitch: true,
+  } } : {}),
+}) as Session);
+
 function buildInitialConfig(weighted: boolean, mixedTier: boolean): ModelGroupsConfig {
   const strategy = weighted ? 'weighted' : 'expiring';
   const route: ModelGroupSourceRoute = {
@@ -103,7 +129,7 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean): ModelGroupsC
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier }: { weighted: boolean; mixedTier: boolean }) {
+function SourceDetailDemo({ weighted, mixedTier, showTasks }: { weighted: boolean; mixedTier: boolean; showTasks: boolean }) {
   const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier));
   const { options, localProvidersLoaded } = useSourceOptions();
   const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier).sourceRoutes![0];
@@ -115,6 +141,7 @@ function SourceDetailDemo({ weighted, mixedTier }: { weighted: boolean; mixedTie
           config={config}
           options={options}
           localProvidersLoaded={localProvidersLoaded}
+          taskRouteIndex={showTasks ? taskRouteIndex : undefined}
           save={async (change) => {
             setConfig((current) => change(current));
             return true;
@@ -127,6 +154,7 @@ function SourceDetailDemo({ weighted, mixedTier }: { weighted: boolean; mixedTie
 }
 
 void mountPage({
+  route: '/settings?tab=model-groups',
   host: (ctx) => {
     const weighted = ctx.data.mode === 'weighted';
     const now = Date.parse('2026-11-28T10:00:00Z');
@@ -174,6 +202,7 @@ void mountPage({
       ],
     });
     return {
+      ...(ctx.data.mode === 'source-tasks' ? { localDb: { sessions: { list: async () => fixtureSessions } } } : {}),
       subscriptionAccounts: {
         command: async () => pool,
         onChanged: () => () => undefined,
@@ -183,5 +212,6 @@ void mountPage({
       },
     };
   },
-  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'} />,
+  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'}
+    showTasks={ctx.data.mode === 'source-tasks'} />,
 });

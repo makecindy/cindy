@@ -3,16 +3,13 @@ import type { Session } from '@cindy/maker-core';
 import type { PersistSessionStreamEventDeps } from '../sessionEventStream.js';
 import type { PreparedSessionEvent } from '../sessionEventPreparation.js';
 
-// #12110: the desktop session entry builds its event dependencies with
-// Object.create(...) and defines a few hooks as own properties. Everything else
-// (log, orcaTeamServiceForEvents) stays on the prototype, so the persistence
-// boundary must pass those two through explicitly instead of spreading deps.
 const mocks = vi.hoisted(() => ({
   persistSubagentTaskUpdate: vi.fn(),
   broadcastSubagentRunsChanged: vi.fn(),
   captureSubagentObservationGeneration: vi.fn(),
   enqueueSubagentObservationWrite: vi.fn(),
   onAssistantTextEvent: vi.fn(),
+  promotePluginProgress: vi.fn(),
   onAgentTaskUpdateEvent: vi.fn(),
   enqueueDurableWrite: vi.fn(),
 }));
@@ -28,6 +25,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   getSessionTextSnapshot: vi.fn(() => null),
   flushAssistantBlock: vi.fn(),
   onAssistantTextEvent: mocks.onAssistantTextEvent,
+  promotePluginProgress: mocks.promotePluginProgress,
   onAssistantAttemptFailure: vi.fn(),
   onAssistantSamplingAccepted: vi.fn(),
   onAgentTaskUpdateEvent: mocks.onAgentTaskUpdateEvent,
@@ -70,8 +68,6 @@ describe('session event persistence dependencies', () => {
       { sessionId: 'session-1', error: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
   });
 
-  // Unit: plugin forwarding must distinguish finished foreground progress from a draft,
-  // a subagent's text and a final answer even when all have identical content.
   it('marks only finished progress belonging to the current plugin input', () => {
     const deps = { log: { warn: vi.fn() }, orcaTeamServiceForEvents: null };
     const event = { type: 'text', source: 'codex',
@@ -105,5 +101,56 @@ describe('session event persistence dependencies', () => {
     } as unknown as PreparedSessionEvent);
 
     expect(captureWorkerText).toHaveBeenCalledWith('session-1', 'worker report', { isFinal: true });
+  });
+
+  it('wires deferred plugin progress tracking and promotion for Claude Code and ACP', () => {
+    const deps = { log: { warn: vi.fn() }, orcaTeamServiceForEvents: null };
+    const input = 'plugin-task:run';
+    mocks.onAssistantTextEvent.mockReturnValue('persist-1');
+
+    const ccSession = { id: 'session-cc', remoteHostId: null, agentKind: 'claude-code' } as unknown as Session;
+    persistSessionStreamEvent(deps, ccSession, {
+      event: { type: 'text', source: 'claude-code', data: { text: 'working', isFinal: true } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.onAssistantTextEvent.mock.lastCall?.[4]).toBe(input);
+    expect(mocks.promotePluginProgress).not.toHaveBeenCalled();
+
+    persistSessionStreamEvent(deps, ccSession, {
+      event: { type: 'tool_use', source: 'claude-code', data: { toolUseId: 't1', toolName: 'Bash', input: {} } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.promotePluginProgress).toHaveBeenCalledWith('session-cc', input);
+
+    vi.clearAllMocks();
+    mocks.onAssistantTextEvent.mockReturnValue('persist-2');
+    const acpSession = { id: 'session-acp', remoteHostId: null, agentKind: 'acp' } as unknown as Session;
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { type: 'text', data: { text: 'step 1', isFinal: true, isFullText: true } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.onAssistantTextEvent.mock.lastCall?.[4]).toBe(input);
+
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { type: 'tool_use', data: { toolUseId: 't2', toolName: 'read', input: {}, acpInputPatch: true } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { type: 'tool_use', turnScope: 'background', data: { toolUseId: 't3', toolName: 'read', input: {} } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.promotePluginProgress).not.toHaveBeenCalled();
+
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { type: 'thinking', data: { stage: 'start', blockId: 'b1' } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.promotePluginProgress).toHaveBeenLastCalledWith('session-acp', input);
   });
 });

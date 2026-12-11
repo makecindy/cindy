@@ -137,17 +137,9 @@ export async function adviseAndRecordVoiceInputDictionaryLearning(
   }
 }
 
-/**
- * Subscribe to the main-owned voice-input data store. The global overlay window
- * is cached across hide/show, so imperative refs must refresh from main events
- * instead of holding the initial snapshot forever.
- */
 export function subscribeVoiceInputSettings(
   callback: (settings: VoiceInputSettings) => void,
 ): () => void {
-  // Every renderer receives the existing main-owned broadcast. Only a live
-  // off-to-on transition is user intent; subscribing with an already-enabled
-  // snapshot (or receiving history/language updates) must not renew the window.
   let fastActivationEnabled = getVoiceInputSettings().fastActivationEnabled;
   let subscribe: typeof window.electronAPI.voiceInput.onDataChanged | undefined;
   try {
@@ -167,13 +159,8 @@ export type VoiceInputShortcutUpdateResult =
   | {
     ok: true;
     settings: VoiceInputSettings;
-    /**
-     * 快捷键已存盘，但 macOS 监听权限还没拿到，所以按键暂时不会有反应。设置页据此
-     * 请求授权并标注「待授权」，而不是当成注册失败报错。
-     */
     pendingInputMonitoring?: boolean;
   }
-  // 用 IPC 契约的固定联合而不是裸 string，避免误传/误判不存在的 code。
   | {
     ok: false;
     error: string;
@@ -181,22 +168,10 @@ export type VoiceInputShortcutUpdateResult =
     conflict?: 'composer-voice-input';
   };
 
-/**
- * 录制期挂起全局快捷键。
- *
- * 与「同步」分开是必要的：main 侧会丢掉与存盘不一致的同步请求（那是过时的广播回声），而挂起
- * 传的 null 恰恰**故意**与存盘不同。不把意图讲明，就只能在 main 侧放行所有 null —— 于是
- * 「清空快捷键」那次提交广播出的 null 回声也能迟到落地，把更晚一次提交刚注册好的快捷键关掉。
- */
 export async function suspendVoiceInputGlobalShortcut(): Promise<{ ok: boolean; error?: string }> {
   return syncVoiceInputGlobalShortcut(null, { suspend: true });
 }
 
-/**
- * 返回类型带上 `errorCode`：调用方要靠它区分「还是缺权限」「helper 真起不来」「被更晚一轮
- * 顶掉」，只有 ok/error 的话就只能去匹配 main 侧那句英文（而那句已经被统一消毒成固定文案，
- * 压根区分不出原因）。
- */
 export async function syncVoiceInputGlobalShortcut(
   shortcut: VoiceInputShortcut | null,
   options?: { suspend?: true },
@@ -231,24 +206,17 @@ export function useVoiceInputSettings(): {
   setPlayInteractionSound: (enabled: boolean) => void;
   setFastActivationEnabled: (enabled: boolean) => void;
   setComposerLongPressEnabled: (enabled: boolean) => void;
-  /**
-   * 「恢复默认」= 传 `null` 删除 override、重新跟随当前版本默认值
-   * (`configuration-and-overrides.md` §4)。返回持久化结果,成功才收口 UI。
-   */
   resetComposerLongPressEnabled: () => Promise<boolean>;
   setRefinementEnabled: (enabled: boolean) => void;
   setRefinementInstructions: (instructions: string) => void;
   setAutoDictionaryEnabled: (enabled: boolean) => void;
   setDictionarySyncEnabled: (enabled: boolean) => void;
-  /** 同 {@link resetComposerLongPressEnabled}:null 删 override 恢复默认。 */
   resetDictionarySyncEnabled: () => Promise<boolean>;
   setSpeakerFilterEnabled: (enabled: boolean) => void;
   setOfflineAsrEnabled: (enabled: boolean) => void;
   setOfflineAsrAlwaysLocal: (enabled: boolean) => void;
   setSpeakerFilterStrictness: (strictness: SpeakerGateStrictness) => void;
-  /** 同 {@link resetComposerLongPressEnabled}:null 删 override 恢复默认。 */
   resetSpeakerFilterStrictness: () => Promise<boolean>;
-  /** 这几个返回持久化结果:成功才收口 UI(关对话框、清草稿、提示成功)。 */
   addDictionaryEntry: (text: string) => Promise<boolean>;
   importDictionaryEntries: (texts: string[]) => Promise<boolean>;
   promoteDictionaryCandidate: (text: string) => Promise<boolean>;
@@ -328,8 +296,6 @@ export function useVoiceInputSettings(): {
     [updateSettings],
   );
 
-  // 恢复默认与普通拨动分开:拨动写布尔 override,恢复默认要传 null 删 override
-  // (规则 §4 不允许写静态快照)。失败时 toast 由这里统一收口,成功提示交给调用方。
   const runOverrideReset = useCallback(
     (patch: VoiceInputSettingsPatch): Promise<boolean> =>
       window.electronAPI.voiceInput
@@ -384,13 +350,6 @@ export function useVoiceInputSettings(): {
     [runOverrideReset],
   );
 
-  // 词典的增改删都是语义化操作:主进程按「用户做了什么」更新同步状态,再把物化
-  // 结果回投影成 settings。整份覆盖词条数组表达不了用户意图,也会被下一次物化冲掉。
-  /**
-   * 返回 Promise 而不是 fire-and-forget:调用方要等持久化真的成功再关对话框、清
-   * 草稿、弹成功提示。主进程会在投影文件写不下去、或同步状态来自更新客户端时
-   * 拒绝写入 —— 那时 UI 却已经宣告成功,用户以为加上了,重启后发现没有。
-   */
   const runDictionaryMutation = useCallback(
     (mutate: () => Promise<unknown>): Promise<boolean> =>
       mutate()
@@ -482,11 +441,6 @@ export function useVoiceInputSettings(): {
     [],
   );
 
-  // Every main-side data-changed broadcast (history appends after each
-  // dictation included) delivers a freshly cloned settings object, so keying
-  // this effect on `settings.shortcut` re-syncs after every recording — and
-  // re-logs a registration failure each time when the accelerator is held by
-  // another process. Key on the shortcut's value instead.
   const shortcutKey = serializeVoiceInputShortcut(settings.shortcut);
   const shortcutRef = useRef(settings.shortcut);
   shortcutRef.current = settings.shortcut;

@@ -1,6 +1,3 @@
-// With --progress and LC_ALL=C Git terminates updates with CR or LF. Keep one
-// high-water mark per known phase, so replayed output and rate changes cannot
-// keep a stalled clone alive. Receiving can advance bytes within a single object.
 const progressLine =
   /^(?:remote: *)?(Enumerating objects|Counting objects|Compressing objects|Receiving objects|Resolving deltas|Updating files|Checking out files|Filtering content):\s*(?:\d+%\s*\()?([0-9]+)(?:\/\d+\))?(?:,\s*([\d.]+) (bytes|[KMGT]iB))?/;
 const byteSizes: Record<string, number> = {

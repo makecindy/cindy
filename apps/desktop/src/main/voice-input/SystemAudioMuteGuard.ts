@@ -4,10 +4,8 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('voice-input:system-audio');
 
-// Legacy windows are numeric; each recording and the remote session have separate identities.
 type AudioMuteOwner = number | 'remote-desktop' | symbol;
 
-/** Linux restores the exact output it muted, even if the default changes meanwhile. */
 type LinuxSink = { tool: 'wpctl'; id: string; name: string } | { tool: 'pactl'; name: string };
 
 type AudioSnapshot = {
@@ -20,15 +18,6 @@ type LoudnessModule = {
   setMuted(muted: boolean): Promise<void>;
 };
 
-// loudness 在 Windows 上通过包内自带的 adjust_get_current_system_volume_vista_plus.exe
-// 调 Core Audio API 读/写系统输出 mute 状态。Mac 仍走原有的 osascript（无新依赖、
-// 已验证稳定）。Linux 用 PipeWire 的 wpctl，没有时退回 PulseAudio 的 pactl。其他平台 no-op。
-//
-// 使用 lazy 动态 import 而非 top-level import 的原因:
-//   - packaged Mac 版本里我们刻意不打包 loudness（见 forge.config.ts 的
-//     bundleNativeDeps），top-level import 会在 Mac 启动时直接 ENOENT。
-//   - dev 模式下根 node_modules 里有 loudness/execa，所以三平台都能 require 通；
-//     但 Mac 上根本不会进 win32 分支，也就永远不会真的 load 它。
 let loudnessCache: LoudnessModule | null | undefined;
 async function loadLoudness(): Promise<LoudnessModule | null> {
   if (process.platform !== 'win32') return null;
@@ -49,25 +38,12 @@ async function loadLoudness(): Promise<LoudnessModule | null> {
 const SUPPORTS_MUTE =
   process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux';
 
-/**
- * SystemAudioMuteGuard temporarily mutes system output while dictation is active.
- *
- * It preserves the user's prior muted state and uses owner ids so overlapping
- * voice-input sessions cannot restore audio until the last owner finishes.
- *
- * Platform support:
- *   - macOS:   `osascript` set/get volume (no extra deps).
- *   - Windows: `loudness` npm package (ships a tiny native helper exe).
- *   - Linux:   `wpctl` (PipeWire) or `pactl` (PulseAudio) on the default output.
- *   - other:   no-op (graceful degradation).
- */
 export class SystemAudioMuteGuard {
   private readonly owners = new Set<AudioMuteOwner>();
   private snapshot: AudioSnapshot | null = null;
   private pendingMutes = 0;
   private tail: Promise<void> = Promise.resolve();
 
-  /** Includes the async OS mutation so speaker playback cannot race a starting dictation. */
   get hasPendingOrActiveMute(): boolean {
     return this.pendingMutes > 0 || this.owners.size > 0 || this.snapshot !== null;
   }
@@ -78,12 +54,8 @@ export class SystemAudioMuteGuard {
     try {
       await this.enqueue(async () => {
         if (this.owners.has(ownerId)) return;
-        // An output unplugged during an earlier failed restore cannot be
-        // restored; read the current default instead of reasserting on it.
         if (this.snapshot !== null && this.owners.size === 0) await this.dropRemovedOutput();
         if (this.snapshot === null) {
-          // Recorded before the OS write: a mute that takes effect but reports
-          // failure (timeout) must still be restorable.
           let recorded: AudioSnapshot | null = null;
           await muteOutputAndReadSnapshot((snapshot) => {
             recorded = snapshot;
@@ -94,8 +66,6 @@ export class SystemAudioMuteGuard {
             wasMuted: (recorded as AudioSnapshot | null)?.outputMuted,
           });
         } else if (this.owners.size === 0) {
-          // A rejected restore may still have reached the OS. Reassert mute for
-          // the new owner without replacing the outstanding original snapshot.
           await setOutputMuted(true, this.snapshot.linuxSink);
         }
         this.owners.add(ownerId);
@@ -111,8 +81,6 @@ export class SystemAudioMuteGuard {
       this.owners.delete(ownerId);
       if (this.owners.size > 0) return;
 
-      // A failed OS restore leaves the snapshot pending, even after its owner
-      // has ended. A later restore or mute cycle must retain that original state.
       const snapshot = this.snapshot;
       if (!snapshot) return;
       if (await this.dropRemovedOutput()) return;
@@ -135,8 +103,6 @@ export class SystemAudioMuteGuard {
     });
   }
 
-  /** Forgets a Linux output that is confirmed gone (or whose id now names a
-   * different device). Unknown presence keeps the snapshot for a later retry. */
   private async dropRemovedOutput(): Promise<boolean> {
     const sink = this.snapshot?.linuxSink;
     if (!sink || (await linuxSinkPresence(sink)) !== 'gone') return false;
@@ -160,7 +126,6 @@ export const systemAudioMuteGuard = new SystemAudioMuteGuard();
 
 async function muteOutputAndReadSnapshot(record: (snapshot: AudioSnapshot) => void): Promise<void> {
   if (process.platform === 'darwin') {
-    // One script reads and mutes, so there is no earlier point to record at.
     const out = await runOsascript([
       'set wasMuted to output muted of (get volume settings)',
       'if wasMuted is false then set volume with output muted',
@@ -219,13 +184,11 @@ async function setOutputMuted(muted: boolean, linuxSink?: LinuxSink): Promise<vo
 
 type RunTool = (tool: 'wpctl' | 'pactl', args: string[]) => Promise<string>;
 
-/** Fixed system locations, never a PATH lookup (matches remote-desktop linuxMute/linuxAudio). */
 const LINUX_AUDIO_TOOL_PATHS: Readonly<Record<'wpctl' | 'pactl', string>> = {
   wpctl: '/usr/bin/wpctl',
   pactl: '/usr/bin/pactl',
 };
 
-/** Untranslated output: pactl localizes "Mute: yes". Bounded like the other OS calls. */
 const defaultRunLinuxTool: RunTool = (tool, args) =>
   new Promise((resolve, reject) => {
     execFile(
@@ -237,25 +200,18 @@ const defaultRunLinuxTool: RunTool = (tool, args) =>
   });
 let runLinuxTool: RunTool = defaultRunLinuxTool;
 
-/** Test seam: never touches the real sound server. `null` restores the real runner. */
 export function setLinuxAudioToolRunnerForTesting(runner: RunTool | null): void {
   runLinuxTool = runner ?? defaultRunLinuxTool;
 }
 
 const WPCTL_DEFAULT_SINK = '@DEFAULT_AUDIO_SINK@';
 
-/** "id 52, type PipeWire:Interface:Node" followed by `  * node.name = "..."`. */
 function parseWpctlInspect(output: string): { id: string; name: string } | null {
   const id = /^id (\d+),/.exec(output.trim())?.[1];
   const name = /^\s*\*?\s*node\.name = "([^"]+)"\s*$/m.exec(output)?.[1];
   return id && name ? { id, name } : null;
 }
 
-/**
- * Whether the recorded output still exists as the same device. PipeWire reuses
- * numeric ids after an unplug, so the node name must match too. A failing tool
- * is "unknown", never "gone": dropping a live device's snapshot would leave it muted.
- */
 export async function linuxSinkPresence(sink: LinuxSink): Promise<'present' | 'gone' | 'unknown'> {
   if (sink.tool === 'wpctl') {
     try {
@@ -263,7 +219,6 @@ export async function linuxSinkPresence(sink: LinuxSink): Promise<'present' | 'g
       return node?.id === sink.id && node.name === sink.name ? 'present' : 'gone';
     } catch {
       try {
-        // wpctl itself works, so the id is no longer there.
         await runLinuxTool('wpctl', ['inspect', WPCTL_DEFAULT_SINK]);
         return 'gone';
       } catch {
@@ -286,20 +241,17 @@ export async function readLinuxDefaultSink(): Promise<LinuxSink> {
     const node = parseWpctlInspect(await runLinuxTool('wpctl', ['inspect', WPCTL_DEFAULT_SINK]));
     if (node) return { tool: 'wpctl', ...node };
   } catch {
-    // Fall back to PulseAudio below.
   }
   try {
     const name = (await runLinuxTool('pactl', ['get-default-sink'])).trim();
     if (/^[^\s@]+$/.test(name)) return { tool: 'pactl', name };
   } catch {
-    // Reported below.
   }
   throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
 }
 
 export async function readLinuxSinkMuted(sink: LinuxSink): Promise<boolean> {
   if (sink.tool === 'wpctl') {
-    // "Volume: 0.40" or "Volume: 0.40 [MUTED]"
     const out = (await runLinuxTool('wpctl', ['get-volume', sink.id])).trim();
     if (!out.startsWith('Volume:')) throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
     return out.includes('[MUTED]');

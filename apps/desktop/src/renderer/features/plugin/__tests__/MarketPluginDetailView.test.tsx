@@ -14,8 +14,6 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string, options?: { value?: string }) => options?.value !== undefined ? `${options.value} ${key}` : key, i18n: { language: 'en' } }),
 }));
-// The public share action reads the current account; these detail/install cases
-// keep it signed out without loading the application's account lifecycle.
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalDataOwnerGeneration: () => 0,
   useAuth: () => ({ isAuthenticated: false, dataOwnerId: null, dataOwnerGeneration: 0 }),
@@ -98,9 +96,6 @@ function detailWithRelated(item: PluginMarketDetail, catalog: PluginRelatedCatal
     onOpenRelated={onOpenRelated} onBack={vi.fn()} onIconLoadError={vi.fn()} />;
 }
 
-// Unit / round2 §4: the real detail entry protects the recommendation contract.
-// A mixed page, a cursor beyond 100 rows, and one failed visit cover selection,
-// persistence and read boundaries that install/README tests do not exercise.
 describe('More plugins', () => {
   const title = 'settings.ghosts.detail.morePlugins';
   const hint = 'settings.ghosts.detail.morePluginsHint';
@@ -108,7 +103,6 @@ describe('More plugins', () => {
     .getAllByRole('button', { name: name => name !== hint })
     .map(card => card.getAttribute('aria-label'));
 
-  // The real section uses Tip for both transient previews and click-to-hold.
   it('shows the random-selection explanation after pointer hover and keyboard focus', async () => {
     render(detailWithRelated(detail, relatedCatalog(async () => relatedPage([relatedItem('Another plugin')]))));
     const trigger = await screen.findByRole('button', { name: hint });
@@ -211,7 +205,6 @@ describe('More plugins', () => {
     }
   });
 
-  // Unit: the remembered directory may still call a plugin installed after the current roster has removed it.
   it('samples an uninstalled candidate from the cached directory on the next detail', async () => {
     const removed = relatedItem('formerly-installed', { name: 'Formerly installed', installState: 'installed' });
     const reserve = relatedItem('reserve', { name: 'Reserve' });
@@ -371,8 +364,6 @@ describe('MarketPluginDetailView', () => {
     expect(screen.queryByRole('button', { name: '4.0 settings.ghosts.reviews.score' })).toBeNull();
   });
 
-  // Unit: a rated detail without optional download/usage counters must retain
-  // the permission fact that the main-branch hero supplies for sparse metadata.
   it('keeps the hero permission fact when rating is the only optional statistic', () => {
     renderDetail({ ratingStatistics: { average: 4, count: 1 } });
     const hero = screen.getByRole('heading', { name: detail.name }).closest('.plugin-detail-hero-container')! as HTMLElement;
@@ -380,8 +371,6 @@ describe('MarketPluginDetailView', () => {
     expect(within(hero.querySelector('dl')!).getByText('settings.ghosts.detail.permissionsTitle')).toBeTruthy();
   });
 
-  // Unit: a rated uninstalled detail must keep its real header and defer public
-  // reads until a review tab or the score is activated.
   it('opens reviews in the original market frame and restores the score entry on back', async () => {
     const summary = { average: 4, count: 1, distribution: { '1': 0, '2': 0, '3': 0, '4': 1, '5': 0 } };
     const items = [
@@ -433,7 +422,6 @@ describe('MarketPluginDetailView', () => {
       vi.unstubAllGlobals();
     }
   });
-  // Unit: the market update leaves this detail and its open review editor mounted.
   it.each([false, true])('refreshes the installed version after an in-place update and keeps the review draft (retry: %s)', async retry => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     let installedVersion = '1.3.10';
@@ -484,9 +472,6 @@ describe('MarketPluginDetailView', () => {
       vi.unstubAllGlobals();
     }
   });
-  // Unit / #12735: the real catalog detail receives an official legacy ID with
-  // no artwork. Previously the displayed icon was generic. A community item
-  // of the same name must still show its own icon rather than the official mark.
   it.each([['official', true], ['personal', false]] as const)(
     'uses the legacy Antigravity mark only for the official detail (%s)',
     (publisherKind, expected) => {
@@ -495,8 +480,6 @@ describe('MarketPluginDetailView', () => {
     },
   );
 
-  // Unit / §7: a verified manifest with a pending README must fit the real
-  // detail body immediately. Existing collapsed-README cases use height zero.
   it('fits the detail immediately and keeps the disclosure stable when README arrives', () => {
     const viewport = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
       return this.tagName === 'MAIN' ? 800 : 0;
@@ -580,9 +563,6 @@ describe('MarketPluginDetailView', () => {
     expect(record.getByText('settings.ghosts.detail.infoTitle').closest('details')?.open).toBe(false);
   });
 
-  // Unit / user-feedback-1: actual rendered markup is compiled with the same
-  // Tailwind dependency, then measured via computed style. The old loading test
-  // only checked identity/buttons and missed a reserved height after completion.
   it.each([0, 4, 7])('leaves no README placeholder and keeps facts closed with %i tools at height zero', async count => {
     const { container } = renderDetail({ readme: null, manifest: { ...manifest,
       tools: Array.from({ length: count }, (_, index) => ({ name: `tool-${index}`, description: 'A tool' })) } });
@@ -607,8 +587,6 @@ describe('MarketPluginDetailView', () => {
     } finally { style.remove(); }
   });
 
-  // Unit / unified loading design: real cache reads must stay bounded and cannot
-  // carry a manifest into a new owner/language partition. No prior cache cases.
   it('evicts the least recently used detail at 50 entries and clears on scope changes', async () => {
     const cache = marketDetailCacheFor('cache-owner-A/en');
     for (let index = 0; index < 50; index++) {
@@ -621,10 +599,6 @@ describe('MarketPluginDetailView', () => {
     expect(marketDetailCacheFor('cache-owner-A/zh-CN').peek('0')).toBeUndefined();
     expect(marketDetailCacheFor('cache-owner-B/zh-CN').peek('0')).toBeUndefined();
   });
-  // Unit / PR review G2: README images have no digest in the renderer mapping.
-  // Existing icon-renewal tests miss a plugin without an icon whose signed
-  // README URL changes after expiry. Both opening and background reads must
-  // deliver that renewed address to the existing README component.
   it.each(['open', 'background', 'prefetch'] as const)('renews signed README images on a stale %s read', async mode => {
     const cache = marketDetailCacheFor(`readme-renewal-${mode}`);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
@@ -640,8 +614,6 @@ describe('MarketPluginDetailView', () => {
       expect(unchanged).toBe(result);
     } finally { clock.mockRestore(); }
   });
-  // Unit / plugin-page-ux-fix: only a pending IPC with a catalog summary exposes
-  // the old whole-page wait; existing cases all pass a complete manifest.
   it('delays loading feedback, keeps identity nodes, and never presents unknown permissions as empty', () => {
     vi.useFakeTimers();
     try {
@@ -686,7 +658,6 @@ describe('MarketPluginDetailView', () => {
     expect(within(details.closest('details')!).getByText(publisher)).toBeTruthy();
   });
 
-  // Unit: the real facts grid shows the listed package size next to its version.
   it('shows the listed package size after version when the plugin is not installed', () => {
     renderDetail({ sizeBytes: 1_258_291 });
     const facts = screen.getByText('settings.ghosts.detail.infoTitle').closest('details')!;
@@ -710,8 +681,6 @@ describe('MarketPluginDetailView', () => {
     expect(within(updates).queryByRole('button', { name: /olderUpdates/i })).toBeNull();
   });
 
-  // Unit: a long sole update plus an earlier release must still stay compact,
-  // and the latest available notes keep their own date/version.
   it('caps the latest notes at four lines and keeps older notes closed even as the only block', () => {
     const latestNotes = Array.from({ length: 14 }, (_, i) => `Update detail ${i + 1}`).join('\n');
     renderDetail({ updates: [
@@ -738,7 +707,6 @@ describe('MarketPluginDetailView', () => {
     expect(within(section).queryByText('Earlier changes')).toBeNull();
   });
 
-  // Unit / round2 §4.2: history keeps each note's own disclosure and limit.
   it('expands a single historical release while leaving the other four-line caps intact', () => {
     const getRect = HTMLElement.prototype.getBoundingClientRect;
     const getStyle = window.getComputedStyle;
@@ -821,7 +789,6 @@ describe('MarketPluginDetailView', () => {
 
     const reason = screen.getByText('settings.ghosts.market.replaceDescription');
     expect(reason.id).toBeTruthy();
-    // 替换提示不能遮掉插件本身的用途。
     expect(screen.getByText('Connect Google Calendar')).toBeTruthy();
 
     const action = screen.getByRole('button', {
@@ -831,8 +798,6 @@ describe('MarketPluginDetailView', () => {
     expect(action.getAttribute('aria-describedby')).toBe(reason.id);
   });
 
-  // Renderer unit: a long manifest keeps the first five display rows and all
-  // network destinations readable before a first install.
   it('merges network targets and expands the remaining install permissions in place', () => {
     renderDetail({ manifest: { ...manifest, network: { hosts: ['api.example.com', 'files.example.com'] },
       tools: Array.from({ length: 7 }, (_, index) => ({ name: `action-${index}`, description: 'Example action' })) } });
@@ -869,14 +834,6 @@ describe('MarketPluginDetailView', () => {
     expect(screen.queryByRole('button', { name: /settings\.ghosts\.market\.install/ })).toBeNull();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：市场详情页的安装按钮位置；本机插件页显示本窗口发起的首装进度，
-  //   完成写「已安装」，失败写「安装失败」并给出「重试」；远程设备页不显示本机进度。
-  // - Bug／规则依据：verified-downloads.md「下载进度与界面」插件市场首装此前只有按钮转圈。
-  // - 现有覆盖缺口：页面导航用例只走完整流程，不覆盖远程页不接本机进度这一分支。
-  // - 最小失败输入：首装进行中、完成、失败（带原因，PR #11305 评审：单项失败原因不能只留在提示里）
-  //   三种状态 × showInstallProgress 开 / 关。
-  // - tier：unit（jsdom，直接驱动窗口级进度）。
   it.each([
     { name: 'shows a first install in progress', showInstallProgress: true, step: 'running', ring: 'downloadProgress.phase.preparing', button: null },
     { name: 'says Installed when a first install lands', showInstallProgress: true, step: 'done', ring: 'settings.ghosts.market.installed', button: null },
@@ -889,7 +846,6 @@ describe('MarketPluginDetailView', () => {
     act(() => {
       beginPluginInstallProgress(detail.pluginId, 'install');
       if (step === 'done') succeedPluginInstallProgress(detail.pluginId);
-      // The same translated words the failure toast showed; the detail page has room to keep them.
       if (step === 'failed') failPluginInstallProgress(detail.pluginId, 'Download timed out');
     });
     try {
@@ -904,7 +860,6 @@ describe('MarketPluginDetailView', () => {
         />,
       );
       expect(screen.queryByRole('progressbar', { name: detail.name })?.textContent ?? null).toBe(ring);
-      // The ring takes the button's place while running and when done; a failure brings back a retry.
       expect(screen.queryByRole('button', { name: 'settings.ghosts.market.install' }) !== null)
         .toBe(button === 'settings.ghosts.market.install');
       expect(screen.queryByRole('button', { name: 'commonUi.retry' }) !== null).toBe(button === 'commonUi.retry');
@@ -929,7 +884,6 @@ describe('MarketPluginDetailView', () => {
     });
     expect(action.getAttribute('aria-busy')).toBe('true');
     expect(action.querySelector('.animate-spinner')).toBeTruthy();
-    // Preserve the label width and accessible name while only the spinner is visible.
     expect(action.firstElementChild?.classList.contains('opacity-0')).toBe(true);
     expect(action.firstElementChild?.textContent).toContain('settings.ghosts.market.install');
     expect(action.lastElementChild?.getAttribute('aria-hidden')).toBe('true');

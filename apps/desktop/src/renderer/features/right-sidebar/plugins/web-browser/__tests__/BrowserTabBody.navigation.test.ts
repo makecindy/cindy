@@ -98,17 +98,12 @@ vi.mock('../useLocalHtmlAutoReload', () => ({
 vi.mock('../../../lib/browserWebviewPool', () => ({
   browserWebviewPool: {
     release: vi.fn(),
-    // Navigation tests do not create a real WebView. The wrapper is only used
-    // to verify that layout cleanup respects the current Pool generation.
     peek: vi.fn(() => poolMocks.currentWrapper
       ? { wrapper: poolMocks.currentWrapper, webview: null }
       : null),
   },
 }));
 
-// 稳定的 wrapper 元素:BrowserTabBody 的首次导航按 wrapper 代际判定(淘汰后
-// 重建需要重新导航),测试里跨 rerender 复用同一个元素,行为与"每 tab 一次"
-// 的旧语义一致。
 const sharedWrapper = document.createElement('div');
 
 function makeBrowserState(
@@ -147,8 +142,6 @@ function renderBrowserTab(
   }> = {},
   deviceLinkDeviceId?: string | null,
 ): ReactElement {
-  // Omitted fifth arg models the confirmed-local default; an explicit undefined
-  // models the unresolved bootstrap/cache state under test.
   const resolvedDeviceLinkDeviceId = arguments.length >= 5 ? deviceLinkDeviceId : null;
   const ctx: TabKindHostContext = {
     tabId: 'tab-browser',
@@ -221,8 +214,6 @@ describe('BrowserTabBody navigation', () => {
     expect(browserNavigate).not.toHaveBeenCalled();
   });
 
-  // #11392: two groups can each have an active tab, but only the focused guest
-  // may receive the host's browser shortcuts.
   it('ignores browser shortcuts when a different guest has keyboard focus', () => {
     browserState = makeBrowserState({ canGoBack: true, canGoForward: true });
     const close = vi.spyOn(sidebarTabs, 'closeTab').mockResolvedValue(undefined);
@@ -494,7 +485,6 @@ describe('BrowserTabBody navigation', () => {
       { favicon: 'https://www.taptap.cn/favicon.ico' },
     ));
 
-    // 不可持久化 favicon:保留已持久化图标,不写、不清。
     expect(patchState).not.toHaveBeenCalledWith({ favicon: 'blob:https://oauth.example/favicon' });
     expect(patchState).not.toHaveBeenCalledWith({ favicon: null });
   });
@@ -870,14 +860,6 @@ describe('BrowserTabBody navigation', () => {
   });
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：渲染 BrowserTabBody；页面看不见时 guest 输出静音，重新可见时恢复。
- * - Bug／规则依据：#9308，最小化 Cindy 或切到别的任务后，内置浏览器的声音继续播放。
- * - 现有覆盖缺口：本文件只覆盖导航与宿主挂载，此前没有任何生产代码调用 setAudioMuted。
- * - 最小失败输入：可见页签 rerender 成 active=false，或窗口广播 hidden=true。
- * - tier：unit（jsdom，WebView 用内存 fake）。
- */
 describe('BrowserTabBody hidden audio', () => {
   type FakeWebview = WebviewTag & { muted: boolean; attached: boolean };
   let emitWindowHidden: (hidden: boolean) => void;
@@ -929,7 +911,6 @@ describe('BrowserTabBody hidden audio', () => {
     const view = render(renderBrowserTab('https://www.taptap.cn/'));
     expect(webview.muted).toBe(false);
 
-    // 切到别的页签或别的任务：Shell 把 active 置为 false。
     view.rerender(renderBrowserTab('https://www.taptap.cn/', vi.fn(), false));
     expect(webview.muted).toBe(true);
 

@@ -21,8 +21,6 @@ describe('localizeAgentStatus', () => {
     expect(statusAgentLocation(null, 'remote', true)).toBeNull();
     expect(statusAgentLocation('remote', null, true)).toBe('remote');
   });
-  // Regression: a remote turn with no response looked identical to local thinking.
-  // Production status selector + localizer; unit tier, no transport or timer changes.
   it('distinguishes remote response waiting without changing local or terminal states', () => {
     const status = (device: string | null, running = true, raw = 'Thinking...') =>
       localizeAgentStatus(remoteResponsePendingStatus(raw, device, running, []), i18n.t);
@@ -43,14 +41,11 @@ describe('localizeAgentStatus', () => {
       expect(hasTurnResponse([message, steer])).toBe(true);
       expect(hasTurnResponse([message, steer], 'steer')).toBe(true);
       const nextInput = { ...steer, clientId: 'next', delivery: undefined };
-      // #11113 / unit: send is marked before its user row echoes from main.
-      // Old transcript activity must not absorb the newly submitted input.
       expect(hasTurnResponse([message], 'next')).toBe(false);
       expect(hasTurnResponse([message, nextInput], 'next')).toBe(false);
       expect(hasTurnResponse([message, nextInput, message], 'next')).toBe(true);
       expect(remoteResponsePendingStatus('Thinking...', 'remote', true, [message, nextInput])).toBe('Waiting for remote response');
       expect(hasTurnResponse([message, nextInput])).toBe(false);
-      // A previous turn's background child can continue after the new user boundary.
       const background = { ...message, parentToolUseId: 'toolu_previous_background' };
       expect(hasTurnResponse([nextInput, background, steer])).toBe(false);
       expect(remoteResponsePendingStatus('Thinking...', 'remote', true, [nextInput, background])).toBe('Waiting for remote response');

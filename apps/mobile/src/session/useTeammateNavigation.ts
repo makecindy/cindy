@@ -12,14 +12,11 @@ import { staleCompanionChatCount, teammateIdentity, teammateResourceRoute, teamm
 import { remoteSessionStore } from './remoteSessionStore';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 
-/** Push keeps the current chat/composer mounted; known teammates validate in the destination. */
 export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPush>) {
   const preferences = useHomeMode();
   const { user, accountGeneration } = useAuth();
   const { i18n } = useTranslation();
   const guardedPush = useGuardedPush();
-  // Defer only the final dispatch: selection and its account/mount guards must finish while the
-  // drawer still exists. The host then closes/unmounts the drawer before executing the push.
   const push = hostPush ?? guardedPush;
   const router = useRouter();
   const navigation = useNavigation();
@@ -31,15 +28,10 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
   const returnHome = useCallback(() => {
     if (pendingAccount.current !== accountGeneration) backToTaskList();
   }, [accountGeneration, backToTaskList]);
-  /**
-   * `replace` swaps the current screen (the cloud view handing over to the new main computer);
-   * `leaving` also drops that companion's chat on the computer being left from under it, so back goes to the list.
-   */
   const openTeammate = useCallback(async (hosted: HostedRemoteCollectionItem,
     options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities' }) => {
     const identity = teammateIdentity(hosted);
     if (!identity || pendingAccount.current === accountGeneration) return;
-    // Fence rapid taps before the async preference write, not only at router.push.
     pendingAccount.current = accountGeneration;
     Keyboard.dismiss();
     try {
@@ -47,11 +39,8 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
       if (mounted.current && current.current === accountGeneration) {
         const owner = `${user?.id ?? ''}:${accountGeneration}`;
         const cached = readRemoteCollectionCache(owner, identity.collectionId);
-        // Seed presentation from the clicked row, never an authorization result.
         writeRemoteCollectionCache(owner, identity.collectionId, [hosted, ...cached.filter(row => row.key !== hosted.key)].slice(0, 200));
         const preview = teammateSessionPreview(hosted, user?.id ?? '', i18n.language);
-        // The home task cache is bounded and may not contain this canonical task.
-        // Seed only missing local presentation, never replace real metadata or create a task.
         if (preview && !remoteSessionStore.getSessions().some(session => session.id === preview.id)
           && !remoteSessionStore.getSessionDeviceId(preview.id)) {
           remoteSessionStore.upsertDeviceSession(hosted.host.deviceId, hosted.host.deviceName, preview);

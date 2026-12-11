@@ -1,13 +1,9 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
-/**
- * Fallback ceiling when a native sheet/modal never delivers its completion
- * callback (e.g. an aborted SwiftUI presentation or platform quirk). Prevents
- * the task drawer from staying permanently locked while still covering normal
- * iOS UIKit sheet dismissal animations (~350-500ms).
- */
 export const NATIVE_SHEET_DISMISS_FALLBACK_MS = 800;
+
+export const NATIVE_MODAL_TEARDOWN_SETTLE_MS = 120;
 
 export type NativeSheetKind =
   | 'composer-sheet'
@@ -31,6 +27,7 @@ interface ActivePresentation {
 const SAFE_NAME_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
 const activePresentations = new Map<string, ActivePresentation>();
 const listeners = new Set<() => void>();
+let lastPresentationEndedAt = Number.NEGATIVE_INFINITY;
 
 function sanitizePresentationName(name: string | undefined, fallback: NativeSheetKind): string {
   return typeof name === 'string' && SAFE_NAME_PATTERN.test(name) ? name : fallback;
@@ -54,13 +51,21 @@ function deleteActivePresentation(id: string): ActivePresentation | undefined {
     existing.dismissTimer = null;
   }
   activePresentations.delete(id);
-  if (activePresentations.size === 0) notifyListeners();
+  if (activePresentations.size === 0) {
+    lastPresentationEndedAt = Date.now();
+    notifyListeners();
+  }
   return existing;
 }
 
-/** True while any native sheet/modal is presented or completing UIKit dismissal. */
 export function hasActiveNativeModal(): boolean {
   return activePresentations.size > 0;
+}
+
+export function isNativeModalMountInFlight(): boolean {
+  if (activePresentations.size > 0) return true;
+  const sinceEnded = Date.now() - lastPresentationEndedAt;
+  return sinceEnded >= 0 && sinceEnded < NATIVE_MODAL_TEARDOWN_SETTLE_MS;
 }
 
 export function getActiveNativeModalCount(): number {
@@ -80,13 +85,8 @@ export function useHasActiveNativeModal(): boolean {
 
 export interface NativeSheetPresentationOptions {
   kind: NativeSheetKind;
-  /** Static testID/tag only (sanitized to ASCII identifiers). Never pass titles or user content. */
   name?: string;
   visible: boolean;
-  /**
-   * True when native dismissal completes asynchronously after `visible` turns false
-   * (iOS SwiftUI BottomSheet, UIKit pageSheet, or iOS RN Modal `onDismiss`).
-   */
   awaitDismiss?: boolean;
 }
 
@@ -96,12 +96,6 @@ export interface NativeSheetPresentationHandle {
   markDismissed(): void;
 }
 
-/**
- * Tracks a native sheet/modal across open, interactive close request, and
- * completed UIKit dismissal so the floating task drawer never presents over an
- * active or dismissing native controller, and records phone-local lifecycle
- * diagnostics (enums/timings only; never user content).
- */
 export function useNativeSheetPresentation({
   kind,
   name,

@@ -14,7 +14,6 @@ const subscribe = (listener: () => void) => {
   };
 };
 
-/** Plugins and Skills share only the selected host, never their local data stores. */
 export function useCatalogDevice() {
   const { dataOwnerId, isAuthenticated } = useAuth();
   const owner = getDataOwnerGeneration();
@@ -39,7 +38,6 @@ type CatalogContent = (
   deviceControl?: CatalogDeviceControl,
 ) => ReactNode;
 
-/** Share the host selection; each page places one menu in its page heading. */
 export function CatalogDeviceScope({ children }: { children: CatalogContent }) {
   const scope = useCatalogDevice();
   return scope.isAuthenticated ? (

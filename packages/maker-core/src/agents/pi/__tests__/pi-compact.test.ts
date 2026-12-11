@@ -1,9 +1,3 @@
-/**
- * PiAgent.compactSession 单测(mock PiRpcProcess)—— 验证 compact RPC 的命令组装、
- * customInstructions 透传、结果解析,以及良性拒绝 → noop 的映射。真实压缩(LLM 摘要
- * + compact_boundary 事件)靠集成测试的 noop 契约兜底;happy-path 数值解析在此确定性验证。
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -138,8 +132,6 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
     await handle.close();
   });
 
-  // Unit / control_session delivery: a native thinking update can hold the
-  // same RPC lane. The existing compact tests send on an idle lane.
   it('rechecks delivery after waiting for a Pi RPC and never compacts after revocation', async () => {
     const handle = await start();
     let releaseThinking!: () => void;

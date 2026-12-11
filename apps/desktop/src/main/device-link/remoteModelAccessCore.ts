@@ -9,21 +9,18 @@ import { isRemoteModelSelection, type RemoteModelSelection } from '../../shared/
 
 interface ProviderRule {
   models?: string[]; members: Record<string, string[]>; budgets?: Record<string, ProviderShareMemberBudget | null> | null;
-  /** The stored rule could not be read: deny every remote use of this provider until it is saved again. */
   unreadable?: true;
 }
 interface Settings { providers: Record<string, ProviderRule> | null }
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const selection = (value: unknown): string[] => isRemoteModelSelection(value) && value !== null ? value : [];
 
-/** Remote grants stay independent of local preferences; invocation also respects local provider suspension. */
 export function createRemoteModelAccessStore(options: { filePath(): string; scopeKey(): string; withMutation?<T>(providerId: string, work: () => Promise<T>): Promise<T> }) {
   const listeners = new Set<() => void>();
   const log = createLogger('remote-model-access');
   const store = createOverrideSettingsFile<Settings>({
     ...options,
     defaults: () => {
-      // An absent file preserves the old grant. An existing unreadable file must never restore full access.
       try { fs.statSync(options.filePath()); return { providers: null }; }
       catch (error) { return { providers: (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null }; }
     },
@@ -51,11 +48,8 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
     const providers = store.read().providers;
     if (providers === null) throwIpcError('PRECONDITION_FAILED', 'Remote model permissions could not be read');
     const rule = Object.hasOwn(providers, providerId) ? providers[providerId] : undefined;
-    // A connection merged into an account pool takes the pool's provider-wide range. Share members' grants and
-    // budgets stay with the provider the share was made on, which is where sharing keeps writing them.
     const poolId = remoteAccessProviderId(providerId);
     const rangeRule = poolId === providerId ? rule : (Object.hasOwn(providers, poolId) ? providers[poolId] : undefined);
-    // An unreadable rule denies even when a merged connection would otherwise take its pool's range.
     const providerModels = rule?.unreadable ? [] : rangeRule?.models ?? null;
     const models = memberId ? (rule && Object.hasOwn(rule.members, memberId) ? rule.members[memberId] : null) : providerModels;
     if (memberId && rule?.budgets === null) throwIpcError('PRECONDITION_FAILED', 'Member budget settings could not be read');
@@ -78,7 +72,6 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
         return Boolean(model) && (providerModels === null || providerModels.includes(model)) && (models === null || models.includes(model));
       } catch { return false; }
     },
-    /** Offline direct leases cannot enforce O's live per-member usage budget. */
     allowsDelegatedExecution(providerId: string, model: string, memberId: string): boolean {
       try {
         if (isProviderRouteSuspended(providerId)) return false;
@@ -100,7 +93,6 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
           if (value.providers === null) throwIpcError('PRECONDITION_FAILED', 'Remote model permissions could not be read');
           const providers = { ...value.providers };
           const previous = Object.hasOwn(providers, providerId) ? providers[providerId] : undefined;
-          // Saving this provider again replaces an unreadable rule; other providers keep their marker.
           const { unreadable: _unreadable, ...kept } = previous ?? { members: {} };
           const rule: ProviderRule = { ...kept, members: { ...previous?.members } };
           if (memberId) {

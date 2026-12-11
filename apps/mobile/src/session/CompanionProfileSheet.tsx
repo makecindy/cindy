@@ -22,11 +22,12 @@ import { CompanionSheet } from './CompanionSheet';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
   companionWallpaperKey,
-  supportsAppWallpaper,
+  supportsCompanionWallpaper,
   useClearCompanionWallpaper,
   useCompanionWallpaperSummary,
 } from '@/theme/wallpaper';
 import { CompanionModelChain, CompanionModelPicker, readCompanionModelChain } from './CompanionModelChain';
+import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { CompanionCreateNativeView } from './CompanionCreateNativeView';
 import { CompanionPortraitPicker, randomCompanionPortrait } from './CompanionPortraitPicker';
 import { CompanionProfileNativeView } from './CompanionProfileNativeView';
@@ -39,11 +40,8 @@ import { useCompanionAutomations } from './useCompanionAutomations';
 import { saveCompanionReplyTargetPreference, useCompanionReplyTargetPreference } from './companionReplyTargetPreference';
 import { MobileVoiceSettingsSheet } from '@/voice-call/MobileVoiceSettingsSheet';
 
-// Same identity block as iOS: a 48pt avatar and the name, not a navigation target.
 const AVATAR_SIZE = 48;
-/** Same limits as iOS and the host editor (`botRemoteEditors.ts` rejects a longer skill body). */
 const fieldMaxLength = (id: string) => id === 'name' || id === 'confirmName' ? 200 : id === 'body' ? 55000 : 12000;
-/** Same identity rule as the host and Desktop `normalizeBotName`. */
 const normalizeTeammateName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
 
 export interface CompanionProfileSheetProps {
@@ -56,22 +54,18 @@ export interface CompanionProfileSheetProps {
   deviceId: string;
   deviceName: string;
   online: boolean;
-  /** Cloud companions keep a device-independent buddy wallpaper key. */
   isCloudCompanion?: boolean;
   onDeleted?: () => void;
   beginDeletion?: () => () => void;
   onOpenSearch?: () => void;
-  /** Change the computer this companion runs on (cloud companions). */
   onOpenHome?: () => void;
 }
-/** Identity-keyed content prevents previous-account drafts and reads from surviving a switch. */
 export function CompanionProfileSheet(props: CompanionProfileSheetProps) {
   const { accountGeneration } = useAuth();
   const key = JSON.stringify([accountGeneration, props.deviceId, props.collectionId, props.resource?.ref.kind, props.resource?.ref.id]);
   return <CompanionProfileSheetContent key={key} {...props} />;
 }
 
-/** One navigation host, with real host reads, draft guards and in-surface confirmations. */
 function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const { visible, resource, collectionId, deviceId, deviceName, online, onClose, onOpenSearch, onOpenHome } = props;
   const { t, i18n } = useTranslation();
@@ -106,7 +100,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [conflict, setConflict] = useState<{ page: string; next: CompanionProfileData } | null>(null);
-  // A rename rejected because another teammate on this computer has the name (host NFKC check).
   const [nameTakenOnSave, setNameTakenOnSave] = useState(false);
   const [receipt, setReceipt] = useState<RemoteText | null>(null);
   const [confirmation, setConfirmation] = useState<ProfilePanel | null>(null);
@@ -119,11 +112,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   current.current = binding;
   useEffect(() => () => { current.current = ''; }, []);
   const panel = page === 'editor' ? editor?.panels.find(item => item.id === editorPanel) : data?.panels.find(item => item.id === page);
-  // The host computer's model groups, from its models form (model-groups.md §6.2).
   const hostModelGroups = data?.panels.find(item => item.id === 'models')?.modelGroups;
   const dirty = editing && (modelSelection || profileFormDirty(panel ? { ...panel, values: draftBase.current } : undefined, values));
-  // Legacy hosts can save a changed route but cannot acknowledge same-value fallback recovery.
-  // Task-only edits do not turn an unchanged primary selection into a supported request.
   const unsupportedModelSelection = page === 'models' && modelSelection && panel?.acceptsModelSelection !== true
     && (values.followsDefault === true) === (draftBase.current.followsDefault === true)
     && (values.followsDefault === true || serializeModelRoutes(readCompanionModelChain(values.modelChain))
@@ -132,11 +122,9 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   draftScope.current = { dirty, page, base: page === 'editor' ? editor : data };
   const label = (value: RemoteText) => resolveRemoteText(value, i18n.language);
   const name = label(data?.resource.display.title ?? resource?.display.title ?? '');
-  // Saved memories are a host page of their own; hosts without it keep the upgrade note.
   const memoryList = data?.panels.find(item => item.id === 'memories')?.entries?.[0]?.resourceId;
   const memory = useCompanionMemory({ invoke, openLink, deviceId, deviceName, collectionId, resourceKind: resource?.ref.kind ?? 'bot',
     listResourceId: memoryList, online, active: page === 'memoryEntries', binding });
-  // The teammate project's automations page: each with its timing and a switch that applies at once.
   const automations = useCompanionAutomations({ invoke, openLink, deviceId, deviceName, botRef: resource ? { ...resource.ref, collectionId } : null,
     resourceId: page === 'editor' && /\/automations$/.test(editorResourceId) ? editorResourceId : undefined, online, visible, binding, locale: i18n.language });
   const read = useCallback(async () => {
@@ -204,7 +192,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     if (target.action.confirmation && !confirmed) { setConfirmation(target); return false; }
     inFlight.current = true; generation.current++; setBusy(true); setError(false); setNameTakenOnSave(false); setReceipt(null);
     const started = binding;
-    // A version conflict re-reads only after the submit lock is released; the readers refuse to run under it.
     let rereadAfterConflict = false;
     let deletionAccepted = false;
     const releaseDeletion = target.id === 'delete' ? props.beginDeletion?.() : undefined;
@@ -242,7 +229,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         } catch { if (current.current === started) setError(true); }
         return true;
       }
-      // A returned receipt is authoritative; a subsequent read failure is not a failed mutation.
       try {
         const next = await read();
         if (current.current !== started) return false;
@@ -260,7 +246,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
           Alert.alert(title, `${reason}\n\n${t('devices.companionProfile.deleteCheckList')}`);
         } else if (message.includes('ALREADY_EXISTS')) { setNameTakenOnSave(true); setError(true); }
         else if (message.includes('PRECONDITION_FAILED')) {
-          // The teammate changed meanwhile. Keep the draft; the re-read offers the latest version.
           rereadAfterConflict = true;
         } else { setError(true); }
       }
@@ -308,9 +293,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       } else { setEditor(next); setError(false); }
     } catch { if (current.current === started && generation.current === sequence) setError(true); }
   };
-  // Leaving a page saves its dirty draft first. When the draft cannot be saved right now
-  // (offline, a host-disabled action or an unresolved version conflict), ask whether to
-  // discard it instead of silently keeping the user on a page they cannot leave.
   const settleDraft = async (proceed: () => void | Promise<void>) => {
     if (!dirty || !panel) { await proceed(); return; }
     if (online && resource && panel.action && !panel.action.disabled && !unsupportedModelSelection && conflict?.page !== page) {
@@ -322,7 +304,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       { text: t('devices.common.cancel'), style: 'cancel' },
       { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: () => {
         if (current.current !== started || inFlight.current) return;
-        // Discarding a conflicted draft adopts the newer copy already read, as 「放弃编辑并重新加载」 does.
         if (conflict?.page === page) {
           if (page === 'editor') setEditor(conflict.next); else setData(conflict.next);
         }
@@ -352,7 +333,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const noteText = (text: string) => <Text selectable style={styles.note}>{text}</Text>;
   const note = (key: string) => noteText(t(`devices.companionProfile.${key}`, { deviceName }));
   const spinner = <ActivityIndicator accessibilityLabel={t('devices.resources.loading')} color={colors.textSecondary} style={styles.spinner} />;
-  // Same entries, symbols and test IDs as the iOS rows; lucide glyphs follow Desktop for the same meaning.
   const row = (id: string, Icon: typeof Brain, onPress = () => open(id)) => <ContextSheetRow key={id} trailing="chevron" label={t(`devices.companionProfile.${id}`)}
     icon={<Icon size={iconSize.lg} color={colors.textSecondary} />} onPress={onPress} testID={`companionProfile.${id}`} />;
 
@@ -366,7 +346,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     {unsupportedModelSelection ? note('hostUpgrade') : null}
     <CompanionModelChain deviceId={deviceId} values={modelValues} disabled={busy || !online || !panel?.action} onChange={next => { setModelSelection(true); changeValues(next); }}
       onPick={pickModel} modelGroups={hostModelGroups} pushRefreshActive={visible && screenFocused} />
-    {/* An older host still lists the retired task model fields; they are not shown and go back unchanged. */}
   </View>;
   const afterClosed = () => {
     if (modelStage === 'closing-profile') { setModelStage('picker'); return; }
@@ -393,7 +372,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const wallpaperValue = wallpaperSummary.customized && wallpaperSummary.selected
     ? t(`settings.appearance.wallpaper.options.${wallpaperSummary.selected}`)
     : t('settings.appearance.wallpaper.followApp');
-  const openWallpaper = supportsAppWallpaper(Platform.OS) && wallpaperKey
+  const openWallpaper = supportsCompanionWallpaper(Platform.OS) && wallpaperKey
     ? () => {
         pendingWallpaper.current = { key: wallpaperKey, name };
         onClose();
@@ -427,20 +406,26 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     />
   ) : null;
   const openArtifactTask = (taskId: string) => { pendingTask.current = taskId; onClose(); };
-  // Home management confirmations (restart / resume / delete) start from empty fields so a
-  // leftover form value with the same id is never submitted with them.
   const confirm = (target: ProfilePanel | null) => { setConfirmation(target); if (target && (target.id === 'delete' || page === 'home')) { setValues({}); setEditing(false); } };
   const selectEditorPanel = (item: ProfilePanel) => { setEditorPanel(item.id); setValues(item.values); setEditing(false); };
   const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
-  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
-    modelGroups={hostModelGroups}
-    pushRefreshActive={visible && screenFocused}
-    onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('profile')}
-    onSelect={route => {
-      const chain = readCompanionModelChain(modelValues.modelChain);
-      if (chain.some((item, index) => index !== modelIndex && item.harness === route.harness && item.model === route.model && item.providerId === route.providerId && (item.agentDeviceId ?? null) === (route.agentDeviceId ?? null)
-        && (item.modelGroup ?? null) === (route.modelGroup ?? null))) return false;
-      chain[modelIndex] = route; setModelSelection(true); changeValues({ ...modelValues, modelChain: serializeModelRoutes(chain), followsDefault: false }); return true; }} />;
+  const modelPicker = (
+    <MountOnFirstOpen open={visible && (modelStage === 'closing-profile' || modelStage === 'picker')}>
+      {() => (
+        <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} deviceName={deviceName} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
+          followsDefault={modelValues.followsDefault === true}
+          onFollowDefault={() => { setModelSelection(true); changeValues({ ...modelValues, followsDefault: true }); return true; }}
+          modelGroups={hostModelGroups}
+          pushRefreshActive={visible && screenFocused}
+          onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('profile')}
+          onSelect={route => {
+            const chain = readCompanionModelChain(modelValues.modelChain);
+            if (chain.some((item, index) => index !== modelIndex && item.harness === route.harness && item.model === route.model && item.providerId === route.providerId && (item.agentDeviceId ?? null) === (route.agentDeviceId ?? null)
+              && (item.modelGroup ?? null) === (route.modelGroup ?? null))) return false;
+            chain[modelIndex] = route; setModelSelection(true); changeValues({ ...modelValues, modelChain: serializeModelRoutes(chain), followsDefault: false }); return true; }} />
+      )}
+    </MountOnFirstOpen>
+  );
 
   if (Platform.OS === 'ios') return <>{modelPicker}{voiceSettingsSheet}<CompanionProfileNativeView models={models}
     visible={visible && modelStage === 'profile'} title={confirmation?.action?.confirmation ? label(confirmation.action.confirmation.title) : page === 'editor' && editor ? label(editor.resource.display.title) : t(`devices.companionProfile.${titleKey}`)}
@@ -462,7 +447,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     onEditor={id => void openEditor(id)} onEditorPanel={selectEditorPanel}
     onSearch={onOpenSearch} {...(onOpenHome ? { onHome: onOpenHome } : {})} /></>;
 
-  // Android mirrors the iOS page map, entry order and save rules; only the surface is platform-drawn.
   const isModelPage = page === 'models';
   const headerSavePanel = (isModelPage || page === 'profile' || page === 'memory' || page === 'permissions'
     || (page === 'editor' && panel?.id === 'avatar')) && panel?.action && !editorLoading && !deleted && !confirmation
@@ -484,7 +468,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       <Text accessibilityRole="header" numberOfLines={2} style={styles.name}>{name}</Text>
     </View>
     <View style={styles.group}>{row('profile', Info)}{row('memory', Brain)}{row('models', Sparkles)}{openVoiceSettings ? row('voice', AudioLines, openVoiceSettings) : null}{row('skills', Settings2)}</View>
-    {/* Device preference for every teammate's chat, not part of this teammate's host profile. */}
     <View style={styles.field}>
       <Text accessibilityRole="header" style={styles.groupLabel}>{t('devices.companionProfile.chat')}</Text>
       <View style={styles.group}><View style={styles.inline}>
@@ -497,7 +480,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     {data?.panels.filter(item => ['projects', 'automations', 'followUp'].includes(item.id)).flatMap(item => item.entries ?? [])?.map(entry => <View style={styles.group} key={entry.id}><ContextSheetRow icon={null} trailing="chevron" label={label(entry.title)} onPress={() => void openEditor(entry.resourceId)} disabled={!online} /></View>)}
     <View style={styles.group}>{row('channels', MessageCircle)}{row('artifacts', FileText)}{onOpenSearch ? row('search', History, onOpenSearch) : null}{row('permissions', Hand)}</View>
     {onOpenHome ? <View style={styles.group}>{row('home', Monitor, onOpenHome)}</View> : null}
-    {/* Host order, like iOS: restart / resume / delete are whatever the computer offers now. */}
     {management.length ? <View style={styles.group}>{management.map(item => actionRow(item, () => confirm(item), item.id === 'delete'))}</View> : null}
     {online && data && !actionPanel('profile') ? note('hostUpgrade') : null}
   </>;
@@ -512,12 +494,10 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
           onValueChange={on => automations.toggle(row.id, on)} seedColor={colors.inputCaret} />
       </View>)}</View>
     </View> : null;
-  // The switches come from their own read; until it lands, a spinner rather than a Save form.
   const editorView = panel?.id === 'automations' && page === 'editor' ? automationsView ?? spinner : panel ? <>
     {formPanel(panel)}
     {editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <View key={item.id} style={styles.group}>{actionRow(item, () => confirm(item), true)}</View>)}
   </> : editor ? <>{companionEditorSections(editor.panels).map(section => {
-    // Same sections as iOS: a host block title heads its own group, subtitles sit under the row title.
     const group = <View key={section.key} style={styles.group}>{section.panels.flatMap(item => item.entries?.length
       ? item.entries.map(entry => <ContextSheetRow key={`${item.id}:${entry.resourceId}`} icon={null} trailing="chevron" label={label(entry.title)}
         detail={entry.subtitle ? label(entry.subtitle) : undefined} detailLines={2} onPress={() => void openEditor(entry.resourceId)} />)
@@ -547,7 +527,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       {receipt && !confirmation ? <Text accessibilityLiveRegion="polite" style={styles.note}>{label(receipt)}</Text> : null}
       {deleted ? <MainWindowActionButton action={{ label: t('shared.closePanel'), onPress: onClose }} /> : confirmation?.action?.confirmation ? <>
         <Text selectable style={styles.body}>{label(confirmation.action.confirmation.body ?? confirmation.action.label)}</Text>
-        {/* Any confirmed action may ask for input (delete's typed name is one case), as on iOS. */}
         {confirmation.action.fields?.length ? <CompanionProfileForm panel={confirmation} values={values} onChange={changeValues} disabled={busy || !online} /> : null}
         <MainWindowActionButton action={{ label: label(confirmation.action.confirmation.confirmLabel ?? confirmation.action.label), busy, disabled: !online || confirmation.id === 'delete' && values.confirmName !== name, tone: confirmation.action.tone === 'destructive' ? 'danger' : 'primary', onPress: () => void submit(confirmation, true) }} />
         <MainWindowActionButton action={{ label: t('devices.common.cancel'), disabled: busy, onPress: () => confirm(null) }} />
@@ -556,7 +535,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         : page === 'settings' ? <View style={styles.group}>{row('permissions', Hand)}</View>
         : page === 'skills' ? <>
           {skills?.entries?.length ? <View style={styles.group}>{row('personalSkills', Settings2)}</View> : noteText(skills?.text || t('devices.companionProfile.skillsEmpty'))}
-          {/* A V2 teammate has no capability selection; its host sends no connections block. */}
           {!connections ? null : connections.entries?.length ? <View style={styles.group}>{row('connections', Link2)}</View> : noteText(connections.text || t('devices.companionProfile.emptyEditor'))}
         </>
         : page === 'channels' ? resource ? <CompanionChannelTasks deviceId={deviceId} botId={resource.ref.id} online={online} onOpenTask={openArtifactTask} /> : null
@@ -571,7 +549,6 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   </CompanionSheet></>;
 }
 
-/** Collection-level creation entry. Parent navigation consumes the confirmed resource ref. */
 export function CompanionCreateSheet(props: { visible: boolean; onClose: () => void; onClosed?: () => void; deviceId: string; deviceName: string; collectionId: string; online: boolean; onCreated: (ref: RemoteResourceRef) => void }) {
   const { accountGeneration } = useAuth();
   return <CompanionCreateSheetContent key={`${accountGeneration}:${props.deviceId}:${props.collectionId}`} {...props} />;
@@ -595,25 +572,18 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [nameTaken, setNameTaken] = useState(false);
-  // The host may already hold the sent teammate under this request; a retry must resend exactly it.
   const [unconfirmed, setUnconfirmed] = useState(false);
   const inFlight = useRef(false);
   const current = useRef(0);
-  // Intent identity survives an ambiguous ACK, capability reload and reconnect.
-  // The account-keyed component and an explicit new opening are reset boundaries.
   const requestId = useRef<string | null>(null);
   const ref = { collectionId, kind: 'bot', id: 'create' };
-  // Desktop BotRosterView: names must be distinguishable before submitting (NFKC, trimmed, case-insensitive).
-  // The host still rejects collisions with teammates this list does not show.
   const { user, accountGeneration } = useAuth();
   const takenNames = useMemo(() => new Set(readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, collectionId)
     .filter(row => row.host.deviceId === deviceId && row.item.ref.kind === 'bot')
     .map(row => normalizeTeammateName(resolveRemoteText(row.item.display.title, i18n.language)))),
-  // Re-read whenever the sheet opens; the roster cache is not reactive.
   [accountGeneration, collectionId, deviceId, i18n.language, user?.id, visible]);
   const typedName = typeof values.name === 'string' ? values.name : '';
   const duplicate = !!typedName.trim() && takenNames.has(normalizeTeammateName(typedName));
-  // A one-use create action is consumed by a failed attempt; re-read it without clearing the form or the notice.
   const reload = async (keepError = false) => {
     const sequence = ++current.current; if (!keepError) setError(false); setLoading(true);
     try {
@@ -664,7 +634,6 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
       if (current.current === sequence) {
         const message = cause instanceof Error ? cause.message : String(cause);
         const collision = message.includes('ALREADY_EXISTS');
-        // Only a host rejection proves nothing was created; then edits get a fresh request.
         const rejected = collision || message.includes('INVALID_PARAMS');
         setNameTaken(collision); setError(true); setUnconfirmed(!rejected);
         if (rejected) requestId.current = null;
@@ -679,24 +648,27 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     disabled={busy || !online || unconfirmed} onChange={next => { if (!unconfirmed) setModelValues(next); }}
     onPick={() => setModelStage('closing-form')} modelGroups={data?.panels[0]?.modelGroups}
     pushRefreshActive={visible && screenFocused} /> : null;
-  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={modelChain[0]}
-    modelGroups={data?.panels[0]?.modelGroups}
-    pushRefreshActive={visible && screenFocused}
-    onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('form')}
-    onSelect={route => { setModelValues({ followsDefault: false, modelChain: serializeModelRoutes([route]) }); return true; }} />;
+  const modelPicker = (
+    <MountOnFirstOpen open={visible && (modelStage === 'closing-form' || modelStage === 'picker')}>
+      {() => (
+        <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} deviceName={deviceName} route={modelChain[0]}
+          followsDefault={modelValues.followsDefault === true}
+          onFollowDefault={() => { setModelValues({ ...modelValues, followsDefault: true }); return true; }}
+          modelGroups={data?.panels[0]?.modelGroups}
+          pushRefreshActive={visible && screenFocused}
+          onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('form')}
+          onSelect={route => { setModelValues({ followsDefault: false, modelChain: serializeModelRoutes([route]) }); return true; }} />
+      )}
+    </MountOnFirstOpen>
+  );
   if (importing) return <CompanionImportSheet visible={visible} onClose={onClose} onClosed={onClosed} deviceId={deviceId} deviceName={deviceName} online={online} onCreated={onCreated} />;
   const panel = data?.panels[0];
   const notice = !online ? t('devices.companionProfile.offline', { deviceName }) : error || duplicate ? t(duplicate || nameTaken ? 'devices.companionProfile.nameTaken' : 'devices.companionProfile.createFailed') : null;
-  // A grey confirm button with no reason reads as a broken feature: name the two reasons the form
-  // itself cannot show (a host that cannot create a buddy, and an empty name or portrait). Offline,
-  // a duplicate name and an unconfirmed create already have their own notice; a missing model chain
-  // is explained by the model section above, and nothing is claimed before the host has answered.
   const createHint = notice || modelMissing || loading || !data ? null
     : !panel?.action || panel.action.disabled ? t('devices.companionProfile.createHostUnsupported')
     : typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 ? t('devices.companionProfile.createNeedsDetails')
     : null;
   if (Platform.OS === 'ios') return <>{modelPicker}<CompanionCreateNativeView models={models} modelMissing={modelMissing} hint={createHint ?? undefined} onImport={data?.resource.actions?.some(action => action.id === 'open-agent-import') ? openImport : undefined} deviceName={deviceName} nameTaken={nameTaken} duplicate={duplicate} locked={unconfirmed} visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} panel={panel} values={values} onChange={change} onSubmit={() => void submit()} onRetry={() => void reload()} online={online} busy={busy} loading={loading} error={error} dirty={dirty} /></>;
-  // Same gate as iOS: a live, enabled host action, a name and a portrait.
   const blocked = busy || !online || !panel?.action || !!panel.action.disabled || typeof values.name !== 'string' || !values.name.trim() || !values.avatarImageBase64 || duplicate || modelMissing;
   return <>{modelPicker}<CompanionSheet visible={visible && !openingImport && modelStage === 'form'} onClose={close} onClosed={creationClosed} preventDismiss={dirty || busy} title={t('devices.companionProfile.create')}>
     <View style={styles.content}>
@@ -708,16 +680,11 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
       {!panel && online && !loading ? <MainWindowActionButton action={{ label: t('devices.resources.retry'), disabled: busy, onPress: () => void reload() }} /> : null}
       {data?.resource.actions?.some(action => action.id === 'open-agent-import') ? <MainWindowActionButton action={{ label: t('devices.companionImport.entry'), disabled: busy || !online || unconfirmed, onPress: openImport }} /> : null}
       <MainWindowActionButton action={{ label: t('devices.companionProfile.create'), busy, disabled: blocked, onPress: () => void submit() }} />
-      {/* The explicit exit while a draft blocks dismissal; `close` still asks before discarding. */}
       <MainWindowActionButton action={{ label: t('devices.common.cancel'), disabled: busy, onPress: close }} />
     </View>
   </CompanionSheet></>;
 }
 
-/**
- * Host-described fields, laid out like the iOS form: a select or toggle is one inline row
- * (label · value), text and pictures take a heading. Selects open the system menu.
- */
 function CompanionProfileForm({ panel, values, onChange, disabled }: { panel: ProfilePanel; values: ProfileValues; onChange: (values: ProfileValues) => void; disabled: boolean }) {
   const { i18n } = useTranslation();
   const { colors } = useTheme();
@@ -766,7 +733,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   note: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textSecondary },
   body: { fontSize: typeScale.body, lineHeight: lineHeight.body, color: colors.textPrimary },
   heading: { fontSize: typeScale.body, lineHeight: lineHeight.body, color: colors.textPrimary, fontWeight: fontWeight.medium },
-  // Mobile design guide 「分组小标签」, aligned with the group's inner padding (iOS Section title).
   groupLabel: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, color: colors.textTertiary, paddingHorizontal: spacing.lg },
   switchLabel: { flex: 1, fontSize: typeScale.body, lineHeight: lineHeight.body, color: colors.textPrimary },
   group: { backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.container, overflow: 'hidden', paddingHorizontal: spacing.lg },

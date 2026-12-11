@@ -22,10 +22,6 @@ import {
 } from '../components/chat/messageViewportCompensation';
 import type { ChatMessage } from '../lib/makerChatStore';
 
-// Exercise the actual scroll callbacks and both layout effects in source order.
-// Extracting this small lifecycle avoids mocking the many unrelated providers in
-// MessageStream. In particular, restoreViewportSnapshot is NOT a test double:
-// its missing-child fallback used to erase the deletion effect's evidence.
 const source = ts.createSourceFile(
   'MessageStream.tsx',
   readFileSync(resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8'),
@@ -209,8 +205,6 @@ describe('message height and deletion compensation lifecycle', () => {
     'lands on the next tool after child deletion (native shift $nativeShift px, observer first $observerFirst)',
     ({ nativeShift, observerFirst }) => {
       const view = setup({ nativeShift });
-      // Observer callbacks may also run before deletion handling. Neither may
-      // degrade a deleted child to the surviving work group's old pixel offset.
       if (observerFirst) {
         view.compensate();
         view.compensate();

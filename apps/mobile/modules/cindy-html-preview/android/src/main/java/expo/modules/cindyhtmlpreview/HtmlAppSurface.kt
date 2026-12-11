@@ -8,8 +8,6 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
 import java.lang.ref.WeakReference
 
-// Fabric's parent remains AppHost. Moving only a plain native container keeps
-// the WebView instance alive when its route-owned slot is removed.
 internal object HtmlAppSurfaces {
   val hosts = mutableMapOf<String, WeakReference<HtmlAppHost>>()
   private val slots = mutableListOf<WeakReference<HtmlAppSlot>>()

@@ -86,6 +86,39 @@ function validCredentialFetcher() {
   );
 }
 
+it.each(["first request", "second request", "revocation"] as const)(
+  "reports DingTalk text delivery accurately after %s", async (failure) => {
+    const { host } = makeHost();
+    const sendFailure = new Error("request failed");
+    const revoked = new Error("CALLER_CHANGED");
+    const postMessage = vi.fn(async () => new Response("{}"));
+    if (failure === "first request") postMessage.mockRejectedValueOnce(sendFailure);
+    if (failure === "second request") postMessage.mockResolvedValueOnce(new Response("{}")).mockRejectedValueOnce(sendFailure);
+    const fetcher = vi.fn<typeof fetch>(async (url) => String(url).endsWith("/oToMessages/batchSend")
+      ? postMessage() : new Response(JSON.stringify({ accessToken: "test-token", expireIn: 7200 })));
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      const result = im.sendText("owner", "line\n".repeat(2000), {
+        assertCurrent: () => {
+          if (failure === "revocation" && postMessage.mock.calls.length > 0) throw revoked;
+        },
+      });
+      if (failure === "first request") {
+        await expect(result).rejects.toBe(sendFailure);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          code: "DELIVERY_UNKNOWN",
+          cause: failure === "revocation" ? revoked : sendFailure,
+        });
+      }
+      expect(postMessage).toHaveBeenCalledTimes(failure === "second request" ? 2 : 1);
+    } finally {
+      await im.dispose();
+    }
+  },
+);
+
 describe('DingTalk connection recovery', () => {
   it('backs off repeated failures and cancels retries when credentials are cleared', async () => {
     vi.useFakeTimers();
@@ -226,9 +259,6 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
-  // #14742, user-approved Feishu parity: real commitFinal payloads match the
-  // existing shared splitter, without custom link/emphasis continuation.
-  // Unit fixtures also cover residual-image and unsplittable-part safety.
   it.each(["prose", "inline", "fence"])("uses existing Feishu splitting for %s", async (kind) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
@@ -288,8 +318,6 @@ describe("DingTalkIM", () => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
-    // A small row reproduces the amplification without materializing the
-    // review's 50,000-character stress case. Observe the real fits callback.
     const text = `# Result\n\n|${"h".repeat(3488)}|\n|---|\n|${"x".repeat(240)}|`;
     const maxChunks = Math.max(2, Math.ceil(text.length / 3500) * 2);
     const original = cardSplit.splitMarkdownForCards;
@@ -369,7 +397,7 @@ describe("DingTalkIM", () => {
 
         const text = "## Summary\n\n- **First**\n- Second";
         await im.commitFinal({ userId, text, terminal: "done" });
-        const markdown = { title: "Cindy", text };
+        const markdown = { title: "Summary", text };
         const sent = fetcher.mock.calls.map(([url, init]) => [
           url, JSON.parse(String(init?.body)),
         ]);
@@ -619,7 +647,6 @@ describe("DingTalkIM", () => {
     client.emit(directMessage());
     await vi.waitFor(() => expect(received).toHaveLength(1));
 
-    // 钉钉回调的 text.content 已剥掉 @机器人, 纯 @ 只剩空白。
     client.emit(
       directMessage({
         conversationId: "group/a",
@@ -640,7 +667,6 @@ describe("DingTalkIM", () => {
       speaker: { id: "guest-1", isOwner: false },
     });
 
-    // 私聊的空消息不受影响(仍是空文本, 由业务层照旧过滤)。
     client.emit(
       directMessage({ msgId: "dm-empty", text: { content: " " } }),
       "callback-3",
@@ -1049,7 +1075,6 @@ describe("DingTalkIM", () => {
     expect(im.getStatus()).toMatchObject({ kind: "connected", appId: "app-key-2" });
     client.emit({ ...directMessage(), robotCode: "app-key-2" });
     await vi.waitFor(() => expect(received).toHaveLength(1));
-    // TOFU 主人也落在前缀键下, 设置页那份键名不受影响。
     expect(secrets.get("bot-im-abc-dingtalk-bot-owner-user-id")).toBe("owner-1");
     expect(secrets.has("dingtalk-bot-owner-user-id")).toBe(false);
     expect(im.getOwnerUserId()).toBe("owner-1");

@@ -6,7 +6,6 @@ import {
   type RemoteMediaDiskCacheIO,
 } from '@/session/remoteMediaDiskCache';
 
-/** 内存版 IO:files 存字节数,index 存文本;download 大小可编程。 */
 function memoryIO(overrides: Partial<RemoteMediaDiskCacheIO> = {}) {
   const files = new Map<string, number>();
   let indexText: string | null = null;
@@ -36,8 +35,6 @@ const URL_B = 'xdt-image://cache/b.png';
 const URL_C = 'xdt-image://cache/c.png';
 
 describe('remoteMediaDiskCache', () => {
-  // Unit regression: new video copies need pressure cleanup without changing
-  // manual image retention or removing a file still held by a native player.
   it('reclaims only idle videos under pressure and protects mounted players across cache handles', async () => {
     const h = memoryIO();
     let capacity = 10_000;
@@ -57,15 +54,13 @@ describe('remoteMediaDiskCache', () => {
     expect(await reopened.lookup(URL_B)).not.toBeNull();
     expect(await reopened.lookup(URL_C)).toBeNull();
     expect(await reopened.prune(2000)).toBe(false);
-    release(); release(); // one consumer cannot release the other consumer's lease
+    release(); release();
     expect(await reopened.prune(2000)).toBe(false);
     releaseSecondPlayer();
     expect(await reopened.prune(2000)).toBe(true);
     expect(await reopened.lookup(URL_B)).toBeNull();
     expect(await reopened.lookup(URL_A)).not.toBeNull();
   });
-  // Unit regression: a downloaded MP4 retained as .img is rejected by AVPlayer.
-  // Exercise the real cache write/lookup, not the MIME table in isolation.
   it.each([['video/mp4', 'mp4'], ['video/quicktime', 'mov'], ['video/webm', 'webm']])(
     'retains playable filenames for %s through history reopen', async (mimeType, ext) => {
       const { io } = memoryIO();
@@ -220,14 +215,11 @@ describe('remoteMediaDiskCache', () => {
   });
 
   it('storeBytes is a silent no-op when IO lacks writeFileBase64 or the write fails', async () => {
-    // IO 不支持(memoryIO 默认不带 writeFileBase64):静默跳过。
     const base = memoryIO();
     const cacheNoIo = createRemoteMediaDiskCache(base.io);
-    // 返回 false = 本次没写入新字节(见 store 返回值契约)。
     await expect(cacheNoIo.storeBytes(URL_A, 'aGVsbG8=', 'image/webp')).resolves.toBe(false);
     expect(await cacheNoIo.lookup(URL_A)).toBeNull();
 
-    // 写失败(返回 null,契约保证不动现有文件):不登记条目。
     const failing = memoryIO({ writeFileBase64: vi.fn(() => null) });
     const cacheFail = createRemoteMediaDiskCache(failing.io);
     await expect(cacheFail.storeBytes(URL_B, 'aGVsbG8=', 'image/webp')).resolves.toBe(false);
@@ -267,12 +259,10 @@ describe('remoteMediaDiskCache', () => {
     const { io } = memoryIO({ download, fileExists: (name) => files.has(name) });
     const cache = createRemoteMediaDiskCache(io);
 
-    // stale presign 的落盘仍在飞,forceRefresh 自愈带新地址进来:不并入旧任务
     const stale = cache.store(URL_A, 'https://oss.example/a?stale=1', 'image/png');
     const fresh = cache.store(URL_A, 'https://oss.example/a?fresh=1', 'image/png');
     failStale(new Error('403 expired'));
     await Promise.all([stale, fresh]);
-    // 新地址在旧任务落定后真实下载,fresh 图最终落盘可命中
     expect(download).toHaveBeenCalledTimes(2);
     expect(download.mock.calls[1]?.[0]).toBe('https://oss.example/a?fresh=1');
     expect(await cache.lookup(URL_A)).toMatchObject({ size: 700 });
@@ -283,10 +273,10 @@ describe('remoteMediaDiskCache', () => {
     const { io, files } = memoryIO();
     const cache = createRemoteMediaDiskCache(io, { maxBytes: 2500, now: () => clock++ });
 
-    await cache.store(URL_A, 'https://oss.example/a', 'image/png'); // 1000
-    await cache.store(URL_B, 'https://oss.example/b', 'image/png'); // 1000
-    await cache.lookup(URL_A); // 触摸 A,让 B 成为最旧
-    await cache.store(URL_C, 'https://oss.example/c', 'image/png'); // 1000 → 超 2500,淘汰 B
+    await cache.store(URL_A, 'https://oss.example/a', 'image/png');
+    await cache.store(URL_B, 'https://oss.example/b', 'image/png');
+    await cache.lookup(URL_A);
+    await cache.store(URL_C, 'https://oss.example/c', 'image/png');
 
     expect(await cache.lookup(URL_B)).toBeNull();
     expect(await cache.lookup(URL_A)).not.toBeNull();
@@ -301,7 +291,6 @@ describe('remoteMediaDiskCache', () => {
     await cache.store(URL_A, 'https://oss.example/a', 'image/png');
     files.delete(`${cacheKeyOf(URL_A)}.png`);
     expect(await cache.lookup(URL_A)).toBeNull();
-    // 再 store 可恢复
     await cache.store(URL_A, 'https://oss.example/a?sig=2', 'image/png');
     expect(await cache.lookup(URL_A)).not.toBeNull();
   });
@@ -329,8 +318,8 @@ describe('remoteMediaDiskCache', () => {
     files.set('orphan-b.jpg', 600);
     setIndexText('{corrupted');
     const cache = createRemoteMediaDiskCache(io);
-    await cache.lookup(URL_A); // 触发 init 对账
-    expect(files.size).toBe(0); // index 之外的孤儿全部清掉,预算不再被幽灵占用
+    await cache.lookup(URL_A);
+    expect(files.size).toBe(0);
   });
 
   it('keeps indexed files during init reconciliation', async () => {
@@ -339,7 +328,6 @@ describe('remoteMediaDiskCache', () => {
     await seed.store(URL_A, 'https://oss.example/a', 'image/png');
     const indexText = getIndexText();
     files.set('orphan.png', 500);
-    // 新实例(同一份 index + 文件):只清孤儿,不动 index 内的条目
     setIndexText(indexText);
     const cache = createRemoteMediaDiskCache(io);
     expect(await cache.lookup(URL_A)).not.toBeNull();
@@ -350,12 +338,12 @@ describe('remoteMediaDiskCache', () => {
   it('deletes the half-written file when a download lands empty', async () => {
     const { io, files } = memoryIO();
     io.download = vi.fn(async (_url: string, name: string) => {
-      files.set(name, 0); // 文件已落盘但 size 为 0(下载被杀等)
+      files.set(name, 0);
       return 0;
     });
     const cache = createRemoteMediaDiskCache(io);
     await cache.store(URL_A, 'https://oss.example/a', 'image/png');
-    expect(files.size).toBe(0); // 半成品不留盘
+    expect(files.size).toBe(0);
     expect(await cache.lookup(URL_A)).toBeNull();
   });
 
@@ -374,9 +362,8 @@ describe('remoteMediaDiskCache', () => {
     const { io, files } = memoryIO();
     const cache = createRemoteMediaDiskCache(io, { maxBytes: 2500 });
     await cache.store(URL_A, 'https://oss.example/huge', 'image/png', 3000);
-    expect(io.download).not.toHaveBeenCalled(); // 白下载都省掉
+    expect(io.download).not.toHaveBeenCalled();
     expect(files.size).toBe(0);
-    // 预算内的照常落盘
     await cache.store(URL_B, 'https://oss.example/ok', 'image/png', 1000);
     expect(io.download).toHaveBeenCalledTimes(1);
   });
@@ -388,7 +375,6 @@ describe('remoteMediaDiskCache', () => {
     const name = `${cacheKeyOf(URL_A)}.png`;
     expect(files.has(name)).toBe(true);
 
-    // 同名刷新失败(download 原子落位,失败不动现有文件)→ 好文件与条目都保留
     io.download = vi.fn(async () => null);
     await cache.store(URL_A, 'https://oss.example/a?refresh=1', 'image/png');
     expect(files.has(name)).toBe(true);
@@ -401,7 +387,6 @@ describe('remoteMediaDiskCache', () => {
     await cache.store(URL_A, 'https://oss.example/a', 'image/png');
     const name = `${cacheKeyOf(URL_A)}.png`;
 
-    // 0 字节文件已顶替落位 → 文件删除、条目作废,下次 lookup 未命中重取
     io.download = vi.fn(async (_url: string, n: string) => {
       files.set(n, 0);
       return 0;
@@ -416,7 +401,7 @@ describe('remoteMediaDiskCache', () => {
     expect(imageMimeFromUrl('https://oss.example/b.JPEG')).toBe('image/jpeg');
     expect(imageMimeFromUrl('https://oss.example/c.webp#frag')).toBe('image/webp');
     expect(imageMimeFromUrl('https://oss.example/no-extension')).toBeNull();
-    expect(imageMimeFromUrl('https://oss.example/d.tiff')).toBeNull(); // 未知扩展交调用方兜底
+    expect(imageMimeFromUrl('https://oss.example/d.tiff')).toBeNull();
   });
 
   it('derives stable distinct cache keys per url', () => {
@@ -425,14 +410,12 @@ describe('remoteMediaDiskCache', () => {
     expect(cacheKeyOf(URL_A)).toMatch(/^[0-9a-f]{18}$/);
   });
 
-  // store 的返回值是「本次是否真的写入了新字节」。调用方靠它决定能否改用本地文件;
-  // 只看 promise resolve 会把**已被证伪的旧文件**当成本次结果(PR #1125 review)。
   describe('store reports whether new bytes actually landed', () => {
     it('reports true only when the write is registered', async () => {
       const { io } = memoryIO();
       const cache = createRemoteMediaDiskCache(io);
       await expect(cache.store(URL_A, 'https://oss.example/a?sig=1', 'image/png')).resolves.toBe(true);
-      await expect(cache.storeBytes(URL_B, 'YWJj', 'image/webp')).resolves.toBe(false); // 无 writeFileBase64
+      await expect(cache.storeBytes(URL_B, 'YWJj', 'image/webp')).resolves.toBe(false);
     });
 
     it('reports false when the object alone exceeds the budget (nothing downloaded)', async () => {
@@ -443,12 +426,9 @@ describe('remoteMediaDiskCache', () => {
     });
 
     it('reports false when the download fails and the existing good file is kept', async () => {
-      // 这是 review 指出的坏路径:强制重取下载失败时旧文件被刻意保留,若报 true
-      // 调用方就会把刚刚加载失败的同一个文件当本次结果、还标成永不过期。
       let failNext = false;
       const { io, files } = memoryIO({
         download: vi.fn(async (_url: string, name: string) => {
-          // 契约:失败时原子落位失败,不得破坏已存在的同名好文件。
           if (failNext) return null;
           files.set(name, 1000);
           return 1000;
@@ -459,7 +439,6 @@ describe('remoteMediaDiskCache', () => {
 
       failNext = true;
       await expect(cache.store(URL_A, 'https://oss.example/a?sig=2', 'image/png')).resolves.toBe(false);
-      // 旧条目仍可命中(不误删),但调用方已被告知本次没写成功
       expect(await cache.lookup(URL_A)).not.toBeNull();
     });
 
@@ -473,7 +452,6 @@ describe('remoteMediaDiskCache', () => {
     });
 
     it('reports false when quota reclaim evicts the very entry just written', async () => {
-      // 单对象接近 maxBytes 时可能刚登记就被自己触发的 LRU 逐出,盘上已无本次字节。
       const { io } = memoryIO({
         download: vi.fn(async (_url: string, _name: string) => 1000),
       });

@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { z } from 'zod';
 import { activeDataOwnerId, ownerGeneration } from '../ownerContext.js';
 import { onAppSessionInvalidated } from '../appSessionState.js';
@@ -51,6 +52,8 @@ const requestSchema = z.discriminatedUnion('operation', [
   }),
 ]);
 
+let disposeResumeListener: (() => void) | null = null;
+
 export function registerTaskManagementIpc(): void {
   const reports = new Map<number, { scope: string; value: TaskArchiveProtection }>();
   const watched = new Set<number>();
@@ -64,8 +67,6 @@ export function registerTaskManagementIpc(): void {
       const scope = taskManagementScope();
       const viewed = new Set<string>();
       const drafts = new Set<string>();
-      // These registered utility surfaces load lightweight entries, not task
-      // views. In particular, their hidden prewarm must not block MainLayout.
       const appWindows = windows().filter((window) => {
         const id = window.webContents.id;
         return (
@@ -85,8 +86,6 @@ export function registerTaskManagementIpc(): void {
         report.value.viewed.forEach((id) => viewed.add(id));
         report.value.drafts.forEach((id) => drafts.add(id));
       }
-      // Existing controllers do not report off-screen drafts. Treat that unknown
-      // state conservatively instead of silently archiving their unsent work.
       return { ready, viewed, drafts, remoteUnknown: getKnownControllerIds().length > 0 };
     },
     notice: (value) => broadcast(TASK_ARCHIVE_NOTICE, value),
@@ -97,7 +96,8 @@ export function registerTaskManagementIpc(): void {
     taskArchiveEngine.invalidate();
     refreshTaskArchiveReadiness();
   });
-  powerMonitor.on('resume', () => {
+  disposeResumeListener?.();
+  disposeResumeListener = onPowerMonitorEvent('resume', () => {
     requestTaskArchiveCheck();
   });
   ipcMain.handle(TASK_MANAGEMENT_CHANNEL, async (event, raw: unknown) => {

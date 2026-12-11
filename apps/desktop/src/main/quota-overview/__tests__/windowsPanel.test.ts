@@ -176,14 +176,9 @@ vi.mock('../panelController.js', () => ({
 }));
 
 import { TRAY_EVENT } from '../../../shared/quotaTray.js';
-import { WindowsQuotaPanel } from '../windowsPanel.js';
+import type { MenubarView } from '../../../shared/menubarQuota.js';
+import { WindowsQuotaPanel, widestQuotaPanelTubes } from '../windowsPanel.js';
 
-// Review (#14381): on Linux, opening the quota card via toggle() passes no anchor
-// rectangle; position() must keep the anchor captured at open time across subsequent
-// resize / view-refresh calls until the card is dismissed, then sample fresh on reopen.
-// Gap: existing quota-overview tests only tested pure placeTrayCard geometry.
-// Minimal failing input: toggle() at cursor (1700, 950), move cursor to (300, 200), trigger resize.
-// Tier: unit.
 describe('WindowsQuotaPanel anchor pinning', () => {
   let panel: WindowsQuotaPanel;
 
@@ -208,7 +203,6 @@ describe('WindowsQuotaPanel anchor pinning', () => {
     const openedBounds = { ...win.getBounds() };
     expect(openedBounds.x).toBeGreaterThan(1000);
 
-    // Move cursor to the opposite corner while the card stays open and trigger resize + view refresh.
     mocks.setCursor({ x: 200, y: 150 });
     const onEvent = mocks.listeners.get(TRAY_EVENT)!;
     onEvent({ sender: win.webContents }, 'resize', 420);
@@ -216,10 +210,37 @@ describe('WindowsQuotaPanel anchor pinning', () => {
 
     expect(win.getBounds().x).toBe(openedBounds.x);
 
-    // After dismissing and reopening at the new cursor position, the card re-anchors there.
     panel.dismiss();
     mocks.setCursor({ x: 200, y: 150 });
     panel.toggle();
     expect(win.getBounds().x).toBeLessThan(400);
+  });
+});
+
+describe('widestQuotaPanelTubes', () => {
+  it('uses the widest routing layer and reserves full width when All models tab is present', () => {
+    const cell = (fill: number | null) => ({ fill });
+    const routingOnly = {
+      sources: [cell(0.5), cell(0.6), cell(0.7), cell(0.8), cell(0.9), cell(0.4)],
+      routing: {
+        defaultScope: 'merged',
+        scopes: [{ id: 'merged', label: 'Providers', nodeIds: ['a', 'b'] }],
+        nodes: {
+          a: { id: 'a', cell: cell(0.5), childIds: ['c1', 'c2', 'c3', 'c4'] },
+          b: { id: 'b', cell: cell(0.8), childIds: [] },
+          c1: { id: 'c1', cell: cell(0.2), childIds: [] },
+          c2: { id: 'c2', cell: cell(0.4), childIds: [] },
+          c3: { id: 'c3', cell: cell(0.6), childIds: [] },
+          c4: { id: 'c4', cell: cell(0.9), childIds: [] },
+        },
+      },
+    } as unknown as MenubarView;
+
+    expect(widestQuotaPanelTubes(routingOnly)).toBe(4);
+    expect(widestQuotaPanelTubes({
+      ...routingOnly,
+      routing: { ...routingOnly.routing!, allModels: { label: 'All models' } },
+    } as unknown as MenubarView)).toBe(5);
+    expect(widestQuotaPanelTubes({ ...routingOnly, gate: 'sign-in' } as unknown as MenubarView)).toBe(0);
   });
 });

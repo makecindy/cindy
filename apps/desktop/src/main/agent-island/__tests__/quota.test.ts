@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`buildAgentIslandQuota` 把菜单栏余量视图投影成灵动岛显示的余量项。
- * - 规则依据：灵动岛余量「展示哪些和排序跟着菜单栏来」(2026-11-05 需求)；Cindy 标志在菜单栏
- *   以哨兵传递，灵动岛 helper 不认识哨兵，必须换成真实 SVG。
- * - 现有覆盖缺口：新模块，菜单栏与 iPhone 小组件的测试不覆盖这条投影。
- * - 最小失败输入：含按量付费、未读到的来源、额度用完只剩 credits、Cindy 余额的视图；登录门槛；
- *   菜单栏「最低余量」对应的套餐要标出来:窄宽度时它先占位、放不下完整余量时只显示它的百分比(2026-11-05 需求)。
- * - tier：unit，纯函数。
- */
 import { describe, expect, it } from 'vitest';
 
 import type { MenubarSourceCell, MenubarView } from '../../../shared/menubarQuota';

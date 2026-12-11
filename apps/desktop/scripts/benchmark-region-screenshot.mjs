@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Explicit performance/E2E run, outside unit tier. Uses the isolated ui-page
-// Electron host and real product source; never starts Cindy or touches user data.
-// node apps/desktop/scripts/benchmark-region-screenshot.mjs --baseline=HEAD --samples=30
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm, readFile, readdir } from 'node:fs/promises';
@@ -101,7 +98,6 @@ try {
   } else {
   for (const [width, height, scale] of [[1920, 1080, 1], [3840, 2160, 2], [1600, 10000, 2]]) {
     const values = { before: [], after: [] };
-    // Alternate order to reduce JIT, temperature and background-load bias.
     for (let batch = 0; batch < 2; batch++) for (const side of batch ? ['after', 'before'] : ['before', 'after']) {
       await load(side);
       const count = Math.ceil(samples / 2);
@@ -110,8 +106,6 @@ try {
         const exportMs = await page.evaluate(() => window.screenshotPerf.export());
         if (i >= 0 && values[side].length < samples) values[side].push({ ...started, exportMs });
       }
-      // Canvas probes can switch Chromium's backing store to CPU. Validate only
-      // after the timed batch, then reload before collecting any more samples.
       await page.evaluate(() => window.screenshotPerf.verify());
     }
     const row = { width, height, scale };
@@ -143,8 +137,6 @@ try {
     report.regression.push({ theme, side, name: 'rectangle-annotation', ...await page.evaluate(() => window.screenshotPerf.verify(true)) });
     await load(side, theme);
     await page.evaluate(() => window.screenshotPerf.begin(1920, 1080, 1, undefined, false, 1, false));
-    // Move across the frame and back to its clipped edge. Reusing the backing
-    // store must not retain old pixels where the source extends off-screen.
     for (const [x, y] of [[200, 200], [1, 1], [1038, 758], [200, 200]]) {
       await page.mouse.move(x, y);
       await page.getByText(`${x}, ${y}`, { exact: true }).waitFor();
@@ -190,9 +182,6 @@ try {
   }
   assert.ok(report.gifMotion.every(row => row.hash === report.gifMotion[0].hash && row.bytes === report.gifMotion[0].bytes), 'Motion GIF must match baseline');
   const gifs = [];
-  // WebCodecs is unavailable on the harness's HTTP test origin. Decode in an
-  // isolated local-file window (a secure context), without changing app CSP,
-  // disabling web security or enabling insecure-origin command-line switches.
   const decoderPage = path.join(temp, 'decode.html');
   await writeFile(decoderPage, '<!doctype html><title>Local GIF decoder</title>');
   for (const side of ['before', 'after']) {

@@ -11,7 +11,8 @@ const log = createLogger('exec-file-diagnostic');
 
 export type ExecFileDiagnosticSource =
   | 'worktree.git'
-  | 'worktree.git.process-table';
+  | 'worktree.git.process-table'
+  | 'worktree.restore.mkdir';
 
 export type DiagnosticFailureLevel = 'info' | 'warn' | 'silent';
 
@@ -98,7 +99,6 @@ export function execFileWithDiagnostics(
         try {
           child?.kill();
         } catch {
-          // A child whose pipe failed may already be gone.
         }
         reject(normalizeError(error));
         return;

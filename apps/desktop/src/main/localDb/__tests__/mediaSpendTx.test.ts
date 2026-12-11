@@ -156,8 +156,6 @@ describe('media spend transaction', () => {
   });
 });
 
-// Unit regression: token-priced tools must retain an estimate flag in existing ledgers;
-// the former media-only transaction could only record exact charges.
 it('records estimated tool spend through the transaction with approximation preserved', () => {
   const db = new Database(':memory:');
   try {

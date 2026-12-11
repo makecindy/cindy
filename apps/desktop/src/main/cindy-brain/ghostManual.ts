@@ -258,10 +258,6 @@ async function classifyRelativeParents(
   return 'ok';
 }
 
-/**
- * 读取已安装插件的随包手册。只认 manifest 声明的逻辑 name，不做 URL decode，
- * 物理路径始终被声明单元目录与单句柄 no-follow 读取共同约束。
- */
 export async function readInstalledGhostManual(
   ghost: InstalledGhost,
   requestedPath?: string,

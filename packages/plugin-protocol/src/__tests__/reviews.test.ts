@@ -3,8 +3,6 @@ import { parseMyPluginReview, parsePluginReviewsPage, parsePutMyPluginReview, pa
 import { readFileSync } from 'node:fs';
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
 
-// 生产入口：评价 wire parsers。契约 §4.3；已有 delivery 测试未覆盖评价。
-// 最小失败输入：0 星、501 字、分布与人数不符。tier: unit，仅读取契约 fixture，不访问服务。
 describe('plugin review wire v1', () => {
   it('reads absent, star-only, replacement and withdrawal snapshots', () => {
     expect(parseMyPluginReview(fixture.unrated).review).toBeNull();

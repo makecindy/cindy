@@ -21,22 +21,17 @@ import { captureRemoteMediaCacheValidity } from './remoteMediaPersistentCache';
 
 type Invoke = Parameters<typeof tryPeerFile>[2];
 type LocalFileResult = DeviceFileResult & { path: string; dispose(): Promise<void> };
-// Metadata only: bytes remain in the existing managed disk caches.
 const latestFiles = new Map<string, { url: string; metadata: DeviceFileResult }>();
-// Each reader retains at most its 1 MiB probe. Revalidate metadata before reuse.
 const playbackStreams = new Map<string, PeerStreamFileResult>();
 let latestOwner = '';
-/** Platform adapter; authorization stays in the controlled host's shared resolver. */
 export function readRemoteDeviceFile(
   device: string,
   url: string,
   rawInvoke: Invoke,
   options: {
     signal?: AbortSignal;
-    /** Bytes actually written by the direct receiver, shared by every file entry point. */
     onProgress?: (received: number, total: number) => void;
     skipCache?: boolean;
-    /** Version-keyed outer caches must wait for host validation before filling. */
     cacheFirst?: boolean;
     maxPeerBytes?: number;
     maxBytes?: number;
@@ -61,8 +56,6 @@ export function readRemoteDeviceFile(
     return result;
   };
   const invoke: Invoke = async (target, channel, args) => {
-    // A connection can outlive this read, including an offer answered after cancellation.
-    // Teardown may cross the read's cancellation boundary, never the account boundary.
     const closing = channel === FILE_PEER_CHANNEL &&
       (args[0] as { action?: unknown } | undefined)?.action === 'close';
     if (closing
@@ -73,7 +66,6 @@ export function readRemoteDeviceFile(
   };
   const fetch = async (prepareOnly: boolean, metadataOnly = false): Promise<DeviceFileResult> => {
     const response = await invoke(device, DL_MEDIA_FETCH_CHANNEL, [
-      // Older shared hosts reject unknown fields; retain their authorized inline/OSS path.
       { url, prepareOnly, ...(metadataOnly && !isSharedTaskPeer(device) ? { metadataOnly: true } : {}), ...(options.skipCache ? { skipCache: true } : {}) },
     ]);
     if (!response.ok) {
@@ -82,8 +74,6 @@ export function readRemoteDeviceFile(
     }
     return response.result as DeviceFileResult;
   };
-  // Workdir callers supply same-account export jobs. Guests must retain the
-  // media endpoint's task authorization and shared-task OSS scope instead.
   const fallback = !isSharedTaskPeer(device) && options.fallback
     ? options.fallback : () => fetch(false);
   return readDeviceFile<LocalFileResult | PeerStreamFileResult>({
@@ -185,8 +175,6 @@ export function readRemoteDeviceFile(
         if (!reference.ok || !file?.ok || !file.url)
           throw new Error(file?.message ?? 'FILE_READ_FAILED');
         url = file.url;
-        // The snapshot's limit may be smaller than the host's newer stat.
-        // Retain it when replacing the caller path with the authorized reference.
         if (options.maxBytes !== undefined) {
           const bounded = new URL(url);
           bounded.searchParams.set('maxBytes', String(options.maxBytes));
@@ -203,13 +191,10 @@ export function readRemoteDeviceFile(
         return null;
       const result = await tryPeerFile(device, url, invoke, options.signal, options.onProgress,
         { ...metadata, ...(options.skipCache ? { skipCache: true } : {}), assertCacheCurrent });
-      // A failed direct attempt is discarded before OSS starts; do not leave its partial
-      // percentage/speed on screen during the fallback preparation.
       if (!result && !options.signal?.aborted && isCurrent()) {
         try {
           options.onProgress?.(0, metadata.size);
         } catch {
-          /* observer only */
         }
       }
       return result ? { ...result, ossKey: '' } : null;

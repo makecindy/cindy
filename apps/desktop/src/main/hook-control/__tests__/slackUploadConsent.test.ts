@@ -13,9 +13,6 @@ import { SlackUploadAuthorizer } from '../slackUploadConsent.js';
 import type { SlackHookView } from '../../../shared/hookControlIpc.js';
 import type { BindUpdatePayload } from '@cindy/slack-hook-protocol';
 
-// Unit: the production card and the two independent service frames must agree.
-// A pending URL arriving before the tool response, and a premature/duplicate
-// confirmation, cannot open a browser or authorize the next task on their own.
 describe('Slack upload authorization in the task', () => {
   it.each([
     'confirmed',
@@ -164,8 +161,6 @@ describe('Slack upload authorization in the task', () => {
   });
 });
 
-// Unit integration: use the published gateway provider, actual Host card,
-// durable receipt and actual source reader. Only Slack and the browser are fake.
 it('resumes the original file after a click and reuses the receipt when the gateway is recreated', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'slack-personal-upload-'));
   const gateway = new GhostSetupInteractionBridge({ broadcast: () => {} });

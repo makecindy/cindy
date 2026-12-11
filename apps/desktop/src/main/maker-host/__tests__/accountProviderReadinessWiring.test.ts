@@ -100,11 +100,6 @@ describe('account provider readiness wiring', () => {
     expect(providerRefresh).toBeGreaterThan(runtimeReset);
     expect(piInvalidateAfterDiscovery).toBeGreaterThan(providerRefresh);
     expect(piInvalidateAfterDiscovery).toBeLessThan(barrierEnd);
-    // Regression guard: ACP plugin engines intentionally bypass accountProviderReadinessBarrier
-    // while sharing the Pi HTTP MCP bridge. Calling shutdownPiEnvironment() here after slow
-    // network model discovery force-closes active ACP bridge leases (ECONNREFUSED on cindy_* MCPs).
-    // Hard-boundary shutdown belongs in teardownAuthAccountBoundary / onQuit; startup readiness
-    // must only retire generations via invalidatePiEnvironment().
     expect(barrierBody).not.toContain('shutdownPiEnvironment');
   });
 
@@ -237,8 +232,6 @@ describe('account provider readiness wiring', () => {
     const teardown = bootstrapSource.indexOf('async function teardownAuthAccountBoundary');
     const suspendHardware = bootstrapSource.indexOf('suspendInputDeviceTaskSlots();', teardown);
     const clearCustomProviders = bootstrapSource.indexOf('setCustomProviders([])', teardown);
-    // The boundary must name itself: an unlabelled shutdown fails closed to
-    // 'account-boundary' in Maker, but the real logout path states it.
     const makerShutdown = bootstrapSource.indexOf(
       "await maker.shutdown({ reason: 'account-boundary' })",
       teardown,
@@ -283,9 +276,6 @@ describe('account provider readiness wiring', () => {
       "await maker.shutdown({ reason: 'account-boundary' })",
       teardown,
     );
-    // maker.shutdown only reaches tasks that still hold a live handle. A
-    // detached runner whose parent task was closed earlier has none, so the
-    // boundary must also sweep the agent home before the owner DB goes away.
     const sweep = bootstrapSource.indexOf('stopAllPiSubagentRunsForExit(', makerShutdown);
     const resetMakerCall = bootstrapSource.indexOf('resetMaker();', sweep);
     const piEnvShutdown = bootstrapSource.indexOf('await shutdownPiEnvironment()', resetMakerCall);
@@ -295,17 +285,12 @@ describe('account provider readiness wiring', () => {
     expect(makerShutdown).toBeGreaterThan(teardown);
     expect(sweep).toBeGreaterThan(makerShutdown);
     expect(resetMakerCall).toBeGreaterThan(sweep);
-    // Outgoing account's Pi/ACP HTTP MCP bridges must be force-closed and awaited at the
-    // real teardown boundary (after Maker sessions stop and before the DB closes), rather
-    // than deferred into the incoming account's background readiness task.
     expect(piEnvShutdown).toBeGreaterThan(resetMakerCall);
     expect(piEnvShutdown).toBeLessThan(closeDb);
     expect(closeDb).toBeGreaterThan(sweep);
   });
 
   it('delegates both Subagent control entries to the shared owner-checked service', () => {
-    // Detailed ownership and account-switch behavior is exercised through the
-    // shared control service in stopAgentTaskHandler.test.ts.
     expect(makerIpcSource).toContain("from './piSubagentControlCore.js'");
     expect(makerIpcSource).toContain('const piSubagentControl = createPiSubagentControl({');
     expect(makerIpcSource).toContain('return piSubagentControl.control(input)');

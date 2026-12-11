@@ -33,7 +33,6 @@ interface RemoteSource {
     rel: string,
     signal?: AbortSignal,
   ): Promise<Omit<DirEntry, 'name'>>;
-  /** Validate the source even when size/mtime match; they are not a complete version. */
   read(args: HtmlPreviewArgs, root: string, entry: DirEntry, signal?: AbortSignal): Promise<string>;
 }
 
@@ -79,9 +78,6 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
         !request.controller.signal.aborted &&
         isDataOwnerBroadcastScopeCurrent(scope);
       const db = getDbClient().drizzle;
-      // Finished snapshots are a bounded cache, not concurrent preparation slots.
-      // External browsers cannot report tab closure; evict the oldest snapshot so
-      // sequential opens (or failed browser launches) never block new previews for hours.
       while (active.size + preparing > 8) {
         const oldest = active.values().next().value;
         if (!oldest) break;
@@ -91,7 +87,6 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
       const preview = await createHtmlPreview(args, {
         signal: request.controller.signal,
         isCurrent,
-        // Log status only: paths, signed URLs and page contents are not diagnostics.
         onResourceError: (status) => log.warn('Preview resource request failed', { status }),
         cached: args.origin.kind === 'local' || !cacheable ? undefined : async (root, rel) => {
           if (!isCurrent()) return null;
@@ -125,7 +120,6 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
           return real;
         },
         materialize: async (source, dest, expectedSize) => {
-          // The temporary tree is a view of managed media, not another persistent media store.
           await copyPreviewFile(source, dest, expectedSize);
           const file = await fs.open(dest, 'r');
           const probe = Buffer.alloc(8192);
@@ -147,8 +141,6 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
                 mimeType: mime,
                 isCache: true,
                 assertStillValid,
-                // The server owns dest, not the managed blob. Cache eviction cannot
-                // interrupt this snapshot, so it needs no persistent business ref.
                 refs: [],
               },
               db,
@@ -166,7 +158,6 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
       };
       request.close = close;
       active.add(close);
-      // External browser pages outlive a chat tab; retain snapshots until expiry/app shutdown.
       const expiry = setTimeout(
         () => {
           void close().catch(() => log.warn('Preview cleanup failed'));
@@ -211,7 +202,6 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
     assertTrustedAppRendererEvent(event);
     if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(requestId))
       throwIpcError('INVALID_PARAMS', 'Invalid preview request');
-    // The sender is authoritative: another window cannot cancel this allocation.
     const request = requests.get(`${event.sender.id}:${requestId}`);
     request?.controller.abort();
     await request?.close?.();

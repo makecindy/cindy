@@ -46,7 +46,6 @@ describe('IM session background results', () => {
     }) }));
   });
 
-  // 官方 Discord 未协商 session-result-v1(服务端丢弃 background 帧), 与未知渠道一样不观察。
   it.each(['x:post:1', 'discord:dm:100000000000000001:200000000000000002:g0', 'matrix:channel-1', 'arbitrary', 'dm:U1:invalid', 'T1:C1:invalid'])(
     'does not observe unsupported lane %s', (key) => {
       const f = fixture(key);
@@ -60,7 +59,6 @@ describe('IM session background results', () => {
     const f = fixture();
     f.owned.mockReturnValue(true);
     f.output.start('session', '/work', 'other-task');
-    // A harness wake-up while the hook turn still observes the session belongs to that turn.
     f.output.start('session', '/work', 'provider-wake');
     expect(f.watchContinuation).not.toHaveBeenCalled();
     f.owned.mockReturnValue(false);
@@ -134,7 +132,6 @@ describe('IM session background results', () => {
 
     f.output.start('session', '/work');
     f.watch().onSettling?.(origin('quiet-run'));
-    // The run finishes after the terminal event; the decision taken at settle time stands.
     silencedRuns.delete('quiet-run');
     f.watch().onSettling?.();
     f.watch().onEnd(result);

@@ -20,6 +20,7 @@ import {
   frame,
   labelStyle,
   lineLimit,
+  onGeometryChange,
   padding,
   presentationDetents,
   presentationDragIndicator,
@@ -44,9 +45,13 @@ export function SessionDetailsNative({
   onBack,
   children,
   footer,
+  pinnedTop,
+  renderScrollContent,
   contentPaddingTop = spacing.lg,
 }: SessionDetailsNativeProps) {
   const { colors, mode } = useTheme();
+  const [scrollViewport, setScrollViewport] = useState<number>();
+  const [detent, setDetent] = useState<"medium" | "large">("medium");
   const { bottom: bottomInset } = useSafeAreaInsets();
   const presentation = useNativeSheetPresentation({
     kind: "details-sheet",
@@ -70,13 +75,14 @@ export function SessionDetailsNative({
           }
         }}
         onDismiss={() => {
+          setDetent("medium");
           presentation.markDismissed();
           onClosed?.();
         }}
       >
         <Group
           modifiers={[
-            presentationDetents(["medium", "large"], { selection: "medium" }),
+            presentationDetents(["medium", "large"], { selection: detent, onSelectionChange: value => { if (value === "medium" || value === "large") setDetent(value); } }),
             presentationDragIndicator("visible"),
           ]}
         >
@@ -85,27 +91,35 @@ export function SessionDetailsNative({
             modifiers={[frame({ maxWidth: Infinity, maxHeight: Infinity })]}
           >
             <SessionDetailsNativeHeading title={title} backLabel={backLabel} onBack={onBack} />
-            {/* Extend the viewport through the sheet's bottom safe area. Keep the
-                inset inside scroll content, not as an empty strip below its clip. */}
-            <Group modifiers={[padding({ bottom: footer ? 0 : -bottomInset })]}>
+            <Group modifiers={[
+              padding({ bottom: footer ? 0 : -bottomInset }),
+              onGeometryChange(({ height }) => {
+                const viewport = Math.round(height);
+                if (viewport > 0) setScrollViewport(viewport);
+              }),
+            ]}>
               <RNHostView>
-                <View style={{ flex: 1 }}>
-                  <ScrollView
-                    keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={{
-                      padding: spacing.lg,
-                      paddingTop: contentPaddingTop,
-                      paddingBottom: spacing.xxl + (footer ? 0 : bottomInset),
-                    }}
-                  >
-                    {children}
-                  </ScrollView>
+                <View style={{ flex: 1, maxHeight: renderScrollContent ? scrollViewport : undefined }}>
+                  {pinnedTop}
+                  {renderScrollContent ? renderScrollContent({
+                    style: { flex: 1 },
+                    keyboardShouldPersistTaps: "handled",
+                    contentContainerStyle: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl + bottomInset },
+                  }) : (
+                    <ScrollView
+                      keyboardShouldPersistTaps="handled"
+                      contentContainerStyle={{
+                        padding: spacing.lg,
+                        paddingTop: contentPaddingTop,
+                        paddingBottom: spacing.xxl + (footer ? 0 : bottomInset),
+                      }}
+                    >
+                      {children}
+                    </ScrollView>
+                  )}
                 </View>
               </RNHostView>
             </Group>
-            {/* Let SwiftUI reserve the footer's intrinsic height above its keyboard
-                safe area. A footer inside the filling RN host can overflow the
-                native viewport when the sheet changes detents. */}
             {footer ? (
               <RNHostView matchContents>
                 <View style={{ padding: spacing.lg }}>{footer}</View>
@@ -177,7 +191,6 @@ export function SessionDetailsNativeActions({
                             alignment: "leading",
                           }),
                           padding({ leading: spacing.lg, trailing: spacing.xs }),
-                          // Apply after sizing the label so empty row space receives taps too.
                           contentShape(shapes.rectangle()),
                         ]}
                       >
@@ -223,7 +236,6 @@ export function SessionDetailsNativeActions({
                           alignment: "leading",
                         }),
                         padding({ leading: spacing.lg, trailing: spacing.lg }),
-                        // Apply after sizing the label so empty row space receives taps too.
                         contentShape(shapes.rectangle()),
                       ]}
                     >

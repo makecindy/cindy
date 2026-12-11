@@ -58,8 +58,6 @@ class XdtMobileRealtimeAudioModule : Module() {
       }
     },
   )
-  // Serializes all lifecycle mutations (start / stop / stopAndDrain / prewarm /
-  // keep-alive cleanup / background teardown), mirroring iOS sessionStateQueue.
   private val stateExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
     Thread(runnable, "xdt-realtime-audio-state").apply { isDaemon = true }
   }
@@ -82,13 +80,11 @@ class XdtMobileRealtimeAudioModule : Module() {
 
     Events(EVENT_AUDIO_CHUNK, EVENT_AUDIO_ERROR, EVENT_PLAYBACK_LEVEL, EVENT_PLAYBACK_FINISHED)
 
-    // Plain Map<String, Any?> options: avoids R8 stripping Expo Record metadata.
     AsyncFunction("start") { options: Map<String, Any?>? ->
       runOnStateThread {
         startCaptureLocked(options)
         mapOf(
           "backend" to "android-native",
-          // Port types only: device names/addresses can contain personal information.
           "inputPortTypes" to capture.currentInputPortTypes(),
           "inputSampleRate" to capture.inputSampleRate,
           "inputChannels" to 1,
@@ -106,7 +102,6 @@ class XdtMobileRealtimeAudioModule : Module() {
       }
     }
 
-    // Additive full-duplex voice-call playback methods (probed by JS for old binaries).
     AsyncFunction("enqueuePlayback") { itemId: String, base64Pcm16: String, sampleRate: Double, done: Boolean ->
       runOnStateThread {
         if (!isCapturing || !voiceProcessingMode) return@runOnStateThread false
@@ -136,8 +131,6 @@ class XdtMobileRealtimeAudioModule : Module() {
       }
     }
 
-    // Additive parity with iOS: returns only audio captured before stoppedAt
-    // that JS has not already acknowledged via chunkIndex > afterIndex.
     AsyncFunction("stopAndDrain") { afterIndex: Int, stoppedAt: Double ->
       runOnStateThread {
         stopCaptureLocked(releasePrewarmed = false)
@@ -178,8 +171,6 @@ class XdtMobileRealtimeAudioModule : Module() {
       }
     }
 
-    // Foreground-only voice input: release live capture and speculative prewarm
-    // immediately when leaving the foreground.
     OnActivityEntersBackground {
       runOnStateThreadBestEffort {
         stopCaptureLocked(releasePrewarmed = true)
@@ -301,7 +292,6 @@ class XdtMobileRealtimeAudioModule : Module() {
       if (!hasMicrophonePermission()) return
       capture.prewarm(targetSampleRate)
     } catch (_: Throwable) {
-      // Best-effort only; start() surfaces configuration failures.
     } finally {
       schedulePrewarmCleanupLocked()
     }

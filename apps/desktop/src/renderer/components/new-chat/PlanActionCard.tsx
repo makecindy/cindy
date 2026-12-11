@@ -1,27 +1,3 @@
-/**
- * PlanActionCard
- * ---------------------------------------------------------------------------
- * FP-6: Bottom action card shown under the Plan Viewer Card during plan review.
- * Two rows packed into one card frame (914px, 12px radius, 1px Board border):
- *
- *   Approve Row   — brand-orange 20×20 check badge + label + ⏎ hint.
- *                   Click or Enter → onRespond(true).
- *                   ⏎ hint hides while the feedback editor is active (Enter
- *                   then belongs to the editor — two identical hints were
- *                   confusing, see issue #475 review feedback).
- *   Feedback Row  — pencil icon + placeholder + voice button → becomes an inline
- *                   editor. Enter with text → onRespond(false, feedback). A
- *                   full-width input contains the shared VoiceInputButton and
- *                   SendButton; send stays disabled until there is feedback or
- *                   dictation is active.
- *
- * Cancel(取消本次审阅)是次级动作,不与批准/反馈同级成行:可见入口收在
- * PlanViewerCard 工具条的 X;这里只保留全局 Esc 快捷键(onCancel)。
- *
- *   (same node across all 8 state frames; identical styling in both themes
- *   apart from the --plan-action-* tokens).
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CornerDownLeft, Pencil } from 'lucide-react';
@@ -37,38 +13,21 @@ import { SendButton } from './SendButton';
 import { ListComposerTextarea } from './ListComposerTextarea';
 import { sixAnswerRows, useAnswerComposerExpanded } from './useAnswerComposerExpanded';
 
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
-
 interface PlanActionCardProps {
-  /** Only the task owning hardware actions may consume window-level shortcuts. */
   keyboardShortcutsEnabled?: boolean;
   requestId: string;
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
-  /**
-   * 取消本次审阅(Esc 快捷键;可见入口在 PlanViewerCard 工具条的 X):
-   * 关闭卡片并结束本轮计划循环 —— 不批准、不发修订 turn,下一条消息回到常规模式。
-   */
   onCancel?: (requestId: string) => void;
 }
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
 
 export function PlanActionCard({
   requestId, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
 }: PlanActionCardProps) {
   const { t } = useTranslation();
-  // A companion split pane (e.g. a group chat) reports whether it owns the route;
-  // callers that already pass task ownership are unaffected outside such panes.
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const [feedback, setFeedback] = useState('');
   const [isEditing, setIsEditing] = useState(false);
-  // Important #3: once the user triggers Approve or Feedback, freeze the card
-  // so rapid double-clicks can't fire two IPC responses for the same requestId.
   const [submitted, setSubmitted] = useState(false);
   const [voiceSubmitting, setVoiceSubmitting] = useState(false);
   const [voiceReleaseToSendActive, setVoiceReleaseToSendActive] = useState(false);
@@ -152,17 +111,9 @@ export function PlanActionCard({
     onCancel(requestId);
   }, [requestId, onCancel, submitted]);
 
-  /**
-   * Minor #8: auto-grow the textarea as the user types so long feedback isn't
-   * clipped to a single line. Capped at ~6 rows to avoid eating the whole
-   * viewport — beyond that the built-in overflow kicks in.
-   */
   const syncTextareaHeight = useCallback((el: HTMLTextAreaElement | null) => {
     if (!el) return;
     el.style.height = 'auto';
-    // 行高改成无单位比例后会随「外观 → UI 字号」缩放,6 行上限必须按实际计算值算:
-    // 写死 6×22 会让放大字号时仍按 132px 截断,可见行数反而变少。取不到计算值
-    // (如 jsdom 返回 'normal')时回落到默认字号下的 22px。
     const computedLineHeight = Number.parseFloat(window.getComputedStyle(el).lineHeight);
     const rowHeight =
       Number.isFinite(computedLineHeight) && computedLineHeight > 0 ? computedLineHeight : 22;
@@ -177,16 +128,13 @@ export function PlanActionCard({
     [syncTextareaHeight],
   );
 
-  // Voice draft/submitted text updates value programmatically without firing input.
   useEffect(() => {
     if (isEditing) syncTextareaHeight(inputRef.current);
   }, [displayedFeedback, isEditing, syncTextareaHeight]);
 
-  // Enable the feedback row by clicking it
   const handleFeedbackRowClick = useCallback(() => {
     if (submitted || voiceSubmitRef.current) return;
     setIsEditing(true);
-    // Focus after the textarea mounts
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [submitted]);
 
@@ -202,17 +150,11 @@ export function PlanActionCard({
     return voiceRef.current.startFromButton();
   }, [isEditing, submitted]);
 
-  // Global Enter-to-approve / Escape-to-cancel (only when not in the feedback
-  // editor — the editor owns both keys there).
-  // Mirrors the AskUserQuestionPrompt global-keyboard pattern.
   useEffect(() => {
     if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       if (isEditing || submitted) return;
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
-      // Yield when the key already belongs to something else: typing in any
-      // field, a menu item chosen with Enter, a menu or popover closed with
-      // Escape, or a toolbar button elsewhere on the page.
       if (shouldCardShortcutYield(e, e.key === 'Escape' ? 'dismiss' : 'activate', cardRef.current)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
@@ -237,7 +179,6 @@ export function PlanActionCard({
         'border-[var(--plan-card-border)] bg-[var(--plan-card-bg)]',
       )}
     >
-      {/* Approve Row */}
       <button
         type="button"
         onClick={handleApprove}
@@ -249,7 +190,6 @@ export function PlanActionCard({
           (submitted || voiceLocked) && 'cursor-not-allowed opacity-60 hover:bg-transparent',
         )}
       >
-        {/* 20×20 circle with brand-orange fill + white check */}
         <span
           className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full"
           style={{ backgroundColor: 'var(--plan-action-approve-icon-bg)' }}
@@ -271,10 +211,6 @@ export function PlanActionCard({
         <span className="min-w-0 flex-1 text-14 font-normal text-[var(--plan-action-approve-text)]">
           {t('newChat.planReview.approve')}
         </span>
-        {/* ⏎ 提示只在非编辑态显示 —— 编辑反馈时 Enter 归编辑器所有,同时避免与
-             反馈行的发送 ⏎ 出现两个一模一样的回车图标 (issue #475 自测反馈)。
-             ml-auto 兜底:即便某天 flex-1 被覆盖也能把 ↵ 推到最右;
-             translate-y 补偿视觉重心。 */}
         {!isEditing && (
           <CornerDownLeft
             size={16}
@@ -283,9 +219,6 @@ export function PlanActionCard({
         )}
       </button>
 
-      {/* Feedback Row — keep a single VoiceInputButton mounted across collapsed/expanded
-          states so press-and-hold and drag-to-send gestures from the collapsed row survive
-          the transition into the inline editor. */}
       <div className={isEditing ? 'p-3' : undefined}>
         <div
           data-testid={isEditing ? 'interaction-answer-composer' : undefined}
@@ -322,8 +255,6 @@ export function PlanActionCard({
                 }
               }}
               onBlur={() => {
-                // Keep editing state even on blur — users may click back in.
-                // Only collapse when there is no content at all and dictation is idle.
                 if (!feedbackRef.current && !voiceRef.current.isBusy) setIsEditing(false);
               }}
               placeholder={t('newChat.planReview.feedbackPlaceholder')}
@@ -331,11 +262,9 @@ export function PlanActionCard({
               disabled={submitted}
               className={cn(
                 'min-h-[22px] min-w-0 resize-none bg-transparent text-14 outline-none',
-                // One line beside the 30px actions; centred on them by the margin.
                 composerExpanded ? 'w-full' : 'my-[3px] flex-1',
                 'text-[var(--plan-action-fb-text)]',
                 'placeholder:text-[var(--plan-action-fb-placeholder)]',
-                // 22 ÷ 14:与 text-14 等比,随 UI 字号缩放(auto-grow 上限按计算值取)
                 'leading-[1.571]',
                 submitted && 'cursor-not-allowed opacity-60',
               )}

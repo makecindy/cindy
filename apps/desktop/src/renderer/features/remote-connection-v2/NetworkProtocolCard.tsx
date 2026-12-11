@@ -1,25 +1,33 @@
-/**
- * NetworkProtocolCard —— 「Agent 网络」协议切换卡片（设置页与主界面设备状态弹窗共用）。
- * ---------------------------------------------------------------------------
- * 用两段切换（Agent-Net / Device Link）取代旧的实验性开关，并在标题旁提供 (i) 浮层，
- * 简明说明两种协议在端到端加密、直连优化与拓扑能力上的区别。
- */
-
-import { Info, Link2, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
+import { CircleAlert, Info, Link2, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { toast } from '@/lib/toast';
 
+import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
+import { extractIpcError } from '@/utils/ipcError';
 
 import type { useRemoteConnectionV2 } from './useRemoteConnectionV2';
+import { AgentNetCredentialsRecoveryDialog } from './AgentNetCredentialsRecoveryDialog';
 
 type NetworkProtocolValue = 'agent-net' | 'device-link';
 type NetworkProtocolControlState = Pick<
   ReturnType<typeof useRemoteConnectionV2>,
   'enabled' | 'setEnabled' | 'changedBy' | 'removed'
->;
+> &
+  Partial<
+    Pick<
+      ReturnType<typeof useRemoteConnectionV2>,
+      | 'onlyEncrypted'
+      | 'identityRefused'
+      | 'identityRefusedReason'
+      | 'localCredentialsUnreadable'
+      | 'resetUnreadableCredentials'
+    >
+  >;
 
 function ProtocolInfoButton() {
   const { t } = useTranslation();
@@ -82,13 +90,114 @@ export function NetworkProtocolCard({
   settingId?: string;
 }) {
   const { t } = useTranslation();
+  const [rejoining, setRejoining] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
   const value: NetworkProtocolValue = v2.enabled ? 'agent-net' : 'device-link';
+  const showCredentialsUnreadable =
+    Boolean(v2.localCredentialsUnreadable) ||
+    (v2.enabled &&
+      v2.identityRefused === true &&
+      v2.identityRefusedReason === 'identity-unreadable');
+  const showIdentityRefused =
+    !showCredentialsUnreadable && v2.enabled && v2.identityRefused === true;
+  const handleConfirmReset = async () => {
+    if (v2.resetUnreadableCredentials) {
+      return v2.resetUnreadableCredentials();
+    }
+    const api = window.electronAPI?.selfHostedRelay;
+    if (!api) return;
+    const result = await api.command({ type: 'reset-unreadable-agent-net-credentials' });
+    return result.credentialReset ?? 'reconnecting';
+  };
 
-  const hint =
-    v2.removed && !v2.enabled ? (
+  const handleRejoinAgentNet = async () => {
+    if (rejoining) return;
+    const rejoinApi = window.electronAPI?.deviceLink?.rejoin;
+    if (!rejoinApi) return;
+    setRejoining(true);
+    try {
+      const { agentNet } = await rejoinApi();
+      if (agentNet === 'rejoined') {
+        toast.success(t('settings.devices.rejoin.done'));
+      } else if (agentNet === 'requires-approval') {
+        toast.error(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
+      } else {
+        toast.error(t('settings.devices.rejoin.doneWithoutAgentNet'));
+      }
+    } catch (error) {
+      const code = extractIpcError(error)?.code;
+      toast.error(
+        t(
+          code === 'NOT_FOUND'
+            ? 'settings.devices.rejoin.unsupported'
+            : 'settings.devices.rejoin.failed',
+        ),
+      );
+    } finally {
+      setRejoining(false);
+    }
+  };
+
+  const hint = showCredentialsUnreadable ? (
+    <>
+      {t(remoteControlSettings.v2.descriptionKey)}
+      <span className="mt-1.5 flex items-start gap-1.5 text-[var(--error-fg)]">
+        <CircleAlert size={13} className="mt-[2px] shrink-0" aria-hidden />
+        <span className="min-w-0 leading-[1.5]">
+          {t(
+            v2.onlyEncrypted
+              ? 'settings.remoteControl.v2.unreadableCredentials.cardHintOnlyEncrypted'
+              : 'settings.remoteControl.v2.unreadableCredentials.cardHint',
+          )}
+        </span>
+      </span>
+      <span className="mt-2 block">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          compact
+          onClick={() => setRecoveryOpen(true)}
+        >
+          {t('settings.remoteControl.v2.unreadableCredentials.cardAction')}
+        </Button>
+      </span>
+    </>
+  ) : showIdentityRefused ? (
       <>
         {t(remoteControlSettings.v2.descriptionKey)}
-        {/* 被移除过而自动切回 Device Link：切回 Agent-Net 即可重新加入 */}
+        <span className="mt-1.5 flex items-start gap-1.5 text-[var(--error-fg)]">
+          <CircleAlert size={13} className="mt-[2px] shrink-0" aria-hidden />
+          <span className="min-w-0 leading-[1.5]">
+            {t(
+              v2.identityRefusedReason === 'reenrollment-approval'
+                ? 'settings.remoteControl.v2.refusedNeedsApproval'
+                : 'settings.remoteControl.v2.refused',
+            )}
+          </span>
+        </span>
+        {typeof window.electronAPI?.deviceLink?.rejoin === 'function' ? (
+          <span className="mt-2 block">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              compact
+              disabled={rejoining}
+              onClick={() => void handleRejoinAgentNet()}
+            >
+              {t(
+                rejoining
+                  ? 'settings.remoteControl.v2.refusedRejoining'
+                  : 'settings.remoteControl.v2.refusedRejoin',
+              )}
+            </Button>
+          </span>
+        ) : null}
+      </>
+    ) : v2.removed && !v2.enabled ? (
+      <>
+        {t(remoteControlSettings.v2.descriptionKey)}
         <span className="mt-1 block text-[var(--text-secondary)]">
           {t('settings.remoteControl.v2.removedOff')}
         </span>
@@ -96,7 +205,6 @@ export function NetworkProtocolCard({
     ) : v2.changedBy && v2.changedBy.enabled === v2.enabled ? (
       <>
         {t(remoteControlSettings.v2.descriptionKey)}
-        {/* 别的设备远程切换了这台电脑的协议时，写明是谁、几点 */}
         <span className="mt-1 block text-[var(--text-secondary)]">
           {t(
             v2.changedBy.enabled
@@ -149,6 +257,12 @@ export function NetworkProtocolCard({
           }
         />
       </SettingsCard>
+      <AgentNetCredentialsRecoveryDialog
+        open={recoveryOpen}
+        onOpenChange={setRecoveryOpen}
+        onlyEncrypted={v2.onlyEncrypted === true}
+        onConfirmReset={handleConfirmReset}
+      />
     </SettingsSection>
   );
 }

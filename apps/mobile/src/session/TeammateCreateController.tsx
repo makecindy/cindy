@@ -16,23 +16,13 @@ type Choice = { kind: CreateKind; host: RemoteResourceHostTarget };
 
 type CreateOptions = {
   targets: readonly RemoteResourceHostTarget[];
-  /** Online computers that support group chats; empty keeps the single-purpose button. */
   groupTargets?: readonly RemoteResourceHostTarget[];
   preferredDeviceId?: string;
-  /** Available to a signed-in account without a connected computer. */
   onInvite?(): void;
   onCreated(host: RemoteResourceHostTarget, ref: RemoteResourceRef): void;
   onGroupCreated?(host: RemoteResourceHostTarget, groupId: string): void;
 };
 
-/**
- * 新建伙伴 / 新建群聊的菜单与表单。支持群聊时是一个菜单（多台电脑时再选电脑）；旧版电脑不支持
- * 群聊时直接新建伙伴。表单关闭后才回报创建结果，避免两个 Modal 叠加。
- * The trigger is drawn by the caller: the task home's teammate section moves it between states, and
- * a moving trigger must not unmount an open form or drop its receipt. It starts over on an account
- * switch by itself: the root-hosted home list (Android, wide screens) keeps its state across the
- * account-keyed route.
- */
 export function useTeammateCreateController({ targets, groupTargets = [], preferredDeviceId, onCreated, onGroupCreated, onInvite }: CreateOptions) {
   const { t } = useTranslation();
   const { accountGeneration } = useAuth();
@@ -47,7 +37,6 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   const pendingInvite = useRef(false);
   const receipt = useRef<RemoteResourceRef | null>(null);
   const groupReceipt = useRef<string | null>(null);
-  // Callbacks already handed out keep the old account and stay fenced; new ones serve the new account.
   if (account !== accountGeneration) {
     setAccount(accountGeneration); setOpen(null); setVisible(false); setChoosing(false);
   }
@@ -86,7 +75,6 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   const label = withMenu ? t('devices.companions.createMenu') : botLabel;
   const needsMenu = withMenu || targets.length > 1;
   const press = () => {
-    // The empty state names the next step instead of only reporting that nothing is available.
     if (!withMenu && !targets.length) Alert.alert(label, t('devices.companions.noCreateHosts'));
     else if (!needsMenu) start('bot', targets[0]!.deviceId);
     else if (!usesNativePullDownMenu()) setChoosing(true);
@@ -102,7 +90,6 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   };
   const groupOpen = open?.kind === 'group' ? open : null;
   const menu = needsMenu && menuActions.length > 0;
-  /** Wraps the caller's button in the native menu when one is needed. */
   const renderTrigger = (button: ReactElement) => menu
     ? <NativePullDownMenu actions={menuActions} onAction={onMenu} testID="teammates.createMenu">{button}</NativePullDownMenu>
     : button;
@@ -112,7 +99,6 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
         const choice = pendingChoice.current; pendingChoice.current = null; if (choice) start(choice.kind, choice.host.deviceId);
         const invite = pendingInvite.current; pendingInvite.current = false;
         if (invite && mounted.current && currentAccount.current === account) onInvite?.(); }}>
-      {/* Same choice as the header's native menu: one plain row per choice, not full-width buttons. */}
       {fallbackChoices.map((choice) => <CompanionSettingsRow key={`${choice.kind}:${choice.host.deviceId}`} icon={null} label={choiceLabel(choice)}
         testID={`teammates.createChooser.${choice.kind}.${choice.host.deviceId}`}
         onPress={() => { pendingChoice.current = choice; setChoosing(false); }} />)}

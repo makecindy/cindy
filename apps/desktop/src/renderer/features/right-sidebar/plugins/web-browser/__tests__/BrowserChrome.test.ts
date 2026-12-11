@@ -13,10 +13,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// Radix DropdownMenu 在 jsdom 下的 pointer 交互不可靠(hasPointerCapture 等未实现),
-// 沿用仓库既定测试模式:mock 成始终展开的直通组件,Item 渲染成普通 <button>,
-// 把 Radix 的 onSelect 映射到 onClick、透传 disabled —— 这样能直接断言菜单项的
-// 可用性与回调,不依赖真实菜单开合。
 vi.mock('@/components/ui/dropdown-menu', () => {
   const react = require('react') as typeof import('react');
   return {
@@ -220,7 +216,6 @@ describe('BrowserChrome', () => {
     expect(openItem.disabled).toBe(true);
     expect(copyItem.disabled).toBe(true);
 
-    // disabled 的 <button> 在 jsdom 里点击不触发 onClick —— 断言回调没被调。
     fireEvent.click(openItem);
     fireEvent.click(copyItem);
     expect(onOpenInSystemBrowser).not.toHaveBeenCalled();

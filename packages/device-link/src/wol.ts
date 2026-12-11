@@ -1,22 +1,3 @@
-/**
- * LAN Proxy Wake-on-LAN (WOL) & opt-in Remote Power protocol over Device Link.
- *
- * Security & compatibility:
- * - Same-account devices only: shared-task guests and provider-share guests are
- *   strictly rejected by dispatch with CHANNEL_NOT_ALLOWED.
- * - `wake` only accepts an account-registered `targetDeviceId`, NEVER an arbitrary
- *   caller-supplied MAC address. The proxy verifies account ownership, MAC validity,
- *   same private IPv4 LAN subnet membership, and rate limits before sending a
- *   standard 102-byte UDP magic packet (6x 0xFF + 16x MAC).
- * - `power` (remote sleep/restart) is disabled by default on every target computer
- *   and requires an explicit local opt-in setting (`remotePowerControlEnabled`) plus
- *   controller-side secondary confirmation.
- * - Uses existing Device Link invoke/invoke-result frames; official and self-hosted
- *   relays forward transparently without relay protocol changes.
- * - Older peers without this channel return CHANNEL_NOT_ALLOWED; controllers surface
- *   an explicit upgrade prompt (`WOL_PROXY_UPDATE_REQUIRED`).
- */
-
 export const WOL_WAKE_CHANNEL = 'device-link:wol:wake:v1';
 export const WOL_PROTOCOL_VERSION = 1;
 export const WOL_DEFAULT_PORT = 9 as const;
@@ -36,11 +17,8 @@ export type WolPort = (typeof WOL_ALLOWED_PORTS)[number];
 export type WolPowerAction = 'sleep' | 'restart';
 
 export interface WolInterfaceTarget {
-  /** Normalized uppercase colon-separated unicast MAC (e.g. "AA:BB:CC:DD:EE:FF"). */
   mac: string;
-  /** Directed IPv4 broadcast address for `subnetCidr` (e.g. "192.168.1.255"). */
   broadcastAddress: string;
-  /** Private IPv4 subnet CIDR (e.g. "192.168.1.0/24"). */
   subnetCidr: string;
 }
 
@@ -130,10 +108,6 @@ const WOL_ERROR_CODES: ReadonlySet<string> = new Set<WolErrorCode>([
 
 const MAC_PATTERN = /^([0-9a-fA-F]{2})([:-])([0-9a-fA-F]{2})\2([0-9a-fA-F]{2})\2([0-9a-fA-F]{2})\2([0-9a-fA-F]{2})\2([0-9a-fA-F]{2})$/;
 
-/**
- * Virtual, tunnel, container, VPN, and P2P interface name patterns across
- * macOS, Linux, and Windows. Filtered out when collecting WOL targets.
- */
 const VIRTUAL_OR_TUNNEL_INTERFACE_PATTERNS: readonly RegExp[] = [
   /^lo\d*$/i,
   /loopback/i,
@@ -216,11 +190,6 @@ export function isVirtualOrTunnelInterfaceName(name: string): boolean {
   return VIRTUAL_OR_TUNNEL_INTERFACE_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
-/**
- * Validates and normalizes a unicast Ethernet MAC address to uppercase colon form.
- * Rejects malformed strings, all-zero (00:00:00:00:00:00), broadcast (FF:FF:FF:FF:FF:FF),
- * and multicast addresses (least significant bit of the first octet set).
- */
 export function normalizeWolMac(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -231,7 +200,6 @@ export function normalizeWolMac(raw: unknown): string | null {
   );
   if (octets.every((byte) => byte === 0)) return null;
   if (octets.every((byte) => byte === 0xff)) return null;
-  // Reject multicast MACs (I/G bit set in octet 0)
   if ((octets[0]! & 0x01) !== 0) return null;
   return octets.map((byte) => byte.toString(16).padStart(2, '0').toUpperCase()).join(':');
 }
@@ -247,10 +215,6 @@ export function parseWolMacBytes(raw: unknown): Uint8Array | null {
   return bytes;
 }
 
-/**
- * Builds a standard 102-byte Wake-on-LAN magic packet:
- * 6 bytes of 0xFF followed by 16 repetitions of the 6-byte target MAC address.
- */
 export function buildWolMagicPacket(mac: string): Uint8Array {
   const macBytes = parseWolMacBytes(mac);
   if (!macBytes) {
@@ -283,11 +247,6 @@ export function uint32ToIpv4(value: number): string {
   return `${(v >>> 24) & 0xff}.${(v >>> 16) & 0xff}.${(v >>> 8) & 0xff}.${v & 0xff}`;
 }
 
-/**
- * Only RFC1918 private LAN IPv4 ranges are eligible for LAN proxy WOL:
- * 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16.
- * Prevents collecting or broadcasting to loopback, link-local, CGNAT/VPN, or public IPs.
- */
 export function isPrivateLanIpv4(ipUint32: number): boolean {
   const v = ipUint32 >>> 0;
   const first = (v >>> 24) & 0xff;
@@ -329,12 +288,10 @@ export function computeIpv4Subnet(
   if (ipInt === null || maskInt === null) return null;
   if (!isPrivateLanIpv4(ipInt)) return null;
   const prefixLength = parseContiguousPrefixLength(maskInt);
-  // Require /8../30 so a valid directed broadcast exists and doesn't span beyond RFC1918.
   if (prefixLength === null || prefixLength < 8 || prefixLength > 30) return null;
   const networkInt = (ipInt & maskInt) >>> 0;
   const broadcastInt = (networkInt | (~maskInt >>> 0)) >>> 0;
   if (!isPrivateLanIpv4(networkInt) || !isPrivateLanIpv4(broadcastInt)) return null;
-  // Reject host == network or host == broadcast
   if (ipInt === networkInt || ipInt === broadcastInt) return null;
   return {
     subnetCidr: `${uint32ToIpv4(networkInt)}/${prefixLength}`,
@@ -362,9 +319,6 @@ export function parseSubnetCidrBroadcast(cidr: unknown): { subnetCidr: string; b
   };
 }
 
-/**
- * Extracts eligible physical LAN WOL targets from an `os.networkInterfaces()` map.
- */
 export function collectWolInterfacesFromNetworkMap(
   networkMap: Readonly<Record<string, readonly NetworkInterfaceEntryLike[] | undefined>>,
 ): WolInterfaceTarget[] {
@@ -418,9 +372,6 @@ export function parseWolInterfaceTarget(value: unknown): WolInterfaceTarget | nu
   };
 }
 
-/**
- * Returns target interfaces that share an active private IPv4 subnet with the proxy.
- */
 export function matchWolInterfacesBySubnet(
   proxyInterfaces: readonly WolInterfaceTarget[],
   targetInterfaces: readonly WolInterfaceTarget[],
@@ -455,7 +406,6 @@ export function parseWolRequest(value: unknown): WolRequest | null {
     if (typeof root.targetDeviceId !== 'string') return null;
     const targetDeviceId = root.targetDeviceId.trim();
     if (!targetDeviceId || targetDeviceId.length > 256) return null;
-    // Reject requests that attempt to pass arbitrary MAC or broadcast overrides.
     if ('mac' in root || 'broadcastAddress' in root || 'subnetCidr' in root) return null;
     let port: WolPort | undefined;
     if (root.port !== undefined) {
@@ -605,7 +555,7 @@ export function extractWolErrorCode(error: unknown): WolErrorCode | null {
   if (rawCode === 'UNSUPPORTED_CAPABILITY') {
     return 'WOL_PROXY_UPDATE_REQUIRED';
   }
-  if (rawCode === 'CHANNEL_NOT_ALLOWED') {
+  if (rawCode === 'CHANNEL_NOT_ALLOWED' || rawCode === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
     return isLegacyChannelNotAllowedMessage(message) ? 'WOL_PROXY_UPDATE_REQUIRED' : 'WOL_UNAVAILABLE';
   }
   if (WOL_ERROR_CODES.has(rawCode)) {
@@ -614,7 +564,7 @@ export function extractWolErrorCode(error: unknown): WolErrorCode | null {
   if (/\bUNSUPPORTED_CAPABILITY\b/.test(message)) {
     return 'WOL_PROXY_UPDATE_REQUIRED';
   }
-  if (/\bCHANNEL_NOT_ALLOWED\b/.test(message)) {
+  if (/\b(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\b/.test(message)) {
     return isLegacyChannelNotAllowedMessage(message) ? 'WOL_PROXY_UPDATE_REQUIRED' : 'WOL_UNAVAILABLE';
   }
   const bracketed = /\b(WOL_[A-Z_]+)\b/.exec(message)?.[1];
@@ -622,6 +572,99 @@ export function extractWolErrorCode(error: unknown): WolErrorCode | null {
     return bracketed as WolErrorCode;
   }
   return null;
+}
+
+export const WOL_PEER_VERDICT_TTL_MS = 15 * 60_000;
+
+export interface WolPeerLinkIdentity {
+  readonly carrier: object;
+  readonly connection: object;
+  readonly connectionEpoch: number;
+  readonly linkGeneration: number;
+  readonly sessionGeneration: number;
+}
+
+export interface WolPeerLinkSource {
+  connectionFor(deviceId: string): {
+    getConnectionEpoch(): number;
+    getPeerLinkGeneration(deviceId: string): number;
+    getPeerLinkCounters?(deviceId: string): {
+      readonly connection: object;
+      readonly connectionEpoch: number;
+      readonly deviceLinkGeneration: number;
+      readonly sessionGeneration: number;
+    };
+  };
+}
+
+export function readWolPeerLinkIdentity(
+  source: WolPeerLinkSource | null | undefined,
+  deviceId: string,
+): WolPeerLinkIdentity | null {
+  const carrier = source?.connectionFor(deviceId);
+  if (!carrier) return null;
+  const counters = carrier.getPeerLinkCounters?.(deviceId);
+  if (counters) {
+    return {
+      carrier,
+      connection: counters.connection,
+      connectionEpoch: counters.connectionEpoch,
+      linkGeneration: counters.deviceLinkGeneration,
+      sessionGeneration: counters.sessionGeneration,
+    };
+  }
+  return {
+    carrier,
+    connection: carrier,
+    connectionEpoch: carrier.getConnectionEpoch(),
+    linkGeneration: carrier.getPeerLinkGeneration(deviceId),
+    sessionGeneration: 0,
+  };
+}
+
+export function isSameWolPeerLink(a: WolPeerLinkIdentity | null, b: WolPeerLinkIdentity | null): boolean {
+  if (!a || !b) return a === b;
+  return a.carrier === b.carrier
+    && a.connection === b.connection
+    && a.connectionEpoch === b.connectionEpoch
+    && a.linkGeneration === b.linkGeneration
+    && a.sessionGeneration === b.sessionGeneration;
+}
+
+export interface WolPeerVerdict {
+  readonly link: WolPeerLinkIdentity | null;
+  readonly appVersion?: string;
+  readonly recordedAt: number;
+}
+
+export function createWolPeerVerdict(
+  linkAtRequest: WolPeerLinkIdentity | null,
+  linkAtReply: WolPeerLinkIdentity | null,
+  appVersionAtRequest: string | null | undefined,
+  now: number,
+): WolPeerVerdict | null {
+  if (!isSameWolPeerLink(linkAtRequest, linkAtReply)) return null;
+  const appVersion = normalizeWolPeerAppVersion(appVersionAtRequest);
+  return appVersion ? { link: linkAtRequest, appVersion, recordedAt: now } : { link: linkAtRequest, recordedAt: now };
+}
+
+export function isWolPeerVerdictCurrent(
+  verdict: WolPeerVerdict,
+  current: WolPeerLinkIdentity | null,
+  appVersion: string | null | undefined,
+  now: number,
+): boolean {
+  const age = now - verdict.recordedAt;
+  if (!(age >= 0 && age < WOL_PEER_VERDICT_TTL_MS)) return false;
+  if (!isSameWolPeerLink(verdict.link, current)) return false;
+  const observed = normalizeWolPeerAppVersion(appVersion);
+  return !observed || observed === verdict.appVersion;
+}
+
+export function normalizeWolPeerAppVersion(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined;
 }
 
 export interface WolRateLimitCheckResult {
@@ -639,10 +682,6 @@ export interface WolRateLimiterOptions {
   powerCooldownMs?: number;
 }
 
-/**
- * In-memory anti-abuse rate limiter for WOL wake and remote power commands.
- * Uses an injectable clock for deterministic unit tests.
- */
 export class WolRateLimiter {
   private readonly now: () => number;
   private readonly targetCooldownMs: number;

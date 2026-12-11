@@ -103,19 +103,6 @@ function SyncHarness({ style }: { style: ResolvedStatusBarStyle }) {
   return null;
 }
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：调用 `resolveStatusBarStyle` 与 `useAndroidStatusBarSync`，
- *   验证浅色/深色主题、Android 启动红底交接、登录首启浅色门、前后台恢复与
- *   `Appearance` 变更下对 `StatusBar.setStyle` 的调用序列，以及 iOS 侧严格不触发全局调用。
- * - Bug／规则依据：Android（含红米 K90 澎湃 OS 4）浅色模式下状态栏文字/图标停留在白色看不清，
- *   以及 iOS 27 禁止调用 RN StatusBar 全局 API 的既有约束。
- * - 现有覆盖缺口：此前仅有 `statusBarVcMigration.test.ts` 的静态守卫，没有对 Android 状态栏
- *   样式解析、前台恢复重同步与定时器防竞态的行为单测。
- * - 最小失败输入：浅色模式从后台回到前台或切换主题时不再重新下发 `'dark'`，或在 iOS 上误调
- *   `StatusBar.setStyle`。
- * - tier：unit；纯进程内 fake timer + 组件挂载，不依赖原生模拟器。
- */
 describe('resolveStatusBarStyle', () => {
   it.each([
     {
@@ -271,7 +258,6 @@ describe('useAndroidStatusBarSync', () => {
     expect(statusBarRuntime.setStyle).toHaveBeenCalledTimes(2);
     expect(statusBarRuntime.setStyle).toHaveBeenLastCalledWith('dark');
 
-    // Background -> active (HyperOS resume reset) re-applies immediately + settle retry.
     statusBarRuntime.setStyle.mockClear();
     act(() => {
       for (const listener of statusBarRuntime.appStateListeners) listener('background');
@@ -288,7 +274,6 @@ describe('useAndroidStatusBarSync', () => {
     });
     expect(statusBarRuntime.setStyle).toHaveBeenCalledTimes(2);
 
-    // Native uiMode / Appearance change (e.g. AppCompatDelegate.setDefaultNightMode) re-applies.
     statusBarRuntime.setStyle.mockClear();
     act(() => {
       for (const listener of statusBarRuntime.appearanceListeners) {
@@ -310,7 +295,6 @@ describe('useAndroidStatusBarSync', () => {
     const view = render(<SyncHarness style="light" />);
     expect(statusBarRuntime.setStyle).toHaveBeenCalledWith('light');
 
-    // Before settle timer fires, splash finishes and style switches to 'dark'.
     act(() => {
       vi.advanceTimersByTime(50);
     });
@@ -320,7 +304,6 @@ describe('useAndroidStatusBarSync', () => {
     act(() => {
       vi.advanceTimersByTime(ANDROID_STATUS_BAR_SETTLE_MS);
     });
-    // Must never revert back to stale 'light'.
     expect(statusBarRuntime.setStyle).toHaveBeenLastCalledWith('dark');
     expect(statusBarRuntime.setStyle.mock.calls.map(([arg]) => arg)).toEqual([
       'light',
@@ -341,16 +324,6 @@ describe('useAndroidStatusBarSync', () => {
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：渲染真实 StartupSplashStatusBarBridge，验证 iOS 启动闸门期（NavigationGate 挂载前）
- *   通过 react-native-screens 的 ScreenContainer/Screen VC 通道应用企业启动图状态栏样式，阻断态切回模式默认样式，
- *   释放后卸载；且绝不调用 expo-status-bar 全局 API。
- * - Bug／规则依据：PR #15452 review P2（iOS 启动闸门期间应用企业状态栏配置）及 UIViewControllerBasedStatusBarAppearance=YES 约束。
- * - 现有覆盖缺口：此前仅测试纯函数 resolveStatusBarStyle 与 Android hook，未覆盖启动期桥接组件的 iOS VC 通道与释放/阻断流转。
- * - 最小失败输入：iOS 深色模式下企业启动图配置 statusBarStyle='dark'，在 NavigationGate 挂载前渲染 StartupSplashStatusBarBridge。
- * - tier：unit；进程内 jsdom 组件挂载，无原生模拟器依赖。
- */
 describe('StartupSplashStatusBarBridge', () => {
   beforeEach(() => {
     statusBarRuntime.os = 'ios';
@@ -378,7 +351,6 @@ describe('StartupSplashStatusBarBridge', () => {
     expect(view.queryByTestId('expo-status-bar')).toBeNull();
     expect(statusBarRuntime.setStyle).not.toHaveBeenCalled();
 
-    // Blocked gate (endpoint error / forced update) hides splash: switch VC screen style back to mode default.
     statusBarRuntime.splashState = {
       ...statusBarRuntime.splashState,
       splashActive: false,
@@ -386,7 +358,6 @@ describe('StartupSplashStatusBarBridge', () => {
     view.rerender(<StartupSplashStatusBarBridge blocked />);
     expect(view.getByTestId('rns-screen').getAttribute('data-status-bar-style')).toBe('light');
 
-    // Once splash is released (NavigationGate takes over), bridge unmounts cleanly.
     statusBarRuntime.splashState = {
       ...statusBarRuntime.splashState,
       splashActive: false,

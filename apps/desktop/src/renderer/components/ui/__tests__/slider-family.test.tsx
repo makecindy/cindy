@@ -88,7 +88,7 @@ describe('Slider family behavior', () => {
     const change = vi.fn();
     render(
       <EffortSlider
-        stops={['low', 'medium', 'high']}
+        stops={['high', 'low', 'medium']}
         value="low"
         labelOf={String}
         onChange={change}

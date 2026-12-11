@@ -14,7 +14,7 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ warn: vi.fn() }),
 }));
 
-import { buildPersistedUserContent, persistUserMessage } from '../messagePersistence';
+import { buildPersistedUserContent, persistChannelDeliveryFailure, persistUserMessage } from '../messagePersistence';
 import { enqueueDurableWrite } from '../../messagePersistBroadcaster.desktop';
 import {
   createMessage,
@@ -25,6 +25,14 @@ import {
 beforeEach(() => vi.clearAllMocks());
 
 describe('shared IM context persistence', () => {
+  it('persists a channel delivery notice without claiming a sent receipt', async () => {
+    await persistChannelDeliveryFailure('original-task', 'Delivery could not be confirmed.');
+    expect(createMessage).toHaveBeenCalledExactlyOnceWith('original-task', expect.objectContaining({
+      role: 'assistant', content: 'Delivery could not be confirmed.',
+      agentMeta: { imDelivery: { channel: 'feishu', state: 'unconfirmed' } },
+    }));
+    expect(enqueueDurableWrite).toHaveBeenCalledWith('im-delivery-unconfirmed', expect.any(Function));
+  });
   it.each(['telegram', 'feishu', 'slack', 'discord', 'wechat', 'wecom', 'dingtalk', 'future'])(
     'persists %s through the same source shape',
     async (im) => {
@@ -131,8 +139,6 @@ describe('shared IM context persistence', () => {
     expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
   });
 
-  // Regression: verified owner IM turns must persist autoReviewUserText + delivery:'turn'
-  // so cold resume / follow-up restore does not wipe Telegram owner authorization; guest/autoResume turns never do.
   it('records autoReviewUserText and delivery only for verified owner IM turns', async () => {
     await persistUserMessage({
       sessionId: 'session',

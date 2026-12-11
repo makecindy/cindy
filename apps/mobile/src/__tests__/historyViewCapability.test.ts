@@ -53,9 +53,6 @@ describe('history capability negotiation', () => {
     },
   );
 
-  // Unit: the old peer responds to the page even without the advertised capability.
-  // Test the actual query and proof filter; the legacy option cannot authorize
-  // details or subscription intents, nor treat live/foreign rows as receipts.
   it('uses only the same peer, task, saved user row and original ID for legacy confirmation', async () => {
     const row = { ...message, role: 'user' as const, id: 'stored-row', clientId: 'original', rowid: 22 };
     const foreign = { ...row, sessionId: 'other-task' };

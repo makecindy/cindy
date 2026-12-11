@@ -1,10 +1,3 @@
-/**
- * scheduler/notifyCurrentRun.ts — schedule_notify_current_run tool
- *
- * 静默运行的自动任务默认不打扰用户。任务内 agent 判断本轮有新变化、待处理项
- * 或其它值得用户看的结果时调用本工具，把当前 run 恢复为普通提醒路径。
- */
-
 import { z } from 'zod';
 
 import {

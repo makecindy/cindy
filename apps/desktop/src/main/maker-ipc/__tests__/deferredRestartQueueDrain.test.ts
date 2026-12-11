@@ -1,23 +1,3 @@
-/**
- * 跨模块回归(#2506):deferred Codex restart × AgentInputCoordinator 的
- * gate-clear → wake → drain 端到端可靠性。
- *
- * Issue 形态:全局 Codex 凭证/运行时变更被延期,已有会话里的后续消息进入
- * 持久化输入队列,但延期重启兑现、报告"唤醒 N 个会话"之后,消息既没落
- * `messages` 也没产生第二次派发 —— 静默滞留。此前 service 与 coordinator
- * 只各自有单元测试,唤醒链路与队列门从未被串起来测过;drain 被
- * gate 挡住时也零日志,断点无从定位。
- *
- * 本文件用**真实的两个模块**接线(mock 只到 deps 边界),覆盖:
- *  1. 等待全局空闲不挡输入；实际重启 → 关旧 Session → wake → 恰好
- *     派发一次、恰好落一条 user message、退出 snapshot;
- *  2. 竞态排列 a:wake 在 ensureQueueRestored 仍在读取期间到达;
- *  3. 竞态排列 b:close cleanup 吞掉已排程的 wake-drain(register 接线的
- *     「先关后唤」顺序是正确性前提,本用例锁住反例的行为);
- *  4. 竞态排列 c:迟到/重复 wake 的恰好一次语义;
- *  5. drain blocked 结果级诊断落日志(gate 枚举 + 脱敏字段;常规 gate 走
- *     debug,仅 queue-restore-failed 保留 info)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import type {
@@ -140,14 +120,6 @@ function sendSuccess(source = 'test'): AgentInputSendResult {
   return { kind: 'session-dispatch', source, dispatched: true };
 }
 
-/**
- * 真实 coordinator + 真实 DeferredCodexRestartService 的接线 harness。
- * gate 谓词与 onApplied 唤醒**直接复用生产接线工厂**
- * (deferredRestartQueueWiring.ts,register.ts 同款 —— 不再照抄形状自行重
- * 实现,谓词/唤醒逻辑改变时本回归同步失败;register 侧确实经由工厂接线由
- * 下方源码断言锁住);restart 的实现由用例注入(默认模拟 register 的 close
- * cleanup:onSessionClosed)。
- */
 function createRestartHarness() {
   let running = false;
   let live = true;
@@ -184,8 +156,6 @@ function createRestartHarness() {
   });
 
   const SID = 'codex-deferred-restart-session';
-  // 默认 restart 实现 = register 的 close cleanup 时序:关闭本地 Codex live
-  // Session(coordinator.onSessionClosed)并复位 turn 活性。
   let restartImpl: () => Promise<void> = async () => {
     coordinator.onSessionClosed(SID);
     running = false;
@@ -272,8 +242,6 @@ function latestSnapshotClientIds(
 }
 
 function drainBlockedLogs(): Array<Record<string, unknown>> {
-  // 常规 gate 的阻塞诊断走 debug(正常排队每次 drain 都进这里,info 会刷爆
-  // packaged 日志);只有 queue-restore-failed 保留 info 常驻观测。
   return mocks.logger.debug.mock.calls
     .filter(([message]) => message === 'drain blocked')
     .map(([, meta]) => meta as Record<string, unknown>);
@@ -339,13 +307,11 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
     const finishRestart = h.beginRestart();
     expect(h.service.isPending()).toBe(true);
 
-    // 用户在已有会话发后续消息:进入队列 + 写入 snapshot,但不落 messages、不派发。
     h.coordinator.enqueue(h.SID, makeItem('m-1', 'follow-up after restart gate'));
     await flush();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(mocks.createMessage).not.toHaveBeenCalled();
     expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual(['m-1']);
-    // 诊断:实际重启期间的 drain 必须留痕。
     expect(
       drainBlockedLogs().some((meta) => meta.gate === 'credential-switch-gate'),
     ).toBe(true);
@@ -359,7 +325,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
       content: 'follow-up after restart gate',
     });
     expect(mocks.createMessage).toHaveBeenCalledTimes(1);
-    // 派发 + 落库后退出 snapshot,队列清空。
     expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual([]);
     expect(latestProjection(h.projections).pendingQueue).toEqual([]);
   });
@@ -383,7 +348,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
       });
       const attempt = h.service.flushBeforeLocalCodexSessionStart();
       await flush();
-      // The old session is gone, but its bridge is still being replaced.
       h.coordinator.enqueue(h.SID, makeItem('retry-message', 'resume after retry'));
       await flush();
       expect(h.service.isSessionRestarting(h.SID)).toBe(true);
@@ -394,7 +358,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
       expect(h.service.isPending()).toBe(true);
       expect(h.service.listGatedSessionIds()).toEqual([h.SID]);
       expect(h.service.isSessionRestarting(h.SID)).toBe(false);
-      // A failed or superseded refresh must not hold input until another retry.
       expect(h.sendToAgent).toHaveBeenCalledOnce();
       expect(mocks.createMessage).toHaveBeenCalledOnce();
       expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual([]);
@@ -409,7 +372,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
     const restore = deferred<AgentInputQueuedMessage[]>();
     h.setLoadQueueSnapshot(() => restore.promise);
 
-    // 恢复读取挂起中,wake 恰好到达(如延期重启在 app 启动恢复窗口内兑现)。
     const restoring = h.coordinator.ensureQueueRestored(h.SID);
     h.coordinator.wakeSession(h.SID, 'deferred-codex-restart-applied');
     await flush();
@@ -418,14 +380,11 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
       drainBlockedLogs().some((meta) => meta.gate === 'queue-restore-in-progress'),
     ).toBe(true);
 
-    // 恢复完成:会话安静(无 turn 活性)→ 既有语义是 queuePausedByRestore 暂停,
-    // 等用户显式输入解锁 —— 崩溃快照里的旧 prompt 不能被自动化路径悄悄放跑。
     restore.resolve([makeItem('m-restored', 'prompt from crash snapshot')]);
     await restoring;
     await flush();
     expect(h.sendToAgent).not.toHaveBeenCalled();
 
-    // 迟到的二次 wake 不越过暂停态,且必须留下 gate 诊断而不是静默无痕。
     mocks.logger.debug.mockClear();
     h.coordinator.wakeSession(h.SID, 'deferred-codex-restart-applied');
     await flush();
@@ -434,9 +393,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
       drainBlockedLogs().some((meta) => meta.gate === 'queue-paused-by-restore'),
     ).toBe(true);
 
-    // 用户显式输入(INPUT_ENQUEUE 携带 resumeRestorePausedQueue)解除暂停:
-    // 恢复的队首立即派发,新输入按序在队等它的 turn 收口(常规队列行为,
-    // 已有既有覆盖)—— 这是暂停态的既定解锁路径。
     h.coordinator.enqueue(h.SID, makeItem('m-user', 'user follow-up'), {
       resumeRestorePausedQueue: true,
     });
@@ -460,8 +416,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
     await flush();
     expect(h.sendToAgent).not.toHaveBeenCalled();
 
-    // 门已清除(重启已兑现),但 wake 的 microtask 尚未执行时 close cleanup 到达:
-    // cancelScheduledDrain 会作废这次 wake —— 单靠这一次 wake 消息就永久滞留。
     h.service.clear();
     await finishRestart();
     h.coordinator.wakeSession(h.SID, 'deferred-codex-restart-applied');
@@ -469,8 +423,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
     await flush();
     expect(h.sendToAgent).not.toHaveBeenCalled();
 
-    // register 接线的正确性前提正在于此:队列唤醒严格发生在 restart(全部
-    // close)之后,wake 不会落进 close 窗口。补一次 close 之后的 wake 即派发。
     h.coordinator.wakeSession(h.SID, 'deferred-codex-restart-applied');
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
@@ -485,7 +437,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
     h.coordinator.enqueue(h.SID, makeItem('m-1', 'exactly once'));
     await flush();
 
-    // 重启兑现 → wake;紧跟两次冗余 wake(如另一来源的 superseded 唤醒)。
     await finishRestart();
     h.coordinator.wakeSession(h.SID, 'deferred-codex-restart-superseded');
     h.coordinator.wakeSession(h.SID, 'deferred-codex-restart-applied');
@@ -493,7 +444,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(mocks.createMessage).toHaveBeenCalledTimes(1);
 
-    // 用户清空队列后才到达的迟到 wake:无派发、无落库、无崩溃。
     const h2 = createRestartHarness();
     await h2.coordinator.ensureQueueRestored(h2.SID);
     const finishSecondRestart = h2.beginRestart();
@@ -510,8 +460,6 @@ describe('deferred Codex restart × input queue drain (#2506)', () => {
 });
 
 describe('register.ts 真实接线经由共享工厂(源码断言,#2506)', () => {
-  // harness 复用了生产接线工厂,这里锁住「register 确实也经由同一工厂接线」:
-  // 谁把 register 改回手写谓词/手写唤醒循环,这两条会失败,提示同步回归覆盖。
   const registerSource = readFileSync(
     fileURLToPath(new URL('../register.ts', import.meta.url)),
     'utf8',
@@ -521,7 +469,6 @@ describe('register.ts 真实接线经由共享工厂(源码断言,#2506)', () =>
     expect(registerSource).toMatch(
       /hasPendingCredentialSwitch:\s*createDeferredRestartQueueGate\(\{/,
     );
-    // 凭证切换登记与实际重启范围分别检查；不能改回全局 pending 门。
     const gateBlock = registerSource.slice(
       registerSource.indexOf('hasPendingCredentialSwitch: createDeferredRestartQueueGate'),
     );

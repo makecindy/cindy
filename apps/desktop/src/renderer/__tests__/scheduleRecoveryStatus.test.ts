@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import { projectScheduleSidebarIndex } from '@/features/scheduler/lib/projectScheduleSidebarIndex';
 import type { ScheduleSidebarIndexRun } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 import { projectSidebarSessionActivity, resolveSidebarRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
@@ -53,5 +54,25 @@ describe('task status after schedule recovery', () => {
 
   it('does not clear the actual task error when its background schedule recovers', () => {
     expect(status([failure, success], true).dot).toBe('error');
+  });
+
+  it('propagates expired scheduleStatus onto latestFailedRun so newer clean turns retire the notice', () => {
+    const expiredRun: ScheduleSidebarIndexRun = {
+      ...failure,
+      scheduleStatus: 'expired',
+      firedAt: 100,
+      finishedAt: 200,
+      readAt: 201,
+      errorMsg: 'schedule route unavailable: Antigravity 当前没有开放这个模型。请重新选择模型。',
+    };
+    const { info } = status([expiredRun]);
+    expect(info.latestFailedRun?.scheduleStatus).toBe('expired');
+    const baseNotice = {
+      latestFailedRun: info.latestFailedRun,
+      readOnly: false, tailError: false, interrupted: false, continuationPending: false,
+      error: false, credentialWait: false, streaming: false, running: false,
+    };
+    expect(shouldShowFailedScheduleNotice({ ...baseNotice, activeTurnStartedAt: 50, lastTurnEndedAt: 90 })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({ ...baseNotice, activeTurnStartedAt: 205, lastTurnEndedAt: 290 })).toBe(false);
   });
 });

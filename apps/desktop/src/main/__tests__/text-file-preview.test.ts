@@ -10,8 +10,6 @@ import {
   textFilePreviewResult,
 } from '../text-file-preview';
 
-// Unit: the IPC response builder must not put a legal 4–10 MiB preview into a
-// 4 MiB device message. No earlier test covered UTF-8/JSON expansion or opt-in.
 describe('text preview response', () => {
   it.each([
     Buffer.alloc(4 * 1024 * 1024, 97),
@@ -58,13 +56,6 @@ describe('text preview response', () => {
   });
 });
 
-// Unit (engineering-conventions §3.2):
-// - Production entry: readTextFilePreview (shared by Desktop text-file:read-preview and Node Host).
-// - Bug/rule basis: codex review P1 (writerless POSIX FIFO passed stat().size === 0 and hung readFile)
-//   and P2 (Host without media transfer advertised transferRequired to a dead-end channel).
-// - Existing coverage gap: textFilePreviewResult tests only exercised pure Buffer shaping, not fd/FIFO guards.
-// - Minimal failing input: directory or writerless FIFO path, or >4 MiB file with canServeFileTransfer: false.
-// - Tier: unit (local os.tmpdir() fixture, <50ms).
 describe('readTextFilePreview fd & capability guards', () => {
   const dirs: string[] = [];
   afterEach(() => {
@@ -101,7 +92,6 @@ describe('readTextFilePreview fd & capability guards', () => {
   it('returns oversize instead of transferRequired when canServeFileTransfer is false', async () => {
     const dir = makeTmpDir();
     const file = path.join(dir, 'over-single-frame.txt');
-    // 1.9 MiB: fits in 4 MiB reliable transport, exceeds 1.8 MiB single-frame budget for legacy controllers.
     const size = 1_900_000;
     fs.writeFileSync(file, 'a'.repeat(size));
 

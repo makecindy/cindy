@@ -20,7 +20,6 @@ const groupKey = (directory: string) => projectKeyComparisonKey(`local:${directo
 const projectId = (project: Pick<BotLinkedProject, 'path' | 'deviceId'>) => createHash('sha256')
   .update(JSON.stringify([project.deviceId ?? null, project.deviceId ? project.path : linkedProjectDirectoryKey(project.path)])).digest('hex');
 
-/** One account-bound service for local settings, remote settings and the teammate tools. */
 export async function botLinkedProjectAccess(botId: string) {
   const owner = activeOwnerScopeKey();
   const root = ownerScopedUserDataPath();
@@ -81,7 +80,6 @@ export async function botLinkedProjectAccess(botId: string) {
   };
 }
 
-/** list_teammate_projects / set_teammate_project: the teammate is derived from the caller's main chat. */
 export async function runBotProjectsTool(params: {
   callerSessionId: string; projectId?: string; linked?: boolean; includeAvailable?: boolean;
 }) {
@@ -102,7 +100,6 @@ export async function runBotProjectsTool(params: {
     return { ok: true as const, projects: projects.filter(project => project.linked || params.includeAvailable).map(project => ({
       project_id: project.id, name: project.name, working_dir: project.path,
       device_id: project.deviceId ?? null, linked: project.linked, available_locally: project.available,
-      // These are locations to check on demand, not promises that the files exist.
       ...(!project.deviceId && project.available ? { context_locations: ['AGENTS.md', 'CLAUDE.md', 'README.md', '.cindy/project-knowledge/TOC.md'] } : {}),
     })) };
   } catch {

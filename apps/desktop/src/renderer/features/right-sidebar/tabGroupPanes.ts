@@ -1,13 +1,3 @@
-/**
- * tabGroupPanes —— 左 / 上 / 下边页签组的「在场」判定与 pane 注册。
- *
- * 一个边组只在「本窗口当前能看到至少一个页签」时存在:任务页签看当前任务桶,
- * 全局页签全局在场,两者都按 Shell 同一口径的可用性投影(buildTabAvailabilities)
- * 并排除已弹出到独立窗口的页签。在场 → 向面板注册表注册 `tab-group:<边>` 并保证
- * 布局树里有它的 pane(第一次用到时按边插入);不在场 → 注销 kind,引擎把 pane
- * 隐藏、空间回流(树数据保留,下次原位回来)。右侧组始终注册,不经这里。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import {
@@ -31,9 +21,10 @@ import { useGlobalTabs, type PluginViewTabState } from './globalTabs';
 import { getBucket, subscribe } from './store';
 import { projectAvailableTabs, buildTabAvailabilities } from './tabAvailability';
 import { tabGroupPanelComponent } from './TabGroupPanel';
-import { tabGroupOf, useTabGroupAssignments } from './tabGroups';
+import { getPendingTabGroupResetToken, tabGroupOf, usePendingTabGroupResetToken, useTabGroupAssignments } from './tabGroups';
 
 const log = createLogger('rightSidebar.tabGroupPanes');
+const RESET_ACK_TIMEOUT_MS = 30_000;
 
 export type EdgeTabGroupId = Exclude<TabGroupId, 'right'>;
 export const EDGE_TAB_GROUP_IDS = TAB_GROUP_IDS.filter(
@@ -42,19 +33,13 @@ export const EDGE_TAB_GROUP_IDS = TAB_GROUP_IDS.filter(
 
 export interface TabGroupPanesInput {
   sessionId: string | null;
-  /** 本窗口能承载边组(右栏窗口状态已加载、未整栏分离、不在设置页);false 时所有边组一律注销。 */
   enabled: boolean;
-  /**
-   * 内容区在聊天路由上(右侧栏可用),默认 true。false 时在聊天页出现过的组停放而不注销;
-   * 从未在聊天页出现过的组不挂载(不创建 webview)。
-   */
   onChatRoute?: boolean;
   remoteHostId: string | null;
   deviceLinkDeviceId?: string | null;
   subagentsAvailable?: boolean;
 }
 
-/** 纯函数:哪些边组当前有可见页签。 */
 export function presentEdgeTabGroups(input: {
   sessionTabs: readonly { id: string }[];
   globalTabs: readonly { id: string }[];
@@ -87,10 +72,6 @@ function ensurePaneInTree(groupId: EdgeTabGroupId): void {
   }
 }
 
-/**
- * 挂在主窗口(MainLayout):随任务桶 / 全局页签 / 组归属 / 弹出状态的变化维护
- * 边组 pane 的注册与树里的在场。
- */
 export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
   const {
     sessionId,
@@ -111,6 +92,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
   const bucket = useSyncExternalStore(subscribeBucket, getBucketSnapshot);
   const globalTabs = useGlobalTabs();
   const assignments = useTabGroupAssignments();
+  const pendingResetToken = usePendingTabGroupResetToken();
   const poppedOut = useSidebarTabWindowsState();
   const installedGhosts = useInstalledGhosts();
 
@@ -148,17 +130,28 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
   ]);
   const presentKey = [...present].sort().join(',');
 
-  // 布局被重置 / 外部改写后重新保证在场组的 pane 还在树里。
   const [layoutRevision, setLayoutRevision] = useState(0);
+  const [resetToken, setResetToken] = useState<string | null>(null);
   useEffect(() => {
     const api = window.electronAPI?.layout;
     if (!api?.onChanged) return;
-    return api.onChanged(() => setLayoutRevision((revision) => revision + 1));
+    return api.onChanged(({ tabGroupResetToken }) => {
+      if (tabGroupResetToken && tabGroupResetToken === getPendingTabGroupResetToken()) {
+        setResetToken(tabGroupResetToken);
+      }
+      setLayoutRevision((revision) => revision + 1);
+    });
   }, []);
 
-  // 任务页签沿原停放规则；显式打开的全局具名页不依赖任务路由。
   const mountedOnChatRef = useRef(new Set<EdgeTabGroupId>());
   const regions = usePluginUiRegions();
+  const resettingTabGroups = pendingResetToken !== null && resetToken === pendingResetToken;
+
+  useEffect(() => {
+    if (!resettingTabGroups) return;
+    const timeout = window.setTimeout(() => setResetToken(null), RESET_ACK_TIMEOUT_MS);
+    return () => window.clearTimeout(timeout);
+  }, [pendingResetToken, resettingTabGroups]);
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;
@@ -179,10 +172,9 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
         });
       }
       setPanelKindParked(kind, !availableOnRoute || !regions.workspace || !regions.tools);
-      ensurePaneInTree(groupId);
+      if (!resettingTabGroups) ensurePaneInTree(groupId);
     }
-    // presentKey 是 present 的稳定字符串化;layoutRevision 触发树重检。
-  }, [present, presentKey, globalViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
+  }, [assignments, resettingTabGroups, present, presentKey, globalViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;
@@ -191,6 +183,5 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
       for (const groupId of EDGE_TAB_GROUP_IDS) unregisterPanelKind(tabGroupPanelKind(groupId));
     };
   }, []);
-  // MainLayout reuses this hook's existing subscriptions and availability projection.
   return globalViewGroups.has('right');
 }

@@ -67,8 +67,6 @@ def allows(value, permitted):
 def verify_push_environment(entitlements, profile_entitlements):
     environment = entitlements.get('aps-environment')
     require(environment in ['development', 'production'], 'Missing or invalid APNs signing environment')
-    # ExpoApplication reads this profile at runtime, so it must agree with the
-    # actual code signature, including Release builds signed for development.
     require(profile_entitlements.get('aps-environment') == environment,
             'APNs signature and provisioning environment mismatch')
     return {'signedEnvironment': environment,
@@ -129,7 +127,6 @@ def extract_export(directory):
             require(not stat.S_ISLNK(mode) and stat.S_IFMT(mode) in [0, stat.S_IFREG, stat.S_IFDIR],
                     'Unexpected exported archive entry')
         archive.extractall(destination)
-        # zipfile does not preserve executable bits; the device installer needs them.
         for entry in archive.infolist():
             mode = (entry.external_attr >> 16) & 0o777
             if mode:
@@ -151,13 +148,12 @@ def verify_distribution(identity, entitlements, profile, main=False):
 
 def verify(request, app):
     identity = request['identity']
-    certificate_pin(identity)  # Reject legacy requests before inspecting any candidate.
+    certificate_pin(identity)
     main_id, team = identity['bundleId'], identity['teamId']
     expected = expected_bundles(main_id, request.get('notificationContent', False))
     output('codesign', '--verify', '--deep', '--strict', str(app))
     results = []
     for entry in [app] + sorted((app / 'PlugIns').glob('*.appex')):
-        # A main-app deep check alone missed an extension's replaced provisioning file in Xcode.
         output('codesign', '--verify', '--strict', str(entry))
         info = plist(entry / 'Info.plist')
         bundle = info['CFBundleIdentifier']

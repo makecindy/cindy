@@ -1,27 +1,4 @@
 #!/usr/bin/env node
-/**
- * Deterministic multi-source vendoring sync for the neutral browser-control runtime.
- *
- * Sources (all version-pinned in browser-runtime.lock.json):
- *   1. extensions/browser/src/**          (GitHub tarball @ commit)  -> _generated/extension/
- *   2. packages/net-policy/src/**         (GitHub tarball, unpublished pkg) -> _generated/packages/net-policy/
- *   3. packages/normalization-core/src/** (GitHub tarball, unpublished pkg) -> _generated/packages/normalization-core/
- *   4. SSRF/security leaf closure under src/infra/** + src/security/** + src/config/zod-schema.* (tarball)
- *                                          -> _generated/leaf/
- *   5. @openclaw/fs-safe@<ver> npm dist    (NOT in repo; published) -> _generated/vendor/fs-safe/
- *
- * Import rewriting (mechanical, deterministic):
- *   - `openclaw/plugin-sdk/<x>`         -> ../shim/<x>.js              (hand-written shim)
- *   - `@openclaw/net-policy[/x]`        -> _generated/packages/net-policy/...
- *   - `@openclaw/normalization-core/x`  -> _generated/packages/normalization-core/x.js
- *   - `@openclaw/fs-safe[/x]`           -> _generated/vendor/fs-safe/dist/...
- *   - bare `from "../../config/zod-schema.proxy.js"` etc inside leaf closure stay relative
- *     because the leaf closure preserves the upstream src/ subtree shape under _generated/leaf/src/.
- *
- * _generated/ is GENERATED — do not edit. Edit src/shim/* or this script.
- *
- * Neutrality: upstream project name appears only here + in upstream/ metadata.
- */
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -55,19 +32,12 @@ function resolveRef(repoSlug, ref) {
     stdio: ['ignore', 'pipe', 'inherit'],
   }).trim();
 }
-/** Whether the `tar` on PATH is GNU tar (msys/GNU accept `--wildcards`;
- * bsdtar/libarchive — the Windows/macOS system default — rejects it). */
 let gnuTarChecked = false;
 let gnuTar = false;
 function isGnuTar() {
   if (!gnuTarChecked) {
     gnuTarChecked = true;
     try {
-      // Probe tar in the SAME environment that will execute it: on win32 the
-      // Node process PATH may resolve `tar` to System32\bsdtar while the Git
-      // sh resolves GNU tar — probing through the resolved sh keeps
-      // detection and execution consistent (Greptile P1 + codex-connector
-      // P1, round 4).
       const sh = resolvePosixShell('sh');
       if (!sh) throw new Error('no sh resolved');
       gnuTar = /GNU tar/i.test(
@@ -83,15 +53,6 @@ function isGnuTar() {
   return gnuTar;
 }
 function shHide(cmd) {
-  // Windows (msys) compatibility ONLY. On win32, msys GNU tar treats `C:\`
-  // drive letters as remote hosts and does not glob by default, so quoted
-  // Windows paths are converted to /c/... and tar gets --wildcards. On POSIX
-  // (incl. macOS BSD/libarchive tar) the command runs UNCHANGED — no
-  // GNU-only flags are injected, so other platforms keep upstream behavior.
-  // Locate a real sh up front: on win32 the PATH may only contain Git\cmd
-  // (without Git\bin), so a bare `sh` would ENOENT — the repo resolver finds
-  // the Git-bundled sh.exe in standard install locations (codex-connector
-  // P1, round 3). Non-win32 callers keep using their normal PATH ('sh').
   const sh = resolvePosixShell('sh');
   if (!sh) {
     throw new Error(
@@ -103,16 +64,9 @@ function shHide(cmd) {
     execFileSync(sh, ['-c', cmd], { stdio: ['ignore', 'ignore', 'inherit'] });
     return;
   }
-  // Inject --wildcards ONLY when the resolved tar is actually GNU tar: on
-  // win32 the PATH may resolve to the system bsdtar, which treats unsupported
-  // options as fatal errors (Greptile P1 round 1). bsdtar matches extraction
-  // paths as shell-style patterns natively, so no flag is needed there.
   const wildcards = isGnuTar() ? ' --wildcards' : '';
   const toMsys = (p) =>
     p
-      // Collapse JSON-escaped double backslashes FIRST: converting each `\\`
-      // separately would emit doubled separators like /c//Users//foo
-      // (Copilot P1, round 2).
       .replace(/\\\\/g, '\\')
       .replace(/^([A-Za-z]):[\\/]/, (_, d) => `/${d.toLowerCase()}/`)
       .replace(/\\/g, '/');
@@ -122,10 +76,6 @@ function shHide(cmd) {
   execFileSync(sh, ['-c', posix], { stdio: ['ignore', 'ignore', 'inherit'] });
 }
 
-/**
- * Preflight: the sync pulls upstream via `gh api` (tarball + commit resolve), so
- * a missing / unauthenticated gh CLI must fail loudly up front rather than mid-run.
- */
 function ghPreflight() {
   try {
     execFileSync('gh', ['auth', 'status'], { stdio: ['ignore', 'ignore', 'ignore'] });
@@ -137,7 +87,6 @@ function ghPreflight() {
   }
 }
 
-/** Resolve a relative import inside a temp src tree to a .ts file path. */
 function tryTs(p) {
   if (/\.js$/.test(p)) p = p.replace(/\.js$/, '.ts');
   if (!/\.ts$/.test(p) && fs.existsSync(`${p}.ts`)) return `${p}.ts`;
@@ -147,12 +96,6 @@ function tryTs(p) {
   return null;
 }
 
-/**
- * Compute the transitive closure of SSRF/security leaf files, seeded from the
- * files the browser core imports out of src/infra/** + src/security/**.
- * Maps @openclaw/net-policy + normalization-core onto their tarball src.
- * Returns repo-relative paths under src/ (the leaf subtree we vendor verbatim).
- */
 function computeLeafClosure(repoTmp) {
   const SEEDS = [
     'src/infra/net/ssrf.ts',
@@ -174,7 +117,7 @@ function computeLeafClosure(repoTmp) {
       if (spec.startsWith(`${name}/`)) return tryTs(path.join(dir, spec.slice(name.length + 1)));
     }
     if (spec.startsWith('.')) return tryTs(path.resolve(path.dirname(file), spec));
-    return null; // node:, undici, ipaddr.js, zod, openclaw/plugin-sdk -> external/shim, not vendored as leaf
+    return null;
   }
   function walk(file) {
     if (!file || visited.has(file) || /\.test\.ts$/.test(file)) return;
@@ -190,12 +133,9 @@ function computeLeafClosure(repoTmp) {
     }
   }
   for (const s of SEEDS) walk(path.join(repoTmp, s));
-  // Normalize separators: on win32 path.relative emits '\', and the 'src/'
-  // prefix filter below is POSIX-separator based.
   return [...visited].map((f) => path.relative(repoTmp, f).split(path.sep).join('/')).sort();
 }
 
-/** Rewrite all bare/aliased imports for a generated file at `genRelFromGenRoot`. */
 function rewriteImports(source, genAbsFile) {
   const fileDir = path.dirname(genAbsFile);
   const rel = (toAbs) => {
@@ -238,15 +178,6 @@ function header(srcLabel) {
   );
 }
 
-/**
- * LOCAL PATCHES — durable edits to vendored upstream sources, re-applied on every
- * sync so they survive the wipe-and-replace pipeline (editing _generated/ by hand
- * does NOT survive). Keyed by the _generated-relative path. Patches use literal
- * replacements or a bounded transform made only from exact-count replacements;
- * missing/duplicate anchors throw so upstream refactors surface loudly instead of
- * silently dropping a patch. Keep these minimal and prefer src/shim/* for anything
- * that can live at the adapter boundary.
- */
 const LOCAL_PATCHES = {
   "packages/net-policy/ip.ts": [
     {
@@ -743,8 +674,6 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
   browserProxyMode?: BrowserNavigationPolicyOptions["browserProxyMode"];
 }): Promise<void> {`,
         ],
-        // input/change handlers can assign location after files are set; run
-        // both the file assignment and the event dispatch inside the guard.
         [
           `  try {
     await locator.setInputFiles(resolvedPaths);
@@ -797,7 +726,6 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
     {
       desc: 'guard hover/drag/scrollIntoView/wait interactions with the same proxy navigation policy',
       transform: (source) => applyExactReplacements(source, [
-        // hover + scrollIntoView share this options signature.
         [
           `  ref?: string;
   selector?: string;
@@ -835,8 +763,6 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
   browserProxyMode?: BrowserNavigationPolicyOptions["browserProxyMode"];
   signal?: AbortSignal;`,
         ],
-        // hover: mouseover handlers can assign location; run the interaction
-        // navigation guard like click/press instead of skipping it.
         [
           `  const { abortPromise, cleanup } = createAbortPromise(opts.signal);
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);
@@ -872,7 +798,6 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
     });
   } catch (err) {`,
         ],
-        // drag: dragstart/drop handlers can assign location.
         [
           `  const { abortPromise, cleanup } = createAbortPromise(opts.signal);
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);
@@ -908,7 +833,6 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
     });
   } catch (err) {`,
         ],
-        // scrollIntoView: scroll handlers can assign location.
         [
           `  const { abortPromise, cleanup } = createAbortPromise(opts.signal);
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);
@@ -940,7 +864,6 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
     });
   } catch (err) {`,
         ],
-        // wait: wait.fn and observed load states can land on a new location.
         [
           `  try {
     if (typeof opts.timeMs === "number" && Number.isFinite(opts.timeMs)) {`,
@@ -983,9 +906,6 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
   }
 }`,
         ],
-        // Popups: window.open / target=_blank tabs opened by a guarded
-        // interaction bypass the per-page framenavigated listener; collect
-        // them from the context and validate/quarantine before returning.
         [
           `  const navPage = opts.page as unknown as NavigationObservablePage;
   let navigatedDuringAction = false;
@@ -1117,12 +1037,6 @@ const POPUP_CHAIN_CLOSE_BUDGET_MS = 2_000;
 const UNTORN_DOWN_BROWSER_MESSAGE =
   "Navigation blocked: popup chain exceeded the validation budget and the browser could not be torn down; unvalidated pages may still be live";`,
         ],
-        // Capture (do not propagate) a main-navigation policy deny so the
-        // popup pass below still runs: an interaction can both navigate the
-        // main frame somewhere denied AND open a tab, and the popup must be
-        // validated/quarantined rather than left live. Precedence is resolved
-        // at the end. This also guarantees the context listener is detached on
-        // every path.
         [
           `  if (navigationObserved) {
     await assertPageNavigationCompletedSafely({`,
@@ -1472,10 +1386,6 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
   return result as T;
 }`,
         ],
-        // resize: page resize handlers can assign location; run the viewport
-        // change inside the same guard at the dispatch (the implementation
-        // lives in pw-tools-core.snapshot.ts, which cannot reach this
-        // file-private guard).
         [
           `    case "resize":
       await resizeViewportViaPlaywright({
@@ -1508,7 +1418,6 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
       break;
     }`,
         ],
-        // act dispatch: pass the policy into the four newly guarded branches.
         [
           `    case "hover":
       await hoverViaPlaywright({
@@ -2569,11 +2478,6 @@ function applyExactReplacements(source, replacements) {
   return patched;
 }
 
-/**
- * Apply any LOCAL_PATCHES registered for `relDest` to upstream `raw`. Throws if a
- * patch anchor is gone (upstream drift). Returns the patched source + the applied
- * patch descriptors (recorded into the lock for provenance).
- */
 function applyLocalPatches(relDest, raw) {
   const patches = LOCAL_PATCHES[relDest];
   if (!patches) return { patched: raw, applied: [] };
@@ -2598,17 +2502,12 @@ function applyLocalPatches(relDest, raw) {
 }
 
 function writeGen(relDest, raw, srcLabel, hashes, appliedPatches) {
-  // Normalize to POSIX separators: LOCAL_PATCHES keys and the lock's patch
-  // records use '/', but path.join on win32 emits '\' — without this the
-  // patches silently never match on Windows.
   relDest = relDest.replace(/\\/g, '/');
   const { patched, applied } = applyLocalPatches(relDest, raw);
   if (appliedPatches) appliedPatches.push(...applied);
   const dest = path.join(genRoot, relDest);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, header(srcLabel) + rewriteImports(patched, dest));
-  // Hash the PATCHED source so the lock's contentHash reflects local patches —
-  // `--check` re-fetches upstream, re-applies patches, and must match.
   hashes[relDest] = sha256(Buffer.from(patched));
 }
 
@@ -2619,9 +2518,6 @@ function main() {
   const repoSlug = parseGithubRepo(lock.source.repo);
   const refArg = process.argv.find((a) => a.startsWith('--ref='));
   const ref = refArg ? refArg.slice('--ref='.length) : (lock.source.commit ?? 'main');
-  // Require an explicit pinned version — never fall back to a hardcoded default.
-  // A soft default would silently vendor an unpinned npm release (supply-chain
-  // risk) if the lock ever omitted it.
   const fsSafeVer = lock.fsSafe?.version;
   if (!fsSafeVer || typeof fsSafeVer !== 'string') {
     throw new Error(
@@ -2644,18 +2540,12 @@ function main() {
   const tar = path.join(tmp, 'oc.tar.gz');
   console.log('[browser-runtime] downloading repo tarball...');
   shHide(`gh api repos/${repoSlug}/tarball/${commit} > ${JSON.stringify(tar)}`);
-  // extract extensions/browser + the two workspace pkgs + the src/ leaf areas
   shHide(
     `tar -xzf ${JSON.stringify(tar)} -C ${JSON.stringify(tmp)} --strip-components=1 ` +
       `'*/extensions/browser' '*/packages/net-policy/src' '*/packages/normalization-core/src' '*/src/infra' '*/src/security' '*/src/config'`,
   );
-  const repoTmp = tmp; // strip-components=1 lands repo content directly under tmp
+  const repoTmp = tmp;
   const upstreamBrowser = path.join(repoTmp, 'extensions/browser');
-  // Assert every expected top-level source area actually extracted. A `tar` glob
-  // whose upstream path was moved/renamed extracts NOTHING silently — without this
-  // a partial/empty leaf closure could still "succeed" and quietly change
-  // counts/contentHash. Fail loudly + point at the fix, mirroring the same intent
-  // as the per-file `manifest file missing` guard below.
   const EXPECTED_DIRS = [
     'extensions/browser',
     'packages/net-policy/src',
@@ -2673,20 +2563,17 @@ function main() {
     }
   }
 
-  // wipe & regenerate
   fs.rmSync(genRoot, { recursive: true, force: true });
   fs.mkdirSync(genRoot, { recursive: true });
   const hashes = {};
   const appliedPatches = [];
 
-  // 1. browser core (133)
   for (const rel of manifest) {
     const srcFile = path.join(upstreamBrowser, rel);
     if (!fs.existsSync(srcFile)) throw new Error(`manifest file missing: ${rel}`);
     writeGen(path.join('extension', rel), fs.readFileSync(srcFile, 'utf8'), `extensions/browser/${rel}`, hashes, appliedPatches);
   }
 
-  // 2+3. vendored workspace packages (verbatim subtree)
   let packagesCount = 0;
   for (const [pkg, srcDir] of [
     ['net-policy', path.join(repoTmp, 'packages/net-policy/src')],
@@ -2699,14 +2586,11 @@ function main() {
     }
   }
 
-  // 4. SSRF/security leaf closure (preserve src/ subtree shape under leaf/)
   const leaf = computeLeafClosure(repoTmp).filter((p) => p.startsWith('src/'));
   for (const rel of leaf) {
     writeGen(path.join('leaf', rel), fs.readFileSync(path.join(repoTmp, rel), 'utf8'), rel, hashes, appliedPatches);
   }
 
-  // Every registered patch must have actually applied (a typo'd relDest key would
-  // otherwise silently never run); assert the applied set covers LOCAL_PATCHES.
   const expectedPatchCount = Object.values(LOCAL_PATCHES).reduce((n, arr) => n + arr.length, 0);
   if (appliedPatches.length !== expectedPatchCount) {
     throw new Error(
@@ -2715,19 +2599,17 @@ function main() {
     );
   }
 
-  // 5. fs-safe dist from npm (zero-dep ESM, vendored as a unit)
   console.log('[browser-runtime] packing @openclaw/fs-safe from npm...');
   const fsTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fssafe-'));
   shHide(`cd ${JSON.stringify(fsTmp)} && npm pack @openclaw/fs-safe@${fsSafeVer} >/dev/null 2>&1 && tar -xzf *.tgz`);
   const distSrc = path.join(fsTmp, 'package/dist');
   let fsSafeCount = 0;
   for (const f of fs.readdirSync(distSrc)) {
-    // vendor .js + .d.ts (skip maps to keep tree lean)
     if (f.endsWith('.js') || f.endsWith('.d.ts')) {
       const raw = fs.readFileSync(path.join(distSrc, f), 'utf8');
       const dest = path.join(genRoot, 'vendor/fs-safe/dist', f);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, raw); // fs-safe is self-contained; no rewrite needed
+      fs.writeFileSync(dest, raw);
       hashes[`vendor/fs-safe/dist/${f}`] = sha256(Buffer.from(raw));
       fsSafeCount++;
     }
@@ -2737,14 +2619,12 @@ function main() {
   fs.rmSync(tmp, { recursive: true, force: true });
   fs.rmSync(fsTmp, { recursive: true, force: true });
 
-  // lock
   const counts = {
     core: manifest.length,
     packages: packagesCount,
     leaf: leaf.length,
     fsSafe: fsSafeCount,
   };
-  // true total across every vendored source (was previously the misleading core-only count)
   const fileCount = counts.core + counts.packages + counts.leaf + counts.fsSafe;
   const contentHash = sha256(Buffer.from(JSON.stringify(hashes)));
 
@@ -2754,8 +2634,6 @@ function main() {
   console.log(`[browser-runtime] contentHash=${contentHash.slice(0, 12)}`);
 
   if (checkMode) {
-    // Drift detection: recompute exactly like a normal run, but compare against the
-    // committed lock instead of writing. Exit non-zero on any contentHash/counts diff.
     const drift = [];
     if (lock.contentHash !== contentHash) {
       drift.push(`contentHash: committed=${lock.contentHash} recomputed=${contentHash}`);

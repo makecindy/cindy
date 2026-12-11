@@ -1,10 +1,11 @@
-vi.mock('@/session/useRemoteAgentCatalogs', () => ({ useRemoteAgentCatalogs: () => [] }));
+vi.mock('@/session/useRemoteAgentCatalogs', () => ({ useRemoteAgentCatalogs: () => h.remoteCatalogs }));
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
-  catalog: { providers: [] as any[], ready: true },
+  catalog: { providers: [] as any[], ready: true, modelVisibilityOverrides: {} as Record<string, boolean> },
+  remoteCatalogs: [] as any[],
   pluginEngines: [] as any[],
   remotePluginEngines: [] as any[],
   refreshLocal: vi.fn(),
@@ -83,6 +84,7 @@ vi.mock("@/session/pluginEngines", async (importOriginal) => {
 import {
   CompanionModelChain,
   CompanionModelPicker,
+  type CompanionModelRoute,
 } from "@/session/CompanionModelChain";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const route = {
@@ -117,14 +119,16 @@ beforeEach(() => {
       provider("openai:second", "second@example.com"),
     ],
     ready: true,
+    modelVisibilityOverrides: {},
   };
+  h.remoteCatalogs = [];
   h.pluginEngines = [];
   h.remotePluginEngines = [];
 });
 afterEach(() => {
   act(() => root.unmount());
 });
-async function render(device = "remote-mac", routes = [route]) {
+async function render(device = "remote-mac", routes: CompanionModelRoute[] = [route]) {
   await act(async () =>
     root.render(
       createElement(CompanionModelChain, {
@@ -146,8 +150,6 @@ it("shows the selected remote account and catalog model name without changing it
   expect(node.textContent).not.toContain("openai:second");
   expect(h.change).not.toHaveBeenCalled();
 });
-// cindy-bots-runtime.md「伙伴只用一个模型」: a chain an older computer saved with backups shows only its
-// primary; there is nothing to add, reorder or remove.
 it("shows only the primary of a chain an older computer saved with backups", async () => {
   await render("remote-mac", [{ ...route, providerId: "openai" }, route]);
   expect(node.textContent).not.toContain("second@example.com");
@@ -167,6 +169,19 @@ it("preserves a missing explicit source instead of naming another account with t
   await render();
   expect(node.textContent).not.toContain("first@example.com");
   expect(h.change).not.toHaveBeenCalled();
+});
+it("uses the remote computer's modelVisibilityOverrides for a remote companion route", async () => {
+  h.catalog.modelVisibilityOverrides = { "codex:openai:gpt-6": false };
+  h.remoteCatalogs = [{
+    deviceId: "studio-mac",
+    name: "Studio Mac",
+    status: "ready",
+    providers: [provider("openai", "remote@example.com")],
+    modelVisibilityOverrides: { "codex:openai:gpt-6": true },
+  }];
+  await render("host-mac", [{ ...route, providerId: null, agentDeviceId: "studio-mac" }]);
+  expect(node.textContent).toContain("OpenAI · remote@example.com");
+  expect(node.textContent).toContain("Studio Mac");
 });
 it("passes the full account, engine, effort and fast route back from the unified picker", async () => {
   const select = vi.fn(() => true);
@@ -200,11 +215,6 @@ it('keeps the selected shared location in the complete route', async () => {
   expect(select).toHaveBeenCalledWith({ ...route, agentDeviceId: 'share:one' });
 });
 
-// model-groups.md §6.2, user 2026-11-20「漏了补全客户端」: the phone picks the host computer's model groups for a
-// companion. Production entries: CompanionModelChain (row) and CompanionModelPicker (unified picker options).
-// Observable: a group entry shows the group, not its saved model; the picker lists the host's groups and a pick
-// records the group with a usable saved model (the current one, or the group's first source for a new entry);
-// a plain pick drops the group. Minimal input: one group from the host. tier: unit (jsdom).
 const hostGroup = { id: 'night', name: 'Night', strategy: 'order' as const, sources: 2,
   fallback: { harness: 'pi' as const, model: 'glm', providerId: 'xd' } };
 it('shows a group entry by its group and lets the picker choose the host\'s groups', async () => {
@@ -233,10 +243,6 @@ it('shows a group entry by its group and lets the picker choose the host\'s grou
   expect(select).toHaveBeenLastCalledWith({ ...route, agentDeviceId: null });
 });
 
-// 生产入口与可观察结果：手机端 CompanionModelChain 与 CompanionModelPicker 展示并写回插件引擎路由(harness='acp')。
-// 依据：docs/plans/acp-plugin-bridge.md「伙伴完整支持插件引擎」。
-// 覆盖缺口：此前 readCompanionModelChain 丢弃 harness='acp'，且 CompanionModelPicker 未透传 pluginEngines。
-// 最小失败输入与 tier：unit（jsdom），单台被控电脑上的 DSH 插件引擎路由展示与选择。
 it('renders plugin engine companion routes and selects plugin engines from the mobile picker', async () => {
   h.pluginEngines = [{
     key: 'dsh-acp:dsh',
@@ -345,7 +351,6 @@ it('renders and selects remote/shared plugin engine companion routes', async () 
     fastMode: false,
   });
 
-  // onOpen remains referentially stable across re-renders so UnifiedModelPickerSheet does not loop refreshes.
   const firstOnOpen = h.picker.unified.pluginEngines.onOpen;
   await act(async () => root.render(createElement(CompanionModelPicker, {
     visible: true,
@@ -365,7 +370,6 @@ it('renders and selects remote/shared plugin engine companion routes', async () 
   })));
   expect(h.picker.unified.pluginEngines.onOpen).toBe(firstOnOpen);
 
-  // Switching from a plugin engine companion route to a model group uses the group's built-in fallback.
   select.mockClear();
   h.picker.unified.modelGroups.onSelect('smart');
   expect(select).toHaveBeenCalledWith({
@@ -378,7 +382,6 @@ it('renders and selects remote/shared plugin engine companion routes', async () 
   });
 });
 
-// 回归：伙伴模型选择器接入合并供应商路由 sourceRoutesPayload 与 onAttach，保存后链条目展示展开路由与父供应商名。tier: unit。
 it('passes sourceRoutesPayload and attaches expanded source route in CompanionModelPicker and CompanionModelChain', async () => {
   const { setMobileAuthOwner, __testing: authOwnerTesting } = await import('@/auth/authOwnerGeneration');
   const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
@@ -428,4 +431,26 @@ it('passes sourceRoutesPayload and attaches expanded source route in CompanionMo
     resetHostModelGroupsCacheForTests();
     authOwnerTesting.reset();
   }
+});
+
+it('exposes follow-default fallbackOption and catalogDeviceLabel in CompanionModelPicker', async () => {
+  const onFollowDefault = vi.fn(() => true);
+  await act(async () => root.render(createElement(CompanionModelPicker, {
+    visible: true,
+    deviceId: 'remote-mac',
+    deviceName: 'Studio Mac',
+    route,
+    followsDefault: true,
+    defaultModelLabel: 'Sonnet 4.6',
+    onFollowDefault,
+    onClose() {},
+    onClosed() {},
+    onSelect: () => true,
+  })));
+  expect(h.picker.unified.catalogDeviceLabel).toBe('Studio Mac');
+  expect(h.picker.unified.fallbackOption?.selected).toBe(true);
+  expect(h.picker.unified.fallbackOption?.title).toBe('models.unified.followDefault');
+  expect(h.picker.unified.fallbackOption?.subtitle).toBe('models.unified.currentlyUsing');
+  await h.picker.unified.fallbackOption.onSelect();
+  expect(onFollowDefault).toHaveBeenCalledOnce();
 });

@@ -28,9 +28,6 @@ import { HELP_KNOWLEDGE, type HelpKnowledgeDoc } from './helpKnowledge.generated
 
 const log = createLogger('maker-ipc/help');
 
-// Settings tabs the assistant may deep-link to. This is the hard whitelist that
-// LLM output is validated against (parseAssistantOutput) — the model is never
-// trusted to invent tab ids (CLAUDE.md rule 16: deterministic check in code).
 const ALLOWED_TABS = new Set<HelpTabId>([
   'general',
   'appearance',
@@ -46,15 +43,10 @@ const ALLOWED_TABS = new Set<HelpTabId>([
   'remote-control',
 ]);
 
-// Knowledge routing (progressive disclosure):
-// - HELP_INDEX (id/title/summary) is the cheap first level shown to the router.
-// - Only the full content of routed docs is loaded into the answer prompt.
 const HELP_INDEX = HELP_KNOWLEDGE.map(({ id, title, summary }) => ({ id, title, summary }));
 const KNOWN_DOC_IDS: ReadonlySet<string> = new Set(HELP_KNOWLEDGE.map((d) => d.id));
 const MAX_ROUTED_DOCS = 2;
 
-// Action-tab menu shown to the answer model, derived from the KB (deduped by
-// tab). Independent of ALLOWED_TABS, which stays the authoritative whitelist.
 const ACTION_TAB_MENU: ReadonlyArray<{ tab: HelpTabId; purpose: string }> = (() => {
   const byTab = new Map<HelpTabId, string>();
   for (const d of HELP_KNOWLEDGE) {
@@ -64,7 +56,6 @@ const ACTION_TAB_MENU: ReadonlyArray<{ tab: HelpTabId; purpose: string }> = (() 
 })();
 
 const ACTION_TAG_RE = /<action\s+tab="([a-z-]+)"\s*\/?>/i;
-// Strip every action tag from the prose (global); only the first is honored.
 const ACTION_TAG_STRIP_RE = /<action\s+tab="[a-z-]+"\s*\/?>/gi;
 
 const LOCALE_NAME: Record<HelpLocale, string> = {
@@ -89,11 +80,6 @@ type HelpOneShotTarget = {
   options: OneShotOptions;
 };
 
-/**
- * Help routing is owner-bound even though it is best-effort. Do not dispatch a
- * prompt after the account/session boundary moved while credentials or the
- * auxiliary chain were being resolved.
- */
 function isHelpOwnerScopeCurrent(scopeKey: string, chainSnapshot?: string): boolean {
   try {
     return !isAppSessionBoundaryPending()
@@ -108,7 +94,6 @@ async function isHelpSessionAgentDispatchAllowed(
   target: HelpOneShotTarget,
   ownerScopeKey: string,
   auxiliaryChainSnapshot: string,
-  // Agent 在派发前解析出的实际模型(Codex 的默认模型只有 thread/start 后才知道)。
   resolvedModel?: string,
 ): Promise<boolean> {
   if (!target.agentKind) return false;
@@ -128,8 +113,6 @@ function renderTranscript(history: HelpMessage[]): string {
     .map((m) => `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content.trim()}`)
     .join('\n');
 }
-
-// ── Stage 1: routing ────────────────────────────────────────────────────────
 
 export function buildRouterPrompt(history: HelpMessage[]): string {
   const topics = HELP_INDEX.map((d) => `- ${d.id}: ${d.title} — ${d.summary}`).join('\n');
@@ -168,9 +151,6 @@ async function routeHelpTopics(
   if (HELP_KNOWLEDGE.length === 0) return [];
   try {
     const prompt = buildRouterPrompt(history);
-    // Freeze this request's fallback policy before dispatch. Settings can be
-    // changed while the utility model is in flight; completion must not read a
-    // newer mode and accidentally cross the custom/automatic boundary.
     const auxiliaryChain = getEffectiveAuxiliaryModelChain();
     const auxiliaryChainSnapshot = getEffectiveAuxiliaryModelChainSnapshot();
     const utility = await requestUtilityText(maker, prompt, {
@@ -183,7 +163,6 @@ async function routeHelpTopics(
     let raw = utility.ok ? utility.text : '';
     const beforeSessionAgentDispatch = (route?: { model?: string }) =>
       isHelpSessionAgentDispatchAllowed(target, ownerScopeKey, auxiliaryChainSnapshot, route?.model);
-    // 自动档保留会话 agent 兜底。自定义 1–3 用尽即停，不再打当前任务大模型。
     if (
       !raw &&
       auxiliaryChain.source === 'auto' &&
@@ -201,13 +180,10 @@ async function routeHelpTopics(
     if (!isHelpOwnerScopeCurrent(ownerScopeKey, auxiliaryChainSnapshot)) return [];
     return parseRouterOutput(raw, KNOWN_DOC_IDS);
   } catch (err) {
-    // Routing is best-effort; on failure fall back to summary-only grounding.
     log.debug('help route failed', { error: String(err) });
     return [];
   }
 }
-
-// ── Stage 2: answer ─────────────────────────────────────────────────────────
 
 export function buildHelpPrompt(
   history: HelpMessage[],
@@ -215,8 +191,6 @@ export function buildHelpPrompt(
   agentKind: AgentKind | null,
   docs: HelpKnowledgeDoc[],
 ): string {
-  // Codex oneShot ignores maxTokens (see codex/index.ts), so cap length in the
-  // prompt. Claude already has maxTokens=220 in buildOneShotOptions.
   const lengthHint =
     agentKind === 'codex'
       ? 'Keep your answer under 3 short sentences. Do not use bulleted lists.'
@@ -254,11 +228,6 @@ export function buildHelpPrompt(
   ].join('\n');
 }
 
-/**
- * Extract the optional `<action tab="..." />` tag, strip it from the answer and
- * validate the tab against the whitelist. Unknown tabs drop the action but keep
- * the prose; only the first tag is honored.
- */
 export function parseAssistantOutput(raw: string): HelpAnswerResult {
   const trimmed = raw.trim();
   if (!trimmed) return { kind: 'no-answer' };
@@ -271,8 +240,6 @@ export function parseAssistantOutput(raw: string): HelpAnswerResult {
   return { kind: 'ai', answer };
 }
 
-// Request must be a non-empty, well-formed history whose last entry is a user
-// message; anything else resolves to no-answer (UI shows the fallback hint).
 function isValidHistory(messages: unknown): messages is HelpMessage[] {
   if (!Array.isArray(messages) || messages.length === 0) return false;
   for (const m of messages) {
@@ -285,9 +252,6 @@ function isValidHistory(messages: unknown): messages is HelpMessage[] {
 }
 
 async function getMostRecentSessionAgent(): Promise<AgentKind | null> {
-  // 取最近一次活跃 session 的 agentKind 作为优先候选,避免主用 codex 的用户
-  // 问 help 时被硬编码的 claude-code 优先级吃配额。DB 异常时返回 null,让
-  // pickHelpAgent 回退到静态 priority 即可。
   try {
     const db = getDbClient().drizzle;
     const [row] = await db
@@ -312,9 +276,6 @@ async function getMostRecentSessionAgent(): Promise<AgentKind | null> {
   }
 }
 
-// help 兜底走 maker.oneShot;只有实现了 oneShot 的 agent(agentSupportsOneShot)才可选。
-// PiAgent 继承 BaseAgent 的 not-implemented,选中它会让 HELP_ASK / 置顶摘要抛错并直接
-// no-answer,即便其它 agent 兜底仍可用 —— 故从候选里剔除(与任务摘要兜底共用同一判定)。
 export async function pickHelpAgent(
   maker: Maker,
   preferredAgent: AgentKind | null,
@@ -344,9 +305,6 @@ function buildOneShotOptions(agentKind: AgentKind): OneShotOptions {
       timeoutMs: 20_000,
     };
   }
-  // Pi 的可用模型来自动态 provider 目录(BYOM 也可能只有本地模型)，Codex 的可用型号
-  // 随账号与上游变化(写死的型号下线后兜底会整条失败)：两者都不硬编码模型 id，
-  // 让 Maker 按该 agent 的当前能力选择默认模型。
   return { timeoutMs: 20_000 };
 }
 
@@ -377,19 +335,13 @@ export function registerMakerHelpIpc(maker: Maker): void {
       if (!isValidHistory(req.messages)) return { kind: 'no-answer' };
       const locale = normalizeLocale(req.locale);
       try {
-        // Capture before any async agent/DB/model work. Both utility requests
-        // in this help turn must remain tied to the same owner scope.
         const ownerScopeKey = activeOwnerScopeKey();
         const preferredAgent = await getMostRecentSessionAgent();
         const target = await pickHelpOneShotTarget(maker, preferredAgent);
         const history = truncateHelpHistory(req.messages);
-        // Stage 1: route to relevant KB docs (cheap, index-only).
         const routedIds = await routeHelpTopics(maker, target, history, ownerScopeKey);
         const docs = HELP_KNOWLEDGE.filter((d) => routedIds.includes(d.id));
-        // Stage 2: answer grounded in the routed docs (or summaries on miss).
         const prompt = buildHelpPrompt(history, locale, target.agentKind, docs);
-        // As with topic routing, pin the fallback policy for this answer
-        // request before awaiting the utility model.
         const auxiliaryChain = getEffectiveAuxiliaryModelChain();
         const auxiliaryChainSnapshot = getEffectiveAuxiliaryModelChainSnapshot();
         const utility = await requestUtilityText(maker, prompt, {
@@ -401,7 +353,6 @@ export function registerMakerHelpIpc(maker: Maker): void {
         let raw = utility.ok ? utility.text : '';
         const beforeSessionAgentDispatch = (route?: { model?: string }) =>
           isHelpSessionAgentDispatchAllowed(target, ownerScopeKey, auxiliaryChainSnapshot, route?.model);
-        // 自动档保留会话 agent 兜底。自定义 1–3 用尽即停，不再打当前任务大模型。
         if (
           !raw &&
           auxiliaryChain.source === 'auto' &&

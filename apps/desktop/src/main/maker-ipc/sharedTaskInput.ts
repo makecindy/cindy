@@ -2,7 +2,6 @@ import type { AgentInputCreateOpts, AgentInputQueuedMessage } from '../../shared
 import type { SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 import { assertSharedTaskReferences, sharedTaskOwnedQueueReferences } from '../device-link/sharedTaskDispatch.js';
 
-/** Build privileged input configuration from host truth, not guest queue snapshots. */
 export function stampSharedTaskInput(
   item: AgentInputQueuedMessage, capture: SharedTaskPeerCapture | undefined,
   task: AgentInputCreateOpts | undefined,
@@ -10,7 +9,6 @@ export function stampSharedTaskInput(
   const stamped = { ...item };
   delete stamped.sharedTaskAuthor;
   if (!capture) return stamped;
-  // 访客不是「用户在另一台设备上」,也不是插件:来源只认 sharedTaskAuthor。
   delete stamped.sourceDevice;
   delete stamped.sourcePlugin;
   delete stamped.agentOmitsTriggerPrefix;
@@ -19,7 +17,6 @@ export function stampSharedTaskInput(
     throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
   }
   assertSharedTaskReferences(item, capture.author.sessionId, 0, capture.author.sharedTaskId, sharedTaskOwnedQueueReferences(capture, item.clientId));
-  // Only content comes from the guest. The task owns runtime/bootstrap settings.
   stamped.createOpts = { ...task };
   stamped.workingDir = task.workingDir;
   stamped.permissionMode = task.permissionMode ?? 'ask';
@@ -37,7 +34,6 @@ export function stampSharedTaskInput(
   return stamped;
 }
 
-/** Run inside the synchronous queue mutation, after all asynchronous preparation. */
 export function assertSharedTaskQueueMutation(
   capture: SharedTaskPeerCapture | undefined, sessionId: string,
   operation: 'input.send' | 'input.edit' | 'input.withdraw' | 'agent.stop',

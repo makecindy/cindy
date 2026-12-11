@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { cacheOutboxHistory, hasObservedOutboxHistory } from '@/session/outboxHistoryCache';
+import { cacheOutboxHistory, hasObservedOutboxHistory, observedOutboxHistory } from '@/session/outboxHistoryCache';
 import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheSessionMessagesIfCurrent, captureSessionMessageCacheWriteAuthority, getCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { remoteSessionStore, useSessionMessages } from '@/session/remoteSessionStore';
@@ -9,8 +9,6 @@ import { clearRemoteHistoryViews, getRemoteHistoryView, mountRemoteHistoryView }
 import type { RemoteMessage } from '@/session/types';
 
 type Effect = () => void | (() => void);
-// `mount` (when set) keeps one hook instance across renders: refs keep their slot, and an effect
-// re-runs only when its deps change, after the previous run's cleanup, like React.
 interface Mount { refs: { current: unknown }[]; effects: { deps?: readonly unknown[]; cleanup?: () => void }[];
   pending: (() => void)[]; cursor: { ref: number; effect: number } }
 const state = vi.hoisted(() => ({ rows: [] as RemoteMessage[], fail: false,
@@ -73,7 +71,6 @@ async function opened(rows: RemoteMessage[], error?: string) {
   return { entry, source };
 }
 const save = (current = () => true) => cacheOutboxHistory('d', 's', 'sent', current);
-// Run the production hook's effect lifecycle without loading a native renderer.
 function flushUnmount(rendered: RemoteMessage[]) {
   const latest = state.rows;
   state.rows = rendered;
@@ -82,7 +79,6 @@ function flushUnmount(rendered: RemoteMessage[]) {
   state.rows = latest;
   for (const cleanup of cleanups) cleanup?.();
 }
-// One mounted instance of the production hook: render with the given rows, commit its effects.
 function mountSessionMessages() {
   const mount: Mount = { refs: [], effects: [], pending: [], cursor: { ref: 0, effect: 0 } };
   return {
@@ -117,9 +113,6 @@ describe('outbox to offline history handoff', () => {
     expect(hasObservedOutboxHistory('d', 'another-task', 'sent')).toBe(false);
     expect(hasObservedOutboxHistory('d', 's', 'another-id')).toBe(false);
   });
-  // Regression: reopened old tasks retain host-owned bubbles even though history
-  // already cached their user rows. Existing cases always populated the raw store.
-  // Unit: a cached user row, empty raw window, and no network response must suffice.
   it('hands off a cached user row without fetching it back into the raw window', async () => {
     const { source } = await opened([row('sent', 2)]);
     expect(await save()).toBe(true);
@@ -169,6 +162,23 @@ describe('outbox to offline history handoff', () => {
   it('does not leave a sent bubble forever after it ages out of the cached window', async () => {
     await opened([row('newer', 3)]);
     expect(await save()).toBe(true);
+  });
+  it('settles an aged-out send after restart using its persisted historyAnchor when raw history is empty', async () => {
+    state.rows = [];
+    await opened([row('newer', 3)]);
+    const agedOutAnchor = { createdAt: row('sent', 2).createdAt, rowid: 2 };
+    const laggingAnchor = { createdAt: row('future', 5).createdAt, rowid: 5 };
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, laggingAnchor)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, agedOutAnchor)).toBe(true);
+    expect(await readHistoryDisk(historyDiskAuthority('d', 's'))).not.toBeNull();
+  });
+  it('extracts the host ordering anchor from observed history in store or mounted view', async () => {
+    state.rows = [];
+    const sent = row('sent', 2);
+    await opened([sent]);
+    expect(observedOutboxHistory('d', 's', 'sent')).toEqual({ createdAt: sent.createdAt, rowid: 2 });
+    expect(observedOutboxHistory('d', 's', 'missing')).toBe(false);
   });
   it('keeps a new send when older history was imported with larger rowids', async () => {
     await opened([{ ...row('imported', 1), rowid: 100 }]);
@@ -250,17 +260,11 @@ describe('outbox to offline history handoff', () => {
   it('does not release a row removed by clear or rewind', async () => {
     const { entry, source } = await opened([row('sent', 2)]);
     state.rows = [];
-    // reset refreshes an active view: the host must reflect the deletion too,
-    // rather than reintroducing the row as new authoritative history.
     source.readHistoryView.mockResolvedValue({ version: 1, items: [], hasMore: false, nextCursor: null });
     entry.view.reset();
     await clearHistoryDisk('d', 's');
     expect(await save()).toBe(false);
   });
-  // Perf regression (mobile streaming jank): the debounced raw-cache write used to fire at every
-  // 600 ms pause of a streaming reply, serializing the whole window on the JS thread mid-turn.
-  // Production entry: useSessionMessages' persist effect. Minimal failing input: one assistant row
-  // with agentMeta.isStreaming=true. The write must wait for the final (settled) snapshot.
   it('defers the debounced raw write while a reply is still streaming, then writes once settled', async () => {
     vi.useFakeTimers();
     const hook = mountSessionMessages();
@@ -270,12 +274,10 @@ describe('outbox to offline history handoff', () => {
       hook.render([row('sent', 2), { ...streaming, content: 'message reply, more' }]);
       await vi.advanceTimersByTimeAsync(2_000);
       expect(state.rawWrites).toBe(0);
-      // The final flush of the same mount settles the deferred snapshot through the debounce.
       hook.render([row('sent', 2), { ...streaming, agentMeta: { turnCompleted: true } }]);
       await vi.advanceTimersByTimeAsync(2_000);
       expect(state.rawWrites).toBe(1);
       expect([...state.raw.values()].join('')).toContain('message reply');
-      // Nothing is left unsaved, so leaving the task does not write the same snapshot again.
       hook.unmount();
       await vi.advanceTimersByTimeAsync(2_000);
       expect(state.rawWrites).toBe(1);
@@ -283,9 +285,6 @@ describe('outbox to offline history handoff', () => {
       vi.useRealTimers();
     }
   });
-  // Leaving the task mid-stream has no pending debounce timer any more; the deferred snapshot
-  // must still be flushed by the unmount path, otherwise the rows that arrived during the turn
-  // (including the user's own send) are missing from the offline cache until the next visit.
   it('flushes the deferred snapshot on unmount while the reply is still streaming', async () => {
     const streaming: RemoteMessage = { ...row('reply', 3), role: 'assistant', agentMeta: { isStreaming: true } };
     state.rows = [row('sent', 2), streaming];
@@ -326,11 +325,9 @@ describe('outbox to offline history handoff', () => {
     await entry.view.refresh();
     expect(entry.view.isBridgingGap()).toBe(true);
 
-    // Outbox handoff must NOT overwrite the 10-item disk cache with the 2-item Phase-1 snapshot.
     expect(await save()).toBe(false);
     expect((await readHistoryDisk(auth))?.items).toHaveLength(10);
 
-    // Once Phase 2 stitches prior rows, outbox handoff commits the complete history and succeeds.
     releaseGap({
       version: 1,
       items: projectHistoryView([priorRows[9], row('m-15', 15)], false),

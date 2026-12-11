@@ -19,31 +19,23 @@ import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDevice
 import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { useBotProfilesLoadState } from './botStore';
-// Loaded only when a main computer is offline; keeps the live remote path light.
 const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView')
   .then((module) => ({ default: module.CloudCompanionOfflineView })));
 
-/** How long an open chat stays in place while its main computer cannot be reached. */
 export const CLOUD_HOME_GRACE_MS = 15_000;
 const ROSTER_WAIT_MS = 30_000;
 
-// A moved companion can redirect before its session gate ever mounts.
 function RemoteHomeRedirect(props: NavigateProps) {
   useBotPluginFocusedSession(null);
   return <Navigate {...props} />;
 }
 
-/** Verify companion identity with its host; pinned task links never adopt a replacement chat. */
 export function RemoteBotSessionView() {
   const { deviceId, botId, sessionId: requestedSessionId } = useParams();
   const owner = getDataOwnerGeneration();
   const cloud = useCompanionCloud();
   const location = useLocation();
   const home = cloud.enabled ? cloud.actors.find(actor => actor.externalId === botId)?.homeDeviceId : null;
-  // An ordinary companion URL follows its confirmed remote home. Do this outside
-  // the session gate so a former host cannot start (or finish) a stale chat lookup.
-  // Local arrival still uses the gate's profile-failure / completed-restore path;
-  // a cloud home on this computer alone does not prove its local copy is ready.
   if (!requestedSessionId && deviceId && botId && home && home !== deviceId && home !== cloud.selfDeviceId) {
     return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(home)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
   }
@@ -64,9 +56,6 @@ function RemoteBotSessionGate() {
   const homeActor = cloud.enabled ? cloud.actors.find(actor => actor.externalId === botId) : undefined;
   const recoveryHere = localCompanionNeedsRecovery(cloud, botId);
   const deviceListState = useDeviceLinkDeviceListRequestState();
-  // Right after launch or waking, "not connected yet" is not "offline" (cloud-companions.md §3.1).
-  // Only a chat opened inside the window waits for it; an open chat keeps its 15 s grace below,
-  // and a later drop does not re-protect a chat that was already open (#6257).
   const firstConnectionPending = useDeviceLinkFirstConnectionPending();
   const openedConnecting = useRef(firstConnectionPending);
   if (!firstConnectionPending) openedConnecting.current = false;
@@ -120,15 +109,12 @@ function RemoteBotSessionGate() {
       const existingOrigin = remoteProjectsStore.getSessionDeviceId(canonicalId);
       if (existingOrigin && existingOrigin !== deviceId)
         throw new Error('Conflicting remote session owner');
-      // Origin must precede every read/write in the shared conversation view.
       remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
       const isSessionReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, canonicalId);
       const value = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
         canonicalId,
       ]);
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
-      // A settings change or reconnect may finish while this GET is in flight.
-      // Use the newer mirror when available; never publish the late response.
       const readIsCurrent = isSessionReadCurrent();
       const currentMirror = remoteProjectsStore.getDeviceSessions(deviceId).find((row) => row.id === canonicalId);
       const session = readIsCurrent ? value as Session | null : currentMirror;
@@ -186,19 +172,14 @@ function RemoteBotSessionGate() {
   const homeDevice = cloudActor?.homeDeviceId
     ? deviceList?.find((device) => device.deviceId === cloudActor.homeDeviceId)
     : undefined;
-  // The device directory can confirm the home is reachable before its retained roster row updates.
   const homeConfirmedOnline = deviceListState.status === 'ready' && homeDevice?.online === true
     && homeDevice.remoteControlEnabled && homeDevice.controlEnabled;
-  // A missing teammate row is not evidence that its home computer is offline. Only
-  // classify it as offline when the live device directory says so, or when a settled
-  // directory has no row and the cloud snapshot itself carries an explicit offline state.
   const homeOffline = !!cloudActor && !homeConfirmedOnline && (
     bot ? (!bot.online && bot.connectionKnown !== false)
       : homeDevice ? !homeDevice.online
         : deviceListState.status === 'ready' && cloudActor.homeDevice?.online === false
   );
   const controlOff = !bot && homeControlOff(cloudActor ?? undefined, deviceList);
-  // Like IM, a brief drop keeps the open chat in place (cloud-companions.md §3.1).
   const homeAwayLong = useDelayedFlag(homeAway && liveChat, CLOUD_HOME_GRACE_MS);
   const waitingForRoster = !requestedSessionId && !liveChat && !bot?.online
     && !recoveryHere && !recoveryHydrationPending && !controlOff && !homeOffline
@@ -230,8 +211,6 @@ function RemoteBotSessionGate() {
   if (redirectToLocal) {
     return <Navigate to={`/bots/${encodeURIComponent(botId!)}`} replace />;
   }
-  // Its main computer is offline (or never reachable here): read the cloud conversation
-  // and offer to continue on this computer instead of a stale read-only mirror.
   if (showOffline) {
     return (
       <Suspense fallback={<main className="flex h-full items-center justify-center bg-[var(--surface)]"><Spinner size={18} /></main>}>
@@ -267,8 +246,6 @@ function RemoteBotSessionGate() {
       <p className="text-14 text-[var(--text-secondary)]">
         {showFailure
           ? t('bots.sessionLoadFailedDescription')
-          // Undetermined right after launch or waking reads "connecting"; a directory that
-          // already confirms the home online keeps main's preparation copy (#10758).
           : connecting && !bot?.online && !homeConfirmedOnline
             ? t('ccAgent.sidebar.machineSwitcher.connecting')
             : bot && !bot.online && bot.connectionKnown !== false && !homeConfirmedOnline

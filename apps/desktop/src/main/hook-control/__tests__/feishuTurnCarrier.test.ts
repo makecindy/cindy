@@ -1,13 +1,3 @@
-/**
- * 官方飞书 / Lark 的轮次载体: 个人飞书 bot 的同一份卡片排版, 经 msg.op 交给服务端执行。
- *
- * 规则: docs/dev-rules/im-turn-flow.md 「官方飞书 / Lark」与不变量 13 —— 官方 bot 不另写
- * 排版, 长回复分条完整送达、过程记录折叠, 没有完整确认时交回服务端。
- * 入口: createOfficialFeishuTurnCarrier 的 update / publishFinal; 断言 wire 上发出的
- * msg.op 与返回给 turn.end 的 complete。此前官方飞书只发 turn.progress / turn.end 文本,
- * 没有这条路径。unit tier(假定时器 + 内存里的回执路由)。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MESSAGE_OP_ERROR_PROGRESS_UNAVAILABLE,
@@ -121,9 +111,6 @@ describe('官方飞书 / Lark 轮次载体(msg.op)', () => {
     expect(h.sent).toHaveLength(3);
   });
 
-  // 规则: 回执未知的建卡必须原样重发(同 opId 同内容), 否则服务端按内容指纹拒为
-  // IDEMPOTENCY_CONFLICT(评审 #9746 greptile)。入口: update → msg.op; 官方 Telegram 载体已有同款
-  // 用例, 飞书载体此前没有。最小输入: 首帧回执丢失后再来一帧不同内容; unit, 假定时器。
   it('建卡回执未知后原样重发同一 opId 与卡片, 再补一次更新到最新内容', async () => {
     const h = harness();
     h.carrier.update('进度 A');
@@ -219,7 +206,7 @@ describe('官方飞书 / Lark 轮次载体(msg.op)', () => {
     expect(h.sent).toHaveLength(0);
   });
 
-  it('群聊卡片在进度与末张终稿底部附加主人署名，私聊与裸 open_id 不加', async () => {
+  it('群聊卡片在进度与末张终稿底部附加所属用户署名，私聊与裸 open_id 不加', async () => {
     const group = harness({ directMessage: false, ownerName: '@Dash', locale: 'zh-CN' });
     group.carrier.update('处理中');
     await advance(THROTTLE_MS);
@@ -259,5 +246,57 @@ describe('官方飞书 / Lark 轮次载体(msg.op)', () => {
     rawId.carrier.update('无可读名');
     await advance(THROTTLE_MS);
     expect(rawId.elements(0)).toEqual([{ tag: 'markdown', content: '无可读名' }]);
+  });
+
+  it('进度帧带结构化任务清单时输出展开的独立边框面板，终稿并入折叠过程记录', async () => {
+    const h = harness();
+    const plan = {
+      title: '1/2 · 执行核对',
+      items: [
+        { content: '拉取数据', status: 'completed' as const },
+        { content: '执行核对', status: 'in_progress' as const },
+      ],
+    };
+    h.carrier.update('⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts', { plan });
+    await advance(THROTTLE_MS);
+    const runningEls = h.elements(0);
+    expect(runningEls).toHaveLength(2);
+    expect(runningEls[0]).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: true,
+      header: { title: { content: '1/2 · 执行核对' } },
+    });
+    expect(runningEls[1]).toEqual({ tag: 'markdown', content: '⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts' });
+    h.reply({ ok: true, messageId: 'om_card' });
+    await flushMicrotasks();
+
+    const published = h.carrier.publishFinal({
+      status: 'ok',
+      finalText: '已完成',
+      process: {
+        title: '过程记录 · 2/2 · 1 项 · 8s',
+        lines: ['✓ 读取 a.ts'],
+        plan: {
+          title: '2/2 · 执行核对',
+          items: [
+            { content: '拉取数据', status: 'completed' },
+            { content: '执行核对', status: 'completed' },
+          ],
+        },
+      },
+    });
+    await flushMicrotasks();
+    const [finalPanel, finalBody] = h.elements(1) as Array<
+      CardElement & { elements?: Array<{ tag: string; content?: string }> }
+    >;
+    expect(finalPanel).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { content: '过程记录 · 2/2 · 1 项 · 8s' } },
+    });
+    expect(finalPanel?.elements?.map((el) => el.tag)).toEqual(['markdown', 'hr', 'markdown']);
+    expect(finalBody).toEqual({ tag: 'markdown', content: '已完成' });
+    h.reply({ ok: true, messageId: 'om_final' });
+    await expect(published).resolves.toBe(true);
   });
 });

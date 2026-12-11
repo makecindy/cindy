@@ -1,10 +1,3 @@
-/**
- * deriveAutoTitleSeed —— 会话自动起名的素材推导。
- *
- * 核心契约:isUserText 决定这段素材能不能喂给标题模型。用户一个字没写时合成的
- * 描述(文件名 / @mention / 被引用会话标题)只能当占位标题 —— 把它发给模型只会
- * 得到「我没有看到用户消息的内容」这类回复(见 PR #296 的线上表现)。
- */
 import { describe, expect, it } from 'vitest';
 
 import { deriveAutoTitleSeed, type AgentInputQueuedMessage } from '../agentInputQueue';
@@ -57,8 +50,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
   });
 
   it('粘贴的截图 → 回落到「图片」,不拿 clipboard-<ts>.png 这种实现名当标题', () => {
-    // 线上形状:useAttachments 给粘贴图同时填 name 与 originalName 为生成名,
-    // 真实来源只体现在 path 的 scheme 上(review P1:此前只看名字,漏掉了它)。
     const seed = deriveAutoTitleSeed(
       queued({
         files: [
@@ -149,7 +140,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
   });
 
   it('优先级:文件名 > mention 名 > 引用标题 > 类别词', () => {
-    // 文件名压过 mention 名。
     expect(
       deriveAutoTitleSeed(
         queued({
@@ -160,7 +150,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
       ),
     ).toEqual({ text: '设计稿.png', isUserText: false });
 
-    // 附件拿不到文件名(粘贴的截图)时,mention 名压过类别词兜底。
     expect(
       deriveAutoTitleSeed(
         queued({
@@ -174,8 +163,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
   });
 
   it('纯 @mention 消息不算用户文字:chip 序列化出的 @token 被剔除', () => {
-    // ChatInput 把 mention chip 序列化成 `@<path>` 进 wire text;若不剔除,这条
-    // 消息会被当成用户散文发给标题模型,describeMentions 永远走不到。
     const seed = deriveAutoTitleSeed(
       queued({
         text: '@src/index.ts',
@@ -188,8 +175,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
   });
 
   it('path 含空格的 mention 走引号形式 @"..." ,同样被剔除', () => {
-    // ChatInput 对含空格/引号的 path 用 formatMentionRef 加引号序列化;
-    // 只匹配裸形式会漏掉它,导致这条消息被当成用户散文送进标题模型。
     const seed = deriveAutoTitleSeed(
       queued({
         text: '@"my docs/file name.md"',
@@ -214,8 +199,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
   });
 
   it('只按 path 剔除:正文里手打的 @<文件名> 不被误删', () => {
-    // 用户插了 chip @src/index.ts,又在文字里手打了 @index.ts —— 后者是正文,
-    // 若把 mention.name 也当 token 剔除,这条消息会被误判成「没有文字」。
     const seed = deriveAutoTitleSeed(
       queued({
         text: '@src/index.ts 对比一下 @index.ts',
@@ -241,8 +224,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
   });
 
   it('token 后紧跟标点(`@a/b.ts,`)时仍被剔除,wire token 不漏进标题素材', () => {
-    // `@\S+` 会把标点一并吞进同一段,精确匹配落空 —— 不做边界回退的话这条消息
-    // 会被当成用户散文,标题里出现 `@src/index.ts,`(review)。
     const seed = deriveAutoTitleSeed(
       queued({
         text: '@src/index.ts,这里为什么会崩',
@@ -276,7 +257,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
       LABELS,
     );
 
-    // 剔除后只剩一个句点 → 不算用户文字,回落到合成描述。
     expect(seed).toEqual({ text: 'index.ts', isUserText: false });
   });
 
@@ -320,8 +300,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
   });
 
   it('chip 后无分隔符直接接中文正文时也剔除(用户不打空格)', () => {
-    // ChatInput 不会替用户补分隔符,`@\S+` 会把 chip 与正文吞成一个 token。
-    // ref 是纯 ASCII 而紧跟一个汉字 —— 这个形状判成边界,wire token 不进标题素材。
     const seed = deriveAutoTitleSeed(
       queued({
         text: '@src/index.ts这里为什么会崩',
@@ -342,7 +320,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
       LABELS,
     );
 
-    // `x` 仍是 ASCII → 不是边界,整个 token 原样保留(它是手打的另一个路径)。
     expect(seed?.isUserText).toBe(true);
     expect(seed?.text).toBe('@src/index.tsx 有什么区别');
   });
@@ -361,8 +338,6 @@ describe('deriveAutoTitleSeed — 用户一个字没写', () => {
   });
 
   it('没有 mention 的消息原样透传,哪怕只有标点/表情', () => {
-    // 「剔除后只剩标点不算文字」只针对剔除残渣。用户亲手打的 `???` 是他消息的
-    // 全部内容,拿它当标题就是所见即所得,这里无权替他判定「这不算话」。
     expect(deriveAutoTitleSeed(queued({ text: '???' }), LABELS)).toEqual({
       text: '???',
       isUserText: true,

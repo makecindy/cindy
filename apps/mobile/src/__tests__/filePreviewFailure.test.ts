@@ -10,9 +10,6 @@ beforeAll(async () => {
 });
 
 describe('filePreviewFailure', () => {
-  // Regression (#5426): the preview page rendered the raw host error string, so a
-  // missing source file surfaced as "[MEDIA_FETCH_FAILED] [MEDIA_SOURCE_MISSING] …"
-  // instead of the same friendly copy the conversation body already used (#5327).
   it('replaces the raw source-missing code with the shared friendly copy', () => {
     const error = new Error('[MEDIA_FETCH_FAILED] [MEDIA_SOURCE_MISSING] Media source is missing on this Host');
     expect(filePreviewFailureKind(error)).toBe('sourceMissing');

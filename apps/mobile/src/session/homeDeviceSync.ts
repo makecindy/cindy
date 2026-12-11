@@ -11,10 +11,6 @@ type HomeDeviceSyncTask<T> = {
   reject: (reason?: unknown) => void;
 };
 
-/**
- * Shared Home device-work limiter. Separate list/reseed/schedule/project-order triggers all
- * enter the same pool, so overlapping effects cannot each create their own six-device burst.
- */
 export class HomeDeviceSyncLimiter {
   private readonly maxConcurrent: number;
   private readonly foregroundQueue: HomeDeviceSyncTask<unknown>[] = [];
@@ -58,12 +54,6 @@ export class HomeDeviceSyncLimiter {
   }
 }
 
-/**
- * 首页列表级同步范围：
- * - “所有任务”同步全部当前可控制设备；
- * - 单设备筛选只同步该设备；
- * - 不可控制设备只保留设备清单 / presence，不发列表级请求。
- */
 export function resolveHomeDeviceSyncIds(
   devices: readonly HomeDeviceSyncCandidate[],
   selectedDeviceId: string | null,
@@ -84,7 +74,6 @@ export interface HomeDeviceSyncScopeDiff {
   release: string[];
 }
 
-/** Returns the owner changes needed to move an existing list subscription set to `desired`. */
 export function diffHomeDeviceSyncScope(
   current: ReadonlySet<string>,
   desired: readonly string[],
@@ -96,10 +85,6 @@ export function diffHomeDeviceSyncScope(
   };
 }
 
-/**
- * Runs per-device home work with a shared, bounded worker pool while preserving result order.
- * Peer failures remain values owned by the caller; one slow peer occupies only its own worker.
- */
 export async function runHomeDeviceSyncBatch<T, R>(
   items: readonly T[],
   run: (item: T, index: number) => Promise<R>,
@@ -125,8 +110,6 @@ export async function runHomeDeviceSyncBatch<T, R>(
           failed = true;
           throw error;
         }
-        // An unexpected caller error must not strand devices still queued behind this
-        // worker. Drain the batch, then preserve the original rejection semantics.
         if (!failed) firstError = error;
         failed = true;
       }
@@ -142,14 +125,12 @@ function normalizeConcurrency(value: number): number {
     : HOME_DEVICE_SYNC_CONCURRENCY;
 }
 
-/** Each status keeps its existing allowance: archive history cannot evict active tasks. */
 export async function readHomeSessionList<T extends { id: string; updatedAt?: string }>(
   status: 'active' | 'archived' | 'all',
   read: (status: 'active' | 'archived' | 'all') => Promise<T[]>,
 ): Promise<T[]> {
   if (status !== 'all') return read(status);
   const byId = new Map<string, T>();
-  // Stay inside the existing per-device worker; do not double its concurrency.
   for (const filter of ['active', 'archived'] as const) {
     const rows = await read(filter);
     for (const row of Array.isArray(rows) ? rows : []) byId.set(row.id, row);
@@ -157,23 +138,13 @@ export async function readHomeSessionList<T extends { id: string; updatedAt?: st
   return [...byId.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
 }
 
-/** Backoff schedule and cap for consecutive mutation-epoch reruns during live streaming bursts. */
 export const HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS = [600, 1500, 3000] as const;
 
 export interface HomeHydrateRerunTracker {
-  /** External hydration started: cancel any pending mutation-rerun timer and reset cap. */
   onExternalStart(deviceId: string): void;
-  /** Hydration settled cleanly without a mutation-epoch conflict. */
   onSettled(deviceId: string): void;
-  /**
-   * Schedule one backed-off rerun after a mutation-epoch conflict (`needsRerun`).
-   * Returns false once consecutive mutation reruns exceed the retry cap so an active
-   * host emitting frequent patches/usage pushes cannot livelock Home hydration.
-   */
   scheduleMutationRerun(deviceId: string, run: () => void): boolean;
-  /** Cancel pending rerun timer and clear counter for one device. */
   cancel(deviceId: string): void;
-  /** Cancel all pending rerun timers and clear all counters. */
   cancelAll(): void;
 }
 

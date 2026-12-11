@@ -1,10 +1,3 @@
-/**
- * Unit value (#13056): verify the personal monthly CLI contract through the
- * reader. Other account-usage tests use a model key, not the CLI console
- * binding. Missing ratio and a reply after account switch must not appear as
- * a valid quota. Personal and team also share a host, so route eligibility must
- * check the originating preset rather than the hostname alone.
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { isBailianPersonalUsageRoute, readBoundBailianPersonalQuota } from '../bailian-personal-usage';

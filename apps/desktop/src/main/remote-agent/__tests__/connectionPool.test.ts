@@ -1,10 +1,3 @@
-/**
- * 远程模型连接池：只在名额紧张时让出「不忙且闲置满设置时长」的连接；让出只结束对方的 Agent 进程，
- * 本机部分(执行器里的后台命令等)留着，再发消息时带原来的会话 id 连回来。
- *
- * 前半是连接池本身的判定；后半与 roundtrip.test.ts 同一套两端同进程的接线，被控端是真实的
- * createRemoteAgentHost(按设备计名额)，Agent 是假的。
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,12 +17,11 @@ import { RemoteAgentRunClient } from '../controller/runClient';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy';
 import { holdsContextRecoveryBroadcast, isContextOverflowErrorData } from '../../maker-ipc/contextOverflowRollover';
 import { RemoteExecutor } from '../executor/executor';
+import { newRecoveryArchiveRunId } from '../archiveIdentity';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { GoalController } from '../../goal-host/controller';
 import type { GoalState } from '../../goal-host/types';
-
-// ─── 连接池本身 ────────────────────────────────────────────────────
 
 interface FakeMember extends PooledRemoteConnection {
   name: string;
@@ -80,7 +72,7 @@ describe('remote connection pool', () => {
 
   it('does not release below the watermark, however long a connection has been idle', async () => {
     const { pool } = poolWith(10, now);
-    pool.noteMaxRuns(10); // 水位线 8
+    pool.noteMaxRuns(10);
     const members = Array.from({ length: 7 }, (_, index) => member(`m${index}`, now - 1_000 * MINUTE));
     members.forEach((item) => pool.add(item));
     await pool.trim();
@@ -97,7 +89,6 @@ describe('remote connection pool', () => {
     [...fresh, old, older, busy].forEach((item) => pool.add(item));
     expect(pool.occupied()).toBe(9);
     await pool.trim();
-    // 9 → 7：先让最久的 older，再让 old；忙的与闲置不足 10 分钟的不动。
     expect([older.released, old.released, busy.released]).toEqual([1, 1, 0]);
     expect(fresh.every((item) => item.released === 0)).toBe(true);
     expect(pool.occupied()).toBe(7);
@@ -105,7 +96,7 @@ describe('remote connection pool', () => {
 
   it('at the watermark without eligible connections releases nothing', async () => {
     const { pool } = poolWith(10, now);
-    pool.noteMaxRuns(5); // 水位线 4
+    pool.noteMaxRuns(5);
     const members = [
       member('busy', now - 60 * MINUTE, false),
       member('recent1', now - 9 * MINUTE),
@@ -143,7 +134,6 @@ describe('remote connection pool', () => {
     [a, b, self].forEach((item) => pool.add(item));
     await pool.beforeOpen(self);
     expect([a.released, b.released, self.released]).toEqual([0, 1, 0]);
-    // 又满了，剩下的那个闲置不足：不让，照常打开(由对方裁决)。
     a.activity = now - MINUTE;
     const c = member('c', now - 5 * MINUTE);
     pool.add(c);
@@ -164,8 +154,6 @@ describe('remote connection pool', () => {
     expect(a.released).toBe(1);
   });
 
-  // provider-sharing.md §3：提供方关闭或延长闲置收回后，不能按打开时缓存的旧时长继续让出；
-  // 读不到当前设置也不能用旧值关进程。原来的用例只在打开前手动更新 caps，未覆盖定时 trim。
   it.each([0, 120, undefined, 'offline'] as const)('refreshes the provider policy before releasing when it becomes %s', async policy => {
     let offline = policy === 'offline';
     let minutes: number | undefined = typeof policy === 'number' ? policy : undefined;
@@ -226,7 +214,6 @@ describe('remote connection pool', () => {
     expect(await pool.releaseForRetry(self)).toBe(true);
   });
 
-  // PR #6483 review：让出时 close 没送到，对方还占着名额，本机却当已释放，会直接打开撞上限。
   it('keeps counting a connection whose close did not get through until a retried close succeeds or the provider reclaims it', async () => {
     vi.useFakeTimers();
     try {
@@ -244,17 +231,14 @@ describe('remote connection pool', () => {
         if (!reachable) throw new Error('link down');
       };
       pool.holdAfterFailedClose(stuck, retryClose);
-      // 仍占位：本机已满，打开前先让另一条有资格的。
       await pool.beforeOpen(self);
       expect(other.released).toBe(1);
       expect(pool.occupied(self)).toBe(1);
-      // 再发一次也没送到：一直占到对方自行回收的时间。
       await vi.advanceTimersByTimeAsync(2_000);
       expect(retries).toBe(1);
       expect(pool.occupied(self)).toBe(1);
       await vi.advanceTimersByTimeAsync(3 * MINUTE);
       expect(pool.occupied(self)).toBe(0);
-      // 再发送到了：立即不再占位。
       reachable = true;
       pool.holdAfterFailedClose(stuck, retryClose);
       expect(pool.occupied(self)).toBe(1);
@@ -266,7 +250,6 @@ describe('remote connection pool', () => {
     }
   });
 
-  // PR #6483 第四轮：占位随任务注销一起消失，对方的旧 run 却还占着名额。
   it('keeps a held old run counted after its task leaves the pool, until the provider reclaims it', async () => {
     vi.useFakeTimers();
     try {
@@ -324,8 +307,6 @@ describe('resume ids the provider would rewrite', () => {
   });
 });
 
-// ─── 两端接线 ────────────────────────────────────────────────────
-
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
 const CONTROLLER = 'controller-device-1';
 
@@ -364,38 +345,21 @@ function queue() {
 }
 
 interface Scenario {
-  /** 被控端启动过的 Agent(每次打开一个)。 */
   started: HostedStartInput[];
-  /** 被控端 Agent 收到的方法调用。 */
   calls: Array<{ method: string; args: unknown[] }>;
-  /** 被控端收到的 close op 次数。 */
   closes: number;
-  /** 打开时接不回会话：先问控制端能不能清掉，再开新会话。 */
   failResume: 'callback' | 'silent' | null;
-  /** 对方 Agent 当前报告的后台任务 / 待唤醒数(实时读取)。 */
   backgroundTasks: BackgroundTaskSnapshot[];
   pendingWake: number;
-  /** send 'hold' 时卡住，直到调用它。 */
   releaseHold: (() => void) | null;
-  /** 接下来这么多次 setExtraDirs 报错。 */
   failSetExtraDirs: number;
 }
 
 let scenario: Scenario;
 let nextNative = 0;
-/**
- * 假 Agent 收到 'cat' 时按这个虚拟路径读文件。不写进消息：测试里对方的目录也在本机临时目录下，
- * 落在工作目录的上级目录里，写进消息会被当成本机路径再投影一次。
- */
 let catTarget = '';
-/** 下一个 Agent 的会话 id(模拟 Pi 的会话文件路径)。 */
 let nextNativeId: string | null = null;
 
-/** 假 Agent：会话 id 接回 resumeSessionId；按消息内容干活。 */
-/**
- * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
- * 否则启动期门禁按「没有工具」拒绝。
- */
 async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
   for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
     const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
@@ -428,7 +392,6 @@ function fakeAgent(input: HostedStartInput): AgentSessionHandle {
   }
   const auth = { authorization: `Bearer ${input.tunnel.token}` };
   const tool = async (name: string, args: Record<string, unknown>) => {
-    // 只收 JSON：声明 text/event-stream 时隧道会改回 SSE(给真实 Claude Code 保活用)。
     const response = await fetch(`${input.tunnel.url}/mcp/cindy_exec`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json', accept: 'application/json' },
@@ -456,9 +419,6 @@ function fakeAgent(input: HostedStartInput): AgentSessionHandle {
           scenario.releaseHold = resolve;
         });
       } else if (text === 'bg') {
-        // One Node timer waits for the gate. Git Bash's external sleep starts
-        // another Windows process on every iteration, coupling this pool test to
-        // MSYS process scheduling even after the test has written bg.go.
         fs.rmSync(path.join(project, 'bg.ready'), { force: true });
         fs.writeFileSync(path.join(project, 'bg.cjs'), `
           const fs = require('node:fs');
@@ -533,7 +493,6 @@ function fakeAgent(input: HostedStartInput): AgentSessionHandle {
 
 let limits: RemoteAgentLimits;
 let host: ReturnType<typeof createRemoteAgentHost>;
-/** 改写 / 拦截被控端的回复(模拟旧版文案、暂存过多等)。 */
 let intercept: ((request: Record<string, unknown>) => unknown) | null;
 let opens: number;
 
@@ -572,7 +531,6 @@ function deps(pool?: RemoteConnectionPool, controllerId = CONTROLLER): StartRemo
   };
 }
 
-/** 极短的闲置阈值(分钟)：测试里「闲置满」只要等几毫秒。 */
 const TINY_MINUTES = 1 / 60_000;
 let idleMinutes: number;
 
@@ -590,7 +548,6 @@ async function start(pool: RemoteConnectionPool | undefined, extra: Partial<Star
   return handle;
 }
 
-/** 收集一个句柄的事件；`until` 等到满足条件的事件。 */
 function watch(handle: AgentSessionHandle) {
   const seen: AgentEvent[] = [];
   const waiters: Array<{ test: (event: AgentEvent) => boolean; resolve: (event: AgentEvent) => void }> = [];
@@ -617,7 +574,6 @@ function watch(handle: AgentSessionHandle) {
 
 const textOf = (event: AgentEvent) => (event.data as { text?: string }).text ?? '';
 
-/** 发一条消息，等它的回答。 */
 async function ask(handle: AgentSessionHandle, watcher: ReturnType<typeof watch>, content: string): Promise<string> {
   const doneBefore = watcher.seen.filter((event) => event.type === 'done').length;
   await handle.send({ type: 'user', content });
@@ -628,12 +584,10 @@ async function ask(handle: AgentSessionHandle, watcher: ReturnType<typeof watch>
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The real command must be waiting in the controller's project before releasing its Agent. */
 async function waitForBackgroundReady(): Promise<void> {
   await vi.waitFor(() => expect(fs.existsSync(path.join(project, 'bg.ready'))).toBe(true), { timeout: 5_000, interval: 20 });
 }
 
-/** BashOutput is incremental: keep earlier bytes while waiting for a natural, successful exit. */
 async function finishBackground(handle: AgentSessionHandle, events: ReturnType<typeof watch>, id: string): Promise<void> {
   fs.writeFileSync(path.join(project, 'bg.go'), '');
   let output = '';
@@ -642,7 +596,6 @@ async function finishBackground(handle: AgentSessionHandle, events: ReturnType<t
     output += /<output>\n([\s\S]*?)\n<\/output>/.exec(latest)?.[1] ?? '';
     expect(latest).toContain('<status>completed</status>');
     expect(latest).toContain('<exit_code>0</exit_code>');
-    // The child may exit after readBackground sampled the output file's size.
     expect(output).toContain('bg-finished');
   }, { timeout: 5_000, interval: 20 });
 }
@@ -669,9 +622,6 @@ afterEach(async () => {
 });
 
 describe('remote connection pool with a real host', () => {
-  // #9985 unit: the real proxy + Session must retain a premature transport close.
-  // Existing restart/idle tests never ended an unfinished turn with a normal close
-  // reason. An idle snapshot and background done are not foreground terminals.
   it.each(['eof', 'closed', 'detached', 'ended', 'superseded'] as const)(
     'preserves %s closing an unfinished turn without replaying the send', async close => {
       let interrupt = false;
@@ -701,10 +651,9 @@ describe('remote connection pool with a real host', () => {
         const sending = session.send('hold').catch(() => undefined);
         await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
         interrupt = true;
-        await host.abortAll(); // Wake the real pending poll; inject only its transport input.
+        await host.abortAll();
         await sending;
         if (close === 'superseded') {
-          // Replacement cancels the old turn; it is not a machine failure.
           await vi.waitFor(() => expect(seen.some(event => event.type === 'done'
             && (event.data as { status?: string })?.status === 'cancelled')).toBe(true));
           expect(seen.filter(event => event.type === 'error')).toEqual([]);
@@ -733,8 +682,6 @@ describe('remote connection pool with a real host', () => {
     },
   );
 
-  // #9985 review: abort ACK does not mean the remote turn has stopped. A late
-  // busy snapshot must not turn Stop into an error, or mask the next explicit send.
   it.each([false, true])('retains Stop intent across a late busy snapshot, next turn: %s', async nextTurn => {
     let interrupt = false;
     intercept = request => request.op !== 'poll' ? undefined : host.handle(CONTROLLER, request).then(result => {
@@ -782,9 +729,47 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // R3 regression: a failed remote close used to leave a disposed handle in the
-  // Maker with a permanently running turn. Fake time exercises the real 15s Stop
-  // recovery without waiting; reconnect uses the original native conversation.
+  it('seals only the generation confirmed by the provider and ignores replay after reopen', async () => {
+    const sessionId = randomUUID();
+    const first = await start(undefined, { sessionId });
+    const target = { op: 'worker-archive', sessionId };
+    const { runId } = await host.handle(CONTROLLER, target) as { runId: string };
+    expect(first.guardRemoteRunForArchive?.(runId, 'check')).toBe(true);
+    const stop = { ...target, runId };
+    await expect(host.handle(CONTROLLER, stop)).resolves.toEqual({ sessionId, runId, runtimeClosed: true });
+    expect(first.guardRemoteRunForArchive?.(runId, 'seal')).toBe(true);
+    await first.close();
+    const second = await start(undefined, { sessionId });
+    expect(second.guardRemoteRunForArchive?.(runId, 'seal')).toBe(false);
+    await expect(host.handle(CONTROLLER, stop)).rejects.toThrow(/cannot be confirmed/);
+    const latest = await host.handle(CONTROLLER, target) as { runId: string };
+    expect(latest.runId).not.toBe(runId);
+    expect(second.guardRemoteRunForArchive?.(latest.runId, 'check')).toBe(true);
+  });
+
+  it('seals a released proxy with a recovery receipt after the provider process restarts', async () => {
+    const sessionId = randomUUID();
+    const handle = await start(undefined, { sessionId });
+    const probe = { op: 'worker-archive', sessionId };
+    const old = await host.handle(CONTROLLER, probe) as { runId: string };
+    expect(handle.guardRemoteRunForArchive?.(newRecoveryArchiveRunId(), 'check')).toBe(false);
+    expect(handle.guardRemoteRunForArchive?.(old.runId, 'check')).toBe(true);
+    await host.abortAll('app-quit');
+    await host.dispose();
+    host = createHost({ archiveStartupId: randomUUID() });
+    const recovery = await host.handle(CONTROLLER, probe) as { runId: string };
+    expect(recovery.runId).not.toBe(old.runId);
+    expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'seal')).toBe(false);
+    await vi.waitFor(() => expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'check')).toBe(true));
+    await expect(host.handle(CONTROLLER, { ...probe, runId: recovery.runId }))
+      .resolves.toEqual({ sessionId, runId: recovery.runId, runtimeClosed: true });
+    expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'seal')).toBe(true);
+    await handle.close();
+    const next = await start(undefined, { sessionId });
+    expect(next.guardRemoteRunForArchive?.(recovery.runId, 'check')).toBe(false);
+    await expect(host.handle(CONTROLLER, { ...probe, runId: recovery.runId })).rejects.toThrow(/cannot be confirmed/);
+  });
+
   it('offline Stop retires the Session so a new message can resume after recovery', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const transport = { ...deps(), codexPath: () => path.join(root, 'unused-codex') };
@@ -794,7 +779,7 @@ describe('remote connection pool with a real host', () => {
     transport.invoke = async args => {
       if (offline) throw unavailable();
       const result = await invoke(args);
-      if (offline) throw unavailable(); // The last shutdown poll reply can be lost too.
+      if (offline) throw unavailable();
       return result;
     };
     let session: Session | undefined;
@@ -827,17 +812,10 @@ describe('remote connection pool with a real host', () => {
       expect(session.isTurnRunning()).toBe(false);
       expect(seen.filter(event => event.type === 'done')).toHaveLength(2);
       await sending;
-      // dispose() schedules asynchronous disk cleanup. A real process restart
-      // cannot leave that old process deleting the replacement's workspace.
-      // Drain the old session directory before creating the replacement host.
       const workspaces = path.join(hostRoot, 'workspaces');
       const [controllerDirectory] = fs.readdirSync(workspaces);
       expect(controllerDirectory).toBeTruthy();
       await vi.waitFor(() => expect(fs.readdirSync(path.join(workspaces, controllerDirectory))).toEqual([]));
-      // Same production lazy-rebuild boundary: a closed Session is replaced,
-      // carrying its native resume ID rather than a fresh conversation.
-      // A restarted provider cannot overlap the old process's filesystem work.
-      // Advancing fake time does not drain the real recursive deletion.
       await hostStopped;
       host = createHost();
       offline = false;
@@ -863,8 +841,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // Both user disconnect and remote-control toggle-off use navigation teardown.
-  // The real Session must retain the user decision, not an EXPIRED send rejection.
   it('does not recover a turn after the provider owner disconnects it', async () => {
     const handle = await start(undefined);
     const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
@@ -890,8 +866,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // Unit regression: the supplier loses its in-memory run during an update. Existing
-  // pool coverage only reclaimed idle runs; these exercise missing and old aborted streams.
   it('does not recover a run that disappears before opening succeeds', async () => {
     intercept = request => request.op === 'poll'
       ? { runs: (request.runs as Array<{ runId: string; cursor: number }>).map(run => ({ ...run, missing: true })) }
@@ -918,7 +892,6 @@ describe('remote connection pool with a real host', () => {
     const id = handle.id;
     const oldClose = vi.spyOn(RemoteExecutor.prototype, 'close');
     interrupt = true;
-    // Wake the real host's pending long poll without wall-clock sleeps.
     await host.abortAll();
     await vi.waitFor(() => expect(injected).toBe(true));
     expect(watcher.seen.filter(e => e.type === 'error')).toEqual([]);
@@ -981,9 +954,6 @@ describe('remote connection pool with a real host', () => {
     scenario.releaseHold?.();
   });
 
-  // #12558 integration: the restart branch must retain the received close reason
-  // and run correlation, not infer an OS process exit. Existing assertions only
-  // counted errors. Minimal input: an unfinished real Session + a missing run.
   it.each([
     { reason: 'missing' },
     { reason: 'aborted' },
@@ -1022,14 +992,12 @@ describe('remote connection pool with a real host', () => {
       await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
       const id = handle.id;
       interrupt = true;
-      await host.abortAll(); // wakes the in-flight poll; model new/missing and old shutdown streams
+      await host.abortAll();
       await expect(sending).resolves.toMatchObject({ accepted: true });
       await vi.waitFor(() => expect(seen.some(e => e.type === 'done')).toBe(true));
       expect(seen.filter(e => e.type === 'error')).toHaveLength(1);
       const closedRunId = clients[0].runId;
       const interruption = seen.find(e => e.type === 'error')!;
-      // #12605: a close detail must not select a second recovery owner. Exercise
-      // the actual projection plus the group's and context delivery's predicates.
       expect(isContextOverflowErrorData(interruption.data)).toBe(false);
       expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, interruption)).toBe(false);
       expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject({
@@ -1045,7 +1013,6 @@ describe('remote connection pool with a real host', () => {
       await expect(session.send('continued')).resolves.toMatchObject({ accepted: true });
       await vi.waitFor(() => expect(seen.some(e => e.type === 'text' && textOf(e) === 'ok:continued')).toBe(true));
       expect(scenario.started.at(-1)?.options).toMatchObject({ resumeSessionId: id, planMode: true });
-      // #9985: a late superseded close belongs to the retired run, not its replacement.
       expect(clients).toHaveLength(2);
       clients[0].onData(Buffer.from(JSON.stringify({ t: 'closed', reason: 'superseded' }) + '\n'), true);
       expect(seen.filter(e => e.type === 'error')).toHaveLength(1);
@@ -1057,10 +1024,6 @@ describe('remote connection pool with a real host', () => {
       receive.mockRestore();
     }
   });
-  // #6921 unit: startRemoteAgentSession must attempt every local cleanup and keep
-  // its failure for repeated teardown. Existing pool cases only failed remote close.
-  // Minimal input: one live run, with each local disposer failing after releasing
-  // its real resource. Reuses the loopback host harness without a real Agent process.
   it.each(['navigation', 'app-quit', 'account-boundary'] as const)('attempts every local disposer and retains all failures across %s teardown', async reason => {
     const pool = newPool();
     const failures = ['pool', 'relay', 'mcp', 'executor'].map((name) => new Error(`${name} cleanup failed`));
@@ -1086,7 +1049,6 @@ describe('remote connection pool with a real host', () => {
         sessionId: randomUUID(), workingDir: project, model: 'm1',
       }, {
         ...deps(pool),
-        // The fake Agent does not open exec-server; no Codex process is launched.
         codexPath: () => path.join(root, 'unused-codex'),
         prepareMcp: async () => ({ servers: new Map(), dispose: disposeMcp }),
       });
@@ -1097,7 +1059,6 @@ describe('remote connection pool with a real host', () => {
       expect(first[0].reason).toBeInstanceOf(AggregateError);
       const cleanupErrors = (first[0].reason as AggregateError).errors;
       expect(cleanupErrors).toEqual([failures[0], failures[1], expect.any(AggregateError)]);
-      // Preparation now owns executor and MCP disposal; neither original failure may disappear.
       expect((cleanupErrors[2] as AggregateError).errors).toEqual([failures[3], failures[2]]);
       const repeated = await Promise.allSettled([handle.detach!({ reason })]);
       expect(repeated[0].status).toBe('rejected');
@@ -1114,9 +1075,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // 回归：重启恢复遇到 1.5s 建连超时就失败；原用例只覆盖已连上的打开/连回。
-  // 生产入口 startRemoteAgentSession，最小输入为 caps 连续两次 NOT_CONNECTED；
-  // unit，假计时器验证等待期间另一控制端仍可请求，且恢复后只打开一个 run。
   it('waits for a reconnect before opening, without blocking another controller', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const ready = deps();
@@ -1148,7 +1106,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // 同一入口的停止分支：授权拒绝立即结束；open 的结果不明时不重放写入。
   it.each(['caps', 'open'] as const)('does not replay %s after a permanent denial or uncertain write', async (phase) => {
     const ready = deps();
     let attempts = 0;
@@ -1178,11 +1135,9 @@ describe('remote connection pool with a real host', () => {
     const nativeA = a.id;
     await sleep(5);
     const b = await start(pool);
-    // 对方只给 1 个名额：打开 b 之前先让出了 a。
     expect(host.limitUsage().total).toBe(1);
     expect(scenario.started).toHaveLength(2);
     expect(scenario.started[1].options.resumeSessionId).toBeUndefined();
-    // a 的状态照常读，界面不变空。
     expect(a.id).toBe(nativeA);
     expect(a.getUsageSnapshot().tokenUsage).toBeGreaterThan(0);
     await sleep(5);
@@ -1190,16 +1145,11 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.started).toHaveLength(3);
     expect(scenario.started[2].options.resumeSessionId).toBe(nativeA);
     expect(host.limitUsage().total).toBe(1);
-    // b 让出后照样能用。
     const bEvents = watch(b);
     await sleep(5);
     expect(await ask(b, bEvents, 'again')).toBe('ok:again');
   });
 
-  // Windows CI run 46708454094's failure is reproducible when external sleep
-  // outlives the 5s output budget. The real startRemoteAgentSession + Host +
-  // cindy_exec path remains under test; only the finite child fixture changes.
-  // Unit: a ready local child, one released slot, and reads by the original ID.
   it('keeps background commands on this computer across a release and reads them by the same id', async () => {
     const pool = newPool();
     const a = await start(pool);
@@ -1208,11 +1158,9 @@ describe('remote connection pool with a real host', () => {
     const id = /with ID: (\S+?)\./.exec(started)?.[1];
     expect(id).toBeTruthy();
     await waitForBackgroundReady();
-    // 本机执行器里的后台命令不算忙：a 照样有资格让出。
     await sleep(5);
     await start(pool);
     expect(scenario.started).toHaveLength(2);
-    // 让出、连回之后命令还在跑，按原 ID 读得到；放行后读到它跑完的输出。
     await sleep(5);
     expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
     expect(scenario.started[2].options.resumeSessionId).toBe(a.id);
@@ -1221,8 +1169,6 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.started).toHaveLength(3);
   });
 
-  // provider-sharing.md §3「闲置收回由提供方决定」：对方按闲置收回结束了 Agent 进程(closed 带 idleReclaimed)。新控制端不报错、
-  // 不关句柄，本机后台命令留着；下一次发送带原来的会话 id 连回。改动前会当作任务结束关掉句柄，下一次发送直接失败。
   it('keeps this computer\'s part when the provider reclaims an idle task, then reconnects to the same conversation', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
@@ -1235,7 +1181,6 @@ describe('remote connection pool with a real host', () => {
       await waitForBackgroundReady();
       const nativeA = a.id;
       await sleep(5);
-      // 对方巡检：不忙且闲置满设置的时长，收回。
       await vi.advanceTimersByTimeAsync(5_000);
       await vi.waitFor(() => expect(host.runCount()).toBe(0));
       expect(events.seen.filter((event) => event.type === 'error')).toEqual([]);
@@ -1276,7 +1221,6 @@ describe('remote connection pool with a real host', () => {
       model: 'm2', providerId: 'p2', effort: 'high', permissionMode: 'acceptEdits', planMode: true,
       resumeSessionId: a.id,
     });
-    // 目录：打开时仍给第一次的列表，连回后按运行中改目录补发。
     expect(reopened.workspace.extraDirs).toEqual([]);
     expect(scenario.calls.filter((call) => call.method === 'setExtraDirs').map((call) => (call.args[0] as string[]).length)).toEqual([1]);
   });
@@ -1333,7 +1277,6 @@ describe('remote connection pool with a real host', () => {
     const pool = newPool();
     const a = await start(pool);
     const events = watch(a);
-    // 回合进行中。
     const sending = a.send({ type: 'user', content: 'hold' });
     await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
     await sleep(5);
@@ -1359,12 +1302,10 @@ describe('remote connection pool with a real host', () => {
     expect(a.id).toBeTruthy();
   });
 
-  // PR #6483 复审：后台工作结束的状态更新不算活动，连接池拿后台工作开始前的时间判断，一结束就让出。
   it.each([
     ['background tasks', () => { scenario.backgroundTasks = [{ taskId: 't1', taskType: 'local_agent' }]; }, () => { scenario.backgroundTasks = []; }],
     ['pending wake continuations', () => { scenario.pendingWake = 1; }, () => { scenario.pendingWake = 0; }],
   ])('counts the end of long %s as activity and waits the full idle time after it', async (_label, arrange, finish) => {
-    // 只假时钟与对方的定时状态推送(每 2 秒)：时间用 setSystemTime 跳，推送由 advanceTimers 触发。
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     try {
       limits = { perDevice: 16, total: 64 };
@@ -1373,13 +1314,11 @@ describe('remote connection pool with a real host', () => {
       const pool = new RemoteConnectionPool({ idleMinutes: () => idleMinutes, now: () => Date.now(), checkMs: 3_600_000 });
       const a = await start(pool);
       await ask(a, watch(a), 'hello');
-      // 后台工作持续了 30 分钟，期间不让。
       vi.setSystemTime(Date.now() + 30 * 60_000);
       expect(await pool.releaseForRetry(member('other', 0, false))).toBe(false);
       finish();
       await vi.advanceTimersByTimeAsync(2_000);
       await vi.waitFor(() => expect(a.listBackgroundTasks!().length + a.countPendingWakeContinuations!()).toBe(0));
-      // 刚结束：从这时起算闲置，不立即让。
       expect(await pool.releaseForRetry(member('other', 0, false))).toBe(false);
       vi.setSystemTime(Date.now() + 10 * 60_000);
       expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
@@ -1414,7 +1353,6 @@ describe('remote connection pool with a real host', () => {
     const events = watch(a);
     await ask(a, events, 'hello');
     await sleep(5);
-    // 本机计数没到上限(对方刚调小了上限等)：对方拒绝第一次打开。
     let rejected = 0;
     intercept = (request) => {
       if (request.op === 'open' && rejected === 0) {
@@ -1470,7 +1408,6 @@ describe('remote connection pool with a real host', () => {
     const events = watch(a);
     await ask(a, events, 'hello');
     await sleep(5);
-    // 让 close 慢一点，在让出进行中发消息。
     let closeGate: (() => void) | null = null;
     intercept = (request) => {
       if (request.op !== 'close' || closeGate) return undefined;
@@ -1493,7 +1430,6 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.calls.filter((call) => call.method === 'send')).toHaveLength(3);
   });
 
-  // PR #6483 review：连回后恢复设置(reapply)完成前就算连上了，并发的第二条消息会抢在恢复前、甚至第一条之前发给对方。
   it('a second send during the post-reconnect restore waits for it and goes after the first', async () => {
     const pool = newPool();
     const a = await start(pool);
@@ -1503,7 +1439,6 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     await start(pool);
     await sleep(5);
-    // 连回后补发 libraryRoot(setExtraDirs)时卡住。
     let restoreGate: (() => void) | null = null;
     intercept = (request) => {
       if (restoreGate || request.op !== 'call' || request.method !== 'setExtraDirs') return undefined;
@@ -1543,9 +1478,6 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.started).toHaveLength(2);
   });
 
-  // #11644 unit: the old handle-only tests did not exercise Session's ambiguous
-  // tail fence. Six real starter caps attempts must never dispatch this input or
-  // close its reusable Session. No production network, model, or real 30s wait.
   it('retains the Session after six caps timeouts and resumes the same history on explicit retry', async () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
@@ -1587,9 +1519,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // #12612 unit: a real starter converts IPC startup quota into a local typed
-  // error. A bare proxy/startup-envelope test misses that conversion. The queue
-  // needs this type and reset metadata, with no second body dispatch.
   it.each([null, 5_000_000])('preserves group quota metadata on reconnect (reset=%s)', async resetAtMs => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
@@ -1618,9 +1547,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // #12612 unit: Goal's provider-rejection backoff starts after preparation
-  // finishes. Exercise the actual Goal -> Session -> remote starter boundary:
-  // a three-minute caps failure must block, not begin another six RPCs.
   it('blocks a Goal after six preparation timeouts without automatically starting another handshake', async () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
@@ -1628,7 +1554,6 @@ describe('remote connection pool with a real host', () => {
     const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
     const session = new Session({ id: 'goal-caps-reconnect', agentKind: 'claude-code', workDir: project,
       handle, capabilities: {} as never, logger, turnStallMs: 0 });
-    // Session also supports EngineKinds outside Goal's AgentKind contract.
     const goalSession = {
       id: session.id,
       agentKind: 'claude-code' as const,
@@ -1706,7 +1631,6 @@ describe('remote connection pool with a real host', () => {
         closeRunIds.push(request.runId);
         if (closeRunIds.length === 1) throw new Error('[DEVICE_LINK_TIMEOUT] link down');
         if (request.runId !== closeRunIds[0]) return undefined;
-        // #8097: hold the retry in transit until the new connection has opened.
         retryRequested.resolve();
         return deliverRetry.promise.then(() => host.handle(CONTROLLER, request));
       };
@@ -1737,7 +1661,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // PR #6483 review：连回后补发设置失败只记日志，消息照样在缺设置的 Agent 上执行。
   it('fails the reconnect when restoring settings fails: nothing is sent, the run is closed, and the next send restores them', async () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
@@ -1752,16 +1675,12 @@ describe('remote connection pool with a real host', () => {
     const before = scenario.calls.length;
     await expect(a.send({ type: 'user', content: 'one' })).rejects.toThrow('[REMOTE_AGENT_UNAVAILABLE]');
     expect(scenario.calls.slice(before).map((call) => call.method)).toEqual(['setExtraDirs']);
-    // 这次开的进程关掉、名额还回去。
     await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
     expect(await ask(a, events, 'two')).toBe('ok:two');
     expect(scenario.calls.slice(before).map((call) => call.method)).toEqual(['setExtraDirs', 'setExtraDirs', 'send']);
     expect(scenario.started).toHaveLength(3);
   });
 
-  // Reconnect-upgrade/downgrade regression (unit): real Session + beforeTurn +
-  // startRemoteAgentSession + createRemoteAgentHost across idle release and
-  // reconnect when the peer gains or loses setWritableDirs.
   it('keeps beforeTurn writableDirs working after idle reconnect to an upgraded peer and skips removed methods on downgrade', async () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
@@ -1849,29 +1768,23 @@ describe('remote connection pool with a real host', () => {
       },
     });
     try {
-      // Turn 1: old peer without setWritableDirs.
       expect(session.capabilities.writableDirs?.supported).toBe(false);
       expect(await session.send('turn-1')).toMatchObject({ accepted: true });
       await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
 
-      // Idle release, then peer upgrades to advertise writableDirs + setWritableDirs.
       await sleep(5);
       expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
       peerSupportsWritableDirs = true;
 
-      // Turn 2 triggers reconnect and updates capabilities + handle methods.
       expect(await session.send('turn-2')).toMatchObject({ accepted: true });
       await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
       expect(session.capabilities.writableDirs?.supported).toBe(true);
 
-      // Turn 3: beforeTurn sees writableDirs.supported === true and must succeed.
       appliedWritableDirs = [extraWritable];
       expect(await session.send('turn-3')).toMatchObject({ accepted: true });
       await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
       expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
 
-      // Idle release again, then peer downgrades (loses setWritableDirs):
-      // capability flips back to false so beforeTurn skips setWritableDirs.
       await sleep(5);
       expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
       peerSupportsWritableDirs = false;
@@ -1886,11 +1799,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // PR #13354 review (unit): when the initial connection advertised
-  // setWritableDirs (firstStarted.methods contains it), updating writableDirs
-  // and reconnecting to a downgraded peer lacking setWritableDirs must use the
-  // reconnected peer's methods in reapply() instead of calling setWritableDirs
-  // on the older peer and failing reconnect.
   it('skips setWritableDirs in reapply when initial peer supported it but reconnected peer does not', async () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
@@ -1924,11 +1832,9 @@ describe('remote connection pool with a real host', () => {
       const a = await start(pool);
       const events = watch(a);
       await ask(a, events, 'first');
-      // Mutate writableDirs while connected so writableDirs !== openedDirs.writableDirs.
       await a.setWritableDirs!([extraWritable]);
       expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
 
-      // Idle release, then reconnect to a downgraded peer without setWritableDirs.
       await sleep(5);
       expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
       peerSupportsWritableDirs = false;
@@ -1941,9 +1847,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // #12552: real controller + host admission, unit. #6483 covered a lost
-  // close but expected the old host's limit rejection. A new host can finish
-  // this exact idle session before replacing it, even if every close RPC drops.
   it.each([
     ['gets through', 1],
     ['still fails', Infinity],
@@ -1960,12 +1863,9 @@ describe('remote connection pool with a real host', () => {
       throw new Error('[DEVICE_LINK_TIMEOUT] link down');
     };
     expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
-    // 对方还开着 a 的旧 run(名额 1 已占满)。
     expect(host.limitUsage().total).toBe(1);
     opens = 0;
     expect(await ask(a, events, 'again')).toBe('ok:again');
-    // Either the close RPC or the host's same-session admission finishes the
-    // old idle instance. Never add a second slot or loop on a lost close.
     expect(opens).toBe(1);
     expect(dropped).toBeGreaterThanOrEqual(1);
     expect(dropped).toBeLessThanOrEqual(3);
@@ -1989,20 +1889,16 @@ describe('remote connection pool with a real host', () => {
       throw new Error('[DEVICE_LINK_TIMEOUT] link down');
     };
     expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
-    // 占位期间关掉任务 a：对方的旧 run 还在。
     await a.close({ reason: 'navigation' });
     expect(host.limitUsage().total).toBe(2);
     await sleep(5);
     opens = 0;
     await start(pool);
-    // 仍按 a 的旧 run 占着算：打开前先让了 b，只开一次，没有撞上限。
     expect(opens).toBe(1);
-    // 重发的 close 送到后，对方结束 a 的旧 run，本机也不再占位。
     await vi.waitFor(() => expect(host.limitUsage().total).toBe(1));
     await vi.waitFor(() => expect(pool.occupied()).toBe(1));
   });
 
-  // PR #6483 review：接回前就取走了供应商组的「新一轮」标记，接回失败后重试不再带 groupNewRound。
   it('keeps the provider-group new-round mark until a reconnect succeeds', async () => {
     limits = { perDevice: 16, total: 64 };
     const pool = newPool();
@@ -2045,7 +1941,6 @@ describe('remote connection pool with a real host', () => {
     const events = watch(a);
     await ask(a, events, 'hello');
     await sleep(5);
-    // 发送一开始(还没到对方)就不能再让。
     const sending = a.send({ type: 'user', content: 'hold' });
     expect(await pool.releaseForRetry(member('other', 0, false))).toBe(false);
     await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
@@ -2103,7 +1998,6 @@ describe('remote connection pool with a real host', () => {
 
   it('keeps a task whose session id the provider would rewrite, so its conversation is not lost', async () => {
     const pool = newPool();
-    // 像 Pi 那样，会话 id 是对方电脑上的文件路径，且落在这台电脑工作目录的上级目录下。
     nextNativeId = path.join(project, '..', 'pi-sessions', 'a.jsonl');
     const a = await start(pool);
     const events = watch(a);
@@ -2146,7 +2040,6 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     await start(pool);
     await sleep(5);
-    // 连回的 open 在路上时关掉任务。
     let openGate: (() => void) | null = null;
     const cleanupGate: { release?: () => void } = {};
     let openDelivered = false;
@@ -2167,13 +2060,11 @@ describe('remote connection pool with a real host', () => {
     openGate!();
     try {
       await vi.waitFor(() => expect(cleanupGate.release).toBeTypeOf('function'));
-      // One event-loop boundary drains promise handlers without a timing threshold.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(host.limitUsage().total).toBe(1);
       expect(sendSettled).toBe(false);
     } finally { cleanupGate.release?.(); }
     await expect(result).resolves.toBe('rejected');
-    // b 为 a 让了位；a 连回途中被关掉，对方不能留下 a 的进程。
     await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
     expect(pool.size).toBe(1);
   });
@@ -2193,7 +2084,6 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.calls.slice(before).map((call) => call.method)).toEqual(['send']);
   });
 
-  /** 建一个带标记文件的目录。 */
   const dirWith = (name: string) => {
     const dir = path.join(root, name);
     fs.mkdirSync(dir);
@@ -2271,14 +2161,11 @@ describe('remote connection pool with a real host', () => {
     expect(calls).toHaveLength(3);
     expect(calls[2].args).toEqual(calls[0].args);
   });
-  /** 让对方 Agent 按虚拟路径读文件。 */
   const readVirtual = (handle: AgentSessionHandle, watcher: ReturnType<typeof watch>, file: string) => {
     catTarget = file;
     return ask(handle, watcher, 'cat');
   };
 
-  // PR #6483 review：连回时用新的打开结果整体替换路径映射，运行中分配的 runtime-* 丢失；
-  // 消息里的路径又在连回前按旧映射转换。
   it('keeps directories added while connected or released at their virtual paths after reconnecting', async () => {
     const pool = newPool();
     const live = dirWith('live');
@@ -2291,16 +2178,13 @@ describe('remote connection pool with a real host', () => {
     expect(liveVirtual).toContain('runtime-');
     await sleep(5);
     await start(pool);
-    // 让出期间再加一个：只记在本机，连回后按运行中改目录补发。
     await a.setExtraDirs!([live, later]);
     await sleep(5);
-    // 路径一律用 path.join 拼：Windows 上投影后的路径用反斜杠。
     await ask(a, events, `look at ${path.join(live, 'f.txt')} and ${path.join(later, 'f.txt')}`);
     expect(scenario.started).toHaveLength(3);
     expect(scenario.started[2].extraDirs).toEqual([]);
     const replayed = lastExtraDirs();
     expect(replayed[0]).toBe(liveVirtual);
-    // 对方收到的消息里是连回后的虚拟路径。
     const sent = scenario.calls.filter((call) => call.method === 'send').at(-1)!.args[0] as { content: string };
     expect(sent.content).toBe(`look at ${path.join(replayed[0], 'f.txt')} and ${path.join(replayed[1], 'f.txt')}`);
     expect(await readVirtual(a, events, path.join(liveVirtual, 'f.txt'))).toContain('in-live');
@@ -2321,7 +2205,6 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     expect(await readVirtual(a, events, `${virtual[1]}/f.txt`)).toContain('in-a');
     expect(await readVirtual(a, events, `${virtual[2]}/f.txt`)).toContain('in-b');
-    // 打开时给对方的仍是第一次的列表(序号不变)，删掉的那个由补发去掉。
     expect(scenario.started[2].extraDirs).toEqual(virtual);
     expect(lastExtraDirs()).toEqual(virtual.slice(1));
   });
@@ -2349,12 +2232,6 @@ describe('remote connection pool with a real host', () => {
     expect(a.getUsageSnapshot()).toEqual(usage);
   });
 
-  // 生产入口：真实 startRemoteAgentSession ↔ createRemoteAgentHost 经 /mcp/cindy_exec 启动后台命令。
-  // 2026-11-30 事故回归：后台工作命令自然退出后自动通过 backgroundContinuation 唤醒会话，
-  // 且用户调用 abort() 后停止前启动的旧作业不再误唤醒。
-  // 2026-12-02 回归(Antigravity 插件引擎)：回合在后台命令跑完前就结束，从回合结束到唤醒之间界面显示空闲。
-  // 执行器经 backgroundCommandWork 上报「仍会唤醒会话的命令有没有」：回合结束时命令还在跑报有，退出报没有，
-  // 停止回合后停止前的命令不再算(修复前没有任何上报)。远程 Claude Code 与插件引擎走同一条执行器路径。
   it.each([
     ['a remote Claude Code session', 'claude-code'],
     ['a plugin engine session', 'acp'],
@@ -2399,7 +2276,6 @@ describe('remote connection pool with a real host', () => {
     const firstId = /ID: (bash_[0-9a-f]+)/.exec(startedText)?.[1];
     expect(firstId).toBeTruthy();
     expect(startedText).toContain('notified automatically when it finishes');
-    // 回合已经结束(ask 等到了 done)，命令还在跑：任务仍在后台工作。
     expect(reported()).toEqual([true]);
     expect(work[0]).toMatchObject({ sessionId });
 
@@ -2412,14 +2288,12 @@ describe('remote connection pool with a real host', () => {
     expect(dispatched[0]!.message).toContain('exit code 0');
     expect(reported()).toEqual([true, false]);
 
-    // Start a second background job, then abort before it finishes: it must NOT wake the session.
     fs.rmSync(goFile, { force: true });
     const secondText = await ask(handle, events, 'bg');
     const secondId = /ID: (bash_[0-9a-f]+)/.exec(secondText)?.[1];
     expect(secondId).toBeTruthy();
     expect(reported()).toEqual([true, false, true]);
     await handle.abort();
-    // 停止前启动的命令跑完也不再唤醒会话：立即不再算作仍在工作。
     expect(reported()).toEqual([true, false, true, false]);
     fs.writeFileSync(goFile, 'go');
     await vi.waitFor(async () => {
@@ -2428,17 +2302,9 @@ describe('remote connection pool with a real host', () => {
     }, { timeout: 5_000 });
     expect(dispatched).toHaveLength(1);
     expect(reported()).toEqual([true, false, true, false]);
-    // 都来自同一个执行器。
     expect(new Set(work.map((item) => item.reporterId)).size).toBe(1);
   });
 
-  // 2026-12-02 回归(远程 ACP 在空闲态遭遇远端重启时 proxyHandle.onInterrupted 因 !running 静默返回,
-  // 需由 startRemote 在释放连接时回调 onRemotePluginEngineReset 清空旧进程遗留的后台活动态,且不碰本机执行器命令):
-  // - 生产入口与可观察结果: startRemoteAgentSession('acp') 正常完成一轮后处于空闲态,远端 host.abortAll()
-  //   释放连接时触发 onRemotePluginEngineReset(sessionId),且不误清本机 cindy_exec 后台命令。
-  // - 现有覆盖缺口: 既有 remote_agent_restarted 用例仅覆盖回合进行中(hasActiveTurn=true)的 Claude Code 会话。
-  // - 最小失败输入: 远程 ACP 会话空闲后 host.abortAll() 触发 restart release。
-  // - tier: unit(进程内 loopback host 夹具)。
   it('resets plugin-engine background state when an idle remote ACP run restarts without clearing local executor work', async () => {
     await host.dispose();
     host = createHost({
@@ -2491,7 +2357,6 @@ describe('remote connection pool with a real host', () => {
       expect(work).toEqual([true]);
       expect(resets).toEqual([]);
 
-      // 空闲态下远端重启(missing):释放旧 ACP 连接时应通知清插件引擎后台态,而本机 cindy_exec 后台命令仍保持运行。
       loseRun = true;
       await host.abortAll();
       await vi.waitFor(() => {
@@ -2510,15 +2375,6 @@ describe('remote connection pool with a real host', () => {
     }
   });
 
-  // 2026-12-03 回归(同一 poll 批次包含 [tool_use, done(end_turn), closed(provider-restarting)] 时,
-  // onEvent(done) 同步把 hasActiveTurn 置为 false,若在 onClosed 同步调 onRemotePluginEngineReset,
-  // 随后 EventQueue 消费 tool_use+done 会把已死远端进程的工具重新写回 engineOpenTools 点亮 31 分钟):
-  // - 生产入口与可观察结果: 经真实 startRemoteAgentSession('acp') + runClient + proxyHandle EventQueue,
-  //   单批交付 tool_use + done + closed(provider-restarting) 后,onRemotePluginEngineReset 必须在消费者收到
-  //   tool_use 与 done 之后才执行。
-  // - 现有覆盖缺口: 上方空闲重启测试在事件全部消费完毕后才注入 missing,未覆盖同批尾包竞态。
-  // - 最小失败输入: 一次 poll 响应的 NDJSON 同批包含 tool_use、done(end_turn) 与 closed(provider-restarting)。
-  // - tier: unit(进程内 loopback host 夹具)。
   it('runs onRemotePluginEngineReset strictly after queued events from the same poll batch are consumed', async () => {
     await host.dispose();
     host = createHost({

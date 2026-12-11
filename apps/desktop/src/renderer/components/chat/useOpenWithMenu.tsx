@@ -1,21 +1,3 @@
-/**
- * useOpenWithMenu
- * ---------------------------------------------------------------------------
- * 消息流里 http(s) 链接的**右键**「打开方式」菜单:在侧边栏浏览器中打开 /
- * 在默认浏览器中打开。左键不再弹菜单——由 openUrlByPreference /
- * openHtmlFileByPreference 按用户偏好(设置 → 个性化 → 链接打开方式)直开。
- * 外部网页与内部网页(本地 HTML / localhost)是两套默认,互不影响。
- *
- * html 文件 chip 的右键不走本 hook——它们已有 useFileChipContextMenu
- * (复制 / 路径 / 目录 / 浏览器查看),「侧边栏打开 / 查看源文件」以可选项
- * 合并进那份菜单,避免同一个元素挂两份右键菜单。
- *
- * sessionId 缺失时仍可右键复制和交给系统浏览器，只省略侧边栏项。
- *
- * 视觉与交互复用 useFileChipContextMenu 的模式:Radix DropdownMenu + 光标处
- * 0×0 虚拟 trigger;menu 渲染一次挂在调用组件旁。
- */
-
 import { useRef, useState, type ReactElement, type MouseEvent } from 'react';
 import { GitPullRequest, Globe, Link2, PanelRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -106,8 +88,6 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       let session = sessionsStore.findById(requestSessionId);
       let deviceId = session?.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
       if (!deviceId && !session) {
-        // Absence from the list is not proof of local ownership. Confirm the row
-        // before any write; a missing/disconnected remote task must not fall back.
         session = await readLocalSessionInFlight(requestSessionId);
         if (!session) throw new Error('Task unavailable');
         deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
@@ -125,7 +105,6 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         result = await window.electronAPI.gitContext.managePrRefs(input);
       }
       if (isDataOwnerGenerationCurrent(owner)) {
-        // Manage returns sorted rows including removed entries, unlike the refs cache.
         const visible =
           !Array.isArray(result) ||
           (result as SessionPrRef[])
@@ -210,8 +189,6 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       <DropdownMenuContent
         align="start"
         sideOffset={2}
-        // 同 useFileChipContextMenu:menu portal 到 body 但 React 合成事件仍沿
-        // React 树冒泡,不拦会触发外层元素的 onClick。
         onClick={(e) => e.stopPropagation()}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

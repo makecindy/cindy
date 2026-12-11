@@ -6,7 +6,6 @@ import { useDeviceManagement } from "@/device-link/useDeviceManagement";
 import { useRemoteResourceList } from "@/session/useRemoteResourceList";
 import { radius, useTheme } from "@/theme";
 
-/** Reading the directory is not an acknowledgement of any plugin's panel. */
 export function PluginMenuUnreadDot({ active }: { active: boolean }) {
   const auth = useAuth(),
     { t } = useTranslation(),

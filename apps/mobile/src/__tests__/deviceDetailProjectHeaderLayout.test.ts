@@ -32,16 +32,12 @@ function find(element: Element, type: string): Element | undefined {
   }
 }
 
-// Unit: execute the production JSX branch and inspect delivered native props.
-// iOS 26 double safe-area and Android Fabric clipping are separate regressions;
-// source strings could pass even when later spreads overrode the effective props.
-// PR #10674: a 72pt side rail must also reach the absolute connection anchor.
-// Existing coverage omitted safe-edge inputs; single-file validation: 0.568s.
 function renderProject(searchOpen: boolean) {
   const inset = { contentInsetAdjustmentBehavior: 'automatic' };
   const scope: Record<string, unknown> = {
     createElement, projectWorkingDir: '/project', sections: [], displaySections: [],
-    showConnectionBanner: false, loading: false, status: 'connected', styles: {}, effectiveError: null,
+    showConnectionBanner: false, showCachedHistoryNotice: false, localNetworkStatus: 'available',
+    loading: false, status: 'connected', styles: {}, effectiveError: null,
     simpleScrollScreenSafeAreaEdges: () => ['left', 'right', 'bottom'],
     simpleScrollInsetProps: inset, usesNativeStackHeader: () => true, headerHeight: 88,
     insets: { left: 0, right: 72 },

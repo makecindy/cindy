@@ -1,21 +1,3 @@
-/**
- * formSlot.test — 表单弹窗槽(form)与往返桥的假 deps 单测。
- *
- * 测试价值
- * - 生产入口与可观察结果:GhostFormSlot.handleRequest(插件管子 form-request 的处理入口)回给插件的
- *   结构化结果;GhostFormDialogBridge.request / resolve / cancelAll(main ↔ renderer 往返)的结算与收起。
- * - Bug／规则依据:新增 form 槽(2026-11-23),沿用 confirm 槽的安全模型(plugin-security-and-authoring:
- *   资格审、主机拥有壳与净化、限速 + 全局单飞、fail closed),另加「只在用户正看着 Cindy 时弹」与
- *   「main 按原表单收口 renderer 回包」两条边界。
- * - 现有覆盖缺口:新模块,confirmSlot / ghostConfirmDialogBridge 的测试不覆盖表单字段校验、值收口、
- *   窗口归属回包、超时收起与窗口关闭结算。
- * - 最小失败输入:未声明 form 的插件请求;字段 key 为 id 的表单;列表 collapsed 不是布尔值、或写了 true 没交给窗口;renderer 回传不在选项里的下拉值、
- *   超出 maxItems 的条目;model 字段 allowRemote=false 时带入远程 agentDeviceId、或回传畸形 route;
- *   另一个窗口拿同一 requestId 回包;超时后表单仍留在窗口里。
- * - tier:unit(纯逻辑 + 依赖注入,无真实窗口、无真实等待;超时用 fake timers)。
- * - 实测耗时:见 PR 描述。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -40,7 +22,6 @@ function formGhost(options: { form?: boolean; enabled?: boolean } = {}): Install
   } as InstalledGhost;
 }
 
-/** 一份覆盖所有字段类型的表单:顶层开关 + 分段 + 「要处理的事」列表。 */
 const FORM = {
   title: '顾雍\u0007',
   description: '消息先对上是哪件事再交出去。',
@@ -129,15 +110,12 @@ describe('formSlot · 资格审与载荷校验', () => {
     expect(shown.spec.action).toEqual({ id: 'unfollow', text: '删除关注', danger: true, confirm: '确定删除关注?', icon: 'trash' });
     expect(shown.spec.values).toEqual({
       enabled: true,
-      // 分段值不在选项里 → 落回第一个选项
       scope: 'mention',
-      // 列表截到 maxItems;不认识的 key 丢掉;非法 id 丢掉;文本截到 maxLength;下拉值不在选项里清空
       topics: [
         { id: 't1', what: '提交 iOS 审核', project: 'chat' },
         { what: '一二三四五六七八九十', project: '' },
       ],
     });
-    // 列表没写 collapsed:按缺省(只有一条时直接展开)交给窗口;写了 true 原样交过去。
     expect(shown.spec.fields[2]).toMatchObject({ type: 'list', collapsed: false });
     await slot.handleRequest('form-ghost', { ...FORM, fields: [FORM.fields[0], FORM.fields[1], { ...FORM.fields[2], collapsed: true }] });
     expect(showForm.mock.calls[1]![0].spec.fields[2]).toMatchObject({ type: 'list', collapsed: true });
@@ -147,7 +125,6 @@ describe('formSlot · 资格审与载荷校验', () => {
 describe('formSlot · 打扰钳制与前台', () => {
   it('上个表单关掉 1 秒内再请求 → RATE_LIMITED(从关掉时算起);已有表单在场 → BUSY;Cindy 不在前台 → UNAVAILABLE', async () => {
     let now = 0;
-    // 用户填了 5 秒才关掉:间隔从关掉时算,紧接着 0.5 秒再弹被拦,过了 1 秒放行。
     const { slot } = makeSlot({ now: () => now, showForm: async () => { now += 5000; return { outcome: 'cancel' }; } });
     expect((await slot.handleRequest('form-ghost', FORM)).ok).toBe(true);
     now += 500;
@@ -241,7 +218,6 @@ describe('formSlot · 答复收口', () => {
         },
       ],
       values: {
-        // allowRemote 缺省 false:初始值里的远程路由应被收口成 null
         localOnly: remoteRoute,
         remoteOk: remoteRoute,
         topics: [
@@ -257,7 +233,6 @@ describe('formSlot · 答复收口', () => {
       {
         outcome: 'submit',
         values: {
-          // renderer 回传的远程路由对 allowRemote=false 字段仍被丢弃
           localOnly: remoteRoute,
           remoteOk: { ...localRoute, modelGroup: 'pr-follow' },
           topics: [
@@ -278,13 +253,10 @@ describe('formSlot · 答复收口', () => {
     });
     expect(shown.spec.values).toEqual({
       localOnly: null,
-      // 合法远程路由保留
       remoteOk: remoteRoute,
       topics: [
         { id: 't1', what: '发版', route: acpRoute },
-        // 多余键不符合 PluginModelSelection 严格白名单 → null
         { id: 't2', what: '答疑', route: null },
-        // 非 acp-plugin: 前缀的 acp 路由非法 → null
         { id: 't3', what: '巡检', route: null },
       ],
     });
@@ -301,7 +273,6 @@ describe('formSlot · 答复收口', () => {
       },
     });
 
-    // 必填校验:null 或在 allowRemote=false 字段里塞入远程路由都判为未填
     expect(ghostFormMissingRequired(shown.spec.fields, { localOnly: null, remoteOk: null, topics: [] })).toEqual(['localOnly']);
     expect(ghostFormMissingRequired(shown.spec.fields, { localOnly: remoteRoute, remoteOk: null, topics: [] })).toEqual(['localOnly']);
     expect(ghostFormMissingRequired(shown.spec.fields, { localOnly: localRoute, remoteOk: null, topics: [] })).toEqual([]);

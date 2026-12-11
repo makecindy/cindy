@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// (Editor 构造需要 DOM。)
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import HardBreak from '@tiptap/extension-hard-break';
@@ -17,8 +16,6 @@ import {
 import { ComposerBulletList, ComposerListItem } from '@/components/new-chat/ComposerListNodes';
 import { MentionChipNode } from '@/components/new-chat/MentionChipNode';
 
-// Editor 必须逐个 destroy:EditorView 的异步回调会在 jsdom 环境拆除后触发
-// `document is not defined` 未处理异常,vitest 全绿也会 exit 1(CI 实撞)。
 const editors: Editor[] = [];
 afterEach(() => {
   for (const editor of editors.splice(0)) editor.destroy();
@@ -54,8 +51,6 @@ describe('isBlankParagraphDoc', () => {
     expect(isBlankParagraphDoc(editor.state.doc)).toBe(false);
   });
 
-  // 多段落来自引用回填 / 历史草稿等程序化构造与多段粘贴;Shift/Alt+Enter 是
-  // hardBreak(留在同一 paragraph 内),普通/修饰键 Enter 是否发送由快捷键 resolver 决定。
   it('多个空段落不是真空(多段结构本身是真实内容)', () => {
     const editor = makeEditor();
     editor.commands.setContent({
@@ -96,8 +91,6 @@ describe('normalizeBlankDocSelection', () => {
   });
 
   it('没有 guard 时全选会框住整个空段落(回归基线)', () => {
-    // 这就是幽灵高亮的来源:AllSelection(0..2) 把空 paragraph 节点整体框进选区,
-    // Chromium 于是在行首画出一块可见高亮。
     const editor = makeEditor({ guard: false });
     editor.commands.selectAll();
     expect(editor.state.selection.empty).toBe(false);
@@ -219,8 +212,6 @@ describe('collapseBlankDocDomSelection', () => {
   });
 
   it('focus 不在本 editor 内时不动作(从空输入框内起手往外拖选)', () => {
-    // 只校验 anchor 会把这种跨边界选区当成自己的并折叠掉,清掉用户合法的选择
-    // (PR #896 review:copilot + greptile P2)。
     const { view, selection } = makeView({ focusInside: false });
     expect(collapseBlankDocDomSelection(view)).toBe(false);
     expect(selection.collapse).not.toHaveBeenCalled();

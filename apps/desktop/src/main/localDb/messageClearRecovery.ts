@@ -15,8 +15,6 @@ export interface MessageClearRecoveryPorts<Scope> {
   log: Pick<ReturnType<typeof createLogger>, 'warn'>;
 }
 
-/** A clear-race tombstone retains client-id idempotency; it is not a new
- * context rebuild. Launchers supply owner-scoped cleanup and publication. */
 export function createMessageClearRecovery<Scope>(ports: MessageClearRecoveryPorts<Scope>) {
   const { captureOwnerBroadcastScope, isOwnerBroadcastScopeCurrent, getDbClient,
     removeMediaRefs, collectCindyMediaHashes, removeSessionAttachmentRefIfUnreferencedByLiveMessage,

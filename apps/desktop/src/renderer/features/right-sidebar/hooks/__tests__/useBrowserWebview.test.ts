@@ -279,8 +279,6 @@ describe('useBrowserWebview', () => {
     expect(result!.crash).toEqual({ reason: 'killed', cause: 'resource-memory' });
   });
 
-  // #9639, unit: exercise both production hooks like BrowserTabBody. A child
-  // history event must preserve the top-level URL used by the submitted comment.
   it('keeps the top-level comment URL after child navigation and follows main navigation', async () => {
     let browser: UseBrowserWebviewResult | null = null;
     let comment: UseBrowserCommentResult | null = null;
@@ -502,7 +500,6 @@ describe('useBrowserWebview', () => {
         favicons: ['data:image/png;base64,eA=='],
       });
     });
-    // 小 data: 是自包含、可跨重启的,应当被持久化(SPA dev-server 场景)。
     expect(result!.favicon).toBe('data:image/png;base64,eA==');
 
     act(() => {
@@ -510,7 +507,6 @@ describe('useBrowserWebview', () => {
         favicons: ['blob:https://example.com/favicon'],
       });
     });
-    // 全部候选不可持久化 → null(保留已有持久化图标,不覆盖)。
     expect(result!.favicon).toBeNull();
 
     act(() => {
@@ -594,12 +590,10 @@ describe('useBrowserWebview', () => {
       createElement(HookProbe, { visible: false, onResult: (next) => { result = next; } }),
     );
 
-    // 后台淘汰(资源看门狗 / LRU):entry 被 release,不可见期间不得重建。
     act(() => poolMocks.fireRelease('tab-a'));
     expect(acquire).toHaveBeenCalledTimes(1);
     expect(result!.webview).toBeNull();
 
-    // 重新可见 → 重新 acquire,拿到新一代 entry,观测 state 复位。
     mockWebview = makeMockWebview('');
     view.rerender(
       createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }),
@@ -639,8 +633,6 @@ describe('useBrowserWebview', () => {
     let result: UseBrowserWebviewResult | null = null;
     render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
 
-    // 两个事件在同一次 act(同一批,React 尚未 commit)内先后到达 ——
-    // 订阅回调必须能看到 crash 已发生(靠同步写 ref,不能等渲染期镜像)。
     act(() => {
       mockWebview.dispatch('render-process-gone', { details: { reason: 'killed' } });
       bridgeMocks.resourceCb?.({ tabId: 'tab-a', kind: 'kill-notice', cause: 'memory' });
@@ -652,13 +644,11 @@ describe('useBrowserWebview', () => {
     let result: UseBrowserWebviewResult | null = null;
     render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
 
-    // crash 事件先到:此时还没有 pending cause,banner 是笼统的 killed。
     act(() => {
       mockWebview.dispatch('render-process-gone', { details: { reason: 'killed' } });
     });
     expect(result!.crash).toEqual({ reason: 'killed' });
 
-    // notice 晚到:升级 banner,并消费 pending cause(否则会错标下一次崩溃)。
     const callsBefore = bridgeMocks.consumePendingKillCause.mock.calls.length;
     act(() => {
       bridgeMocks.resourceCb?.({ tabId: 'tab-a', kind: 'kill-notice', cause: 'memory' });

@@ -1,36 +1,15 @@
 import type { GithubClient } from '@cindy/github-client';
-import type { PrChecksSummary } from '@cindy/maker-shared';
+import { supersededPrCheckRuns, type PrCheckRunIdentity, type PrChecksSummary } from '@cindy/maker-shared';
+import { isGraphqlSamlSsoErrorEntry } from './githubSso.js';
 import type { PrRemoteState, PrStatusQuery } from './prStatusService';
 
 interface StateCount {
   state: string;
   count: number;
 }
-interface RollupNode {
-  __typename?: string;
-  databaseId?: number | null;
-  name?: string | null;
+interface RollupNode extends PrCheckRunIdentity {
   status?: string | null;
   conclusion?: string | null;
-  checkSuite?: {
-    databaseId?: number | null;
-    app?: { slug?: string | null } | null;
-    workflowRun?: { workflow?: { databaseId?: number | null } | null } | null;
-  } | null;
-}
-
-/** Stable job identity; null keeps the run ungrouped (raw counts) rather than risk merging jobs. */
-function checkRunKey(node: RollupNode): string | null {
-  const slug = node.checkSuite?.app?.slug;
-  if (!slug || !node.name) return null;
-  const workflowRun = node.checkSuite?.workflowRun;
-  // Workflow display names are not unique; only the workflow id separates same-named workflows.
-  if (workflowRun || slug === 'github-actions') {
-    const workflowId = workflowRun?.workflow?.databaseId;
-    if (typeof workflowId !== 'number' || !Number.isSafeInteger(workflowId)) return null;
-    return [slug, workflowId, node.name].join('\u0000');
-  }
-  return [slug, '', node.name].join('\u0000');
 }
 interface RollupCounts {
   totalCount: number;
@@ -40,41 +19,12 @@ interface RollupCounts {
   pageInfo?: { hasNextPage: boolean } | null;
 }
 
-/**
- * GitHub's rollup counts every check run on the head, including runs superseded by a newer
- * execution of the same job (e.g. a concurrency-cancelled duplicate workflow run). Like
- * required-check evaluation, for each app/workflow id/name only the newest check suite counts.
- * Same-named runs inside one suite (e.g. matrix jobs with a fixed name) are independent and all
- * count. Without the complete node list the GitHub counts are kept as-is, so a real failure is
- * never hidden.
- */
 function withoutSupersededRuns(counts: RollupCounts): RollupCounts {
   const { nodes, checkRunCountsByState } = counts;
   if (!nodes || !checkRunCountsByState) return counts;
   if (counts.pageInfo?.hasNextPage !== false || nodes.length !== counts.totalCount) return counts;
-  // key → suite id → runs of that suite and their newest run id.
-  const groups = new Map<string, Map<number, { newest: number; runs: RollupNode[] }>>();
-  for (const node of nodes) {
-    if (node.__typename !== 'CheckRun') continue;
-    const id = node.databaseId;
-    const suiteId = node.checkSuite?.databaseId;
-    const key = checkRunKey(node);
-    if (key === null || typeof id !== 'number' || !Number.isSafeInteger(id)) continue;
-    if (typeof suiteId !== 'number' || !Number.isSafeInteger(suiteId)) continue;
-    const suites = groups.get(key) ?? new Map<number, { newest: number; runs: RollupNode[] }>();
-    const suite = suites.get(suiteId) ?? { newest: id, runs: [] };
-    suite.newest = Math.max(suite.newest, id);
-    suite.runs.push(node);
-    suites.set(suiteId, suite);
-    groups.set(key, suites);
-  }
-  const superseded: RollupNode[] = [];
-  for (const suites of groups.values()) {
-    if (suites.size < 2) continue;
-    const current = Math.max(...[...suites.values()].map((suite) => suite.newest));
-    for (const suite of suites.values()) if (suite.newest !== current) superseded.push(...suite.runs);
-  }
-  if (!superseded.length) return counts;
+  const superseded = supersededPrCheckRuns(nodes);
+  if (!superseded.size) return counts;
   const runCounts = checkRunCountsByState.map((entry) => ({ ...entry }));
   for (const run of superseded) {
     const state = run.status === 'COMPLETED' ? run.conclusion : run.status;
@@ -84,7 +34,7 @@ function withoutSupersededRuns(counts: RollupCounts): RollupCounts {
   }
   return {
     ...counts,
-    totalCount: counts.totalCount - superseded.length,
+    totalCount: counts.totalCount - superseded.size,
     checkRunCountsByState: runCounts,
   };
 }
@@ -160,7 +110,6 @@ interface SummaryResponse {
   } | null;
 }
 
-/** Only thread resolution bits and aggregate counts; never comments or Actions logs. */
 export async function fetchPrSummary(
   client: GithubClient,
   q: PrStatusQuery,
@@ -185,8 +134,6 @@ export async function fetchPrSummary(
         ? summarizeChecks(commit.statusCheckRollup.contexts)
         : { total: 0, failed: 0, passed: 0, pending: 0, skipped: 0 }
       : null;
-  // Keep the existing one-request/100-thread boundary. A truncated count is unknown,
-  // never a misleading lower number (including zero).
   const unresolved = pr.reviewThreads.pageInfo.hasNextPage
     ? null
     : pr.reviewThreads.nodes.filter((n) => !n.isResolved).length;
@@ -247,7 +194,6 @@ const PR_REMOTE_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
 }
 ${PR_REMOTE_FIELDS_FRAGMENT}`;
 
-/** Safe upper bound of PRs combined into one aliased GitHub GraphQL request. */
 export const PR_GRAPHQL_BATCH_MAX = 8;
 
 interface GraphqlPrRemoteNode {
@@ -314,7 +260,6 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
   const unresolved = !threads || threads.pageInfo.hasNextPage
     ? null
     : threads.nodes.filter((n) => !n.isResolved).length;
-  // GitHub's own total: conversation comments, review comments and reviews with a body.
   const commentCount = isCount(pr.totalCommentsCount) ? pr.totalCommentsCount : null;
   const merged = Boolean(pr.merged || pr.state === 'MERGED');
   const mergeable = mapGraphqlMergeable(pr.mergeable);
@@ -365,10 +310,6 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
   };
 }
 
-/**
- * Single-request GraphQL PR status + summary read (0 REST core quota).
- * Converts an empty repository/PR shape to 404.
- */
 export async function fetchPrRemoteGraphql(
   client: GithubClient,
   q: PrStatusQuery,
@@ -385,7 +326,6 @@ export async function fetchPrRemoteGraphql(
   return mapGraphqlPrToRemoteState(pr, q);
 }
 
-/** REST `GET /pulls/{number}` reader (benefits from ETag 304 zero-quota revalidation). */
 export async function fetchPrRemoteRest(
   client: GithubClient,
   q: PrStatusQuery,
@@ -428,7 +368,6 @@ export async function fetchPrRemoteRest(
 
 export interface FetchPrRemoteOptions {
   log?: { debug?: (msg: string, meta?: unknown) => void };
-  /** Skip GraphQL and go straight to REST ETag when GraphQL quota is critical/exhausted and REST is available. */
   shouldPreferRest?: () => boolean | Promise<boolean>;
 }
 
@@ -438,11 +377,6 @@ function isFetchPrRemoteOptions(
   return Boolean(value && ('log' in value || 'shouldPreferRest' in value));
 }
 
-/**
- * GraphQL-first PR status fetch (1 GraphQL call, 0 REST core calls), proactively routing to REST
- * ETag when GraphQL is under critical/exhausted pressure while REST remains available, and falling
- * back to REST when GraphQL is unsupported or unavailable. Auth 401 and clean 404 short-circuit.
- */
 export async function fetchPrRemoteWithFallback(
   client: GithubClient,
   q: PrStatusQuery,
@@ -462,7 +396,8 @@ export async function fetchPrRemoteWithFallback(
     return await fetchPrRemoteGraphql(client, q);
   } catch (err) {
     const status = (err as { status?: unknown })?.status;
-    if (status === 401 || status === 404) throw err;
+    const code = (err as { code?: unknown })?.code;
+    if (status === 401 || status === 404 || code === 'GITHUB_SAML_SSO_REQUIRED') throw err;
     options.log?.debug?.('PR GraphQL remote fetch failed, falling back to REST', {
       key: `${q.owner}/${q.repo}#${q.prNumber}`,
       err: String(err),
@@ -476,7 +411,6 @@ export type PrRemoteBatchItemResult =
   | { ok: false; error: unknown };
 
 export interface FetchPrRemoteBatchDeps {
-  /** Execute raw GraphQL POST returning parsed `{ data, errors }` so partial errors do not discard valid siblings. */
   executeGraphql: (query: string, variables: Record<string, unknown>) => Promise<unknown>;
   fetchRest: (q: PrStatusQuery) => Promise<PrRemoteState>;
   shouldPreferRest?: () => boolean | Promise<boolean>;
@@ -490,7 +424,6 @@ interface AliasedPrPlan {
   entries: Array<{ index: number; q: PrStatusQuery; repoAlias: string; prAlias: string }>;
 }
 
-/** Build a parameterized aliased GraphQL query grouping PRs by repository without string interpolation. */
 function buildAliasedPrBatchQuery(
   chunk: ReadonlyArray<{ index: number; q: PrStatusQuery }>,
 ): AliasedPrPlan {
@@ -556,11 +489,6 @@ async function settleRestItem(
   }
 }
 
-/**
- * Multi-PR aliased GraphQL batch fetcher with per-PR partial-error handling and automatic REST fallback.
- * Splits large inputs into chunks of at most `batchSize` (default 8) and re-checks GraphQL quota
- * pressure before every chunk so critical/exhausted GraphQL routes straight to REST ETag (304).
- */
 export async function fetchPrRemoteBatchWithFallback(
   queries: readonly PrStatusQuery[],
   deps: FetchPrRemoteBatchDeps,
@@ -594,6 +522,10 @@ export async function fetchPrRemoteBatchWithFallback(
           results[indexed[rem]!.index] = { ok: false, error: err };
         }
         return results;
+      }
+      if ((err as { code?: unknown })?.code === 'GITHUB_SAML_SSO_REQUIRED') {
+        for (const { index } of chunk) results[index] = { ok: false, error: err };
+        continue;
       }
       deps.log?.debug?.('PR GraphQL batch failed, falling back to REST per PR', {
         count: chunk.length,
@@ -664,6 +596,18 @@ export async function fetchPrRemoteBatchWithFallback(
         results[entry.index] = {
           ok: true,
           remote: mapGraphqlPrToRemoteState(prNode as GraphqlPrRemoteNode, entry.q),
+        };
+      } else if (
+        (prNode === null || repoNode === null) &&
+        globalErrors.length === 0 &&
+        itemErrors.some(isGraphqlSamlSsoErrorEntry)
+      ) {
+        results[entry.index] = {
+          ok: false,
+          error: Object.assign(new Error('GITHUB_SAML_SSO_REQUIRED'), {
+            status: 403,
+            code: 'GITHUB_SAML_SSO_REQUIRED',
+          }),
         };
       } else if (
         (prNode === null || repoNode === null) &&

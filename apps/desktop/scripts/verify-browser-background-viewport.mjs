@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Live Electron regression; run only against this checkout's isolated dev sandbox.
-// node apps/desktop/scripts/verify-browser-background-viewport.mjs --port=9500 [--out=/tmp/evidence]
-// Exercises production pool/eager bridge, native main capture and Electron input; not a full MCP run.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';

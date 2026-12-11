@@ -1,13 +1,3 @@
-/**
- * cindy_feishu_bot 渠道路由提示的回归测试。
- *
- * 背景(2026-07-16 实踩):hook 会话里模型把「把文件发给我」路由到了飞书通道
- * 并失败。修复方式是构建期按 sessionSource 给飞书侧全部工具描述追加路由提示
- * (规则 9:通道路由确定性用代码保证)。本测试锁两件事:
- *   1. Cindy hook source 时,每个工具描述 === 基线描述 + 对应固定提示
- *      后缀(锁"前缀确定、note 无易变内容");
- *   2. 非 hook 会话(缺省 / 'feishu')描述与基线字节级一致。
- */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -45,7 +35,6 @@ async function makeHarness(deps: FeishuBotMcpDeps) {
   };
 }
 
-/** 收集入口工具 + list_tools 返回的细粒度工具的全部描述,按名字索引。 */
 async function readAllDescriptions(client: Client): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const tool of (await client.listTools()).tools) {
@@ -101,7 +90,6 @@ describe('cindy_feishu_bot channel routing note', () => {
     ['telegram', TELEGRAM_HOOK_SESSION_CHANNEL_NOTE],
     ['wecom', WECOM_SESSION_CHANNEL_NOTE],
     ['x', X_HOOK_SESSION_CHANNEL_NOTE],
-    // 官方飞书 hook 会话: 不得像个人飞书会话那样不带提示(否则「发给我」会被路由到个人 bot)。
     ['feishu-hook', FEISHU_HOOK_SESSION_CHANNEL_NOTE],
   ] as const)(
     '%s description === base description + fixed note, for every tool',
@@ -165,8 +153,7 @@ describe('Feishu notification delivery result', () => {
   });
 });
 
-// Unit: the card tool used to hide the legacy numeric code and return no advice for missing CardKit scopes.
-it('returns actionable card permission messages without adding advice to unrelated failures', async () => {
+it('returns the appropriate next step for failed card operations', async () => {
   const interactiveCard = vi.fn();
   const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
   const store = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
@@ -178,7 +165,7 @@ it('returns actionable card permission messages without adding advice to unrelat
       ['CARD_PERMISSION_MISSING_STORE_APP', store], ['FEISHU_99991672', store],
       ['CARD_PERMISSION_MISSING_ORG_APP', '这个飞书机器人还没开通“创建与更新卡片”权限，请企业管理员在飞书开发者后台开通，如有提示再发布新版本。'],
       ['CARD_PERMISSION_MISSING_PERSONAL_APP', '你的飞书机器人还没开通“创建与更新卡片”权限，请在飞书开发者后台开通，如有提示再发布新版本。'],
-      ['CARD_SCOPE_UNAVAILABLE', ''], ['CARD_SCHEDULE_UNSUPPORTED', ''], ['CARD_EXPIRED', ''],
+      ['CARD_SCOPE_UNAVAILABLE', ''], ['CARD_SCHEDULE_UNSUPPORTED', ''],
     ] as const) {
       interactiveCard.mockRejectedValueOnce(new Error(errorCode));
       const result = await client.callTool({ name: 'interactive_card', arguments: {
@@ -192,5 +179,26 @@ it('returns actionable card permission messages without adding advice to unrelat
         ...(notice && { message: '请改用文字完成这次回复；需要对方选择时可改用普通提问（ask_user_question），并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。' }),
       });
     }
+    const textReply = '请勿重试同一张卡片，直接用文字回复；需要对方选择时用普通提问（ask_user_question）。';
+    const textUpdate = '请用文字补充最新结果，不要重试这次卡片操作。';
+    for (const [op, errorCode, message] of [
+      ['create', 'CARD_OPERATION_REJECTED', textReply], ['create', 'CARD_CONNECTION_UNAVAILABLE', textReply],
+      ['create', 'FEISHU_300301', textReply], ['create', 'INVALID_CARD', textReply], ['create', 'CARD_UNSUPPORTED', textReply],
+      ['create', 'CARD_DELIVERY_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
+      ['create', 'OUTCOME_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
+      ['create', 'CARD_SEND_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
+      ['update', 'STALE_CARD_REVISION', textUpdate], ['stream', 'CARD_DELIVERY_UNKNOWN', '卡片可能已经更新，请勿重试，用文字补充最新结果。'],
+      ['close', 'CARD_SCOPE_UNAVAILABLE', textUpdate],
+    ] as const) {
+      interactiveCard.mockRejectedValueOnce(new Error(errorCode));
+      const result = await client.callTool({ name: 'interactive_card', arguments: { op, operationId: 'operation' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({ ok: false, errorCode, message });
+    }
+    interactiveCard.mockRejectedValueOnce(new Error('CARD_OPERATION_REJECTED', { cause: 'CARD_DELIVERY_UNKNOWN' }));
+    const uncertain = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'operation' } });
+    expect(JSON.parse((uncertain.content as { text: string }[])[0]!.text)).toEqual({
+      ok: false, errorCode: 'CARD_OPERATION_REJECTED', message: '卡片可能已经发出，请勿重发，用文字继续回复。',
+    });
   } finally { await cleanup(); }
 });

@@ -1,16 +1,3 @@
-/**
- * 依据：Zod v4 在 package.json 声明 sideEffects:false，但默认英文错误映射靠
- * `zod/v4/classic/external.js` 顶层 `config(en())` 注册；Electron Desktop 经 Vite/Rollup
- * 打包时若未保留该模块副作用，所有校验错误（包括 strictObject 未知字段）的 message
- * 会退化成 `"Invalid input"`，破坏插件旧宿主降级检测与 Agent 自纠提示。
- *
- * 既有覆盖缺口：此前无任何测试验证 Vite 打包产物中的 Zod 错误文案是否保留，且无法并入
- * 运行时单测文件（需单独调 Vite build 与 loadConfigFromFile 验证真实打包结果，约 1-2 秒）。
- *
- * 最小失败输入：用 Vite 打包导入 `{ z } from 'zod'` 的模块并运行 `z.strictObject(...).safeParse`
- * 传入未知字段 `dedicatedSession`；未挂插件时 message 为 `"Invalid input"`，挂上
- * `zodLocaleSideEffectsPlugin()` 后保留 `Unrecognized key: "dedicatedSession"`。tier: unit。
- */
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';

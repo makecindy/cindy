@@ -24,7 +24,6 @@ vi.mock('react-i18next', () => {
 });
 
 vi.mock('@/hooks/useAgentCapabilities', () => {
-  // Pi 未声明 turnPermissionPolicy(警告);Claude Code / Codex 声明且受支持(不警告)。
   const supported = {
     capabilities: {
       availableModels: [],
@@ -98,7 +97,6 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       onSelect: (selection: { providerId: string; modelId: string; effort?: string; deviceId?: string | null }) => void;
     };
   }) => <>
-    {/* 列表首行「自动选择」(model-selector-unified §1.2)。 */}
     <button data-testid="follow-automatic" data-active={String(fallbackOption?.active)}
       onClick={() => void fallbackOption?.onSelect()}>{fallbackOption?.label}</button>
     <span data-testid="route-devices">{remoteAgent?.devices.map(device => device.deviceId).join(',')}</span>
@@ -153,8 +151,6 @@ function defaults(agentKind: ImDefaultSettingsState['agentKind']): ImDefaultSett
 }
 
 describe('ImDefaultSettingsSection Pi channel warning', () => {
-  // PR #7291 unit: real settings component gets a catalog after its initial empty
-  // read, then a late refresh races a manual save. Previously the display never refreshed.
   it('refreshes automatic models after catalog loading and protects a newer manual selection', async () => {
     const summary = vi.fn();
     const automatic = { ...defaults('codex'), automaticModel: true };
@@ -208,11 +204,6 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
     expect((await screen.findByTestId('route-devices')).textContent).toBe('studio,share:s1');
   });
 
-  // 生产入口: 真实 ImDefaultSettingsSection 读回已存路由后交给模型字段的目录位置。
-  // Bug: 飞书「新对话配置」选了分享 / 另一台电脑的模型, 字段只按本机目录解析,
-  // 显示「模型信息暂不可用」(ModelSelector 的 deviceId 契约: 非空 = 按那台的目录解析)。
-  // 缺口: 相邻用例只验证保存与候选电脑, 不看已存的远程路由如何回显。
-  // 最小失败输入: codex 默认带 agentDeviceId=share:s1。tier: unit(jsdom)。
   it.each([
     ['a stored remote route resolves on its own catalog', 'share:s1', 'share:s1|From Magi'],
     ['a local route stays on the local catalog', null, 'local|'],
@@ -380,8 +371,6 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
   });
 
   it('does not warn for Pi on conditional-policy channels (telegram / dingtalk)', async () => {
-    // Telegram / 钉钉仅在群聊(event.speaker 存在)挂 turnPermissionPolicy,
-    // 主人私聊 Pi 可用;设置 UI 不区分群聊/私聊,不能整体警告。
     const first = render(<ImDefaultSettingsSection channel="telegram" />);
     await first.findByText('settings.imBot.defaults.modelLabel');
     expect(
@@ -411,8 +400,6 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
     ).toBeNull();
   });
 
-  // 回归：IM 新对话默认设置页支持选择本机/远程插件引擎(acp)、恢复自动选择时清除 acp 槽位，
-  // 并在无条件 turnPolicy 渠道(wechat)显示不支持提示。最小失败输入与 tier：unit (jsdom)。
   it('saves a plugin engine default, clears it on useAutomatic, and warns on wechat', async () => {
     capabilityMockState.pluginEngines = [
       {

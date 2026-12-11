@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Builds the native Agent-Net engine's Node module (this crate) and writes it where the Desktop looks for it:
-//   node packages/agent-net-native/node/build.mjs [--target <rust target triple>] [--out <file>]
-// Default target: this machine's; default output: apps/desktop/resources/agent-net/cindy-agent-net.node, beside the worker
-// bundle (agentNetRuntime.ts `agentNetNative`). Packaging runs it for the target it packages (forge.config.ts
-// `stageAgentNetNative`). Without the module the Desktop's Agent-Net worker runs on WASM, as before.
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -27,7 +22,6 @@ try {
     '--target-dir', targetDir], { stdio: 'inherit', windowsHide: true });
   if (result.error || result.status !== 0) throw new Error(`AGENT_NET_NODE_BUILD_FAILED: cargo ${result.error?.message ?? 'exited ' + result.status}`);
   mkdirSync(path.dirname(out), { recursive: true });
-  // A complete copy renamed into place: a running development instance may have the previous one loaded.
   const partial = `${out}.${process.pid}.tmp`;
   copyFileSync(path.join(targetDir, target, 'release', built), partial);
   renameSync(partial, out);

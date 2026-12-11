@@ -7,16 +7,11 @@ import type {
 export type ActiveMobileVoiceCallTarget = {
   deviceId: string;
   deviceName: string;
-  /** Companion ID when calling a Companion; absent for ordinary task sessions. */
   botId?: string;
-  /** Display name of the companion or ordinary task. */
   botName: string;
-  /** Absent / 'companion' = Companion chat; 'session' = ordinary task session. */
   kind?: 'companion' | 'session';
   sessionId: string;
-  /** Call initiation surface; CarPlay and Apple Watch calls stay alive across phone screen lock. */
   origin?: 'phone' | 'carplay' | 'watch';
-  /** Audio I/O routing when initiated from Apple Watch (`watch_audio` streams PCM/ADPCM over WCSession). */
   watchAudioMode?: 'watch_audio' | 'phone_audio';
 };
 
@@ -26,7 +21,6 @@ export type MobileVoiceCallStoreState = {
   transcriptOpen: boolean;
   settingsOpen: boolean;
   inlineOwner: { deviceId: string; sessionId: string } | null;
-  /** Top content clearance (pt) reserved when the floating voice bar is docked below the top header. */
   floatingDockTopInset: number;
   startedAtMs: number | null;
   carPlayConnected: boolean;
@@ -90,7 +84,6 @@ function emit(): void {
     try {
       listener();
     } catch {
-      /* Keep store updates isolated from listener errors. */
     }
   }
 }
@@ -288,12 +281,10 @@ export const mobileVoiceCallStore = {
     return questionStateBySession.get(sessionKey(deviceId, sessionId))?.target ?? null;
   },
 
-  /** Returns true when a call bar should be visible (active, paused, or displaying a call error). */
   isActiveOrVisible(current: MobileVoiceCallStoreState = state): boolean {
     return current.target !== null && current.snapshot.phase !== 'idle';
   },
 
-  /** Reset helper for tests. */
   reset(): void {
     handlers = null;
     pendingSettingsAfterTranscript = false;

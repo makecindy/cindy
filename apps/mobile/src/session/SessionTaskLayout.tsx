@@ -33,20 +33,19 @@ import { SideChatTaskBoundary } from './SideChatTaskBoundary';
 import type { RemoteSession } from './types';
 import { resolveSessionLinkDeviceId } from './sessionLinks';
 import { goBackGuarded } from '@/utils/backGuard';
+import { useGuardedBack } from '@/utils/useGuardedBack';
+import { useConfirmedCreationCancellation } from './useConfirmedCreationCancellation';
 
 export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
   deferSendNavigationRef: RefObject<((leave: () => void) => boolean) | null>;
   newSessionActionRef: RefObject<(() => void) | null>;
-  /** Snapshot sidebar order before removing the current task; commit switches in-place in dual-pane mode, cancel releases pending coordination. */
   prepareSessionRemovalAdvance: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
 }
 
-/** Keep sidebar chrome outside the task lifetime. The keyed detail owns all
- * task-local state and pending completions, including when switching computers. */
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
@@ -84,16 +83,19 @@ export function SessionTaskLayout({ children }: {
   const sidebarWidthPreference = useSessionSidebarWidthPreference();
   const floatingWidth = buildWideSessionNavLayout({ windowWidth: adaptiveWindow.width,
     preferredWidth: sidebarWidthPreference.width, trailingReserve: sharedStatusRowTrailingReserve(adaptiveWindow, nativeHeaderHeight) }).drawerWidth;
-  const shareDrawer = Platform.OS === 'ios' && adaptiveWindow.regularWidth && adaptiveWindow.reservedRegionsSupported
-    && (adaptiveWindow.barEdge !== 'none' || adaptiveWindow.regions.some(region => region.kind === 'occlusion'));
+  const shareDrawer = Platform.OS === 'ios' && (paneLayout.persistent || floatingWidth > 0);
   const { t } = useTranslation();
   const beforeSessionSwitchRef = useRef<(() => void) | null>(null);
   const deferSendNavigationRef = useRef<((leave: () => void) => boolean) | null>(null);
   const newSessionActionRef = useRef<(() => void) | null>(null);
+  const goBack = useGuardedBack();
   const persistentRef = useRef(paneLayout.persistent);
   persistentRef.current = paneLayout.persistent;
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
+  useConfirmedCreationCancellation(sessionId, deviceId, () => focusedRef.current, () => {
+    if (!deferSendNavigationRef.current?.(goBack)) goBack();
+  });
   const currentSessionIdentityRef = useRef<SessionRemovalIdentity>({
     sessionId,
     deviceId: deviceId || null,
@@ -208,7 +210,6 @@ export function SessionTaskLayout({ children }: {
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
     return true;
   }, [navigation, deviceId, sessionId, params.resourceId]);
-  // In-place navigation has no native transitionEnd. Release after the new identity commits.
   const committedIdentity = useRef(JSON.stringify([deviceId, sessionId]));
   useEffect(() => {
     const identity = JSON.stringify([deviceId, sessionId]);

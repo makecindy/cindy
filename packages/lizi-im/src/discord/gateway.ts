@@ -22,8 +22,6 @@ type DiscordRestRequest = typeof DefaultRestOptions.makeRequest;
 const makeDiscordRequest = (request: DiscordRestRequest): DiscordRestRequest => async (url, init) => {
   if (!(init.body instanceof FormData)) return request(url, init);
 
-  // The SDK's native FormData crosses undici versions via the shared dispatcher
-  // (#5520). Encode with its own realm and keep that encoder's exact boundary.
   const response = new Response(init.body);
   const body = new Uint8Array(await response.arrayBuffer());
   const headers = new Headers(init.headers as HeadersInit);
@@ -34,13 +32,12 @@ const makeDiscordRequest = (request: DiscordRestRequest): DiscordRestRequest => 
 export interface DiscordGatewayEvents {
   onStatus(s: IMStatus): void;
   onDmMessage(m: Message): void;
-  /** 服务器文字频道 / thread 里的用户消息；是否被 @、是否在白名单由上层判定。 */
   onGuildMessage(m: Message): void;
   onButtonInteraction(i: ButtonInteraction): void;
 }
 
 export interface DiscordGateway {
-  connect(token: string): Promise<void>;
+  connect(token: string, beforeActivate?: () => void): Promise<void>;
   destroy(): Promise<void>;
   readonly client: Client | null;
   readonly appId: string;
@@ -48,10 +45,8 @@ export interface DiscordGateway {
 }
 
 export interface DiscordGatewayOptions {
-  /** Override REST transport with the option to use the SDK's original request. */
   makeRequest?: (...args: [...Parameters<DiscordRestRequest>, sdkRequest: DiscordRestRequest]) => ReturnType<DiscordRestRequest>;
   createWebSocket?: (...args: [...Parameters<WebSocketFactory>, isCurrent: () => boolean]) => ReturnType<WebSocketFactory>;
-  /** A headless host can record the fixed event label without SDK error text. */
   warn?: (label: string) => void;
 }
 
@@ -59,7 +54,6 @@ export function createDiscordGateway(ev: DiscordGatewayEvents, options: DiscordG
   return new DiscordJsGateway(ev, options);
 }
 
-/** 只接文字频道和已存在的文字 thread；语音 / 论坛 / 公告等频道类型一律不收。 */
 const GUILD_MESSAGE_CHANNEL_TYPES: ReadonlySet<number> = new Set([
   ChannelType.GuildText,
   ChannelType.PublicThread,
@@ -71,7 +65,6 @@ export function isGuildMessageChannelType(type: number): boolean {
   return GUILD_MESSAGE_CHANNEL_TYPES.has(type);
 }
 
-/** 普通消息与回复才算用户发言；入群、置顶、斜杠命令回执等系统类消息不起轮次。 */
 export function isUserAuthoredMessageType(type: number): boolean {
   return type === MessageType.Default || type === MessageType.Reply;
 }
@@ -122,6 +115,7 @@ export function connectedStatusForBotTag(botTag: string): IMStatus {
 class DiscordJsGateway implements DiscordGateway {
   #client: Client | null = null;
   #connectPromise: Promise<void> | null = null;
+  #pendingActivation: Client | null = null;
   #appId = '';
   #botTag = '';
   #dedup = createDedup(DEDUP_CAPACITY);
@@ -130,18 +124,18 @@ class DiscordJsGateway implements DiscordGateway {
   constructor(private readonly ev: DiscordGatewayEvents, private readonly options: DiscordGatewayOptions) {}
 
   get client(): Client | null {
-    return this.#client;
+    return this.#pendingActivation ? null : this.#client;
   }
 
   get appId(): string {
-    return this.#appId;
+    return this.#pendingActivation ? '' : this.#appId;
   }
 
   get botTag(): string {
-    return this.#botTag;
+    return this.#pendingActivation ? '' : this.#botTag;
   }
 
-  async connect(token: string): Promise<void> {
+  async connect(token: string, beforeActivate?: () => void): Promise<void> {
     if (this.#connectPromise) return this.#connectPromise;
     if (this.#client?.isReady()) return;
 
@@ -151,21 +145,16 @@ class DiscordJsGateway implements DiscordGateway {
     const makeRequest = this.options.makeRequest;
     const sdkRequest: DiscordRestRequest = (url, init) => DefaultRestOptions.makeRequest(url, init);
     const client: Client = new Client({
-      // GuildMessages 是标准 intent（不要 MessageContent 特权 intent）：服务器里只有
-      // @ 到机器人的消息才带正文，正好对应「@ 召唤」，其余消息不会被收集。
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.DirectMessages,
       ],
       partials: [Partials.Channel],
-      // 频道里是公共场合：模型或用户文本里的 @everyone / @here / 角色 / 用户都不得真的提醒别人。
       allowedMentions: { parse: [], repliedUser: false },
       rest: { makeRequest: makeDiscordRequest(makeRequest ? (url, init) => makeRequest(url, init, sdkRequest) : sdkRequest) },
       ...(createWebSocket && { ws: {
         buildStrategy: manager => {
-          // discord.js forwards buildStrategy but filters custom options before constructing its manager.
-          // WorkerShardingStrategy serializes its options and cannot transfer this function.
           const strategy = DefaultWebSocketManagerOptions.buildStrategy(manager);
           if (!(strategy instanceof SimpleShardingStrategy)) throw new Error('Discord Gateway socket factory requires SimpleShardingStrategy');
           manager.options.createWebSocket = (url, options) => createWebSocket(url, options, () => this.#client === client);
@@ -174,16 +163,28 @@ class DiscordJsGateway implements DiscordGateway {
       } }),
     });
     this.#client = client;
+    this.#pendingActivation = beforeActivate ? client : null;
     this.#dedup = createDedup(DEDUP_CAPACITY);
     this.#bindClient(client);
 
     const connectPromise = client
       .login(token)
-      .then(() => undefined)
-      .catch((error: unknown) => {
+      .then(() => {
+        if (!beforeActivate) return;
+        if (this.#client !== client) throw new Error('Discord Gateway connection changed');
+        beforeActivate();
+        this.#pendingActivation = null;
+        if (this.#botTag) this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
+      })
+      .catch(async (error: unknown) => {
         if (this.#client === client) {
-          this.ev.onStatus(mapDiscordLoginErrorToStatus(error));
-          this.#client = null;
+          if (beforeActivate) {
+            await this.destroy().catch(() => undefined);
+            if (!this.#client) this.ev.onStatus(mapDiscordLoginErrorToStatus(error));
+          } else {
+            this.ev.onStatus(mapDiscordLoginErrorToStatus(error));
+            this.#client = null;
+          }
         }
         throw error;
       })
@@ -200,6 +201,7 @@ class DiscordJsGateway implements DiscordGateway {
   async destroy(): Promise<void> {
     const client = this.#client;
     this.#client = null;
+    this.#pendingActivation = null;
     this.#connectPromise = null;
     this.#terminalGatewayCode = null;
     this.#appId = '';
@@ -215,11 +217,11 @@ class DiscordJsGateway implements DiscordGateway {
       this.#terminalGatewayCode = null;
       this.#appId = readyClient.application?.id ?? readyClient.user.id;
       this.#botTag = readyClient.user.tag;
-      this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
+      if (this.client === client) this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
     });
 
     client.on(Events.MessageCreate, (message) => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       if (message.author.id === client.user?.id || message.author.bot) return;
       const channelType = message.channel.type;
       if (channelType === ChannelType.DM) {
@@ -238,12 +240,11 @@ class DiscordJsGateway implements DiscordGateway {
     });
 
     client.on(Events.InteractionCreate, async (interaction) => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       if (!interaction.isButton()) return;
       try {
         await interaction.deferUpdate();
       } catch {
-        // The 3s ACK may already be gone; keep the gateway alive either way.
       }
       if (this.#client !== client) return;
       this.ev.onButtonInteraction(interaction);
@@ -256,23 +257,23 @@ class DiscordJsGateway implements DiscordGateway {
       this.#handleClientError(client, `shard error shard=${shardId}`, error);
     });
     client.on(Events.ShardDisconnect, (event) => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       this.#terminalGatewayCode = event.code === 4004 || event.code === 4013 || event.code === 4014
         ? event.code : null;
       this.ev.onStatus(mapDiscordCloseCodeToStatus(event.code));
     });
     client.on(Events.ShardReconnecting, () => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       this.ev.onStatus(this.#terminalGatewayCode
         ? mapDiscordCloseCodeToStatus(this.#terminalGatewayCode)
         : { kind: 'connecting' });
     });
     client.on(Events.ShardResume, () => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
     });
     client.on(Events.ShardReady, () => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
     });
   }
@@ -284,14 +285,12 @@ class DiscordJsGateway implements DiscordGateway {
       if (this.options.warn) this.options.warn(label);
       else log.warn(`${label}: ${errorMessage(error)}`);
     } catch {
-      // Logging should never make an EventEmitter error handler throw.
     }
 
     try {
       this.ev.onStatus(terminalDiscordGatewayStatus(error) ??
         (this.#terminalGatewayCode ? mapDiscordCloseCodeToStatus(this.#terminalGatewayCode) : { kind: 'connecting' }));
     } catch {
-      // Keep transient Discord client errors non-fatal even if the host callback fails.
     }
   }
 }

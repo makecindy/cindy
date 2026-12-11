@@ -1,7 +1,3 @@
-/**
- * 群设置入口。共享群（Chat Server）走 ChatGroupSettingsSheet：直连时读写账号自己的聊天服务，
- * 经电脑打开时只做电脑支持的几项；早期的本地群仍用下面原有的电脑资源协议。
- */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { Ellipsis, Folder, Plus } from 'lucide-react-native';
@@ -42,9 +38,7 @@ type SettingsProps = {
   visible: boolean;
   onMask?(): void;
   onMentionHistory?(): void;
-  /** The personal AI 代答 state, shown on the shared group's settings. */
   mask?: GroupPersonalMask;
-  /** The screen talks to the chat service directly (no computer in between). */
   readOnly?: boolean;
   group: BotGroupRemoteChatData;
   host: RemoteResourceHostTarget;
@@ -53,7 +47,6 @@ type SettingsProps = {
   act: Act;
   onClose(): void;
   onClosed?(): void;
-  /** The group is gone; the screen leaves once the sheet has closed. */
   onDeleted(): void;
   onRefresh?(): void;
 };
@@ -66,13 +59,10 @@ export function BotGroupSettingsSheet(props: SettingsProps) {
     : <ChatGroupSettingsSheet key={key} {...props} />;
 }
 
-/** Direct server groups use the same account connection for chat and settings. */
 function DirectGroupSettings(props: SettingsProps) {
   const management = useBotGroupSettingsManagement(props.group, props.visible);
-  // Settings reads contain metadata only; execution activity stays with the live chat subscription.
   const group = management.group ? { ...management.group, round: props.group.round } : management.shown;
   const lookup = useBotGroupIdentities('');
-  // Settings writes refresh the chat like lifecycle actions do.
   const refreshing = { ...management, act: async (...args: Parameters<typeof management.act>) => {
     const receipt = await management.act(...args); props.onRefresh?.(); return receipt;
   } };
@@ -81,7 +71,6 @@ function DirectGroupSettings(props: SettingsProps) {
     act={async (action, input) => { const receipt = await props.act(action, input); props.onRefresh?.(); return receipt; }} />;
 }
 
-/** An early local group run by one computer. */
 function BotGroupSettingsContent({ visible, group, host, identityFor, online, act, onClose, onClosed, onDeleted, readOnly = false }: SettingsProps) {
   const { t, i18n } = useTranslation();
   const { accountGeneration } = useAuth();
@@ -102,7 +91,6 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
   const teammates = useHostTeammates(host, visible && picking && !readOnly);
   const choices = teammates.rows.map(row => ({ id: row.item.ref.id, name: resolveRemoteText(row.item.display.title, i18n.language), avatar: row.item.display.avatar }));
 
-  // Follow renames that land from the computer while the field is not being edited.
   useEffect(() => { if (!nameFocused.current && !nameDirty.current) setName(group.name); }, [group.name]);
   useEffect(() => { if (!visible) { setPicking(false); setErrors({}); } }, [visible]);
 
@@ -121,7 +109,6 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
     setErrors((current) => ({ ...current, [section]: undefined }));
     try {
       await act(actionId, input);
-      // Deletion reports success to the owning screen even if this sheet unmounted.
       return true;
     } catch (error) {
       if (active.current === captured) setErrors((current) => ({ ...current, [section]: botGroupActionErrorText(t, error, fallbackKey) }));
@@ -322,7 +309,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   rowMeta: { flexShrink: 0, color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   flex: { flex: 1 },
   inactive: { opacity: 0.6 },
-  // The body already supplies the disabled opacity; avoid dimming segmented controls twice.
   inheritedInactive: { opacity: 1 },
   addMark: { width: BOT_GROUP_ROW_AVATAR_SIZE, height: BOT_GROUP_ROW_AVATAR_SIZE, borderRadius: radius.pill, borderWidth: 1,
     borderStyle: 'dashed', borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center' },

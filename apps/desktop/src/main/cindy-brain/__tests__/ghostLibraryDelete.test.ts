@@ -15,6 +15,7 @@ import {
 import { GhostManager } from '../GhostManager.js';
 import { GhostMutationCoordinator } from '../ghostMutationCoordinator.js';
 import { assertLibraryMetaOwner, LibraryBindingStore, relocateLibraryMetaOwner } from '../libraryBinding.js';
+import { isMainShellWindowUrl } from '../scheduleSlot.js';
 import { trashGhostLibrary } from '../libraryTrash.js';
 
 function deferred<Value>() {
@@ -57,8 +58,8 @@ function harness() {
   const removeBinding = vi.spyOn(binding, 'removeBinding');
   const disposeGhost = vi.fn(async () => {});
   const checkMeta = vi.fn(assertLibraryMetaOwner);
-  const dialog = deferred<{ response: number }>();
-  const showMessageBox = vi.fn(() => dialog.promise);
+  const confirmDialog = deferred<boolean>();
+  const requestHostGhostConfirm = vi.fn(() => confirmDialog.promise);
   const setRelocating = vi.fn();
   const api = loadDelete({
     path, ghostInstallApprovalToken, deliveryNamespaceFields, installedGhostMutationTargetToken,
@@ -71,7 +72,7 @@ function harness() {
     ownerScopedUserDataPath: userPath, trashGhostLibrary,
     refreshMivoLibraryExtraDirGrant: async () => {}, assertTrustedAppRendererEvent: () => {},
     throwIpcError: (code: string, message: string) => { throw new Error(code + ': ' + message); },
-    BrowserWindow: { fromWebContents: () => ({}) }, dialog: { showMessageBox },
+    requestHostGhostConfirm,
     t: (key: string) => key, log: { info: vi.fn(), warn: vi.fn() },
   });
   const createLibrary = (id = 'helper', contents = 'organization data') => {
@@ -83,9 +84,9 @@ function harness() {
   };
   const root = createLibrary();
   return { ...api, state, ghost, manager, binding, removeBinding, disposeGhost, checkMeta,
-    dialog, showMessageBox, setRelocating, coordinator, createLibrary, root, userPath,
+    confirmDialog, requestHostGhostConfirm, setRelocating, coordinator, createLibrary, root, userPath,
     setGhosts: (next: InstalledGhost[]) => { ghosts = next; },
-    invoke: () => api.handler({ sender: {} }, 'helper'),
+    invoke: () => api.handler({ sender: { id: 7 } }, 'helper'),
     unchanged: () => {
       expect(fs.readFileSync(path.join(root, 'data.txt'), 'utf8')).toBe('organization data');
       expect(removeBinding).not.toHaveBeenCalled();
@@ -101,14 +102,25 @@ describe('Library delete Host confirmation', () => {
   it('does not apply organization confirmation to a root that reuses its physical key', async () => {
     const run = harness();
     const deleting = run.invoke();
-    expect(run.showMessageBox.mock.calls[0]).toBeDefined();
+    expect(run.requestHostGhostConfirm).toHaveBeenCalledWith(
+      {
+        ghostId: 'helper',
+        ghostName: 'Organization helper',
+        title: 'settings.ghosts.library.deleteConfirmTitle',
+        body: 'settings.ghosts.library.deleteConfirmDescription',
+        confirmText: 'settings.ghosts.library.deleteConfirmText',
+        cancelText: 'settings.ghosts.library.cancel',
+        danger: true,
+      },
+      7,
+    );
     const orgId = '_ns__acme__helper';
     fs.renameSync(run.root, run.userPath('libraries', orgId));
     await relocateLibraryMetaOwner(run.userPath('libraries', orgId), 'helper', orgId);
     const organization = { ...run.ghost(), dir: run.userPath('ghosts', '_ns', 'acme', 'helper') };
     run.setGhosts([run.ghost(null, 'new-root'), organization]);
     run.createLibrary('helper', 'root data');
-    run.dialog.resolve({ response: 0 });
+    run.confirmDialog.resolve(true);
     await expect(deleting).rejects.toThrow(/重新确认/);
     expect(fs.readFileSync(path.join(run.root, 'data.txt'), 'utf8')).toBe('root data');
     expect(fs.readFileSync(run.userPath('libraries', orgId, 'data.txt'), 'utf8')).toBe('organization data');
@@ -122,7 +134,7 @@ describe('Library delete Host confirmation', () => {
     if (change === 'receipt') run.setGhosts([run.ghost('acme', 'replacement')]);
     if (change === 'owner') run.state.owner = { ...run.state.owner, generation: 2 };
     if (change === 'boundary') run.state.pending = true;
-    run.dialog.resolve({ response: 0 });
+    run.confirmDialog.resolve(true);
     await expect(deleting).rejects.toThrow();
     run.unchanged();
     await run.coordinator.waitForIdle();
@@ -135,7 +147,7 @@ describe('Library delete Host confirmation', () => {
     const competing = run.manager.runExclusiveMutation(async () => { entered.resolve(); await release.promise; });
     await entered.promise;
     const deleting = run.invoke();
-    run.dialog.resolve({ response: 0 });
+    run.confirmDialog.resolve(true);
     await Promise.resolve();
     run.setGhosts([run.ghost(null, 'replacement')]);
     release.resolve();
@@ -157,7 +169,7 @@ describe('Library delete Host confirmation', () => {
       await assertLibraryMetaOwner(root, id); await pause();
     });
     const deleting = run.invoke();
-    run.dialog.resolve({ response: 0 });
+    run.confirmDialog.resolve(true);
     await entered.promise;
     run.setGhosts([run.ghost(null, 'replacement')]);
     release.resolve();
@@ -176,7 +188,7 @@ describe('Library delete Host confirmation', () => {
       return rename(...args);
     });
     const deleting = run.invoke();
-    run.dialog.resolve({ response: 0 });
+    run.confirmDialog.resolve(true);
     await entered.promise;
     const mutate = vi.fn(() => run.setGhosts([run.ghost(null, 'replacement')]));
     const competing = run.manager.runExclusiveMutation(async () => { mutate(); });
@@ -194,7 +206,7 @@ describe('Library delete Host confirmation', () => {
     if (approval === 'orphan') run.setGhosts([]);
     else if (approval !== 'approved') run.setGhosts([{ ...run.ghost(), approval: { state: approval } }]);
     const deleting = run.invoke();
-    run.dialog.resolve({ response: 0 });
+    run.confirmDialog.resolve(true);
     await expect(deleting).resolves.toEqual({ ok: true });
     expect(fs.existsSync(run.root)).toBe(false);
     const names = fs.readdirSync(run.userPath('libraries-trash'));
@@ -207,7 +219,7 @@ describe('Library delete Host confirmation', () => {
     run.setGhosts(approval === 'orphan' ? [] : [{ ...run.ghost(), approval: { state: approval } }]);
     const deleting = run.invoke();
     run.setGhosts([run.ghost(null, 'replacement')]);
-    run.dialog.resolve({ response: 0 });
+    run.confirmDialog.resolve(true);
     await expect(deleting).rejects.toThrow(/重新确认/);
     run.unchanged();
   });
@@ -222,9 +234,202 @@ describe('Library delete Host confirmation', () => {
   it('does not start cleanup when the user cancels', async () => {
     const run = harness();
     const deleting = run.invoke();
-    run.dialog.resolve({ response: 1 });
+    run.confirmDialog.resolve(false);
     await expect(deleting).resolves.toEqual({ ok: false, cancelled: true });
     expect(run.disposeGhost).not.toHaveBeenCalled();
     run.unchanged();
+  });
+});
+
+const loadReattachDialogs = createGhostProductionCallbacks<{
+  confirmLegacyLibraryReattach: (plugin: {
+    ghostId: string;
+    namespace: string | null;
+    pluginId: string;
+    name: string;
+    iconDataUrl?: string;
+  }) => Promise<boolean>;
+  selectGhostConfirmWindow: (targetWebContentsId?: number) => unknown;
+  reattachHandler: (
+    event: { sender: { id: number } },
+    id: string,
+  ) => Promise<{ ok: boolean; cancelled?: boolean; message?: string }>;
+}>({
+  functions: ['confirmLegacyLibraryReattach', 'isGhostConfirmHostWindowUrl', 'selectGhostConfirmWindow'],
+  callbacks: { reattachHandler: ['ipcMain.handle', 'ghosts:library-reattach-legacy'] },
+});
+
+describe('Library legacy reattach Cindy dialogs', () => {
+  it('asks via Cindy host confirm dialog on market install reattach, restoring a minimized hidden shell and returning false when no host window exists', async () => {
+    const requestHostGhostConfirm = vi.fn(async () => true);
+    const restore = vi.fn();
+    const show = vi.fn();
+    const focus = vi.fn();
+    let minimized = false;
+    let visible = true;
+    const hostWindow = {
+      isDestroyed: () => false,
+      isVisible: () => visible,
+      isMinimized: () => minimized,
+      restore,
+      show,
+      focus,
+      webContents: { id: 18, getURL: () => 'http://localhost:5176/#/' },
+    };
+    let allWindows = [hostWindow];
+    const userPath = (...parts: string[]) => path.join(directory, 'owner', ...parts);
+    fs.mkdirSync(userPath('libraries', 'xd-feishu'), { recursive: true });
+    const api = loadReattachDialogs({
+      fs,
+      isValidGhostId: () => true,
+      isMainShellWindowUrl,
+      getGhostManager: () => ({ canOfferBareReclaim: () => true }),
+      getNamespaceMigrationHost: () => ({ canReclaimLegacyBareInstance: () => false }),
+      ownerScopedUserDataPath: userPath,
+      getGhostLibraryBindingStore: () => ({ getBinding: async () => null }),
+      mainShellWindows: () => allWindows,
+      BrowserWindow: {
+        getAllWindows: () => allWindows,
+        getFocusedWindow: () => (visible && !minimized ? hostWindow : null),
+      },
+      isTrustedAppRendererWindow: (window: unknown) => window === hostWindow,
+      requestHostGhostConfirm,
+      t: (key: string) => key,
+    });
+
+    await expect(
+      api.confirmLegacyLibraryReattach({
+        ghostId: 'xd-feishu',
+        namespace: 'xd',
+        pluginId: 'plugin-feishu',
+        name: 'XD Feishu',
+      }),
+    ).resolves.toBe(true);
+    expect(requestHostGhostConfirm).toHaveBeenCalledWith(
+      {
+        ghostId: 'xd-feishu',
+        ghostName: 'XD Feishu',
+        title: 'settings.ghosts.library.reattachTitle',
+        body: 'settings.ghosts.library.reattachDescription',
+        confirmText: 'settings.ghosts.library.reattachConfirm',
+        cancelText: 'settings.ghosts.library.reattachSkip',
+        danger: false,
+      },
+      18,
+    );
+    expect(restore).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    minimized = true;
+    visible = false;
+    requestHostGhostConfirm.mockClear();
+    await expect(
+      api.confirmLegacyLibraryReattach({
+        ghostId: 'xd-feishu',
+        namespace: 'xd',
+        pluginId: 'plugin-feishu',
+        name: 'XD Feishu',
+      }),
+    ).resolves.toBe(true);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(requestHostGhostConfirm).toHaveBeenCalledTimes(1);
+
+    allWindows = [];
+    requestHostGhostConfirm.mockClear();
+    await expect(
+      api.confirmLegacyLibraryReattach({
+        ghostId: 'xd-feishu',
+        namespace: 'xd',
+        pluginId: 'plugin-feishu',
+        name: 'XD Feishu',
+      }),
+    ).resolves.toBe(false);
+    expect(requestHostGhostConfirm).not.toHaveBeenCalled();
+  });
+
+  it('asks via Cindy host confirm dialog for settings legacy reattach including unknown provenance warning', async () => {
+    const requestHostGhostConfirm = vi.fn(async () => false);
+    const reattachLegacyLibraryForActiveOwner = vi.fn(async () => ({ ok: true as const }));
+    const api = loadReattachDialogs({
+      assertTrustedAppRendererEvent: () => {},
+      isGhostInstanceId,
+      throwIpcError: (code: string, message: string) => { throw new Error(`${code}: ${message}`); },
+      captureGhostMutationOwner: () => ({ scope: 'owner:1' }),
+      ghostLibraryDeleteTargetFor: () => ({ key: '_ns__xd__xd-feishu' }),
+      findGhostForInstanceId: () => ({
+        manifest: { name: 'XD Feishu' },
+        iconDataUrl: 'data:image/png;base64,ICON',
+      }),
+      findLegacyLibraryCandidate: async () => ({ kind: 'candidate', provenance: 'unknown' }),
+      requestHostGhostConfirm,
+      beginGhostMutation: () => () => {},
+      reattachLegacyLibraryForActiveOwner,
+      LibrarySwapNeedsRestartError: class extends Error {},
+      t: (key: string) => key,
+      log: { warn: vi.fn() },
+    });
+
+    await expect(api.reattachHandler({ sender: { id: 25 } }, '_ns__xd__xd-feishu')).resolves.toEqual({
+      ok: false,
+      cancelled: true,
+    });
+    expect(requestHostGhostConfirm).toHaveBeenCalledWith(
+      {
+        ghostId: '_ns__xd__xd-feishu',
+        ghostName: 'XD Feishu',
+        iconDataUrl: 'data:image/png;base64,ICON',
+        title: 'settings.ghosts.library.legacyReattachConfirmTitle',
+        body: 'settings.ghosts.library.legacyReattachConfirmDescription\n\nsettings.ghosts.library.legacyReattachUnknownSource',
+        confirmText: 'settings.ghosts.library.legacyReattachConfirmText',
+        cancelText: 'settings.ghosts.library.cancel',
+        danger: false,
+      },
+      25,
+    );
+    expect(reattachLegacyLibraryForActiveOwner).not.toHaveBeenCalled();
+
+    requestHostGhostConfirm.mockResolvedValueOnce(true);
+    await expect(api.reattachHandler({ sender: { id: 25 } }, '_ns__xd__xd-feishu')).resolves.toEqual({
+      ok: true,
+    });
+    expect(reattachLegacyLibraryForActiveOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it('targets a trusted secondary session window before falling back to main shell windows and ignores sidebar windows', () => {
+    const mainShell = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      webContents: { id: 10, getURL: () => 'http://localhost:5176/#/settings' },
+    };
+    const secondarySession = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      webContents: { id: 25, getURL: () => 'http://localhost:5176/?secondaryWindow=1#/settings' },
+    };
+    const sidebarWindow = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      webContents: { id: 30, getURL: () => 'http://localhost:5176/?sidebarWindow=1#/sidebar-window' },
+    };
+    const api = loadReattachDialogs({
+      isMainShellWindowUrl,
+      mainShellWindows: () => [mainShell],
+      BrowserWindow: {
+        getAllWindows: () => [mainShell, secondarySession, sidebarWindow],
+        getFocusedWindow: () => mainShell,
+      },
+      isTrustedAppRendererWindow: (window: unknown) =>
+        window === mainShell || window === secondarySession || window === sidebarWindow,
+    });
+
+    expect(api.selectGhostConfirmWindow(25)).toBe(secondarySession);
+    expect(api.selectGhostConfirmWindow(30)).toBe(mainShell);
+    expect(api.selectGhostConfirmWindow()).toBe(mainShell);
   });
 });

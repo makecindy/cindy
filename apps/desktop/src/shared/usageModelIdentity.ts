@@ -2,9 +2,9 @@ const VENDOR_ID_PREFIX =
   /^(?:chatgpt|codex|openai-codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
 
 const TRAILING_VERSION_OR_TIER = /(?:-(?:20\d{6}|\d{4})|:(?:free|thinking|fast|beta|batch|auto))$/i;
-// Identity-changing transforms are fallbacks, applied only after local catalog lookup.
+export const MODEL_CONTEXT_WINDOW_SUFFIX = /\[\d+[km]\]$/i;
 const MODEL_ID_TRANSFORMS = [
-  [/\[\d+[km]\]$/i, ''],
+  [MODEL_CONTEXT_WINDOW_SUFFIX, ''],
   [/^x-ai\//i, 'xai/'],
   [/^(?:global|us|eu|jp|au|ap)\./i, ''],
   [/^(?:anthropic|meta|amazon|cohere|mistral|deepseek|ai21|twelvelabs|writer)\./i, ''],
@@ -35,7 +35,6 @@ export function* modelCandidates(initial: string[], mode: 'aliases' | 'all' = 'a
   }
 }
 
-/** Policy matching never unwraps local BYOK identifiers. Only catalog members can leave the client. */
 export function publicUsagePolicyModel(models: ReadonlySet<string>, raw: string): string | undefined {
   const exact = raw.trim();
   if (!exact || exact.length > 512 || /(?:^|\/)byok-/i.test(exact)) return;
@@ -46,7 +45,6 @@ export function publicUsagePolicyModel(models: ReadonlySet<string>, raw: string)
     choices.map(value => value.replace(/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)-(\d+)/i, '$1.$2'))
       .find(value => !value.includes('/') && models.has(value)) ??
     choices.find(value => models.has(value));
-  // Prefer the same edition before looking for a compatible base model.
   const sameEdition = match([...modelCandidates(initial, 'aliases')]);
   if (sameEdition) return sameEdition;
   if (models.has(exact)) return exact;

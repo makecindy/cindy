@@ -5,13 +5,14 @@ import { ProjectNode } from '../../../src/renderer/features/cc-agent/sidebar/sec
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import { ProjectIcon } from '../../../src/renderer/features/cc-agent/sidebar/ProjectIcon';
 setDataOwnerGeneration('fixture', 1);
 const noop = () => {};
 const examples = [
   ['Cindy', null, ['完善项目设置界面，让桌面和手机保持一致', '检查手机端交互']],
-  ['移动客户端', 'symbol:Smartphone:blue', ['适配窄屏布局']],
+  ['移动客户端', ctx.data.gradient ? 'symbol:Smartphone:gradient-ocean' : 'symbol:Smartphone:blue', ['适配窄屏布局']],
   ['设计规范', '🎨', ['整理组件与间距规范']],
-  ['品牌网站', 'text:CY:blue', ['更新首页文案']],
+  ['品牌网站', ctx.data.gradient ? 'text:CY:peach' : 'text:CY:blue', ['更新首页文案']],
   ['工具库', null, ['整理开发脚本']],
 ] as const;
 const projects = examples.map(([name, icon, tasks], i) => ({
@@ -34,6 +35,11 @@ function Preview() {
   </aside>;
   return <aside className="bg-sidebar text-foreground min-h-screen p-3" data-ui-page-subject>
     <div className="px-3 pb-3 pt-2 text-13 text-[var(--sidebar-list-muted)]">项目</div>
+    {ctx.data.gradient && <div data-gradient-icon-row className="flex items-center gap-2 px-3 pb-3 text-13">
+      <ProjectIcon value="symbol:Folder:gradient-ocean" projectKey="local:/Projects/移动客户端" projectName="移动客户端" automaticEnabled={false} />
+      <ProjectIcon value="text:CY:peach" projectKey="local:/Projects/品牌网站" projectName="品牌网站" automaticEnabled={false} />
+      <span>项目图标</span>
+    </div>}
     <div className="flex flex-col gap-1">{projects.map(project => <ProjectNode key={project.projectKey} project={project}
       statusFilter="active" isCollapsed={collapsed.has(project.projectKey)} parentSectionCollapsed={false}
       activeSessionId="demo-0-0" runningSessionIds={new Set()} attachedSessionIds={new Set()} notifications={new Set()}
@@ -47,7 +53,7 @@ function Preview() {
 }
 void mountPage({route:'/cc-agent', host:{localDb:{
   sessions:{get: async (id:string)=>sessions.find(s=>s.id===id)},
-  projectAliases:{snapshot:async()=>({aliases:[],icons:Object.fromEntries(examples.filter(e=>e[1]).map(([name,icon])=>[`local:/Projects/${name}`,icon])),platform:'darwin',settingsSupported:true,settingsVersion:5,ownerStamp:{dataOwnerId:'fixture',ownerGeneration:1}}),onChanged:subscription('projectInfoChanged'),
+  projectAliases:{snapshot:async()=>({aliases:[],icons:Object.fromEntries(examples.filter(e=>e[1]).map(([name,icon])=>[`local:/Projects/${name}`,icon])),platform:'darwin',settingsSupported:true,settingsVersion:11,ownerStamp:{dataOwnerId:'fixture',ownerGeneration:1}}),onChanged:subscription('projectInfoChanged'),
     iconImage:async()=>ctx.data.avatarData as string,
     autoIcon:async(input:{projectKey:string})=>({image:input.projectKey==='local:/Projects/Cindy'?ctx.data.avatarData:null,source:'assets/icon.png',kind:'local',candidate:false})}
 }},render:()=> <WorktreeProvider><Preview /></WorktreeProvider>});

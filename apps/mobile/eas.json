@@ -11,7 +11,8 @@
       "ios": { "resourceClass": "m-medium" },
       "env": {
         "EXPO_PUBLIC_CINDY_AUTH_REGION": "cn",
-        "XDT_SKIP_AGENT_BIN_INSTALL": "1"
+        "XDT_SKIP_AGENT_BIN_INSTALL": "1",
+        "CINDY_MOBILE_CARPLAY": "1"
       }
     },
     "testflight": {
@@ -29,7 +30,8 @@
       "ios": { "resourceClass": "m-medium" },
       "env": {
         "EXPO_PUBLIC_CINDY_AUTH_REGION": "global",
-        "XDT_SKIP_AGENT_BIN_INSTALL": "1"
+        "XDT_SKIP_AGENT_BIN_INSTALL": "1",
+        "CINDY_MOBILE_CARPLAY": "1"
       }
     },
     "testflight-global": {

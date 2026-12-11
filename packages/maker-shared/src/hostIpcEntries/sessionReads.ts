@@ -1,0 +1,53 @@
+import type { HostIpcEntry } from '../hostIpcRegistry.js';
+
+const read = {
+  contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer', access: 'read',
+} as const;
+const ids = (maxItems: number) => [{ type: 'array', items: { type: 'string', nonBlank: true }, maxItems }] as const;
+
+const number = { type: 'number' } as const;
+const string = { type: 'string' } as const;
+const boolean = { type: 'boolean' } as const;
+const optionalNumber = { ...number, optional: true } as const;
+const categories = ['user', 'assistant', 'tools', 'media'] as const;
+
+export const SESSION_READS_IPC: readonly HostIpcEntry[] = [
+  { ...read, channel: 'local-db:sessions:get-many', params: ids(32), result: { type: 'array', items: { type: 'json' } } },
+  { ...read, channel: 'local-db:sessions:interrupted-awaiting-answer', params: [],
+    result: { type: 'array', items: { type: 'object', properties: {
+      sessionId: { type: 'string' },
+      askClientId: { type: 'string' },
+    } } } },
+  { ...read, channel: 'local-db:sessions:resolve-references', params: ids(200),
+    result: { type: 'array', items: { type: 'object', properties: {
+      sessionId: { type: 'string' },
+      state: { type: 'string', enum: ['available', 'deleted', 'missing'] },
+      status: { type: 'string', optional: true },
+      title: { type: 'string', optional: true },
+      agentKind: { type: 'string', optional: true },
+      agentDeviceId: { type: 'string', nullable: true, optional: true },
+    } } } },
+  { ...read, channel: 'local-db:sessions:startup-auto-resume-summary', params: [],
+    result: { type: 'object', properties: {
+      mode: { type: 'string', enum: ['resumed', 'waiting-network', 'disabled', 'none'] },
+      count: { type: 'number', integer: true },
+    } } },
+  { ...read, channel: 'maker:get-context-breakdown', nativeOnly: true,
+    params: [{ type: 'string', nonBlank: true }, { type: 'object', nullable: true, optional: true,
+      properties: { reportedContextTokens: optionalNumber, reportedContextWindow: optionalNumber } }],
+    result: { type: 'object', nullable: true, properties: {
+      sessionId: string, reportedContextTokens: number, reportedContextWindow: number,
+      estimatedVisibleTokens: number, totalBasisTokens: number, messageCount: number,
+      hasTruncatedToolResults: boolean, hasContextRebuild: boolean, computedAt: number,
+      categories: { type: 'array', items: { type: 'object', properties: {
+        key: { type: 'string', enum: [...categories, 'unattributed'] }, estimatedTokens: number,
+        share: number, itemCount: number,
+      } } },
+      topItems: { type: 'array', maxItems: 5, items: { type: 'object', properties: {
+        clientId: string, category: { type: 'string', enum: categories }, role: string, label: string,
+        preview: string, estimatedTokens: number, share: number, createdAt: number, mediaCount: optionalNumber,
+        truncated: { ...boolean, optional: true },
+      } } },
+    } },
+  },
+];

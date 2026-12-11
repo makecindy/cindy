@@ -3,7 +3,6 @@ export default {
   name: 'teammate-process', entry: './process-fixture.tsx', viewport: { width: 720, height: 850 },
   stubs: {
     'src/renderer/components/chat/GhostToolCard': 'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
-    // Only replace fixture media transport; the actual image/video/audio cards render.
     'src/renderer/hooks/useRemoteMediaUrl': { partial: "export const useRemoteMediaUrl = (url) => url.includes('://fixture/') ? (url.startsWith('xdt-image:') ? \"data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22160%22 height=%22240%22%3E%3Crect width=%22160%22 height=%22240%22 fill=%22%23888%22/%3E%3C/svg%3E\" : url.startsWith('xdt-video:') ? \"data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJnEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggJR7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjIuMy4xMDBXQYxMYXZmNjIuMy4xMDBEiYhAaQAAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WI5u85iR3IihWcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JCwgaC6gVqagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYyLjMuMTAwc3PWY8CLY8WI5u85iR3IihVnyKFFo4dFTkNPREVSRIeUTGF2YzYyLjExLjEwMCBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjIwMDAwMDAwMAAfQ7Z1QKjngQCju4EAAIBQBQCdASqgAFoAAEcIhYWIhYSIAgIABigSbvz16MvEc9ejLxHPXoy8Rz16MvEc9ejLxGUA/mgAo5iBACgAEQIABRCsABgAGFgv9AAIgIEAAACjmIEAUAARAgAFEKwAGAAYWC/0AAiAgQAAAKOYgQB4ABECAAUQrAAYABhYL/QACICBAAAAo5iBAKAAEQIABRCsABgAGFgv9AAIgIEAAAAcU7trkbuPs4EAt4r3gQHxggGj8IED\" : \"data:audio/wav;base64,UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==\") : url;" },
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });' },
@@ -180,14 +179,10 @@ export default {
       return;
     }
     if (ui.data.disclosure) {
-      // Browser integration: a long history plus an expanded tail reproduces
-      // scroll-range clamping. Sample animation frames; endpoint screenshots
-      // alone missed the one-frame jumps in the user's recording.
       if (!ui.data.reduced) await page.emulateMedia({ reducedMotion: 'no-preference' });
       const heading = page.locator('[data-teammate-process] > button').last();
       const scroll = page.locator('[data-scroll-container]');
       await heading.waitFor();
-      // Start with an expanded process at the actual scroll boundary, as in the recording.
       if (await heading.getAttribute('aria-expanded') === 'false') await heading.click();
       await page.evaluate(() => new Promise(resolve => {
         const start = performance.now();
@@ -257,8 +252,6 @@ export default {
         assert.equal(await page.getByText(await ui.t('chat.newMessageIndicator.label', { count: 0 }), { exact: true }).count(), 0, 'The departing unread indicator keeps its last count instead of flashing zero');
       }
       await ui.capture('follow-restored');
-      // #9249 r4501358984: End at the reserved tail has no native movement to
-      // restore following. Use real heading focus/keys and subsequent DOM growth.
       for (const key of ['End', 'Control+End']) {
         if (await heading.getAttribute('aria-expanded') === 'false') await sampleToggle(heading, `${key}-expand`);
         await scroll.evaluate(root => { root.scrollTop = root.scrollHeight; });
@@ -285,8 +278,6 @@ export default {
       }
       return;
     }
-    // Browser integration: the existing static stream cases never changed deferred.loading.
-    // A single visible note plus a detail refresh previously added a spinner row and shifted content.
     if (ui.data.refresh) {
       const journal = page.locator('[data-teammate-process]');
       const heading = journal.locator(':scope > button');
@@ -310,9 +301,6 @@ export default {
       assert.equal((await journal.boundingBox()).height, height);
       return;
     }
-    // Layout regression tier: the full MessageStream must align confirmed
-    // deliverables with its reply. Card-only jsdom tests cannot measure columns.
-    // Minimal failure: one assistant avatar followed by a generated file.
     if (ui.case.startsWith('artifacts-')) {
       const artifacts = page.getByTestId('bot-generated-artifacts');
       if (ui.case === 'artifacts-missing') {
@@ -333,9 +321,6 @@ export default {
         return;
       }
       if (ui.case === 'artifacts-cached') {
-        // PR #8601 P2: card-only seed tests miss the parent hiding cached chips.
-        // Renderer integration tier: remount the real stream with deferred host
-        // stats; assert geometry and disabled state, then resolve each outcome.
         await page.waitForFunction(() => !document.querySelector('button[title="/repo/deliveries.xlsx"]').disabled);
         const before = await artifacts.boundingBox();
         for (const outcome of ['confirm', 'remove']) {
@@ -378,7 +363,6 @@ export default {
       if (ui.case === 'artifacts-wide' || ui.case === 'artifacts-no-avatar')
         assert.equal(layout.sheetWidth, layout.maxSheetWidth, 'Wide cards keep their existing maximum width');
       assert.ok(layout.sheetRight <= layout.viewport, 'Sheet stays within the narrow column');
-      // Screenshot bug: a long learning row sized the footer to its text and ran past the column.
       const footer = await page.locator('[data-bot-learning-footer]').evaluate(node => {
         const box = node.getBoundingClientRect();
         const text = node.querySelector('span');
@@ -396,8 +380,6 @@ export default {
     const journal = page.locator('[data-teammate-process]');
     await journal.waitFor();
     assert.equal(await journal.count(), 1, 'One disclosure owns all intermediate notes');
-    // #8864 regression: process -> reply must retain a single visible portrait
-    // throughout completion and expansion, rather than splitting the turn visually.
     const processPortrait = journal.locator('xpath=../..').getByTestId('fixture-partner-avatar');
     assert.equal(await processPortrait.count(), 1);
     assert.equal(await processPortrait.isVisible(), true, 'The process portrait is visible');

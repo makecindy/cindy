@@ -1,4 +1,3 @@
-/** Zero-token local branch & worktree clutter summary for progressive cleanup hints. */
 export type WorkspaceClutterTier = 'healthy' | 'suggest' | 'urgent';
 
 export interface WorkspaceClutterRequest {
@@ -12,9 +11,7 @@ export interface WorkspaceClutterSummary {
   idleWorktreeCount: number;
   activeWorktreeCount: number;
   failedCleanupCount: number;
-  /** Physical paths of active/unarchived Cindy task worktrees to protect during AI audit. */
   protectedWorktreePaths: string[];
-  /** Best-effort estimated bytes occupied by idle linked worktrees (omitted when unavailable). */
   estimatedIdleBytes?: number;
   tier: WorkspaceClutterTier;
 }
@@ -22,18 +19,12 @@ export interface WorkspaceClutterSummary {
 export type WorktreeCleanupCategory = 'safe' | 'caution' | 'protected';
 
 export interface WorktreeCleanupCandidate {
-  /** Physical directory path of the linked worktree. */
   path: string;
-  /** Branch short name when attached, otherwise folder basename. */
   name: string;
-  /** Attached local branch short name, if not detached HEAD. */
   branch?: string;
-  /** True when strictly inside Cindy's managed `.cindy-worktrees` / `.xdt-worktrees`. */
   managed: boolean;
   category: WorktreeCleanupCategory;
-  /** Estimated bytes on disk (best-effort). */
   sizeBytes?: number;
-  /** True when the disk walk hit an entry or time cap. */
   sizeApproximate?: boolean;
   dirtyFiles: number;
   unpushedCommits: number;
@@ -41,7 +32,7 @@ export interface WorktreeCleanupCandidate {
   hasKeepSentinel: boolean;
   failedRecycle: boolean;
   idleDays: number;
-  protectedReason?: 'running-session' | 'active-session' | 'keep-sentinel' | 'locked';
+  protectedReason?: 'running-session' | 'active-session' | 'keep-sentinel' | 'locked' | 'check-unavailable';
 }
 
 export interface WorktreeCleanupCandidatesRequest {
@@ -54,17 +45,20 @@ export interface WorktreeCleanupCandidatesResponse {
   totalIdleBytes: number;
   safeReclaimableBytes: number;
   isMacOs: boolean;
+  usesMultibox?: boolean;
+  diskFreeBytes?: number;
+  diskTotalBytes?: number;
+  mainBranch?: string;
+  defaultBranch?: string;
 }
 
 export const WORKTREE_DIRECT_CLEANUP_MAX_PATHS = 200;
 
 export interface WorktreeDirectCleanupRequest {
   baseRepo: string;
-  /** Physical paths chosen by the user; strictly re-validated in main process. */
   paths: string[];
-  /** Allow removing managed worktrees with unpushed commits (takes Git recovery snapshot first). */
   allowUnpushed?: boolean;
-  /** Also delete merged managed local branches (`cindy/*` or `xdt/*`). Default true. */
+  force?: boolean;
   deleteMergedBranches?: boolean;
 }
 
@@ -76,6 +70,8 @@ export type WorktreeDirectCleanupSkipReason =
   | 'dirty'
   | 'unpushed'
   | 'missing'
+  | 'busy'
+  | 'file-locked'
   | 'failed';
 
 export interface WorktreeDirectCleanupItemResult {
@@ -135,7 +131,23 @@ export interface WorktreeStorageOverviewResponse {
   repos: WorktreeRepoStorageOverview[];
   totalIdleBytes: number;
   safeReclaimableBytes: number;
+  unavailableCount?: number;
   isMacOs: boolean;
+}
+
+export interface WorktreeOpenMultiboxUiRequest {
+  baseRepo: string;
+}
+
+export type WorktreeOpenMultiboxUiFailureReason =
+  | 'invalid-repo'
+  | 'unavailable'
+  | 'missing-ui'
+  | 'failed';
+
+export interface WorktreeOpenMultiboxUiResult {
+  ok: boolean;
+  reason?: WorktreeOpenMultiboxUiFailureReason;
 }
 
 export interface WorkspaceClutterCounts {
@@ -145,12 +157,6 @@ export interface WorkspaceClutterCounts {
   failedCleanupCount: number;
 }
 
-/**
- * Three-tier progressive cleanup trigger:
- * - L0 'healthy': hidden (zero noise)
- * - L1 'suggest': quiet entry inside the branch popover
- * - L2 'urgent': subtle red dot on the top-right edge of the single capsule (snoozable for 7 days)
- */
 export function computeWorkspaceClutterTier(counts: WorkspaceClutterCounts): WorkspaceClutterTier {
   if (
     counts.localBranchCount >= 20 ||

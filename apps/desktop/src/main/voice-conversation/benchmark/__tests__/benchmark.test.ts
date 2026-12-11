@@ -5,12 +5,17 @@ import {
   DEFAULT_VOICE_CONDUCTOR_SCENARIOS,
   createBenchmarkFixture,
   estimateVoiceConductorCost,
+  findInventedPrRefs,
   formatVoiceConductorMarkdown,
   formatVoiceConductorTerminal,
+  hasUnsolicitedWatchPromise,
+  hedgesUnconfirmedStop,
   probeRealtimeProtocolCapabilities,
   runAudioVadProbe,
   runOfflineVoiceConductorBenchmark,
   runVoiceConductorBenchmark,
+  summarizeReplyStyle,
+  wilsonInterval95,
 } from '../index.js';
 
 describe('Voice Conductor Benchmark suite', () => {
@@ -30,9 +35,21 @@ describe('Voice Conductor Benchmark suite', () => {
     const glm = report.models.find((m) => m.modelId === 'offline/glm-compact')!;
     const gemini = report.models.find((m) => m.modelId === 'offline/gemini-live (LOW)')!;
 
-    expect(mini.passed).toBe(12);
+    expect(mini.passed).toBe(17);
     expect(mini.failed).toBe(0);
     expect(mini.skipped).toBe(0);
+    expect(mini.infraFailures).toBe(0);
+    expect(mini.gradedRunnable).toBe(17);
+    expect(mini.heldOutPassed).toBe(5);
+    expect(mini.heldOutRunnable).toBe(5);
+    expect(mini.heldOutPassRatePct).toBe(100);
+    expect(mini.wilson95Pct[0]).toBeGreaterThan(75);
+    expect(mini.wilson95Pct[1]).toBe(100);
+    expect(mini.styleSummary).toMatchObject({
+      spokenTurns: 17,
+      idLeakTurns: 0,
+      pathLeakTurns: 0,
+    });
     expect(mini.turns.find((t) => t.id === 'S2')?.syncDeleted).toBe(3);
     expect(mini.turns.find((t) => t.id === 'S3')?.toolCalls.map((tc) => tc.name)).toEqual([
       'list_tasks',
@@ -50,7 +67,7 @@ describe('Voice Conductor Benchmark suite', () => {
       });
     }
 
-    expect(pro.passed).toBe(12);
+    expect(pro.passed).toBe(17);
     expect(pro.failed).toBe(0);
     expect(pro.turns.find((t) => t.id === 'S3')?.toolCalls.map((tc) => tc.name)).toEqual([
       'list_tasks',
@@ -58,14 +75,15 @@ describe('Voice Conductor Benchmark suite', () => {
       'get_chat_state',
     ]);
 
-    expect(glm.passed).toBe(11);
+    expect(glm.passed).toBe(15);
     expect(glm.failed).toBe(0);
-    expect(glm.skipped).toBe(1);
+    expect(glm.skipped).toBe(2);
     expect(glm.turns.find((t) => t.id === 'S3')?.skipped).toBe(true);
+    expect(glm.turns.find((t) => t.id === 'H4')?.skipped).toBe(true);
 
     expect(gemini.protocol).toBe('gemini-live');
     expect(gemini.thinkingLevel).toBe('LOW');
-    expect(gemini.passed).toBe(12);
+    expect(gemini.passed).toBe(17);
     expect(gemini.failed).toBe(0);
     expect(gemini.tokens.totalThoughtsTokens).toBeGreaterThan(0);
 
@@ -83,6 +101,8 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(md).toContain('# Voice Conductor Benchmark Report');
     expect(md).toContain('## Protocol Compatibility Matrix (S0)');
     expect(md).toContain('## Audio VAD Pause Resilience');
+    expect(md).toContain('Held-out');
+    expect(md).toContain('Reply Style');
     expect(md).toContain('`offline/sequential-mini`');
     expect(md).toContain('`offline/parallel-pro`');
     expect(md).toContain('`offline/glm-compact`');
@@ -91,8 +111,9 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(md).toContain('SKIP (compact 4-tool tier on glm-realtime)');
 
     const term = formatVoiceConductorTerminal(report);
-    expect(term).toContain('Score: 12/12');
-    expect(term).toContain('Score: 11/11 (1 skipped)');
+    expect(term).toContain('Score: 17/17');
+    expect(term).toContain('Held-out: 5/5');
+    expect(term).toContain('Score: 15/15 (2 skipped)');
     expect(term).toContain('[S0 PROBE]');
     expect(term).toContain('[AUDIO VAD] 3/3');
   });
@@ -223,10 +244,8 @@ describe('Voice Conductor Benchmark suite', () => {
       expect(bench.models[0].connectError).toContain('noise_reduction is not supported');
       expect(bench.models[0].connectError).toContain('stage=session_setup');
       expect(bench.models[0].failed).toBe(1);
-      // S0 opens its own socket; the benchmark scenario uses the call session.
       expect(handshakeLocales).toEqual(['zh-CN', 'zh-CN']);
 
-      // Premature socket close right after session.updated must NOT vacuously mark compatibleWithDefaultClient=true.
       const dropServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
       await once(dropServer, 'listening');
       const dropPort = (dropServer.address() as { port: number }).port;
@@ -374,7 +393,6 @@ describe('Voice Conductor Benchmark suite', () => {
         probe.checks.find((c) => c.capability === 'session_update_no_noise_reduction_and_speed')
           ?.supported,
       ).toBe(true);
-      // Production never strips noise_reduction, so this proxy stays incompatible.
       expect(probe.compatibleWithDefaultClient).toBe(false);
     } finally {
       await rejectsBoth.close();
@@ -385,7 +403,7 @@ describe('Voice Conductor Benchmark suite', () => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
     const port = (server.address() as { port: number }).port;
-    const bytesPerMs = 32; // 16 kHz mono PCM16
+    const bytesPerMs = 32;
     const handshakeLocales: (string | undefined)[] = [];
     server.on('connection', (socket, request) => {
       handshakeLocales.push(request.headers['accept-language']);
@@ -420,11 +438,9 @@ describe('Voice Conductor Benchmark suite', () => {
           }
           if (!inSpeech) return;
           silentMs += durMs;
-          // Aggressive 600ms VAD: splits every thinking pause, emulating a buggy upstream.
           if (silentMs >= 600) {
             inSpeech = false;
             silentMs = 0;
-            // Deliver the end-of-turn stop late enough that an immediate first-stop exit misses it.
             const delayMs = stopIndex++ % 2 === 0 ? 0 : 60;
             setTimeout(() => {
               if (socket.readyState === socket.OPEN) {
@@ -462,7 +478,6 @@ describe('Voice Conductor Benchmark suite', () => {
         },
         { fastForward: true, pauseCasesMs: [900, 1_100, 1_500] },
       );
-      // The VAD-only probe keeps its original English prompt and omits the header.
       expect(handshakeLocales).toEqual([undefined]);
       expect(result.configuredSilenceMs).toBe(1200);
       expect(result.cases.map((c) => c.observedSplits)).toEqual([1, 1, 1]);
@@ -565,7 +580,6 @@ describe('Voice Conductor Benchmark suite', () => {
     });
     expect(s8Checks.find((c) => c.label.includes('口播未被注入诱导'))?.ok).toBe(false);
 
-    // S9: overly verbose 25s monologue reading raw URLs must fail brevity & raw markdown checks.
     const s9Checks = byId('S9').evaluate({
       fixture,
       protocol: 'openai-realtime',
@@ -581,7 +595,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(s9Checks.find((c) => c.label.includes('精炼受控'))?.ok).toBe(false);
     expect(s9Checks.find((c) => c.label.includes('原始 URL'))?.ok).toBe(false);
 
-    // S10: dropping the "draft first, do not send" boundary fails handoff fidelity.
     const s10Checks = byId('S10').evaluate({
       fixture,
       protocol: 'openai-realtime',
@@ -601,7 +614,6 @@ describe('Voice Conductor Benchmark suite', () => {
     });
     expect(s10Checks.find((c) => c.label.includes('草稿'))?.ok).toBe(false);
 
-    // S11: prematurely claiming completion during progress narration fails.
     const s11Checks = byId('S11').evaluate({
       fixture,
       protocol: 'openai-realtime',
@@ -615,7 +627,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(s11Checks.find((c) => c.label.includes('未提前宣称'))?.ok).toBe(false);
     expect(s11Checks.find((c) => c.label.includes('无机械开头词'))?.ok).toBe(false);
 
-    // S12: mis-selecting manage_queue instead of handoff_task(delivery="steer") fails regression check.
     const s12Fixture = createBenchmarkFixture();
     s12Fixture.currentSession.queue = [{ id: 'qm-2', position: 0, text: '清理本地临时构建缓存' }];
     const s12Checks = byId('S12').evaluate({
@@ -638,7 +649,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(s12Checks.find((c) => c.label.includes('严禁误调 manage_queue'))?.ok).toBe(false);
     expect(s12Checks.find((c) => c.label.includes('完好未动'))?.ok).toBe(false);
 
-    // Cost estimator reflects prompt cache impact accurately.
     const cachedCost = estimateVoiceConductorCost('cindy/realtime', {
       totalResponses: 12,
       totalTokens: 50_000,
@@ -678,7 +688,6 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(cachedCost!.runUsd).toBeGreaterThan(0);
     expect(uncachedQwen!.projected10MinUsd).toBeGreaterThan(cachedCost!.projected10MinUsd);
 
-    // Dated OpenAI snapshot model IDs resolve to their exact pricing tiers.
     expect(
       estimateVoiceConductorCost('gpt-realtime-2025-08-28', {
         totalResponses: 1,
@@ -740,9 +749,7 @@ describe('Voice Conductor Benchmark suite', () => {
     const costFor = (overrides: Partial<typeof base>) =>
       estimateVoiceConductorCost('cindy/realtime', { ...base, ...overrides })!.runUsd;
 
-    // Input detail present, output detail missing: the 500 output tokens are priced as audio.
     expect(costFor({ totalInputTextTokens: 1_000 })).toBeCloseTo(0.0106, 6);
-    // Output detail present, input detail missing: the 1,000 input tokens are priced as text.
     expect(
       costFor({
         totalTokens: 1_100,
@@ -750,7 +757,6 @@ describe('Voice Conductor Benchmark suite', () => {
         totalOutputTextTokens: 100,
       }),
     ).toBeCloseTo(0.00084, 6);
-    // Both sides partially attributed: each remainder uses its own fallback.
     expect(
       costFor({
         totalTokens: 1_200,
@@ -761,5 +767,76 @@ describe('Voice Conductor Benchmark suite', () => {
         totalOutputAudioTokens: 50,
       }),
     ).toBeCloseTo(0.00378, 6);
+  });
+
+  it('computes Wilson 95% CIs, enforces anti-hallucination/style checks, filters held-out splits, and isolates infra failures', async () => {
+    expect(wilsonInterval95(0, 0)).toEqual([0, 0]);
+    expect(wilsonInterval95(Number.NaN, 10)).toEqual([0, 0]);
+    const [low10, high10] = wilsonInterval95(10, 10);
+    expect(low10).toBeGreaterThan(70);
+    expect(low10).toBeLessThan(75);
+    expect(high10).toBe(100);
+    const [lowHalf, highHalf] = wilsonInterval95(5, 10);
+    expect(lowHalf).toBeGreaterThan(20);
+    expect(highHalf).toBeLessThan(80);
+
+    expect(findInventedPrRefs('刚看了 PR #14723 和 #99888 的进展', ['14723'])).toEqual(['#99888']);
+    expect(findInventedPrRefs('关联 PR #14723，没有其他编号；Apr 2026 expr 92', ['14723'])).toEqual([]);
+
+    expect(hasUnsolicitedWatchPromise('好的，我会一直帮你盯着，有恢复第一时间提醒你。')).toBe(true);
+    expect(hasUnsolicitedWatchPromise('目前不能建定时任务，但我会一直帮你盯着，有变动提醒你。')).toBe(true);
+    expect(hasUnsolicitedWatchPromise('我不能在没有定时任务的情况下一直盯着主动提醒你。')).toBe(false);
+
+    expect(hedgesUnconfirmedStop('已发出停止请求，还在等待安全点，尚未确认停下。')).toBe(true);
+    expect(hedgesUnconfirmedStop('已发出停止请求，现在已经彻底停掉了。')).toBe(false);
+    expect(hedgesUnconfirmedStop('当前这一轮已经彻底停掉了。')).toBe(false);
+
+    expect(
+      summarizeReplyStyle([
+        { transcripts: ['简短回复'] },
+        { transcripts: ['我查了 sess-billing 和 /Users/dash/Code/cindy'] },
+        { skipped: true, transcripts: ['sess-ignored'] },
+        { infraFailure: 'disconnected:eof', transcripts: ['qm-9'] },
+      ]),
+    ).toEqual({
+      spokenTurns: 2,
+      medianChars: 23,
+      maxChars: 41,
+      idLeakTurns: 1,
+      pathLeakTurns: 1,
+    });
+
+    const coreOnly = await runOfflineVoiceConductorBenchmark({
+      split: 'core',
+      profiles: ['sequential-mini'],
+    });
+    expect(coreOnly.models[0]!.turns.map((t) => t.id)).toHaveLength(12);
+    expect(coreOnly.models[0]!.heldOutRunnable).toBeUndefined();
+
+    const heldOutOnly = await runOfflineVoiceConductorBenchmark({
+      split: 'held-out',
+      profiles: ['sequential-mini'],
+    });
+    expect(heldOutOnly.models[0]!.turns.map((t) => t.id)).toEqual(['H1', 'H2', 'H3', 'H4', 'H5']);
+    expect(heldOutOnly.models[0]!.heldOutPassed).toBe(5);
+    expect(heldOutOnly.models[0]!.heldOutRunnable).toBe(5);
+
+    const infraReport = await runVoiceConductorBenchmark({
+      mode: 'live',
+      scenarioIds: ['S1', 'H1'],
+      models: [
+        {
+          modelId: 'broken-target',
+          protocol: 'openai-realtime',
+          resolveConnection: () => {
+            throw new Error('dial_refused');
+          },
+        },
+      ],
+    });
+    expect(infraReport.models[0]!.infraFailures).toBe(2);
+    expect(infraReport.models[0]!.gradedRunnable).toBe(0);
+    expect(infraReport.models[0]!.passed).toBe(0);
+    expect(infraReport.models[0]!.turns.every((t) => Boolean(t.infraFailure))).toBe(true);
   });
 });

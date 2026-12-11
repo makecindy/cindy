@@ -88,7 +88,6 @@ afterEach(() => {
 });
 
 describe('Make result dots at the real message ingress', () => {
-  // D2: carry the Host event to the tab owner. Prior routing coverage only checks the focus flag.
   it('forwards task-view usage to the tab owner only within the original owner generation', () => {
     const recordViewActivation = vi.fn(async () => {});
     window.electronAPI.ghosts.recordViewActivation = recordViewActivation;
@@ -104,8 +103,6 @@ describe('Make result dots at the real message ingress', () => {
     taskView(push, owner);
     expect(open).toHaveBeenCalledTimes(1);
   });
-  // 同一主进程广播只允许一个 renderer 落页签；原有消息点测试不覆盖插件开页。
-  // 最小失败输入：副任务窗口收到 taskView/preview 广播（unit，无真实窗口）。
   it.each(['primary', 'secondary', 'sidebar'] as const)('routes plugin page broadcasts only in the primary renderer: %s', async (role) => {
     windowRole.secondary = role === 'secondary'; windowRole.sidebar = role === 'sidebar';
     taskView({ instanceId: 'sim', sessionId });
@@ -178,8 +175,6 @@ describe('Make result dots at the real message ingress', () => {
     expect(getSessionAttentionKind(sessionId)).toBeUndefined();
   });
 
-  // 启动日志回归：sidebarWindowPreload 不暴露 ghosts.onTaskViewOpen，
-  // initGlobalListeners 不得把它按必选通道记录 unsubscribe not returned 告警。
   it('treats ghosts.onTaskViewOpen as optional when omitted by a secondary preload', () => {
     makerChatStore.__teardownGlobalListeners();
     const logToMain = vi.fn();

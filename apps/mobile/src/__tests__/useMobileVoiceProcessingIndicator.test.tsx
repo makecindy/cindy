@@ -33,7 +33,6 @@ it('keeps the stopping state for 150 ms before showing the processing spinner', 
   expect(value.showProcessing).toBe(false);
   await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(value).toEqual({ showProcessing: true, stopping: false });
-  // submitting → refining stays one processing phase: no second delay.
   await render('refining');
   expect(value).toEqual({ showProcessing: true, stopping: false });
 });

@@ -21,7 +21,6 @@ export default {
       await page.getByText(await ui.t('sidebar.mobileDownload.scanAnotherToLogin'), { exact: true }).waitFor();
     }
     if (ui.case === 'claimed') {
-      // 第一次轮询在 2 秒后，认领后出现允许 / 拒绝。
       await page.getByTestId('mobile-download-qr-approval').waitFor({ timeout: 8_000 });
     }
     await ui.capture('dialog', { locator: page.getByRole('dialog') });

@@ -1,4 +1,4 @@
-import type { SharedTaskApi, SharedTaskCloseResult, SharedTaskHostCommand, SharedTaskHostState, SharedTaskOwnedItem } from '@cindy/device-link';
+import type { SharedTaskApi, SharedTaskCloseResult, SharedTaskHostCommand, SharedTaskHostState, SharedTaskOwnedItem, SharedTaskSettings } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 
@@ -12,15 +12,11 @@ function id(value: unknown): string {
   return text;
 }
 
-/** Owner management is never exposed through guest task invoke permissions. */
 export function captureSharedTaskAgentCommand(sessionId: string, assertCaller: () => void, deps: {
   ready(): Promise<void>; online(): boolean; available(): boolean; host(): SharedTaskHost | null;
   runScoped<T>(assertCurrent: () => void, work: () => Promise<T>): Promise<T>;
 }): (command: SharedTaskHostCommand) => Promise<unknown> {
   assertCaller();
-  // Host acquisition can restart a background reconciler. It must happen outside
-  // the tool's async scope, and before any authorization/relay wait, so an owner's
-  // intervening closure cannot become permission to open sharing again.
   const host = deps.host();
   const assertHost = host?.captureManagementScope(sessionId);
   const previousId = host?.activeSharedTaskIds().find(id => host.detail(id)?.sessionId === sessionId);
@@ -37,8 +33,6 @@ export function captureSharedTaskAgentCommand(sessionId: string, assertCaller: (
       if (command.action === 'state') {
         const available = !!host && deps.available();
         const detail = available ? await host!.readState(sessionId) : null;
-        // A known share disappearing/replaced while preparing an invitation must
-        // not turn the old request into permission to open a new share.
         if (previousId && detail?.sharedTaskId !== previousId) previousShareChanged = true;
         result = { available, detail };
       } else {
@@ -75,9 +69,24 @@ export async function executeSharedTaskHostCommand(raw: unknown, deps: {
   throwIpcError('INVALID_PARAMS', 'Unknown sharedTask command');
 }
 
-/** Account API uses the caller's login, never the host's credentials. */
+export function isSharedTaskSettingsCommand(raw: unknown): boolean {
+  return !!raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'settings';
+}
+
+export async function executeSharedTaskSettingsCommand(raw: unknown, store: {
+  readGuestDelegation(): boolean;
+  writeGuestDelegation(enabled: boolean): Promise<void>;
+}): Promise<SharedTaskSettings> {
+  const input = command(raw);
+  if (input.action !== 'settings') throwIpcError('INVALID_PARAMS', 'Unknown sharedTask settings command');
+  if (input.guestDelegation !== undefined) {
+    if (typeof input.guestDelegation !== 'boolean') throwIpcError('INVALID_PARAMS', 'guestDelegation must be a boolean');
+    await store.writeGuestDelegation(input.guestDelegation);
+  }
+  return { guestDelegation: store.readGuestDelegation() };
+}
+
 export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedTaskApi, accountId?: string, deps?: {
-  /** Shared tasks hosted by THIS profile; closable through the local host journal. */
   hostedIds?(): string[];
   closeHosted?(sharedTaskId: string): Promise<void>;
 }): Promise<unknown> {
@@ -97,8 +106,6 @@ export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedT
       : [id(input.sharedTaskId)];
     for (const sharedTaskId of targets) {
       try {
-        // Locally hosted tasks must go through the host so the closure is
-        // journaled and guests are revoked before the server answers.
         if (deps?.hostedIds?.().includes(sharedTaskId) && deps.closeHosted) await deps.closeHosted(sharedTaskId);
         else await api.close(sharedTaskId);
         result.closed.push(sharedTaskId);

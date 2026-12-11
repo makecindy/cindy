@@ -1,11 +1,32 @@
-/**
- * useMakerSession — maker-experimental 诊断页的最小会话 hook。
- *
- * 本 hook 只暴露最小能力（create/send/abort/close + 事件 list），
- * 配合 /maker-experimental 诊断 Maker IPC 与 agent event 链路。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { HostConnectionApi, HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+
+import { getDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
+import { sessionCreateIntent } from './sessionCreateIntent';
+
+let createOnHost: ReturnType<typeof sessionCreateIntent<SessionInfo>> | undefined;
+
+let attachment: HostConnectionState | undefined;
+let observedHost: HostConnectionApi | undefined;
+let unsubscribeHost: (() => void) | undefined;
+
+function captureCreationValidity() {
+  const startedOn = attachment;
+  const owner = getDataOwnerGeneration();
+  return () => attachment === startedOn && getDataOwnerGeneration() === owner;
+}
+
+function hostCreateIntent() {
+  return createOnHost ??= sessionCreateIntent<SessionInfo>({
+    storage: window.sessionStorage,
+    scope: () => JSON.stringify([attachment?.instanceId, getDataOwnerGeneration()]),
+    captureValidity: captureCreationValidity,
+    newId: () => crypto.randomUUID(),
+    workspaceKind: directory => window.electronAPI.maker.resolveWorkspaceKind(directory),
+    digest: async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
+      byte => byte.toString(16).padStart(2, '0')).join(''),
+  });
+}
 
 interface MakerEvent {
   type: string;
@@ -24,7 +45,6 @@ interface CreateSessionParams {
   agentKind: 'claude-code' | 'codex' | 'pi';
   workingDir: string;
   model: string;
-  /** 与 maker-core/types/common.ts 的 Effort union 一致 */
   effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
   fastMode?: boolean | 'ultrafast';
   permissionMode?: 'ask' | 'auto' | 'bypassPermissions' | 'acceptEdits' | 'plan' | 'default';
@@ -40,7 +60,7 @@ export interface UseMakerSession {
   status: string;
   error: string | null;
   isReady: boolean;
-  createSession: (params: CreateSessionParams) => Promise<void>;
+  createSession: (params: CreateSessionParams) => Promise<SessionInfo>;
   send: (text: string, attachments?: Array<{ type: 'image' | 'file'; path: string; mimeType?: string }>) => Promise<MakerSendResult>;
   abort: () => Promise<void>;
   close: () => Promise<void>;
@@ -48,7 +68,7 @@ export interface UseMakerSession {
 }
 
 interface MakerApi {
-  createSession: (opts: CreateSessionParams & { title?: string }) => Promise<SessionInfo>;
+  createSession: (opts: CreateSessionParams & { title?: string; workspaceKind?: 'project' | 'dialogue'; id?: string; intentStartedAt?: number; intentScope?: { instance?: string; dataOwnerId: string | null; ownerGeneration: number } }) => Promise<SessionInfo>;
   send: (sid: string, message: { type: 'user'; content: unknown }) => Promise<MakerSendResult>;
   abortSession: (sid: string) => Promise<void>;
   closeSession: (sid: string) => Promise<void>;
@@ -58,7 +78,6 @@ interface MakerApi {
   onInteractionDismissed: (cb: (data: unknown) => void) => () => void;
   resolveInteraction: (
     requestId: string,
-    // InteractionDecision union (permission/ask_user_question/plan_review)
     decision: Record<string, unknown>,
   ) => Promise<void>;
 }
@@ -75,11 +94,23 @@ export function useMakerSession(): UseMakerSession {
   const [error, setError] = useState<string | null>(null);
   const eventIdRef = useRef(0);
   const sessionIdRef = useRef<string | null>(null);
+  const latestCreation = useRef(0);
 
   const api = getMakerApi();
   const isReady = api !== null;
 
-  // 订阅事件：只关注本 session
+  useEffect(() => {
+    const host = window.electronAPI.hostClientMode ? window.electronAPI.hostConnection : undefined;
+    if (host === observedHost) return;
+    unsubscribeHost?.();
+    observedHost = host;
+    attachment = undefined;
+    unsubscribeHost = host?.onStateChanged(state => {
+      const next = state.status === 'connected' ? state : undefined;
+      if (next?.instanceId !== attachment?.instanceId || next?.connection !== attachment?.connection) attachment = next;
+    });
+  }, []);
+
   useEffect(() => {
     if (!api) return;
     const off = api.onEvent((data: unknown) => {
@@ -101,11 +132,6 @@ export function useMakerSession(): UseMakerSession {
     return off;
   }, [api]);
 
-  // interaction request 自动处理(一阶段实验页不接 UI):
-  // - permission: deny
-  // - ask_user_question: 空 answers
-  // - plan_review: deny
-  // 实际产品 chat 走 makerChatStore + useCCAgentChat 弹真 UI; 实验页只做 IPC 验证。
   useEffect(() => {
     if (!api) return;
     const off = api.onInteractionRequest((data: unknown) => {
@@ -122,16 +148,30 @@ export function useMakerSession(): UseMakerSession {
 
   const createSession = useCallback(async (params: CreateSessionParams) => {
     if (!api) throw new Error('window.electronAPI.maker not available');
+    const sequence = ++latestCreation.current;
+    const isValid = window.electronAPI.hostClientMode ? captureCreationValidity() : () => true;
     setError(null);
     setEvents([]);
     eventIdRef.current = 0;
+    const owner = getDataOwnerGeneration();
     try {
-      const info = await api.createSession({ ...params, title: 'Maker Experimental' });
-      sessionIdRef.current = info.sessionId;
-      setSession(info);
-      setStatus('active');
+      const opts = { ...params, title: 'Maker Experimental' };
+      const instance = attachment?.instanceId;
+      if (window.electronAPI.hostClientMode && (!owner.dataOwnerId || !instance))
+        throw new Error('[PRECONDITION_FAILED] Host session is not ready');
+      const intentScope = { instance, dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+      const info = window.electronAPI.hostClientMode
+        ? await hostCreateIntent()(opts, (id, intentStartedAt, workspaceKind) => api.createSession({ ...opts, id, intentStartedAt, workspaceKind, intentScope }))
+        : await api.createSession(opts);
+      if (!isValid()) throw new Error('[OWNER_CHANGED] Task creation scope changed');
+      if (latestCreation.current === sequence) {
+        sessionIdRef.current = info.sessionId;
+        setSession(info);
+        setStatus('active');
+      }
+      return info;
     } catch (e) {
-      setError(String(e));
+      if (latestCreation.current === sequence && isValid()) setError(String(e));
       throw e;
     }
   }, [api]);

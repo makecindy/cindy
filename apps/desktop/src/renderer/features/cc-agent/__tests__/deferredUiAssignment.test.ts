@@ -123,7 +123,6 @@ describe('deferredUiAssignment', () => {
     );
     await dispatchDeferredUiAssignment('lead-1', undefined);
 
-    // 第一次 invoke 可能已被 host 接受，uncertain 状态不会在下一次自动重试。
     expect(localDispatch).toHaveBeenCalledTimes(1);
   });
 

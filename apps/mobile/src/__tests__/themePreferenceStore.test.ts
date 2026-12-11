@@ -29,8 +29,6 @@ describe('themePreferenceStore', () => {
     vi.clearAllMocks();
   });
 
-  // P1-6: fast consecutive picks and a rejected disk write must still restore the
-  // last size and the independent status switch. Existing theme tests only cover mode.
   it('persists size and status independently across rapid choices and a failed write', async () => {
     await saveColorBlindFriendly(true);
     vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error('disk'));

@@ -1,9 +1,7 @@
-/** Pure quota checks shared by automatic continuation and provider-group routing. */
 import { matchScopedWindowForModel, type ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 
 export interface AccountUsageLimit {
   limited: boolean;
-  /** Latest reset among exhausted windows; null if any exhausted window has no reset. */
   resetAtMs: number | null;
 }
 
@@ -12,7 +10,6 @@ export interface UsageWindow {
   resetsAtSec: number | null | undefined;
 }
 
-/** Expired windows cannot keep an account blocked; unknown resets cannot borrow another window's reset. */
 export function accountUsageLimitFromExhaustedResets(
   resetsMs: readonly (number | null)[],
   nowMs: number,
@@ -31,7 +28,6 @@ export function accountUsageLimitFromWindows(windows: readonly UsageWindow[], no
   return accountUsageLimitFromExhaustedResets(resetsMs, nowMs);
 }
 
-/** Only this model's scoped weekly window can restrict the selected model. */
 export function claudeAccountUsageLimit(
   snapshot: ClaudeSubscriptionUsageSnapshot | null,
   modelId?: string | null,

@@ -3,24 +3,16 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
-/** Same identity as register-desktop.sh, stable across releases and valid for
- * portals requiring reverse-DNS application IDs. This does not rename the app
- * or its keyring identity.
- */
 export function linuxUserDesktopName(prefix: string): string {
   return `com.xd.cindy.user.h${createHash('sha256').update(prefix).digest('hex').slice(0, 16)}.desktop`;
 }
 
-/** Only our marked, user-owned release layout is eligible for unprivileged
- * self-update. A writable arbitrary directory is not an installation contract.
- */
 export interface LinuxUserInstallation {
   prefix: string;
   current: string;
   region: 'global' | 'cn';
 }
 
-/** Recognize the stable desktop identity without requiring update access. */
 export function recognizeLinuxUserInstallation(
   exePath: string, home: string, uid: number,
 ): LinuxUserInstallation | null {
@@ -45,8 +37,6 @@ export function recognizeLinuxUserInstallation(
   } catch { return null; }
 }
 
-/** Same checks as recognizeLinuxUserInstallation, without blocking the main
- * process (settings IPC). Keep both in step; the shared test runs them together. */
 export async function recognizeLinuxUserInstallationAsync(
   exePath: string, home: string, uid: number,
 ): Promise<LinuxUserInstallation | null> {
@@ -72,7 +62,6 @@ export async function recognizeLinuxUserInstallationAsync(
   } catch { return null; }
 }
 
-/** Strict preflight for self-update, checked again before stopping work. */
 export function findLinuxUserInstallation(
   exePath: string, home: string, uid: number,
 ): LinuxUserInstallation | null {
@@ -80,8 +69,6 @@ export function findLinuxUserInstallation(
   if (!installation) return null;
   const { prefix } = installation;
   try {
-    // Check the paths the installer actually writes before stopping active
-    // work. A writable prefix alone says nothing about staging or flock.
     const releasesPath = path.join(prefix, 'releases');
     const releases = fs.lstatSync(releasesPath);
     if (!releases.isDirectory() || releases.uid !== uid) return null;
@@ -104,25 +91,15 @@ export function findLinuxUserInstallation(
   } catch { return null; }
 }
 
-/** Query ownership, not just tool existence: dpkg installed on Arch must not
- * cause us to install a second Cindy while relaunching a pacman-owned binary.
- */
 export type DebianManagedInstallationCheck =
   | { status: 'managed' }
   | { status: 'not-managed' }
   | { status: 'error'; error: unknown };
 
-/** Confirmed non-ownership, not a retryable probe failure.
- * - dpkg-query -S exits 1 when no package owns the path.
- * - spawn ENOENT means /usr/bin/dpkg-query is absent (Arch and other
- *   non-Debian systems). That must keep the unsupported-install block.
- * Timeouts and exit 2 (database or usage faults) stay errors.
- */
 function isConfirmedDebianOwnershipMiss(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const details = error as { status?: unknown; signal?: unknown; code?: unknown; killed?: unknown };
   if (details.killed === true || details.signal != null) return false;
-  // execFileSync sets status null when the binary itself cannot be spawned.
   if (details.code === 'ENOENT' && details.status == null) return true;
   if (typeof details.code === 'string' && details.code.length > 0) return false;
   return details.status === 1;
@@ -144,7 +121,6 @@ export function checkDebianManagedInstallation(
   }
 }
 
-/** Compatibility predicate for callers that only need a confirmed yes/no. */
 export function isDebianManagedInstallation(
   exePath: string,
   query?: (exe: string) => string,
@@ -168,10 +144,6 @@ export function missingLinuxUserInstallTools(
     .filter((name) => !probe(name));
 }
 
-/** System .deb updates run the installer through pkexec, looked up the same
- * way as the generated update script. Without it the script can only relaunch
- * the old version, so the update must be refused before Cindy quits.
- */
 export function hasLinuxPkexec(
   isExecutable: (file: string) => boolean = (file) => {
     try { fs.accessSync(file, fs.constants.X_OK); return true; } catch { return false; }
@@ -181,12 +153,6 @@ export function hasLinuxPkexec(
   return isExecutable('/usr/bin/pkexec') || probe('pkexec');
 }
 
-/** Whether polkit already grants this user `pkexec` without an authentication
- * prompt, e.g. a cloud desktop whose administrator added a rule for the
- * desktop user. pkcheck without --allow-user-interaction exits 0 only when
- * authorized outright; any challenge, denial, timeout or missing binary is
- * treated as "a person must be present".
- */
 export function isLinuxPkexecPreauthorized(
   pid: number,
   run: (file: string, args: string[]) => void = (file, args) => {

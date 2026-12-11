@@ -1,14 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import { listedSourceFolds, type ProviderView } from '@cindy/model-providers';
+import { collectRemoteProviderGroups } from '@/lib/remoteProviderGroups';
+import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionProviderSource } from '../../../../shared/sessionProviderSource';
-import { providerTaskSummary, rankProviderTasks, selectProviderTasks } from '../providerTaskRows';
+import { providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, type ProviderTaskRouteIndex } from '../providerTaskRows';
 
-// Test value: production route and list selectors determine which provider badge/list
-// users see (provider-settings §1). Menubar collect tests cover running attribution only,
-// not archived/hidden/remote candidates or retained pool aliases. Minimum input: one
-// implicit Codex route, one alias and excluded rows, plus differing status/activity times.
-// Tier: unit; in-memory catalog and sessions, no host/runtime (1.44s wall clock).
 const provider = (id: string, extra: Partial<ProviderView> = {}) => ({
   id, name: id, connected: true, source: 'builtin', agents: ['codex'],
   auth: { method: 'oauth', native: 'codex' }, access: { kind: 'subscription' },
@@ -50,6 +47,81 @@ describe('provider tasks in use', () => {
       .toEqual(['default', 'explicit', 'pool alias', 'self', 'runtime override']);
     expect(selectProviderTasks(sessions, providers, 'xd', 'self').map(task => task.id)).toEqual(['other source', 'ssh claude']);
     expect(selectProviderTasks(sessions, providers, 'old', 'self')).toEqual([]);
+  });
+
+  it('attributes each local task to the visible route across remote, group, share and plugin rows', () => {
+    const own = provider('openai', { subscriptionAccountKeys: ['same'], runLocation: 'borrow' } as Partial<ProviderView>);
+    const equal = provider('other-id', { subscriptionAccountKeys: ['same'], remoteInvocationEnabled: true });
+    const direct = provider('direct', { remoteInvocationEnabled: true, subscriptionAccountKeys: ['direct'] });
+    const sharedRemote = provider('owned-shared', { remoteInvocationEnabled: true, subscriptionAccountKeys: ['same'] });
+    const alias = provider('alias', { subscriptionPoolAlias: true, subscriptionPoolTarget: 'direct', remoteInvocationEnabled: true });
+    const sharedLocal = provider('local-share', { subscriptionAccountKeys: ['same'] });
+    const localDuplicate = provider('duplicate', { subscriptionAccountKeys: ['same'] });
+    const member = (kind: 'local' | 'device' | 'share', agentDeviceId: string | null, providerId: string) =>
+      ({ key: `${kind}:${providerId}`, kind, agentDeviceId, providerId, limit: 4, weight: 1, paused: false });
+    const group: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [
+      member('local', null, 'local-group'), member('device', 'members', 'member-local'),
+    ] };
+    const remoteGroup = { ...provider('remote-group', { remoteInvocationEnabled: true }), group: {
+      strategy: 'expiring', autoSwitch: true, members: [{ kind: 'local' },
+        { kind: 'device', agentDeviceId: 'members', providerId: 'member-remote' },
+        { kind: 'share', agentDeviceId: 'share:folded-share', providerId: 'shared' }],
+    } } as ProviderView;
+    const catalogs = [
+      { deviceId: 'borrow', providers: [equal] },
+      { deviceId: 'direct-device', providers: [provider('not-open'), direct, alias] },
+      { deviceId: 'owned-device', providers: [sharedRemote] },
+      { deviceId: 'group-device', providers: [remoteGroup] },
+      { deviceId: 'members', providers: ['member-local','member-remote'].map(id => provider(id, { remoteInvocationEnabled: true })) },
+      { deviceId: 'other-a', providers: [provider('same-remote', { remoteInvocationEnabled: true, subscriptionAccountKeys: ['remote-same'] })] },
+      { deviceId: 'other-b', providers: [provider('other-remote', { remoteInvocationEnabled: true, subscriptionAccountKeys: ['remote-same'] })] },
+    ];
+    const localGroup = provider('local-group');
+    const groups = collectRemoteProviderGroups(catalogs, { 'local-group': group }, { includeDisabledGroups: true });
+    const folds = listedSourceFolds({
+      base: [own, localDuplicate, localGroup], baseExempt: id => id === 'local-group',
+      others: catalogs.filter(c => c.deviceId !== 'owned-device').map(c => ({ deviceId: c.deviceId, providers: c.providers.filter(p => !p.subscriptionPoolAlias
+        && p.remoteInvocationEnabled && !groups.hidden.has(providerTaskKey(c.deviceId, p.id))) })),
+    });
+    const shares = [{ shareId: 'plain', providerId:'shared' }, { shareId:'folded-share', providerId:'shared' }, { shareId:'engine-share', providerId:'acp-plugin:shared' }];
+    const engines = [
+      { deviceId: null, engine: { providerId:'acp-plugin:local', models: [{id:'gpt-5.5',displayName:'Local engine model'}] } },
+      { deviceId: 'owned-device', engine: { providerId:'acp-plugin:remote', models: [{id:'gpt-5.5',displayName:'Remote engine model'}] } },
+    ];
+    const visible = new Set([
+      providerTaskKey(null, own.id), providerTaskKey(null, localGroup.id), providerTaskKey(null, sharedLocal.id),
+      providerTaskKey('direct-device', direct.id), providerTaskKey('owned-device', sharedRemote.id), providerTaskKey('group-device', remoteGroup.id),
+      providerTaskKey('other-a','same-remote'), providerTaskKey('share:plain','shared'), providerTaskKey('share:engine-share','acp-plugin:shared'),
+      ...engines.map(e => providerTaskKey(e.deviceId,e.engine.providerId)),
+    ]);
+    const index: ProviderTaskRouteIndex = {
+      selfDeviceId: 'self', local:[own, localDuplicate, localGroup, sharedLocal], remote: new Map(catalogs.map(c => [c.deviceId,c])),
+      shares, engines, visible, foldedInto:folds.foldedInto, groupMembers:groups.memberOf,
+    };
+    const check = (extra: Partial<Session>, device: string|null, id: string) =>
+      expect(attributeProviderTask(task('t', extra),index)?.key).toBe(providerTaskKey(device,id));
+    check({ agentDeviceId:'borrow', providerId:equal.id },null,own.id);
+    check({ agentDeviceId:'self', providerId:localDuplicate.id },null,own.id);
+    check({ agentDeviceId:'direct-device',providerId:direct.id },'direct-device',direct.id);
+    check({ agentDeviceId:'direct-device',providerId:null },'direct-device',direct.id);
+    check({ agentDeviceId:'direct-device',providerId:alias.id },'direct-device',direct.id);
+    check({ agentDeviceId:'owned-device',providerId:sharedRemote.id },'owned-device',sharedRemote.id);
+    check({ providerId:sharedLocal.id },null,sharedLocal.id);
+    check({ agentDeviceId:'other-b',providerId:'other-remote' },'other-a','same-remote');
+    check({ agentDeviceId:'members',providerId:'member-local' },null,'local-group');
+    check({ agentDeviceId:'members',providerId:'member-remote' },'group-device','remote-group');
+    check({ agentKind: 'acp' as Session['agentKind'], providerId: 'acp-plugin:grok-acp:grok@openai', model: 'gpt-5.5' }, null, own.id);
+    check({ agentDeviceId:'share:folded-share',providerId:'shared' },'group-device','remote-group');
+    check({ agentDeviceId:'share:plain',providerId:null },'share:plain','shared');
+    check({ agentKind:'acp' as Session['agentKind'],providerId:'acp-plugin:local' },null,'acp-plugin:local');
+    check({ agentKind:'acp' as Session['agentKind'],agentDeviceId:'owned-device',providerId:'acp-plugin:remote' },'owned-device','acp-plugin:remote');
+    check({ agentKind:'acp' as Session['agentKind'],agentDeviceId:'share:engine-share',providerId:'acp-plugin:shared' },'share:engine-share','acp-plugin:shared');
+    expect(attributeProviderTask(task('plugin',{ agentKind:'acp' as Session['agentKind'],agentDeviceId:'owned-device',providerId:'acp-plugin:remote' }),index)?.modelName).toBe('Remote engine model');
+    for (const extra of [
+      { agentDeviceId:'offline',providerId:null }, { agentDeviceId:'offline',providerId:direct.id },
+      { agentDeviceId:'share:missing', providerId:'shared' }, { agentDeviceId:'share:plain',providerId:'wrong' },
+      { deviceLinkDeviceId:'other' }, { remoteHostId:'ssh' }, { status:'archived' }, { hiddenAt:'2026-12-04' },
+    ] as Partial<Session>[]) expect(attributeProviderTask(task('excluded',extra),index)).toBeNull();
   });
 
   it('ranks active work before attention and idle using actual activity time within each tier', () => {

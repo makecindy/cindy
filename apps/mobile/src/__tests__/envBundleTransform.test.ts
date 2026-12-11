@@ -75,8 +75,6 @@ function endpointResolutionContext(
 
 afterEach(() => vi.unstubAllEnvs());
 
-// Unit regression: opening the current iOS app failed on plugin-protocol's
-// ./manifest.js export. Exercise Metro's real resolver against that TS source.
 it.each(['ios', 'android'])('resolves shared plugin protocol TS exports on %s', (platform) => {
   const originModulePath = resolve(process.cwd(), '../../packages/plugin-protocol/src/index.ts');
   const context = {
@@ -149,10 +147,6 @@ describe('mobile endpoint overrides after Expo bundle transform', () => {
     },
   );
 
-  // Regression: clean worktrees have no private endpoint.dev.json. Runtime-only
-  // env tests miss Metro collecting every static require, even in inactive branches.
-  // Unit: use the real Expo transform, Metro collector and app resolver with an
-  // in-memory filesystem; no Metro server, private configuration or device required.
   it.each([
     ['global', false],
     ['cn', false],

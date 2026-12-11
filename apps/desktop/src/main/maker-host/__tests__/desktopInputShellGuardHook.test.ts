@@ -22,11 +22,6 @@ function preToolUseInput(toolName: string, command: unknown): never {
   } as never;
 }
 
-/**
- * Rule basis: CU-014 — the deny must hold in Full access (hook, not canUseTool)
- * and must vanish when Cindy Computer Use is off (no replacement to point at).
- * Gap: no Bash-text guard existed in the host hook set. Tier: unit.
- */
 describe('createDesktopInputShellGuardHooks', () => {
   const keystroke = `osascript -e 'tell application "System Events" to keystroke "v" using command down'`;
 
@@ -43,7 +38,6 @@ describe('createDesktopInputShellGuardHooks', () => {
     });
   });
 
-  // Review (#8227 round 11): the typed text is the sensitive part; it must not reach the log.
   it('logs the denial without the command text', async () => {
     const warn = vi.fn();
     const logger = { warn } as unknown as Logger;
@@ -77,9 +71,6 @@ describe('createDesktopInputShellGuardHooks', () => {
     });
   });
 
-  // 2026-10-31 sandbox run: with Computer Use off, the keystroke was not denied and
-  // landed in the front window. Shell input is never the entry, so still deny; only
-  // the reason changes to point at the setting instead of a tool that is absent.
   it('still denies while Cindy Computer Use is disabled, pointing at the setting', async () => {
     const enabled = vi.fn(() => false);
     const hook = createDesktopInputShellGuardHooks(enabled).PreToolUse?.[0]?.hooks[0];

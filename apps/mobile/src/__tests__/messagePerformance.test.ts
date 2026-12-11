@@ -105,12 +105,7 @@ describe('message render performance', () => {
 
     expect(rawMessages).toHaveLength(1000);
     expect(durationMs).toBeLessThan(1500);
-    // 桌面共享实现把 transcript 中的 plan/todo 卡拆成顶层独立项,较旧的「折叠进 work_group」多出 1 项。
-    // 计划所有权边界后,20 个隔着 user turn 的未完成 TodoWrite 不再被串成一张卡
-    // (那是历史串号病),而是每个 turn 各自一张:601 + 19 = 620。
     expect(items).toHaveLength(620);
-    // turn 0 是 todo turn:所有权边界后它的清单卡锚在本 turn(不再被后续 turn
-    // 的更新拖到 transcript 尾部合并),紧跟在 work_group 之后。
     expect(items.slice(0, 6).map((item) => item.type)).toEqual([
       'message',
       'work_group',
@@ -183,7 +178,6 @@ describe('message render performance', () => {
       message({ id: 't1', role: 'tool_use', toolUseId: 't1', content: { toolName: 'Read', input: {} }, createdAt: timestamp(2) }),
       message({ id: 'p1', role: 'assistant', content: 'Checking more.', createdAt: timestamp(3) }),
       message({ id: 't2', role: 'tool_use', toolUseId: 't2', content: { toolName: 'Read', input: {} }, createdAt: timestamp(4) }),
-      // Delivery prose followed by work: the only split a running process fold allows.
       message({ id: 'p2', role: 'assistant', content: '## Checking again.', createdAt: timestamp(5) }),
       message({ id: 't3', role: 'tool_use', toolUseId: 't3', content: { toolName: 'Read', input: {} }, createdAt: timestamp(6) }),
       message({ id: 'final', role: 'assistant', content: 'Done.', agentMeta: { isStreaming: true }, createdAt: timestamp(7) }),
@@ -534,8 +528,6 @@ describe('message render performance', () => {
     });
     expect(interruptedWindow.prefix).not.toBe(committedWindow.prefix);
 
-    // Model a retry after React abandons the render above. The speculative prefix is reusable by
-    // the builder, but it has never been reconciled against the last committed rows.
     const retryWindow = buildMobileStreamingRenderWindow({
       cacheKey: 'en',
       messages: changedMessages,
@@ -561,8 +553,6 @@ describe('message render performance', () => {
     expect(correctedItems).toEqual(buildMobileMessageRenderItems(changedMessages, options));
     commitMobileStreamingPrefixItems(retryWindow.prefix!, correctedItems);
 
-    // Once that prefix commits, identical input should retain the complete list reference and not
-    // schedule duplicate row renders.
     const unchangedWindow = buildMobileStreamingRenderWindow({
       cacheKey: 'en',
       messages: changedMessages,
@@ -822,7 +812,6 @@ describe('message render performance', () => {
     const history = Array.from({ length: 2_000 }, (_, index) => message({
       id: `retained-assistant-${index}`,
       role: 'assistant',
-      // The split point must be delivery prose: a running turn folds ordinary narration.
       content: index === 1_999 ? `## Completed ${index}` : `Completed ${index}`,
       createdAt: timestamp(index),
     }));
@@ -1197,8 +1186,6 @@ describe('message render performance', () => {
     }
   });
 
-  // P4-2 regression: a running turn folds earlier narration once later work appears. A prefix
-  // split at that narration would keep the old unfolded rows beside the rebuilt tail.
   it.each([false, true])('keeps narration in the running turn without a speculative full build (history=%s)', (hasHistory) => {
     const options = { isSessionStreaming: true, sessionId: 's1' } as const;
     const prefixCache: {
@@ -1442,7 +1429,6 @@ describe('message render performance', () => {
   });
 });
 
-// Question lifetime changes without a message patch must invalidate the stable history prefix.
 it('refreshes cached history when an unanswered question leaves the live queue', () => {
   const messages = [
     message({ id: 'u', role: 'user', content: 'start', createdAt: timestamp(1) }),

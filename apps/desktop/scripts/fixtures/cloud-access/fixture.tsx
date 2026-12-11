@@ -13,7 +13,6 @@ function Preview() {
   const access = useCloudInstanceAccess();
   return (
     <main data-access={access} className="mx-auto max-w-[920px] p-6">
-      {/* A cloud instance is managed on its card in My devices. */}
       <RemoteControlSection />
     </main>
   );
@@ -23,7 +22,6 @@ mountPage({
   host: (ctx) => {
     const allowed = ctx.data.access === 'allowed';
     const instances = (ctx.data.instances ?? []) as { deviceId: string; policy?: unknown }[];
-    // As in Main: the list carries no maintenance policy, the per-instance read does.
     const project = (instance: (typeof instances)[number], maintenance: unknown) => {
       const view: Partial<typeof instance> = { ...instance };
       delete view.policy;
@@ -37,7 +35,6 @@ mountPage({
           if (ctx.data.access === 'checking') return new Promise(() => {});
           return { schemaVersion: 1, allowed: true };
         },
-        // Outside the allowlist the device list must not reach CIS at all.
         instanceList: allowed
           ? async () => instances.map((view) => project(view, null))
           : forbid('cloudSettings.instanceList'),
@@ -45,10 +42,8 @@ mountPage({
           const view = instances.find((item) => item.deviceId === deviceId)!;
           return project(view, view.policy ?? null);
         },
-        // The owner's instance limit, when the case gives one.
         instanceCapacity: async () => (ctx.data.capacity as { limit: number; used: number } | undefined) ?? null,
         instanceClaim: forbid('cloudSettings.instanceClaim'),
-        // Accepted, not yet listed: the card shows its own request under way (case 'several').
         instancePower: ctx.data.several ? async () => undefined : forbid('cloudSettings.instancePower'),
         instanceUpgrade: forbid('cloudSettings.instanceUpgrade'),
         instancePolicy: forbid('cloudSettings.instancePolicy'),
@@ -57,7 +52,6 @@ mountPage({
       openRemoteDesktop: forbid('openRemoteDesktop'),
       openDeviceTerminal: forbid('openDeviceTerminal'),
       remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: () => () => {} },
-      // The hosts this computer keeps for its other devices (case 'terminal').
       sshDeviceHosts: {
         read: async () => ctx.data.sshHosts ?? [],
         restore: forbid('sshDeviceHosts.restore'),
@@ -67,10 +61,8 @@ mountPage({
   },
   render: (ctx) => {
     setDataOwnerGeneration('fixture-owner', 1);
-    // The device card's draft guard needs a data router, as in the app.
     const router = createMemoryRouter([{ path: '*', element: <Preview /> }], {
       initialEntries: [
-        // Without a device: the plain section also exists before this change, for --compare.
         ctx.data.section
           ? `/settings?tab=remote-control&section=${ctx.data.section}`
           : `/settings?tab=remote-control&section=remoteControl.cloudInstances&device=${CLOUD}`,

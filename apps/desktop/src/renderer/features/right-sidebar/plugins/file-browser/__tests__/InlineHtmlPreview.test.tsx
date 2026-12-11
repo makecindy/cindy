@@ -10,8 +10,6 @@ vi.mock('@/features/right-sidebar/store', () => ({ closeTab }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const tab = { sessionId: 'session', tabId: 'files', active: true };
 
-// #11392: remote snapshots must receive paths in the source filesystem's format.
-// Exercise the public component and the outgoing preview request in both directions.
 it.each([
   ['win32', '/home/docs', '/home/docs/out/index.html'],
   ['darwin', 'D:\\docs', 'D:\\docs\\out\\index.html'],
@@ -35,8 +33,6 @@ it.each([
   expect(view.container.querySelector('webview')?.getAttribute('src')).toBe('http://localhost/preview/index.html');
 });
 
-// A completed turn can change the document while its guest has keyboard focus.
-// Verify a real turn transition and ensure a shortcut cannot close another pane.
 it('reloads the edited local page and closes only its focused file tab', async () => {
   let turnChanged = () => {};
   chat.subscribe.mockImplementation((_id?: string, cb?: () => void) => {
@@ -70,8 +66,6 @@ it('reloads the edited local page and closes only its focused file tab', async (
   expect(closeTab).toHaveBeenCalledExactlyOnceWith('session', 'files');
 });
 
-// A retained page can miss several completed turns. Only its own edits should
-// replace the live document, once, when the user comes back (PR #11392, unit).
 it('defers edits to a hidden local preview and leaves an unchanged page alone', () => {
   const listeners = new Set<() => void>();
   chat.subscribe.mockImplementation((_id?: string, cb?: () => void) => {
@@ -107,7 +101,6 @@ it('defers edits to a hidden local preview and leaves an unchanged page alone', 
   expect(reload).toHaveBeenCalledTimes(1);
 });
 
-// #11392, unit: the host intercepts these keys even for the inline webview.
 it('sends reload and available history navigation only to the focused preview', () => {
   const onCommand = vi.fn<typeof window.electronAPI.onRsbBrowserCommand>(() => () => {});
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: onCommand });
@@ -136,7 +129,6 @@ it('sends reload and available history navigation only to the focused preview', 
   expect(history.goForward).toHaveBeenCalledTimes(1);
 });
 
-// #11392, unit: a hidden inline preview used to keep playing into another tab.
 it('mutes the same page while hidden and restores its previous audio state', () => {
   const visibility = vi.fn<typeof window.electronAPI.onWindowHiddenChange>(() => () => {});
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: () => () => {}, onWindowHiddenChange: visibility });
@@ -162,8 +154,6 @@ it('mutes the same page while hidden and restores its previous audio state', () 
   expect(view.container.querySelector('webview')).toBe(guest);
 });
 
-// #11392, unit: file previews use the same recoverable resource/crash surface
-// as browser tabs. Drive the actual guest event and click the displayed action.
 it('reopens the selected HTML after its renderer is terminated', async () => {
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: () => () => {} });
   const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
@@ -172,7 +162,6 @@ it('reopens the selected HTML after its renderer is terminated', async () => {
   Object.assign(guest, { loadURL });
   await waitFor(() => expect(guest.getAttribute('src')).toContain('index.html'));
   fireEvent(guest, Object.assign(new Event('render-process-gone'), { details: { reason: 'killed' } }));
-  // The recovery controls load on demand after the first crash.
   await act(() => vi.dynamicImportSettled());
   const retry = view.getByRole('button', { name: 'rightSidebar.browser.crash.reload' });
   fireEvent.click(retry);

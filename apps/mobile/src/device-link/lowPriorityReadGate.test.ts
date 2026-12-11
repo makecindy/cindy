@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { createLowPriorityReadGate, isLowPriorityRead } from './lowPriorityReadGate';
 
 function deferred<T>() {
@@ -14,8 +15,34 @@ describe('lowPriorityReadGate', () => {
   it('only covers refresh reads, never writes or resource actions', () => {
     expect(isLowPriorityRead('git-context:pr-status')).toBe(true);
     expect(isLowPriorityRead('maker:remote-resources:list')).toBe(true);
+    expect(isLowPriorityRead('maker:schedule:list-sidebar-index-runs')).toBe(true);
+    expect(isLowPriorityRead('sidebar-settings:get-project-auto-icon')).toBe(true);
+    expect(isLowPriorityRead('sidebar-settings:get-project-icon-image')).toBe(true);
     expect(isLowPriorityRead('maker:remote-resources:invoke')).toBe(false);
     expect(isLowPriorityRead('maker:send')).toBe(false);
+  });
+
+  it('gates remote-desktop screens polls without gating active viewer or interactive remote-desktop ops', () => {
+    expect(isLowPriorityRead(REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }])).toBe(true);
+    for (const args of [
+      [{ op: 'capabilities' }],
+      [{ op: 'start' }],
+      [{ op: 'stop' }],
+      [{ op: 'offer' }],
+      [{ op: 'answer' }],
+      [{ op: 'ice' }],
+      [{ op: 'input' }],
+      [{ op: 'heartbeat' }],
+      [{ op: 'credential', version: 1, kind: 'status' }],
+      [{ op: 'frame' }],
+      undefined,
+      [],
+      [null],
+      [['screens']],
+      ['screens'],
+    ]) {
+      expect(isLowPriorityRead(REMOTE_DESKTOP_CHANNEL, args)).toBe(false);
+    }
   });
 
   it('never runs more than the limit, and starts the next read as one settles', async () => {
@@ -99,7 +126,6 @@ describe('lowPriorityReadGate', () => {
       blocker.resolve();
       await vi.advanceTimersByTimeAsync(0);
       expect(stale).not.toHaveBeenCalled();
-      // The expired key is free again: a new identical read queues and runs normally.
       await expect(gate.run('stale', async () => 'fresh')).resolves.toBe('fresh');
     } finally {
       vi.useRealTimers();

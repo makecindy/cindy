@@ -80,9 +80,6 @@ export function registerDiscordSessionAuthIpc(config: ImOrchestratorConfig): voi
   if (registered) return;
   registered = true;
   ipcMain.handle(DISCORD_SESSION_AUTH_CHECK_CHANNEL, async (event) => {
-    // 这条通道读连接态时会放行本机绑定自愈(写绑定文件、协调 Codex 凭证硬链、发起带凭证的
-    // Anthropic 清单发现),不该被子 frame / WebView 触发。只有设置页会调它,不在 device-link
-    // allowlist 里,可以直接用会抛的守卫(PR #548 review)。
     assertTrustedAppRendererEvent(event);
     return checkDiscordSessionAuth(config);
   });

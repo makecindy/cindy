@@ -9,8 +9,6 @@ vi.mock('expo-localization', () => ({ getLocales: () => [{ languageTag: 'en-US' 
 import { loginMessages } from '@/auth/loginMessages';
 import { getMobileConfigIssues } from '@/config/env';
 
-// SC-4: execute the actual blocked-screen JSX and config-issue renderer. Catalog-only
-// tests missed hardcoded rendered text and swapped reset/retry callbacks. No native app starts.
 const layout = ts.createSourceFile('layout.tsx', readFileSync(resolve(process.cwd(), 'app/_layout.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const login = ts.createSourceFile('login.tsx', readFileSync(resolve(process.cwd(), 'app/(auth)/login.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let blockedExpression: ts.Expression | undefined;

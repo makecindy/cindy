@@ -24,7 +24,6 @@ const markRunRead = vi.fn<(id: string) => Promise<void>>();
 let focused = true;
 let visibility: DocumentVisibilityState = 'visible';
 
-// 模拟已读 IPC 的权威存储和侧栏 read-sync 重查，使用真实组件与批量标记链路。
 function View({
   runIds,
   visible = true,
@@ -76,10 +75,6 @@ afterEach(() => {
 });
 
 describe('historical failed schedule notice', () => {
-  // PR #11319: the real banner's diagnose action must identify the failed run,
-  // including legacy records without a schedule ID. The old assertion only
-  // covered the error text. Minimal input is one failed run with an error;
-  // this remains a jsdom unit test with no external I/O.
   it.each([undefined, 'schedule-1'])('exposes the recorded failure and run identity with schedule ID %s without marking or rerunning it', (scheduleId) => {
     const onDiagnose = vi.fn();
     render(<UnreadFailedScheduleBanner dataOwnerId="owner" sessionId="session"
@@ -104,8 +99,6 @@ describe('historical failed schedule notice', () => {
     expect(screen.getByText('chat.unreadFailedScheduleBanner.rateLimited')).toBeTruthy();
     expect(screen.queryByTestId('unread-failed-schedule-banner')).not.toBeNull();
   });
-  // #10609: legacy error prefixes also classify as precheck, but only a
-  // structured block confirms that this run never reached execution.
   it.each([
     [true, 'preRunBlocked'],
     [undefined, 'precheck'],
@@ -114,9 +107,6 @@ describe('historical failed schedule notice', () => {
       latestFailedRun={{ runId: 'failed', firedAt: 1, failureKind: 'precheck', preRunBlocked }} />);
     expect(screen.getByText(`chat.unreadFailedScheduleBanner.${key}`)).toBeTruthy();
   });
-  // Uninstalling a plugin removed its check script; the banner must say which plugin and
-  // let the user install it (previously only "checks blocked" plus an exit code). Since
-  // 2026-11-17 that happens right here, without opening the plugin page.
   it('names a missing plugin, installs that market listing here and closes once it is usable', async () => {
     const item = { pluginId: 'p1', ghostId: 'cindy-github', namespace: null, installState: 'not-installed' };
     const install = vi.fn(async () => ({ ghost: { manifest: { id: 'cindy-github', name: 'GitHub' } } }));
@@ -142,16 +132,14 @@ describe('historical failed schedule notice', () => {
     expect(screen.getByText('chat.unreadFailedScheduleBanner.pluginMissing')).toBeTruthy();
     fireEvent.click(screen.getByText('chat.unreadFailedScheduleBanner.installPlugin'));
     await waitFor(() => expect(screen.queryByText('chat.unreadFailedScheduleBanner.pluginMissing')).toBeNull());
-    // The listing the check names, even with another source of the same id.
     expect(install).toHaveBeenCalledExactlyOnceWith('p1', {
       expectedReleaseId: 'r1',
       expectedManifest: { id: 'cindy-github' },
       allowSourceReplacement: false,
+      installSource: 'schedule_recovery_guide',
     });
     expect(screen.queryByTestId('location')).toBeNull();
   });
-  // Review #11030: a record without a namespace names the root plugin. A same-id copy from
-  // an organization must not be turned on in its place (the check would stay blocked).
   it('installs the root plugin a record names even when another source of it is installed', async () => {
     const org = { manifest: { id: 'cindy-github', name: 'GitHub' }, dir: '/plugins/_ns/acme/cindy-github', namespace: 'acme', enabled: false, approval: { state: 'approved', revision: 'r' } };
     installedGhosts.push(org);
@@ -182,8 +170,6 @@ describe('historical failed schedule notice', () => {
       installedGhosts.length = 0;
     }
   });
-  // Review (#8957): a remote task's check runs on another computer; this computer's plugin
-  // pages would fix the wrong machine, so the message stays but the action is not offered.
   it('does not offer the plugin action for a remote task', () => {
     render(
       <MemoryRouter>
@@ -313,7 +299,6 @@ describe('historical failed schedule notice', () => {
     fireEvent.click(newer.container.querySelector('button')!);
     fireEvent.click(older.container.querySelector('button')!);
     expect(localStorage.length).toBe(1);
-    // 回收旧 key 后，收到清理事件的旧窗口仍保持关闭。
     fireEvent(
       window,
       new StorageEvent('storage', {
@@ -411,7 +396,6 @@ describe('historical failed schedule notice', () => {
     expect(markRunRead.mock.calls.map(([id]) => id)).toEqual(['old-failed', 'old-ok']);
     expect(readIds).toEqual(new Set(['old-ok']));
     expect(screen.queryByTestId('unread-failed-schedule-banner')).not.toBeNull();
-    // 旧请求完成不会顺带标记后台到达的 new。
     expect(markRunRead).not.toHaveBeenCalledWith('new');
     focused = true;
     fireEvent(window, new Event('focus'));
@@ -419,7 +403,6 @@ describe('historical failed schedule notice', () => {
     const attempts = markRunRead.mock.calls.length;
     view.rerender(<View runIds={['new', 'old-failed', 'old-ok']} />);
     expect(markRunRead).toHaveBeenCalledTimes(attempts);
-    // 不对持续 IPC 失败循环重试；再次查看时可重新确认。
     markRunRead.mockImplementation(async (id) => {
       readIds.add(id);
     });

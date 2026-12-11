@@ -15,20 +15,19 @@ const MAX_REMOTE_PREVIEWS = 16;
 const HASH_RE = /^[a-f0-9]{64}$/;
 interface ContentFile { path: string; size: number; sha256: string; text?: string }
 
-function safeRelativePath(value: string): boolean {
-  return value.length > 0 && value.length <= 512 && !/[\\\x00-\x1f]/.test(value)
+function safeRelativePath(value: string, forPublication = false): boolean {
+  return value.length > 0 && (forPublication || value.length <= 512) && !/[\\\x00-\x1f]/.test(value)
     && !value.startsWith('/') && !/^[A-Za-z]:/.test(value)
     && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
 
-/** Uses the exact local packaging exclusions, including on archives uploaded by other clients. */
-export function publishedManifest(value: unknown): ContentFile[] {
+export function publishedManifest(value: unknown, { forPublication = false } = {}): ContentFile[] {
   if (!Array.isArray(value)) throw new Error('Incomplete published manifest');
   const files: ContentFile[] = [];
   const paths = new Set<string>();
   let bytes = 0;
   for (const file of value) {
-    if (!file || typeof file.path !== 'string' || !safeRelativePath(file.path) || paths.has(file.path)) {
+    if (!file || typeof file.path !== 'string' || !safeRelativePath(file.path, forPublication) || paths.has(file.path)) {
       throw new Error('Invalid published path');
     }
     paths.add(file.path);
@@ -49,7 +48,6 @@ function textContent(bytes: Buffer): string | undefined {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return undefined; }
 }
 
-/** Fail on unreadable/changing files instead of silently treating a partial scan as clean. */
 export async function localComparisonFiles(root: string, includeText: boolean): Promise<ContentFile[]> {
   const canonical = await fs.promises.realpath(root);
   const files: ContentFile[] = [];
@@ -69,7 +67,6 @@ export async function localComparisonFiles(root: string, includeText: boolean): 
       if (isIgnoredSkillPackagePath(relative)) continue;
       if (entry.isDirectory()) { await walk(file); continue; }
       if (!entry.isFile()) continue;
-      // Match the package manifest: directories and symlinks are not published files.
       if (files.length >= MAX_FILES) throw new Error('Skill exceeds comparison limit');
       if (!safeRelativePath(relative)) throw new Error('Invalid local package path');
       const real = await assertInside(file);
@@ -120,7 +117,6 @@ export async function comparePublishedSkill(
   if (!source.info) return { status: 'not-owner' };
   if (typeof source.info.isCreator !== 'boolean') return { status: 'unavailable' };
   if (source.info.isCreator !== true || !source.info.canManage) return { status: 'not-owner' };
-  // Publication always targets native management reads. Never cross same-slug catalog identities.
   const native = scope ? await market.info(name) : source;
   if (!native.info || native.info.isCreator !== true || !native.info.canManage
     || native.info.authorId !== source.info.authorId || native.info.ownerType !== source.info.ownerType) {
@@ -144,8 +140,6 @@ export async function comparePublishedSkill(
   const installedOrigin = skill.registryEntry?.origin;
   if (changedPaths.length && installedVersion && installedVersion !== version
     && installedOrigin !== 'learned' && installedOrigin !== 'imported') {
-    // A difference from the latest release may just be an older, unedited copy.
-    // Compare with the immutable installed release, never a ZIP hash or guessed author.
     try {
       const baseline = await market.getPublishedFiles({ name, version: installedVersion, includeHashes: true });
       if (baseline.version !== installedVersion) throw new Error('Installed version changed');

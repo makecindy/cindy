@@ -44,13 +44,11 @@ export interface DesktopIceServer {
   credential?: string;
 }
 
-/** Counts and fixed outcomes only; never expose URLs, credentials or upstream errors. */
 export interface DesktopIceConfigDiagnostic {
   outcome: "configured" | "empty" | "invalid" | "timeout" | "request-failed";
   elapsedMs: number;
   serverCount: number;
   turnUrlCount: number;
-  /** TURN URLs by client→relay transport: UDP (default), TCP, TLS (`turns:`). */
   turnUdpUrlCount: number;
   turnTcpUrlCount: number;
   turnTlsUrlCount: number;
@@ -60,7 +58,6 @@ export interface DesktopIceConfigDiagnostic {
 const ICE_URL =
   /^(stun|turn|turns):(?:[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?|\[[0-9a-fA-F:]+\]):([0-9]{1,5})(\?transport=(udp|tcp))?$/;
 
-/** Strip unknown fields; only short-lived WebRTC credentials may cross the native bridge. */
 export function parseDesktopIceConfig(
   value: unknown,
   now = Date.now(),
@@ -74,7 +71,6 @@ export function parseDesktopIceConfig(
   if (v.iceServers.length === 0 && v.expiresAt === null) return [];
   const expires =
     typeof v.expiresAt === "string" ? Date.parse(v.expiresAt) : NaN;
-  // Leave room for cold capture setup, SDP exchange and connection checks.
   if (
     !Number.isFinite(expires) ||
     expires <= now + 120_000 ||
@@ -237,12 +233,6 @@ function hasStunUrl(iceServers: DesktopIceServer[]): boolean {
   );
 }
 
-/**
- * Relaxing `relay` -> `all` allows direct fallback after TURN failed; if the
- * selected TURN-only list supplies no `stun:` endpoint, append the fallback
- * STUN list so NATed peers can gather server-reflexive candidates while
- * keeping server-supplied STUN lists free of public STUN.
- */
 function iceServersForRoute(
   iceServers: DesktopIceServer[],
   route?: DesktopIceRouteOverride,
@@ -251,8 +241,6 @@ function iceServersForRoute(
   return [...iceServers, ...desktopStunServers()];
 }
 
-/** A named offer can only use the matching local group. Never reinterpret a
- * flat or invalid response as permission to use a different region's TURN. */
 export function selectDesktopAnswerIce(
   config: DesktopVideoIceConfig,
   region?: string,
@@ -340,7 +328,6 @@ async function resolve<T>(
     outcome = countServers(config).length ? "configured" : "empty";
   } catch (error) {
     if (validating) outcome = "invalid";
-    // Inspect only an own numeric status; never read arbitrary error getters/text.
     if (error && typeof error === "object") {
       const value = Object.getOwnPropertyDescriptor(error, "status")?.value;
       if (Number.isInteger(value) && value >= 400 && value <= 599)
@@ -371,12 +358,10 @@ async function resolve<T>(
       ...(status === undefined ? {} : { status }),
     });
   } catch {
-    /* Diagnostics must never change connectivity. */
   }
   return config;
 }
 
-/** Legacy flat resolver for file transport and old browser clients. */
 export async function resolveDesktopIceServers(
   fetchConfig: () => Promise<unknown>,
   diagnostic?: (result: DesktopIceConfigDiagnostic) => void,
@@ -391,7 +376,6 @@ export async function resolveDesktopIceServers(
   return servers.length ? servers : desktopStunServers();
 }
 
-/** One independently authenticated video lookup per media attempt. */
 export function resolveDesktopVideoIceConfig(
   fetchConfig: () => Promise<unknown>,
   diagnostic?: (result: DesktopIceConfigDiagnostic) => void,

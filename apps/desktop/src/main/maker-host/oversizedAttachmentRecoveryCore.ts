@@ -30,8 +30,6 @@ async function hashFile(file: string): Promise<string> {
   return hash.digest('hex');
 }
 
-// Non-media attachments retain the legacy hook-attachments path, validation and
-// no-overwrite semantics. Only files created by this recovery may be rolled back.
 async function persistNonMediaAttachment(
   item: { source: string; file: string; hash: string },
   createdFiles: string[],
@@ -54,7 +52,6 @@ async function persistNonMediaAttachment(
   }
 }
 
-// A retry must not reuse another recovery's uncommitted file or reference.
 const recoveryLocks = new Map<string, Promise<unknown>>();
 const deniedRouteMimes = new Map<string, Set<string>>();
 async function serializeRecovery<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -85,7 +82,6 @@ async function serializeRecovery<T>(key: string, run: () => Promise<T>): Promise
       const session = await db.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
         .from(sessions).where(eq(sessions.id, sessionId)).get();
       assertCurrent();
-      // A Desktop path must never be presented as a path on an SSH host.
       if (!session || session.status === 'deleted' || session.remoteHostId) return null;
       const staged = new Map<string, { source: string; file: string; hash: string; mimeType: string | null; refId?: string }>();
       return recoverInlineAttachments(body, targetBytes, { prepare: async attachment => {
@@ -146,7 +142,6 @@ async function serializeRecovery<T>(key: string, run: () => Promise<T>): Promise
               compensate: id => removeRefById(id, db) });
           } else await persist();
         } catch (error) {
-          // Only this serialized recovery's new files; never pre-existing/shared blobs.
           await Promise.all(createdFiles.map(file => rm(file, { force: true })));
           throw error;
         }
@@ -202,16 +197,10 @@ function createRequestSizeController(
         reason: `retry:${error.kind}`,
         allowRemoval: error.kind !== 'unsupported-image-format',
       });
-      // Only the proxy sees the retried response. It commits size rules after
-      // success; generating a body here must never teach a route a new budget.
       return result?.body ?? null;
     },
     control: async (body, format, policy) => {
-      // Ordinary text traffic must not touch session storage, scratch directories
-      // or INFO logging. Do this before resolving any attachment ownership.
       if (!hasRequestMediaMarkers(body)) {
-        // Text cannot be offloaded. Retain the route's byte ceiling without
-        // consulting ownership or storage; the kill switch keeps legacy limits.
         if (controller.enabled?.() !== false && policy.allowRemoval !== false
           && body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)) {
           throw new Error('REQUEST_TEXT_TOO_LARGE');
@@ -244,8 +233,6 @@ function createRequestSizeController(
         return result;
       };
       try {
-        // Session resolution is performed by the existing recovery callback. The size controller
-        // keeps persistence scoped to the current DB owner and never exposes a path to the model.
         const hostedId = resolveSession(policy.context?.headers ?? {});
         const hosted = hostedId ? hostedAttachmentPreservation(hostedId) : undefined;
         if (hosted) return await hosted(policy.signal, preserve => controlRequestSize(
@@ -282,7 +269,6 @@ function createRequestSizeController(
 }
 
 function attachmentPreservation(sessionId: string, bindingCurrent: () => void = () => {}): PreserveAttachmentBatch {
-  // Capture the owner before any transport wait; a later account must never adopt this batch.
   const snapshot = getCurrentDbClientSnapshot();
   const scope = snapshot ? captureMediaRefCompensationScope() : undefined;
   return async (signal, operation) => {

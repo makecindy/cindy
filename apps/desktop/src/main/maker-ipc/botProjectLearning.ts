@@ -27,8 +27,6 @@ function titleForMemoryFile(filename: string, raw: string): string | null {
   return filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 100) || filename;
 }
 
-/** Host-only feedback: one async baseline at hydration, one scan per tool-using turn's seal.
- * Native files stay the source of truth; no polling, model context or application write tool. */
 export async function createProjectMemoryReceipts(workspace: string) {
   async function snapshot() {
     const directory = teammateProjectMemoryDir(workspace);
@@ -43,7 +41,6 @@ export async function createProjectMemoryReceipts(workspace: string) {
     const result = new Map<string, { hash: string; title: string }>();
     for (const record of records) {
       const parsed = parseFilename(record.filename);
-      // Match the settings page: Pi's automatic compaction digests are not curated saves.
       if (parsed?.type === 'digest') continue;
       const title = titleForMemoryFile(record.filename, record.content);
       if (!title) continue;

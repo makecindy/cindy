@@ -264,7 +264,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
                     <RNHostView matchContents>
                       <View collapsable={false} style={styles.icon}>
                         {uri &&
-                        /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(
+                        /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(
                           uri,
                         ) ? (
                           <Image source={{ uri }} style={styles.icon} />

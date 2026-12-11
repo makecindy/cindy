@@ -1,13 +1,3 @@
-/**
- * cindy-docs/read_sheet.ts —— 读取本地表格文件(xlsx / csv / tsv)成结构化行。
- *
- * 只读工具,进 READ_ONLY_MCP_TOOLS 免审批 —— 路径已被钳制在会话工作目录内,
- * 不外发内容、无副作用。
- *
- * 截断口径:超出 maxRows 时**明确标注** truncated / totalRows,不静默截断。
- * 模型据此决定是分批再读还是换个思路(例如让 Excel 自己算而不是把全表读进上下文)。
- */
-
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -32,9 +22,7 @@ const DEFAULT_MAX_ROWS = 200;
 const HARD_MAX_ROWS = 5000;
 const DEFAULT_MAX_COLUMNS = 64;
 const HARD_MAX_COLUMNS = 256;
-/** 文本表格的读入上限(字节)。超过就拒读,避免把几百 MB 日志当 csv 塞进内存。 */
 const MAX_TEXT_BYTES = 32 * 1024 * 1024;
-/** xlsx 在 ExcelJS 中会展开 ZIP,压缩包与展开后都设硬上限。 */
 const MAX_XLSX_BYTES = 32 * 1024 * 1024;
 export const MAX_XLSX_ZIP_ENTRIES = 4096;
 const XLSX_READ_TIMEOUT_MS = 15_000;
@@ -311,8 +299,6 @@ function executeXlsxInWorker(
   maxColumns: number,
   timeoutMs: number,
 ): Promise<SheetRead> {
-  // readInputFileWithinLimit 使用独占 ArrayBuffer；转移所有权可避免在主进程
-  // 与 worker 间再复制一份最多 32 MB 的工作簿。
   const archiveBuffer = archive.buffer as ArrayBuffer;
   const archiveView = new Uint8Array(
     archiveBuffer,
@@ -365,7 +351,6 @@ function executeXlsxInWorker(
       if (message.id !== taskId) return;
       if (message.error) {
         const isSheetNotFound = message.error.code === 'SHEET_NOT_FOUND';
-        // 资源边界超限或未知错误时彻底回收 worker，避免内存碎片残留
         const terminate = !isSheetNotFound;
         if (isSheetNotFound) {
           finish(() => reject(new DocsPathError(
@@ -421,7 +406,6 @@ async function readXlsx(
   maxColumns: number,
   readOptions?: ReturnType<typeof docsReadOptions>,
 ): Promise<SheetRead> {
-  // 入队前限制并发等待任务数，并在分配 32 MB 缓冲区前拒绝，防止突发请求导致主进程 OOM
   if (queuedXlsxTasks >= MAX_QUEUED_XLSX_TASKS) {
     throw new DocsPathError(
       'READ_TIMEOUT',
@@ -444,8 +428,6 @@ async function readXlsx(
       );
     }
 
-    // 在出队获得执行槽后再读取并分配工作簿 Buffer，避免多个排队任务同时在主进程中堆积内存；
-    // 同时对文件 I/O 施加剩余超时预算，避免慢速或挂起文件系统长期阻塞工作队列。
     const fileReadPromise = readInputFileWithinLimit(
       root,
       absPath,
@@ -453,7 +435,6 @@ async function readXlsx(
       xlsxTooLarge,
       readOptions,
     );
-    // 挂靠底层读取以跟踪实际 I/O 结束时刻；若此请求超时退出，配额将保留至 underlying I/O 完成
     underlyingReadPromise = fileReadPromise.then(() => {}, () => {});
 
     let fileReadTimer: NodeJS.Timeout | undefined;
@@ -497,9 +478,6 @@ async function readXlsx(
 
   const queued = workerQueue.then(run, run);
   workerQueue = queued.then(() => {}, () => {});
-  // 调用方应立即收到超时拒绝，不能被底层未完成的 I/O 阻塞返回；
-  // 但并发配额 (queuedXlsxTasks) 必须在后台挂靠等待底层文件读取完全 settle（释放 handle 和 Buffer）后再扣减，
-  // 避免孤儿 I/O 绕过并发上限导致内存泄漏或句柄耗尽。
   void queued.catch(() => {}).finally(() => {
     if (underlyingReadPromise) {
       void underlyingReadPromise.finally(() => {

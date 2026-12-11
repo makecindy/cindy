@@ -46,8 +46,6 @@ describe('isLongPasteText / countPasteLines', () => {
   });
 
   it('falls back to default paste beyond the max cap (DOM attr payload guard)', () => {
-    // 超上限不折叠:原文会写进 data-pasted-text(剪贴板回环),超大文本挂
-    // DOM attribute 代价过高 → 走默认粘贴,内容无损。
     expect(isLongPasteText('x'.repeat(LONG_PASTE_MAX_CHARS))).toBe(true);
     expect(isLongPasteText('x'.repeat(LONG_PASTE_MAX_CHARS + 1))).toBe(false);
   });
@@ -89,20 +87,17 @@ describe('segmentPastedContent — deep links', () => {
   });
 
   it('treats escaped brackets in labels as literals (PR #970 review P1 round 3)', () => {
-    // `\]` 不参与括号配对 → 整段仍是一个带标题的链接,展示时反转义。
     expect(segmentPastedContent(`[修复 \\] 白屏](${SESSION_URL})`)).toEqual([
       { kind: 'session', href: SESSION_URL, label: '修复 ] 白屏' },
     ]);
     expect(segmentPastedContent(`[\\[WIP\\] 修复](${SESSION_URL})`)).toEqual([
       { kind: 'session', href: SESSION_URL, label: '[WIP] 修复' },
     ]);
-    // 锚点 `]` 自身被转义 → 不是链接收尾,内部 href 走裸链接降级。
     expect(segmentPastedContent(`[标题\\](${PROJECT_URL})`)).toEqual([
       { kind: 'text', text: '[标题\\](' },
       { kind: 'project', href: PROJECT_URL, label: null },
       { kind: 'text', text: ')' },
     ]);
-    // `\\]` 是「字面反斜杠 + 真括号」(偶数反斜杠),照常配对收尾。
     expect(segmentPastedContent(`[标题\\\\](${SESSION_URL})`)).toEqual([
       { kind: 'session', href: SESSION_URL, label: '标题\\\\' },
     ]);
@@ -121,8 +116,6 @@ describe('segmentPastedContent — deep links', () => {
     expect(segmentPastedContent('xdt-maker://project/')).toBeNull();
   });
 
-  // 双 scheme 收敛:主 scheme cindy:// 与历史 xdt-maker://(上方全部用例)
-  // 走同一条分段管线。
   it('segments primary-scheme cindy:// links (bare + markdown, mixed with legacy)', () => {
     const cindySession = 'cindy://session/ee59672a-5591-48a7-a44d-aa97e3808c64';
     const cindyProject = 'cindy://project/%2Ftmp%2Fx';
@@ -142,8 +135,6 @@ describe('segmentPastedContent — deep links', () => {
   });
 
   it('rejects legacy project links with raw delimiters instead of prefix-matching (review P2)', () => {
-    // 旧编码(普通 encodeURIComponent)放行 `'()`,历史已复制的链接可能含
-    // 裸字符;白名单在此截断会得到「合法但指错项目」的前缀——整段降级纯文本。
     expect(segmentPastedContent('xdt-maker://project/%2Ftmp%2Ffoo(copy)')).toBeNull();
     expect(segmentPastedContent("xdt-maker://project/%2FJohn's%20Repo")).toBeNull();
   });
@@ -213,8 +204,6 @@ describe('segmentPastedContent — path candidates', () => {
   });
 
   it('does not treat the workingDir itself with a trailing separator as a path segment (review P2)', () => {
-    // `cd <workdir>/` 从终端复制的常见形态:尾斜杠变体绕过本体守卫会升级成
-    // 空 chip(相对路径为空串),原文丢失。归一后同样保持原文。
     expect(segmentPastedContent(`cd ${WORKDIR}/`, { workingDir: WORKDIR })).toBeNull();
   });
 
@@ -233,8 +222,6 @@ describe('segmentPastedContent — path candidates', () => {
     expect(segmentPastedContent(cjkPath, { workingDir: WORKDIR })).toEqual([
       { kind: 'path', path: cjkPath },
     ]);
-    // 全角标点终止路径(， 全角逗号不吞进候选;ASCII 逗号是合法路径
-    // 字符,紧贴场景按文档注释走「吞入候选 → stat miss 安全降级」)
     expect(segmentPastedContent(`${cjkPath}，另外`, { workingDir: WORKDIR })).toBeNull();
   });
 
@@ -246,7 +233,6 @@ describe('segmentPastedContent — path candidates', () => {
   });
 
   it('matches Windows slash-form paths against a backslash workingDir (review P2)', () => {
-    // Git Bash / Node 输出常用 C:/... 斜杠形态,workdir 存的是 C:\... 反斜杠形态。
     const slashPath = 'C:/Code/XDMaker/src/a.ts';
     expect(segmentPastedContent(slashPath, { workingDir: WIN_WORKDIR })).toEqual([
       { kind: 'path', path: slashPath },
@@ -278,8 +264,6 @@ describe('trimPathCandidate / toWorkdirRelativePath', () => {
   });
 
   it('trims interleaved line suffixes and punctuation to a fixpoint (review P2)', () => {
-    // `path:line, …` / `path:line:col.` 是 agent 输出的常见形态:行号后缀
-    // 跟着句读时单遍剥离会残留 `:12`,stat 必 miss。
     expect(trimPathCandidate('/a/b.ts:12,')).toBe('/a/b.ts');
     expect(trimPathCandidate('/a/b.ts:12:5.')).toBe('/a/b.ts');
     expect(trimPathCandidate('/a/b.ts:12),')).toBe('/a/b.ts');
@@ -287,7 +271,6 @@ describe('trimPathCandidate / toWorkdirRelativePath', () => {
   });
 
   it('trims trailing path separators (review P2)', () => {
-    // shell 补全 / `cd xxx/` 的尾分隔符不剥会产出 `apps/desktop//` chip。
     expect(trimPathCandidate('/a/b/')).toBe('/a/b');
     expect(trimPathCandidate('C:\\Code\\XDMaker\\apps\\')).toBe('C:\\Code\\XDMaker\\apps');
     expect(trimPathCandidate('/a/b/.')).toBe('/a/b');

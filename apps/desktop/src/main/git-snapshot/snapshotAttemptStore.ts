@@ -9,7 +9,6 @@ import {
   operationWait,
 } from '../utils/operationBudget';
 
-/** Durable dispatch intent, independent of Git availability. No prompt or file contents. */
 export interface SnapshotAttempt {
   id: string;
   anchor?: string;
@@ -18,12 +17,6 @@ export interface SnapshotAttempt {
 const MAX_ATTEMPTS = 10_000;
 const MAX_RECORD_BYTES = 4_096;
 
-/**
- * Immutable records avoid read/modify/write races between retries and processes.
- * A failed/partial write is deliberately retained: unreadable evidence blocks rewind.
- * The caller must await record() before authorizing vendor dispatch. Timed-out writes
- * may finish late, but can only leave an extra pending intent, never authorize a send.
- */
 export class SnapshotAttemptStore {
   constructor(private readonly ownerRoot: string) {}
 
@@ -57,7 +50,6 @@ export class SnapshotAttemptStore {
     return attempt;
   }
 
-  /** null means unknown/corrupt/truncated, never an empty successful history. */
   async read(sessionId: string): Promise<SnapshotAttempt[] | null> {
     return new OperationBudget(8_000).run(() => this.readRecords(sessionId)).catch(() => null);
   }

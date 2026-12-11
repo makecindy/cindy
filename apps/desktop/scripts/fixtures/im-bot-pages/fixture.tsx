@@ -20,10 +20,6 @@ const provider: ProviderView = {
 
 const idle = { kind: 'idle' };
 
-/**
- * 主页 + 子页的真实组件, 各渠道状态由宿主接口给出: 微信与 Telegram 已连接, 其它未配置。
- * data.telegramCompanion 决定 Telegram 交给谁回复(null = Cindy)。
- */
 void mountPage({
   route: '/settings?tab=im-bot',
   host: (ctx) => {
@@ -36,30 +32,25 @@ void mountPage({
     });
     const settings = {
       ...resolveAutomaticImSettings(IM_DEFAULT_SETTINGS, [provider])!,
-      // data.fixedModel: 机器人默认固定了模型(不是自动选择), 模型格下出现「使用自动选择」。
       automaticModel: !ctx.data.fixedModel,
       isCustomized: false,
       customizedKeys: [],
       defaults: IM_DEFAULT_SETTINGS,
     };
-    // 伙伴名单(botStore 的 useBotProfiles 被替换成读这里); 不写时用 ui-page.mjs 里的两位伙伴。
     if (ctx.data.buddies) (globalThis as { __imBotFixtureBuddies?: unknown }).__imBotFixtureBuddies = ctx.data.buddies;
     let telegramCompanion: string | null = ctx.data.telegramCompanion ?? null;
-    // 侧栏里的本机项目; data.telegramProject 是 Telegram 选中的项目目录(null = 对话)。
     const projects = [{ dir: '/Users/me/Projects/demo-shop', name: 'demo-shop' }, { dir: '/Users/me/Projects/notes', name: 'notes' }];
     const channelProject: Record<string, string | null> = { telegram: ctx.data.telegramProject ?? null };
     const channelState = (channel: string) => ({
       channel, projectDir: channelProject[channel] ?? null, companionBotId: channel === 'telegram' ? telegramCompanion : null, projects,
     });
     const prefs = [{ workspace: 'demo-shop', agentKind: 'codex', model: 'gpt-6.1-sol', effort: 'high', permissionMode: 'auto' }];
-    // 「群聊」总表: 一个跟随的群、一个单独选了项目并开放给群成员的群、一个群成员已暂停的群。
     const projectToken = 'a'.repeat(24);
-    const chat = (chatId: string, name: string, extra: Record<string, unknown> = {}) => ({
+    const chat = (chatId: string, name: string | null, extra: Record<string, unknown> = {}) => ({
       chatId, kind: 'group', name, avatarUrl: null, project: null, route: null, permissionMode: null,
       members: false, membersPaused: false, ...extra,
     });
-    let chats = [
-      // 私聊固定第一行(主进程总会带上), 单独设了模型。
+    const telegramChats = [
       chat('@dm', '', {
         kind: 'dm', name: null,
         route: { agentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai', agentDeviceId: null, effort: 'medium' },
@@ -71,8 +62,18 @@ void mountPage({
       chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
       chat('-1003', '家里人'),
     ];
-    const chatList = () => ({
-      channel: 'telegram', connected: true, source: 'local', listError: null, chats,
+    const wecomChats = [telegramChats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)];
+    const chatsFor = (channel: string) => channel === 'wecom' ? wecomChats : telegramChats;
+    function updateChat(channel: string, chatId: string, patch: Partial<ReturnType<typeof chat>>) {
+      const chats = chatsFor(channel);
+      const index = chats.findIndex((item) => item.chatId === chatId);
+      if (index < 0) throw new Error('Unknown fixture chat');
+      chats[index] = { ...chats[index], ...patch };
+      return chats[index];
+    }
+    const chatList = (channel: string) => ({
+      channel, connected: true, source: 'local', listError: null,
+      chats: chatsFor(channel),
       projects: [{ token: projectToken, name: 'demo-shop', permissionMode: 'auto' }], channelProject: null,
     });
     return {
@@ -84,15 +85,11 @@ void mountPage({
       },
       maker: {
         imDefaultSettingsGet: async () => settings,
-        imChatSettingsList: async () => chatList(),
-        imChatSettingsSet: async (_channel: string, chatId: string, patch: Record<string, unknown>) => {
-          chats = chats.map((item) => (item.chatId === chatId ? { ...item, ...('members' in patch ? { members: patch.members, membersPaused: false } : {}) } : item));
-          return chats.find((item) => item.chatId === chatId);
-        },
-        imChatSettingsResumeMembers: async (_channel: string, chatId: string) => {
-          chats = chats.map((item) => (item.chatId === chatId ? { ...item, membersPaused: false } : item));
-          return chats.find((item) => item.chatId === chatId);
-        },
+        imChatSettingsList: async (channel: string) => chatList(channel),
+        imChatSettingsSet: async (channel: string, chatId: string, patch: Record<string, unknown>) =>
+          updateChat(channel, chatId, typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false } : {}),
+        imChatSettingsResumeMembers: async (channel: string, chatId: string) =>
+          updateChat(channel, chatId, { membersPaused: false }),
         listAvailableAgents: async () => ['claude-code', 'codex', 'pi'],
         getCapabilities: async () => ({
           availableModels: provider.models.codex.map((m) => ({ ...m, displayName: m.name })),

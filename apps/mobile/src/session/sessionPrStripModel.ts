@@ -1,4 +1,5 @@
 import {
+  prNumberLabel,
   prStatusKey,
   prStatusQuery,
   remotePrStatuses,
@@ -8,19 +9,77 @@ import {
 } from '@cindy/maker-shared';
 import { expireHomeSessionPr, homeSessionPrCacheKey, latestPrRef, type HomeSessionPrInfo } from './homeSessionPrStore';
 
-/**
- * 任务页输入框上方「关联 PR」横条的数据模型。
- *
- * 复用现有两条通道,不新增协议:先 `git-context:pr-refs:list` 取该任务的关联引用(电脑端只返回
- * 未移除的显式关联,并已按固定 → 手动顺序 → 最近出现排好),再经 `remotePrStatuses` 查状态
- * (电脑端按该任务已有引用过滤,且单批最多 10 条,即 PrStatusService 的 MAX_BATCH)。
- *
- * 已合并是终态:拿到过一次「已合并」后沿用,不再随轮询重查;已关闭可能被重新打开,照常重查。
- */
 export const MAX_PR_STRIP_CARDS = 10;
+export const MAX_PR_CAPSULE_BEADS = 3;
 
 export type PrStripStatus = Extract<PrStatusResult, { ok: true }>;
 export type PrChecksSegmentKind = 'passed' | 'skipped' | 'failed' | 'pending';
+export type PrCapsuleKind =
+  | 'failed'
+  | 'conflict'
+  | 'pending'
+  | 'passed'
+  | 'open'
+  | 'draft'
+  | 'unavailable'
+  | 'merged'
+  | 'closed';
+export type PrCapsulePeekKind = 'failed' | 'conflict' | 'merged' | 'passed';
+
+export type PrCapsuleHeadline =
+  | { mode: 'single-pending'; number: string; completed: number; total: number }
+  | { mode: 'single'; number: string; kind: PrCapsuleKind }
+  | { mode: 'all'; kind: PrCapsuleKind }
+  | { mode: 'count'; count: number; kind: PrCapsuleKind };
+
+export type PrCapsuleSummary = {
+  beads: HomeSessionPrInfo[];
+  overflowCount: number;
+  headline: PrCapsuleHeadline;
+  quiet: boolean;
+  total: number;
+};
+
+export type PrCapsuleRingArc = {
+  kind: PrChecksSegmentKind;
+  dashLength: number;
+  dashOffset: number;
+};
+
+export type PrCapsuleRingModel =
+  | { mode: 'merged' }
+  | { mode: 'closed' }
+  | { mode: 'dashed' }
+  | { mode: 'segments'; circumference: number; arcs: PrCapsuleRingArc[] };
+
+export type PrCapsulePeek = {
+  key: string;
+  number: string;
+  kind: PrCapsulePeekKind;
+};
+
+const CAPSULE_URGENCY_ORDER: readonly PrCapsuleKind[] = [
+  'failed',
+  'conflict',
+  'pending',
+  'passed',
+  'open',
+  'draft',
+  'unavailable',
+  'merged',
+  'closed',
+];
+
+const PEEK_URGENCY_ORDER: readonly PrCapsulePeekKind[] = [
+  'failed',
+  'conflict',
+  'merged',
+  'passed',
+];
+
+const RING_MIN_FRACTION = 0.1;
+const RING_MULTI_ARC_GAP = 1.7;
+const RING_MIN_ARC_LENGTH = 0.6;
 
 type Invoke = <T>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
@@ -59,10 +118,6 @@ function selectPrStripRefs(value: unknown): SessionPrRef[] {
   return refs;
 }
 
-/**
- * 卡片显示顺序:用户固定 / 手动排过的在前;其余进行中的(开放、草稿、状态未知)排在已合并 /
- * 已关闭之前,同组内最近出现的在前。这样多条 PR 并行时,还在跑的总在最左边。
- */
 export function orderPrStripCards(rows: HomeSessionPrInfo[]): HomeSessionPrInfo[] {
   return [...rows].sort((a, b) => {
     const explicit = Number(!!b.ref.pinned) - Number(!!a.ref.pinned)
@@ -73,25 +128,174 @@ export function orderPrStripCards(rows: HomeSessionPrInfo[]): HomeSessionPrInfo[
   });
 }
 
-function isSettled(row: HomeSessionPrInfo): boolean {
-  const status = okStatus(row.status);
+function isSettledStatus(status: PrStripStatus | null | undefined): boolean {
   return status?.status === 'merged' || status?.status === 'closed';
+}
+
+function isSettled(row: HomeSessionPrInfo): boolean {
+  return isSettledStatus(okStatus(row.status));
+}
+
+function normalizedChecks(checks: PrChecksSummary | null | undefined): {
+  passed: number;
+  skipped: number;
+  failed: number;
+  pending: number;
+  total: number;
+} | null {
+  if (!checks || !Number.isFinite(checks.total) || !(checks.total > 0)) return null;
+  const passed = Number.isFinite(checks.passed) && checks.passed > 0 ? checks.passed : 0;
+  const skipped = Number.isFinite(checks.skipped) && checks.skipped > 0 ? checks.skipped : 0;
+  const failed = Number.isFinite(checks.failed) && checks.failed > 0 ? checks.failed : 0;
+  const pending = Number.isFinite(checks.pending) && checks.pending > 0 ? checks.pending : 0;
+  const sum = passed + skipped + failed + pending;
+  if (!(sum > 0)) return null;
+  return { passed, skipped, failed, pending, total: sum };
+}
+
+export function prCapsuleKind(row: HomeSessionPrInfo): PrCapsuleKind {
+  const status = okStatus(row.status);
+  if (!status) return 'unavailable';
+  if (status.status === 'merged') return 'merged';
+  if (status.status === 'closed') return 'closed';
+  const checks = normalizedChecks(status.checks);
+  if (checks && checks.failed > 0) return 'failed';
+  if (status.conflicts === true) return 'conflict';
+  if (checks && checks.pending > 0) return 'pending';
+  if (status.status === 'draft') return 'draft';
+  if (checks && checks.passed > 0) return 'passed';
+  return 'open';
+}
+
+export function orderPrCapsuleUrgency(rows: HomeSessionPrInfo[]): HomeSessionPrInfo[] {
+  return [...rows].sort(
+    (a, b) => CAPSULE_URGENCY_ORDER.indexOf(prCapsuleKind(a)) - CAPSULE_URGENCY_ORDER.indexOf(prCapsuleKind(b)),
+  );
+}
+
+export function prCapsuleSummary(rows: HomeSessionPrInfo[]): PrCapsuleSummary | null {
+  if (rows.length === 0) return null;
+  const sorted = orderPrCapsuleUrgency(rows);
+  const top = sorted[0]!;
+  const topKind = prCapsuleKind(top);
+  const topNumber = prNumberLabel(top.ref);
+  let headline: PrCapsuleHeadline;
+  if (rows.length === 1) {
+    const checks = normalizedChecks(okStatus(top.status)?.checks);
+    if (topKind === 'pending' && checks) {
+      headline = {
+        mode: 'single-pending',
+        number: topNumber,
+        completed: checks.passed + checks.skipped,
+        total: checks.total,
+      };
+    } else {
+      headline = { mode: 'single', number: topNumber, kind: topKind };
+    }
+  } else {
+    const sameCount = sorted.filter((row) => prCapsuleKind(row) === topKind).length;
+    if (sameCount === rows.length) {
+      headline = { mode: 'all', kind: topKind };
+    } else if (sameCount === 1) {
+      headline = { mode: 'single', number: topNumber, kind: topKind };
+    } else {
+      headline = { mode: 'count', count: sameCount, kind: topKind };
+    }
+  }
+  return {
+    beads: sorted.slice(0, MAX_PR_CAPSULE_BEADS),
+    overflowCount: Math.max(0, rows.length - MAX_PR_CAPSULE_BEADS),
+    headline,
+    quiet: rows.every(isSettled),
+    total: rows.length,
+  };
+}
+
+export function prCapsuleRingModel(row: HomeSessionPrInfo, ringRadius: number): PrCapsuleRingModel {
+  const status = okStatus(row.status);
+  if (status?.status === 'merged') return { mode: 'merged' };
+  if (status?.status === 'closed') return { mode: 'closed' };
+  if (!Number.isFinite(ringRadius) || !(ringRadius > 0)) return { mode: 'dashed' };
+  const segments = prChecksSegments(status?.checks);
+  if (segments.length === 0) return { mode: 'dashed' };
+  const circumference = 2 * Math.PI * ringRadius;
+  const total = segments.reduce((sum, segment) => sum + segment.count, 0);
+  const clamped = segments.map((segment) => Math.max(segment.count / total, RING_MIN_FRACTION));
+  const norm = clamped.reduce((sum, value) => sum + value, 0);
+  const gap = segments.length > 1 ? Math.min(RING_MULTI_ARC_GAP, circumference / (segments.length * 3)) : 0;
+  const minArc = Math.min(RING_MIN_ARC_LENGTH, circumference / segments.length);
+  let offset = 0;
+  const arcs: PrCapsuleRingArc[] = segments.map((segment, index) => {
+    const span = (clamped[index]! / norm) * circumference;
+    const dashLength = Math.max(span - gap, minArc);
+    const dashOffset = -(offset + gap / 2);
+    offset += span;
+    return { kind: segment.kind, dashLength, dashOffset };
+  });
+  return { mode: 'segments', circumference, arcs };
+}
+
+function isAllChecksPassed(status: PrStripStatus): boolean {
+  const checks = normalizedChecks(status.checks);
+  return !!checks && checks.failed === 0 && checks.pending === 0 && checks.passed > 0;
+}
+
+function hasUnsettledChecks(status: PrStripStatus): boolean {
+  if (isSettledStatus(status)) return false;
+  const checks = normalizedChecks(status.checks);
+  return !!checks && (checks.pending > 0 || checks.failed > 0);
+}
+
+export function detectPrCapsulePeek(
+  previousRows: HomeSessionPrInfo[],
+  nextRows: HomeSessionPrInfo[],
+): PrCapsulePeek | null {
+  if (previousRows.length === 0 || nextRows.length === 0) return null;
+  const prevByKey = new Map<string, PrStripStatus>();
+  for (const row of previousRows) {
+    const status = okStatus(row.status);
+    if (status) prevByKey.set(prStatusKey(row.ref), status);
+  }
+  if (prevByKey.size === 0) return null;
+  let best: PrCapsulePeek | null = null;
+  let bestRank = Number.POSITIVE_INFINITY;
+  for (const row of nextRows) {
+    const key = prStatusKey(row.ref);
+    const prev = prevByKey.get(key);
+    const next = okStatus(row.status);
+    if (!prev || !next) continue;
+    const prevChecks = normalizedChecks(prev.checks);
+    const nextChecks = normalizedChecks(next.checks);
+    let kind: PrCapsulePeekKind | null = null;
+    const nextSettled = isSettledStatus(next);
+    if (!nextSettled && (nextChecks?.failed ?? 0) > 0 && (prevChecks?.failed ?? 0) === 0) {
+      kind = 'failed';
+    } else if (!nextSettled && next.conflicts === true && prev.conflicts !== true) {
+      kind = 'conflict';
+    } else if (next.status === 'merged' && prev.status !== 'merged') {
+      kind = 'merged';
+    } else if (!nextSettled && isAllChecksPassed(next) && hasUnsettledChecks(prev)) {
+      kind = 'passed';
+    }
+    if (!kind) continue;
+    const rank = PEEK_URGENCY_ORDER.indexOf(kind);
+    if (rank < bestRank) {
+      bestRank = rank;
+      best = { key, number: prNumberLabel(row.ref), kind };
+    }
+  }
+  return best;
 }
 
 export function okStatus(status: PrStatusResult | null | undefined): PrStripStatus | null {
   return status?.ok ? status : null;
 }
 
-/** 横条按「全部关联 PR」展开;store 里沿用首页缓存的 { 首条, additional } 形状。 */
 export function prStripRows(value: HomeSessionPrInfo | null): HomeSessionPrInfo[] {
   if (!value) return [];
   return [{ ref: value.ref, status: value.status }, ...(value.additional ?? [])];
 }
 
-/**
- * 分段 CI 进度:按通过 / 跳过 / 失败 / 进行中依次排列,只列非零项,宽度按数量占比。
- * 没有检查(旧版电脑不带 checks、或 total 为 0)时返回空数组,界面不画空条。
- */
 export function prChecksSegments(
   checks: PrChecksSummary | null | undefined,
 ): Array<{ kind: PrChecksSegmentKind; count: number }> {
@@ -131,7 +335,6 @@ async function loadSessionPrStripData(
   if (signal.aborted) return previous;
   if (refs.length === 0) return null;
   const known = new Map(prStripRows(previous).map((row) => [prStatusKey(row.ref), row.status] as const));
-  // 已合并沿用;任务刚更新、60 秒内问过的状态也沿用(电脑端会从同一缓存原样返回)。
   const candidates = orderPrStripCards(refs.map((ref) => ({ ref, status: known.get(prStatusKey(ref)) ?? null })));
   const query = candidates
     .filter(({ status }) => okStatus(status)?.status !== 'merged')
@@ -143,7 +346,6 @@ async function loadSessionPrStripData(
   if (query.length > 0) {
     try {
       fresh = await remotePrStatuses(query.map(prStatusQuery), sessionId, async (channel, args) => {
-        // 已被新一轮取代的读取不再发出状态查询(包括 GitHub 之后的 GitLab 那一次)。
         if (signal.aborted) throw new Error('PR strip read superseded');
         return invoke(deviceId, channel, args);
       });

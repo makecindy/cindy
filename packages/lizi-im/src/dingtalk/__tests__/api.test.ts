@@ -16,6 +16,26 @@ const PNG_BYTES = Uint8Array.from([
 ]);
 
 describe("DingTalkApiClient", () => {
+  it.each([
+    ["list with a link", "\r\n---\r\n- [周报](https://example.com)\n正文", "周报"],
+    ["exactly 64 code points", "😀".repeat(64), "😀".repeat(64)],
+    ["over 64 code points", "😀".repeat(65), "😀".repeat(63) + "…"],
+    ["no usable line", "\n~~~ts\n---\n###\n", "Cindy"],
+  ])("sends the Markdown title and original body: %s", async (_, text, title) => {
+    const fetcher = vi.fn<typeof fetch>(async () => jsonResponse({}));
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    await api.sendMarkdown({
+      kind: "direct",
+      id: "user-1",
+      sessionWebhook: "https://oapi.dingtalk.com/robot/sendBySession",
+      sessionWebhookExpiresAt: null,
+    }, text);
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+      msgtype: "markdown",
+      markdown: { title, text },
+    });
+  });
+
   it("uploads image bytes and sends a native direct image message", async () => {
     const fetcher = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);

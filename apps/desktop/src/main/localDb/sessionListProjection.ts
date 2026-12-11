@@ -1,7 +1,3 @@
-/**
- * sessions:list 的投影回填：写路径把 preview / count 落到 sessions 可空列。
- * SQL 片段见 sessionListProjection.sql.ts。
- */
 import { and, eq, isNull, or, sql } from 'drizzle-orm';
 
 import { getDbClient } from './client/current.js';
@@ -119,7 +115,6 @@ export async function persistSessionListMessageCount(
     .where(eq(sessions.id, sessionId));
 }
 
-/** 一次 RPC 回填整页 list 投影。空数组是 no-op。 */
 export async function persistSessionListProjectionBatch(
   items: readonly SessionListProjectionBackfillItem[],
 ): Promise<void> {

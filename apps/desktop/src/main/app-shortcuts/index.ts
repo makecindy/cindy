@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
+import { release } from 'node:os';
 
 import { isLinuxX11Session } from '../linuxX11Session.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
@@ -11,32 +12,19 @@ import {
   type AppShortcutOverrideRejection,
 } from './AppShortcutStore.js';
 
-/**
- * 应用级快捷键 override 的进程级单例 + IPC 注册。
- *
- * channel 约定 (前缀 app-shortcuts:):
- * - get (sendSync): renderer 启动时同步拉 { overrides, platform, linuxX11 }, 自己用
- *   shared/appShortcuts 的 getEffectiveAppShortcuts 合并 —— 两端跑同一份
- *   registry 代码, 生效值判定不会漂移。
- * - set-override / clear-override / reset-all (invoke): 写路径, 校验失败
- *   throwIpcError('INVALID_PARAMS')。
- * - changed (main → renderer 广播): overrides 全量快照, renderer 热更新。
- *
- * get / changed 同时携带 globalFailures: global scope 条目中当前生效组合
- * 向系统注册失败 (多为被其它应用占用) 的 id, 设置页据此提示。它是运行态,
- * 不落盘; 由注册方 (如 region-screenshot) 通过
- * setGlobalShortcutRegistrationFailures 上报。
- */
-
 const linuxX11 = isLinuxX11Session();
 
 let storeSingleton: AppShortcutStore | null = null;
 let ipcRegistered = false;
 let globalFailures: AppShortcutId[] = [];
+const globalFailuresBySource = new Map<string, readonly AppShortcutId[]>();
 
-/** 注册方上报当前注册失败的 global 条目; 变化时连同 overrides 一起广播。 */
-export function setGlobalShortcutRegistrationFailures(ids: readonly AppShortcutId[]): void {
-  const next = [...new Set(ids)].sort();
+export function setGlobalShortcutRegistrationFailures(
+  ids: readonly AppShortcutId[],
+  source = 'region-screenshot',
+): void {
+  globalFailuresBySource.set(source, ids);
+  const next = [...new Set([...globalFailuresBySource.values()].flat())].sort();
   if (next.length === globalFailures.length && next.every((id, i) => id === globalFailures[i])) {
     return;
   }
@@ -44,12 +32,6 @@ export function setGlobalShortcutRegistrationFailures(ids: readonly AppShortcutI
   broadcastAppShortcutsChanged(getAppShortcutStore().getOverrides());
 }
 
-// ── 录制态 gate ──────────────────────────────────────────────────────────
-// 设置页录制快捷键期间, renderer 的 useAppShortcut 靠 body dataset 让路,
-// 但 macOS 菜单 accelerator 由系统在 renderer 收到按键前分发, 必须在 main
-// 侧同步 gate: 录制中重建菜单 (registerAccelerator: false, 标签仍显示) +
-// before-input-event 消费端让路。renderer 通过 app-shortcuts:set-recording
-// 在录制开始/结束时通知。
 let recordingActive = false;
 const recordingListeners = new Set<(active: boolean) => void>();
 
@@ -57,7 +39,6 @@ export function isAppShortcutRecordingActive(): boolean {
   return recordingActive;
 }
 
-/** 订阅录制态变化 (菜单重建用); 返回取消订阅函数。 */
 export function subscribeAppShortcutRecording(listener: (active: boolean) => void): () => void {
   recordingListeners.add(listener);
   return () => recordingListeners.delete(listener);
@@ -75,13 +56,13 @@ export function getAppShortcutStore(): AppShortcutStore {
       getFilePath: () => path.join(app.getPath('userData'), APP_SHORTCUTS_FILE_NAME),
       platform: process.platform,
       linuxX11,
+      osRelease: release(),
       onChanged: broadcastAppShortcutsChanged,
     });
   }
   return storeSingleton;
 }
 
-/** New-computer setup: custom keyboard shortcuts (same platform only). */
 export const appShortcutsPortableSettings: PortableOverrideSettings = {
   readCustomized: () => getAppShortcutStore().portableSettings().readCustomized(),
   applyPatch: (select) => getAppShortcutStore().portableSettings().applyPatch(select),
@@ -101,30 +82,26 @@ export function registerAppShortcutIpc(): void {
     };
   });
 
-  ipcMain.handle('app-shortcuts:set-override', (_event, id: unknown, combo: unknown) => {
-    const rejection = runStoreMutation(() => store.setOverride(id, combo));
+  ipcMain.handle('app-shortcuts:set-override', async (_event, id: unknown, combo: unknown) => {
+    const rejection = await runStoreMutation(() => store.editLocked(() => store.setOverride(id, combo)));
     if (rejection) {
       throwIpcError('INVALID_PARAMS', rejectionMessage(rejection, id));
     }
     return { overrides: store.getOverrides() };
   });
 
-  ipcMain.handle('app-shortcuts:clear-override', (_event, id: unknown) => {
-    runStoreMutation(() => store.clearOverride(id));
+  ipcMain.handle('app-shortcuts:clear-override', async (_event, id: unknown) => {
+    await runStoreMutation(() => store.editLocked(() => store.clearOverride(id)));
     return { overrides: store.getOverrides() };
   });
 
-  ipcMain.handle('app-shortcuts:reset-all', () => {
-    runStoreMutation(() => store.resetAll());
+  ipcMain.handle('app-shortcuts:reset-all', async () => {
+    await runStoreMutation(() => store.editLocked(() => store.resetAll()));
     return { overrides: store.getOverrides() };
   });
 
   ipcMain.on('app-shortcuts:set-recording', (event, active: unknown) => {
     setRecordingActive(active === true);
-    // renderer 的 effect cleanup 在窗口直接销毁 / 渲染进程崩溃时不保证执行,
-    // set-recording(false) 可能永远送不到 —— recordingActive 卡 true 会让重
-    // 建后的窗口菜单 accelerator 全部不注册直至重启。挂 sender 生命周期兜底,
-    // 每个 webContents 只挂一次。
     if (active === true && !recordingResetHooked.has(event.sender)) {
       recordingResetHooked.add(event.sender);
       const reset = () => setRecordingActive(false);
@@ -134,9 +111,9 @@ export function registerAppShortcutIpc(): void {
   });
 }
 
-function runStoreMutation<T>(mutation: () => T): T {
+async function runStoreMutation<T>(mutation: () => Promise<T>): Promise<T> {
   try {
-    return mutation();
+    return await mutation();
   } catch (error) {
     throwIpcError(
       'APP_SHORTCUTS_WRITE_FAILED',

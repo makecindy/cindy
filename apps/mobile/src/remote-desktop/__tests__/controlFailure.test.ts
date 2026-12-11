@@ -26,8 +26,6 @@ describe("remote desktop control failure classification", () => {
   it.each(["INVOKE_TIMEOUT", "DESKTOP_INPUT_BUSY"])(
     "keeps the current state for the unknown outcome %s",
     (code) => {
-      // A lost reply does not prove the host released control, and a batch that
-      // was injected must not be answered with a release that drops its key-up.
       expect(controlFailureAction(new Error(code))).toBe("ignore");
     },
   );

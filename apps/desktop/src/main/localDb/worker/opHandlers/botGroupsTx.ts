@@ -1,6 +1,3 @@
-// Bot group chat transactions (docs/product-rules/bot-group-chat.md).
-// Group rows, memberships and the Bot-owned hidden group lanes change together.
-
 import type Database from 'better-sqlite3';
 
 import type {
@@ -53,7 +50,6 @@ function optionalString(value: unknown, field: string): string | null {
   return value === undefined || value === null ? null : requireString(value, field);
 }
 
-/** Lanes (`routeKey`) and, with a prefix, the group's 分工 Sessions (`<prefix><planId>`). */
 function archiveLanes(
   db: Database.Database,
   routeKey: string,
@@ -115,7 +111,6 @@ export function botGroupsSetMembers(
       .get(groupId) as { sequence: number };
     const remove = db.prepare('DELETE FROM bot_group_members WHERE group_id = ? AND bot_id = ?');
     for (const botId of removed) remove.run(groupId, botId);
-    // New members start from the current tail: joining does not replay older history.
     const insert = db.prepare(`INSERT INTO bot_group_members
       (group_id, bot_id, position, last_seen_sequence, joined_at) VALUES (?, ?, ?, ?, ?)`);
     const reorder = db.prepare('UPDATE bot_group_members SET position = ? WHERE group_id = ? AND bot_id = ?');
@@ -139,8 +134,6 @@ export function botGroupsDelete(db: Database.Database, args: BotGroupsDeleteArgs
     const hasMediaRefs = Boolean(db.prepare(
       "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_refs'",
     ).get());
-    // The group and its attachment references are one deletion unit; members' own
-    // Sessions keep theirs (bot-group-chat.md §3.1).
     if (hasMediaRefs) {
       db.prepare("DELETE FROM media_refs WHERE ref_kind = 'bot-group-attachment' AND ref_id = ?").run(groupId);
     }
@@ -158,7 +151,6 @@ export function botGroupsArchiveLanes(
   return db.transaction(() => ({ archivedSessionIds: archiveLanes(db, routeKey, botIds, now) }))();
 }
 
-/** Inside a transaction: idempotent per clientId, sequence = max + 1. */
 function insertMessage(db: Database.Database, m: BotGroupsMessageRow): BotGroupsAppendMessageResult {
   const groupId = requireString(m.groupId, 'message.groupId');
   const group = db.prepare('SELECT id FROM bot_groups WHERE id = ?').get(groupId);
@@ -203,7 +195,6 @@ export function botGroupsCreatePlan(
   return db.transaction(() => {
     const superseded = (db.prepare(`SELECT id FROM bot_group_plans WHERE group_id = ? AND status = 'proposed'`)
       .all(groupId) as Array<{ id: string }>).map((row) => row.id);
-    // A running or waiting plan must end first; the service never proposes over one.
     const open = db.prepare(`SELECT 1 FROM bot_group_plans
       WHERE group_id = ? AND status IN ('running', 'waiting')`).get(groupId);
     if (open) throw coded('群里还有没结束的分工', 'PLAN_OPEN');
@@ -241,7 +232,6 @@ export function botGroupsSettleStep(
       .get(planId) as { status: string; currentStep: number | null } | undefined;
     if (!plan || plan.status !== args.expectedPlanStatus || plan.currentStep !== position) return { settled: false };
     const posted = args.message ? insertMessage(db, args.message) : null;
-    // A finished step's hand-off is what later steps read; a failure keeps the previous one.
     db.prepare(`UPDATE bot_group_plan_steps
       SET status = ?, finished_at = ?,
           result_message_id = CASE WHEN ? = 'done' AND ? IS NOT NULL THEN ? ELSE result_message_id END
@@ -254,7 +244,6 @@ export function botGroupsSettleStep(
   })();
 }
 
-/** Proposed plans only; renumbers the following steps and keeps at least one. */
 export function botGroupsRemovePlanStep(
   db: Database.Database,
   args: BotGroupsRemovePlanStepArgs,
@@ -269,7 +258,6 @@ export function botGroupsRemovePlanStep(
     if (count.n <= 1) return { removed: false };
     const deleted = db.prepare('DELETE FROM bot_group_plan_steps WHERE plan_id = ? AND position = ?').run(planId, position);
     if (deleted.changes !== 1) return { removed: false };
-    // Two passes keep the (plan_id, position) key unique while shifting.
     db.prepare(`UPDATE bot_group_plan_steps SET position = -position WHERE plan_id = ? AND position > ?`).run(planId, position);
     db.prepare(`UPDATE bot_group_plan_steps SET position = -position - 1 WHERE plan_id = ? AND position < 0`).run(planId);
     db.prepare('UPDATE bot_group_plans SET updated_at = ? WHERE id = ?').run(now, planId);

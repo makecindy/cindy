@@ -1,15 +1,3 @@
-/**
- * Platform-neutral ACP plugin engine wiring shared by Desktop and Node Host
- * (docs/plans/acp-plugin-bridge.md).
- *
- * - The `'acp'` engine is registered with Maker only once a plugin actually
- *   provides a harness, so Cindy without such plugins runs exactly as before.
- * - Each task starts its own endpoint process: the plugin's declared Node entry,
- *   launched by the plugin runtime in raw-stdio mode. Cindy never runs a
- *   command written by the plugin.
- * - Cindy tools reach the agent through the caller's Pi MCP bridge port.
- */
-
 import {
   AcpAgent,
   AgentStartupStoppedError,
@@ -24,7 +12,12 @@ import {
   type StartSessionOptions,
 } from '@cindy/maker-core';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
-import { observePluginEngineContextWindow, observePluginEngineModelDetails, rememberPluginHarnessModels } from './pluginEngineModelCache.js';
+import {
+  observePluginEngineContextWindow,
+  observePluginEngineModelDetails,
+  rememberPluginHarnessModels,
+  rememberPluginHarnessResumeSupport,
+} from './pluginEngineModelCache.js';
 import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
 import {
   getPluginHarnessRegistry,
@@ -45,7 +38,6 @@ import { registerAgentProcess } from '../process-monitor/codex-process-registry.
 import { withPluginEngineAccounts } from '../plugin-engine-accounts/agent.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 
-/** Plugin engines manage their own sign-in; Cindy holds no credentials for them. */
 const pluginEngineAuthAdapter: AuthAdapter = {
   getState: async () => ({ authenticated: true }),
   triggerLogin: async () => ({ authenticated: true }),
@@ -66,31 +58,20 @@ export interface BuildAcpAgentCoreOpts {
   reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
-  /** The installed-plugin roster, the same text the built-in engines get (briefing ahead of the first message). */
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
-  /** The Skills a task can use, with the built-in Pi engine's discovery and enablement. */
   listSessionSkills?: AcpAgentDeps['listSessionSkills'];
-  /** Prepares runtime MCP bridge and extra spawn env for the ACP session (Desktop or Node Host). */
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
-  /** Starts the declared entry of a listed harness in raw-stdio mode. */
   spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
-  /**
-   * Opens a single-session loopback model proxy bound to one Cindy host provider + model when a
-   * host-routed plugin harness (`acp-plugin:<key>@<hostProviderId>`) starts.
-   */
   openHostModelProxy?(
     key: string,
     route: { providerId: string; model?: string },
+    sessionId?: string,
   ): Promise<PluginHarnessModelProxyHandle>;
-  /** Resolves the localized display name of a plugin engine (used by process monitor). */
   resolveHarnessDisplayName?(key: string): string | null;
-  /** Optional override for registering locally spawned ACP harness PIDs with the process monitor. */
+  supportsByokModelRelay?: true;
   registerAcpProcess?(info: { pid: number; sessionId: string | null; label: string | null }): (() => void) | void;
-  /** Optional in-task account verification recovery hook (Desktop only). */
   verificationForTask?: AcpAgentDeps['verificationForTask'];
-  /** Optional host persistence for ACP context compaction watermarks across cold resume. */
   contextWatermarkStore?: AcpAgentDeps['contextWatermarkStore'];
-  /** Called on real task/turn activity for a plugin engine (used for adaptive usage refresh). */
   onActivity?(key: string, accountDir?: string): void;
   observeEngineTurn?(ghostId: string, sessionId?: string): ((source: PluginUsageSource) => void) | undefined;
 }
@@ -136,7 +117,7 @@ function withPluginHarnessActivityTracking(
             ? managed.configDir
             : undefined;
           const handle = await target.startSession(options);
-          if (!ref) return handle;
+          if (!ref || ref.hostProviderId) return handle;
           onActivity(ref.engineKey, accountDir);
           return wrapHandle(handle, ref.engineKey, accountDir);
         };
@@ -165,7 +146,6 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
     clientInfo: { name: 'cindy', title: 'Cindy', version: opts.appVersion },
     endpoints: {
-      // The official agy relay buffers an incomplete NDJSON line up to 16 MiB.
       imagePromptByteLimit: key => key === '_root__cindy-antigravity-acp:agy' ? 16 * 1024 * 1024 : undefined,
       connect: async (key, options) => {
         let modelProxy: PluginHarnessModelProxyHandle | undefined;
@@ -178,8 +158,13 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           if (!opts.openHostModelProxy) {
             throw new AgentStartupStoppedError(new Error('Host model routing for plugin harnesses is not available in this host'));
           }
+          if (options.hostModelRoute.providerId.startsWith('byok-') && !opts.supportsByokModelRelay) {
+            throw new AgentStartupStoppedError(new Error('Enterprise BYOK model relay is not supported on this host'));
+          }
           try {
-            modelProxy = await opts.openHostModelProxy(key, options.hostModelRoute);
+            modelProxy = options.sessionId
+              ? await opts.openHostModelProxy(key, options.hostModelRoute, options.sessionId)
+              : await opts.openHostModelProxy(key, options.hostModelRoute);
           } catch (error) {
             throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
           }
@@ -198,6 +183,10 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
                 token: modelProxy.token,
                 protocol: modelProxy.protocol,
                 modelId: modelProxy.modelId,
+                ...(modelProxy.profileDir ? { profileDir: modelProxy.profileDir } : {}),
+                ...(modelProxy.contextWindow !== undefined ? { contextWindow: modelProxy.contextWindow } : {}),
+                ...(modelProxy.maxOutputTokens !== undefined ? { maxOutputTokens: modelProxy.maxOutputTokens } : {}),
+                ...(modelProxy.byokRelay ? { byokRelay: modelProxy.byokRelay } : {}),
               },
             } : {}),
           };
@@ -216,7 +205,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
               : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
             if (dispose) proc.once('exit', dispose);
           }
-          transport = createAcpProcessTransport(proc, logger);
+          transport = createAcpProcessTransport(proc, logger, key);
         } catch (error) {
           if (modelProxy) await modelProxy.close().catch(() => {});
           throw error;
@@ -229,6 +218,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           return proxyClosePromise;
         };
         const detachRevoked = activeProxy.onRevoked?.(() => {
+          if (activeProxy.byokRelay) proc.hostStopReason = 'byok-model-relay-revoked';
           void transport.close().catch(() => {});
         });
         transport.onClose(() => {
@@ -251,6 +241,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
     onSessionCapabilities: rememberCapabilities,
+    observeResumeSupport: rememberPluginHarnessResumeSupport,
     observeModelDetails: observePluginEngineModelDetails,
     observeContextWindow: observePluginEngineContextWindow,
     observeTurnStart: opts.observeEngineTurn && ((key, sessionId) => {
@@ -270,10 +261,6 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
   return opts.onActivity ? withPluginHarnessActivityTracking(tracked, opts.onActivity) : tracked;
 }
 
-/**
- * 把每个引擎任务会话登记到插件实例名下,直到它关闭。后台自动更新据此在有回合运行时延后,
- * 不再停掉插件进程打断正在跑的任务。
- */
 function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
   return new Proxy(agent, {
     get(target, property) {
@@ -360,17 +347,13 @@ export interface InstallPluginEnginesCoreOpts {
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   openHostModelProxy?: BuildAcpAgentCoreOpts['openHostModelProxy'];
+  supportsByokModelRelay?: true;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
   observeEngineTurn?: BuildAcpAgentCoreOpts['observeEngineTurn'];
 }
 
-/**
- * Registers the 'acp' engine the first time any enabled, approved plugin
- * provides a harness. Without such plugins nothing is registered and Maker
- * runs exactly as before. Returns a disposer for the registry subscription.
- */
 export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): () => void {
   const registry = getPluginHarnessRegistry();
   let registered = false;
@@ -391,14 +374,13 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
         : getDesktopMcpToolApprovalEvidence,
       preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
       ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
+      ...(opts.supportsByokModelRelay ? { supportsByokModelRelay: true } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,
       onActivity: opts.onActivity ?? ((key, accountDir) => recordPluginHarnessActivity(key, accountDir)),
       observeEngineTurn: opts.observeEngineTurn,
     });
-    // Engines whose plugin keeps accounts apart run on accounts like built-in providers
-    // (subscription-account-pools.md 插件引擎的账号); all others start exactly as before.
     const wrapped = opts.wrapAgent ? opts.wrapAgent(agent) : withPluginEngineAccounts(agent);
     registered = opts.maker.registerAgent('acp', wrapped);
     if (registered) opts.logger.info('plugin engine registered', { harnesses: list.length });

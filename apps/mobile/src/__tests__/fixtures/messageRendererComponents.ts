@@ -10,9 +10,6 @@ import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
 import { formatLocalizedDuration } from '@/session/sessionDurationFormat';
 import { iconSize, iconStroke, lightColors } from '@/theme/tokens';
 
-// Run the actual internal components without loading the native message-list
-// host or unrelated viewers. Only native view surfaces and unrelated children
-// are adapted; routing, folding, account/device keys, and React hooks stay real.
 export const rendererSource = ts.createSourceFile('MessageRenderer.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 export function rendererFunction(name: string): ts.FunctionDeclaration | ts.FunctionExpression {
   let found: ts.FunctionDeclaration | ts.FunctionExpression | undefined;
@@ -54,7 +51,6 @@ export function collaborationRenderer() {
     Bot: () => null, ChevronDown: () => null, ChevronRight: () => null,
     FoldableHeaderButton: Header, FoldBodyReveal: View, playHaptic: () => {}, logUnhandledRenderItem,
     CompanionEntering: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
-    // 这些协作卡片都不是本机刚发出的消息。
     localSendStartedAt: () => null,
     MessageBubble: ({ item }: { item: { message: { body: string } } }) => React.createElement('span', null, item.message.body),
   };

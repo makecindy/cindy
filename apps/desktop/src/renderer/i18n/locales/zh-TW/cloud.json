@@ -90,12 +90,6 @@
     "authTrial": "此處為互動示範，不開啟第三方網站，也不連結真實帳號。",
     "authConnected": "已連線",
     "authDisconnected": "未連線",
-    "cliDetect": {
-      "groupLabel": "偵測到雲端 Cindy 上的 CLI",
-      "action": "使用它的帳號",
-      "hintLoggedIn": "偵測到 {{cli}} 已登入，可使用它的帳號連線",
-      "hintInstalled": "偵測到已安裝 {{cli}}"
-    },
     "mcpCredentials": "授權設定",
     "mcpCredentialsAfterSave": "儲存後可在「授權設定」中填寫憑證。",
     "mcpClearCredentialsBeforeUrl": "更換位址前，須先移除已儲存的 Token 與請求標頭。",

@@ -1,14 +1,14 @@
-/** Mobile partner glance keeps the native sheet: computers, tasks and outputs.
- * Task navigation/read state and PR status reuse the existing Home contracts.
- */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Linking, View } from 'react-native';
-import { Check, ChevronDown, ChevronUp, Monitor, ScanSearch, MessageCircle, X } from 'lucide-react-native';
+import { Check, ChevronDown, ChevronUp, Monitor, ScanSearch, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import type { BotDelegationListResult } from '@cindy/maker-shared/botDelegation';
+import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { RemoteResource } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
@@ -27,17 +27,28 @@ import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { remoteSessionStore, useRemoteHomeSessions } from './remoteSessionStore';
 import { taskTeammateKey, isTeammateTask } from './teammateTaskSource';
 import type { RemoteSession } from './types';
+import type { RemoteSessionScheduleInfo } from './sessionList';
+import { useRemoteProjectAliases } from './remoteProjectAliases';
+import { loadDeviceSessionScheduleIndex } from './scheduleIndex';
+import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
 import { useHomeSessionPr } from './HomeSessionInfoMeta';
 import type { HomeSessionPrInfo } from './homeSessionPrStore';
 import { prStatusVisual } from './prStatusVisual';
 import { readTeammateTasks } from './readTeammateTasks';
+import { MobileTaskStatusGlyph } from './HomeTeammateTasks';
+import {
+  classifyMobileTeammateTasks,
+  collectMobileGroupAssistantSessions,
+  collectMobileOrcaLeadFollowingKeys,
+  createMobileTeammateKeyResolver,
+  mobileSessionIdentityKey,
+  type MobileTeammateTaskItem,
+} from './teammateWorkspaceTasks';
 
 const TASK_PREVIEW = 5;
 const OUTPUT_PREVIEW = 3;
 const CINDY_BOT_ID = 'cindy-default';
-/** Header avatar (原型 56pt). */
 const HEADER_AVATAR = 56;
-/** Leading glyph column: rows with an icon start their text (and divider) after it. */
 const ICON_COLUMN = 26;
 const ICON_GLYPH = 22;
 const ROW_GAP = spacing.md + 2;
@@ -56,10 +67,8 @@ export function CompanionGlanceSheet({
   botId: string;
   deviceId: string;
   deviceName: string;
-  /** The teammate's conversation, whose delegations carry the outputs. */
   sessionId: string;
   online: boolean;
-  /** A cloud companion homed on this computer: another computer is chosen in the existing switch flow. */
   cloudHome: boolean;
   onOpenTask(sessionId: string, deviceId?: string): void;
   onOpenCindy(hosted: HostedRemoteCollectionItem): void;
@@ -68,7 +77,6 @@ export function CompanionGlanceSheet({
   const styles = useThemedStyles(makeStyles);
   const { accountGeneration } = useAuth();
   const [closedVersion, setClosedVersion] = useState(0);
-  // Row actions that leave the sheet run once it has closed, so nothing is presented over it.
   const pending = useRef<(() => void) | null>(null);
   const afterClose = (action: () => void) => { pending.current = action; onClose(); };
   return <CompanionSheet visible={visible} onClose={onClose} title="" contentScrolls testID="companion.glance"
@@ -86,8 +94,6 @@ export function CompanionGlanceSheet({
   </CompanionSheet>;
 }
 
-// ---------------------------------------------------------------- 分组与行（原型 inset grouped 卡片）
-
 function Section({ label, children, action }: { label: string; children: ReactNode; action?: ReactNode }) {
   const styles = useThemedStyles(makeStyles);
   return <View style={styles.section}>
@@ -96,7 +102,6 @@ function Section({ label, children, action }: { label: string; children: ReactNo
   </View>;
 }
 
-/** Rows separated by a hairline that starts at the text column, like the system list. */
 function joinRows(rows: ReactNode[], inset: boolean, styles: ReturnType<typeof makeStyles>): ReactNode[] {
   return rows.flatMap((row, index) => index === 0 ? [row]
     : [<View key={`divider-${index}`} style={[styles.divider, inset && styles.dividerInset]} />, row]);
@@ -130,8 +135,6 @@ function FoldRow({ label, open, inset, onPress, testID }: { label: string; open:
   </Pressable>;
 }
 
-// ---------------------------------------------------------------- 电脑
-
 function Computers({ botId, deviceId, deviceName, online, cloudHome, onOpenCindy, onSwitchHome }: {
   botId: string; deviceId: string; deviceName: string; online: boolean; cloudHome: boolean;
   onOpenCindy(hosted: HostedRemoteCollectionItem): void; onSwitchHome(): void;
@@ -140,11 +143,8 @@ function Computers({ botId, deviceId, deviceName, online, cloudHome, onOpenCindy
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { user, accountGeneration } = useAuth();
-  // getPresenceAvailability is stable and reads live presence; presenceVersion is what changes.
   const { status, getPresenceAvailability, presenceVersion } = useDeviceLink();
   const [showOthers, setShowOthers] = useState(false);
-  // Cindy runs a copy on each computer: the other copies come from the teammate list already read
-  // on this phone (no extra discovery); other teammates only show the computer they run on.
   const copies = useMemo(() => {
     if (cloudHome || botId !== CINDY_BOT_ID) return [];
     return readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, 'teammates')
@@ -161,7 +161,6 @@ function Computers({ botId, deviceId, deviceName, online, cloudHome, onOpenCindy
     <Row key="current" icon={monitor('here')} title={deviceName} meta={online ? t('devices.glance.runningHere') : t('devices.glance.offline')} inlineMeta
       trailing={<Check size={iconSize.lg} strokeWidth={iconStroke.medium} color={colors.textPrimary} />} testID="companion.glance.computer.current" />,
   ];
-  // Keep recent tasks and outputs reachable even when Cindy lives on many computers.
   if (showOthers) rows.push(
     ...onlineCopies.map(copy => <Row key={copy.row.key} icon={monitor('online')} title={copy.row.host.deviceName} meta={t('devices.glance.online')} inlineMeta
       onPress={() => onOpenCindy(copy.row)} testID={`companion.glance.computer.${copy.row.host.deviceId}`} />),
@@ -175,8 +174,6 @@ function Computers({ botId, deviceId, deviceName, online, cloudHome, onOpenCindy
     onPress={onSwitchHome} testID="companion.glance.computer.switch" />);
   return <Section label={t('devices.glance.computers')}>{joinRows(rows, true, styles)}</Section>;
 }
-
-// ---------------------------------------------------------------- 输出内容
 
 function Outputs({ botId, deviceId, sessionId, online, onOpenTask, prs }: {
   botId: string; deviceId: string; sessionId: string; online: boolean; onOpenTask(sessionId: string): void; prs: HomeSessionPrInfo[];
@@ -201,7 +198,6 @@ function Outputs({ botId, deviceId, sessionId, online, onOpenTask, prs }: {
   return <Section label={t('devices.glance.outputs')}>{joinRows(rows, true, styles)}</Section>;
 }
 
-/** Uses Home's existing teammate attribution, PR cache and live attention; owns no read state. */
 function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }: {
   botId: string; deviceId: string; deviceName: string; sessionId: string; online: boolean;
   onOpenTask(id: string, deviceId?: string): void;
@@ -212,11 +208,15 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   const { user, accountGeneration } = useAuth();
   const cloud = useCloudCompanionHome(false);
   const hosts = new Map([[deviceId, deviceName]]);
-  // The same teammate identity rules as Home determine which known computers contribute.
   const cloudIds = new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId));
   const cindyIds = new Set(cloud.cindyIds);
   const target = taskTeammateKey(botId, deviceId, cloudIds, cindyIds);
-  for (const row of readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, 'teammates')) {
+  const cacheScope = `${user?.id ?? ''}:${accountGeneration}`;
+  const roster = readRemoteCollectionCache(cacheScope, 'teammates');
+  const groups = readRemoteCollectionCache(cacheScope, BOT_GROUP_REMOTE_COLLECTION_ID);
+  const projectAliases = useRemoteProjectAliases();
+  const { status, getPresenceAvailability, presenceVersion } = useDeviceLink();
+  for (const row of roster) {
     if (row.item.ref.kind === 'bot' && taskTeammateKey(row.item.ref.id, row.host.deviceId, cloudIds, cindyIds) === target)
       hosts.set(row.host.deviceId, row.host.deviceName);
   }
@@ -233,14 +233,84 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     const cloudIds = new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId));
     const cindyIds = new Set(cloud.cindyIds);
     const target = taskTeammateKey(botId, deviceId, cloudIds, cindyIds);
-    return sessions.filter(task => {
-      const creator = task.taskTeammate?.id ?? (isTeammateTask(task) ? task.companion?.id : undefined);
-      return task.id !== sessionId && task.orcaRole !== 'worker' && creator
-        && (task.status === 'active' || task.status === 'archived')
-        && taskTeammateKey(creator, task.deviceLinkDeviceId ?? '', cloudIds, cindyIds) === target;
+    const expectedFolder = teammateFolderName(botId);
+    const { isExplicitPartnerSession } = createMobileTeammateKeyResolver({ teammates: roster, cloudIds, cindyIds });
+    const eligible = sessions.filter(task =>
+      task.orcaRole !== 'worker' && task.id !== sessionId &&
+      (task.status === 'active' || task.status === 'archived'),
+    );
+    const { claimedByGroup } = collectMobileGroupAssistantSessions(eligible, groups, isExplicitPartnerSession);
+    return eligible.filter(task => {
+      if (claimedByGroup.has(mobileSessionIdentityKey(task))) return false;
+      const taskDeviceId = task.deviceLinkDeviceId ?? '';
+      if (isTeammateTask(task) && task.companion?.id) {
+        if (taskTeammateKey(task.companion.id, taskDeviceId, cloudIds, cindyIds) === target) return true;
+      }
+      const folder = teammateFolderOfProjectPath(sessionProjectDirectory(task));
+      if (folder !== null && folder === expectedFolder) {
+        if (taskTeammateKey(botId, taskDeviceId, cloudIds, cindyIds) === target) return true;
+      }
+      const creator = task.taskTeammate?.id ?? task.createdBySession?.botId;
+      if (!creator) return false;
+      const ownerDeviceId = task.createdBySession?.deviceId ?? taskDeviceId;
+      return taskTeammateKey(creator, ownerDeviceId, cloudIds, cindyIds) === target
+        || taskTeammateKey(creator, taskDeviceId, cloudIds, cindyIds) === target;
     }).sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? '')).slice(0, 30);
-  }, [sessions, cloud.actors, cloud.cindyIds, botId, deviceId, sessionId]);
-  const [allTasks, setAllTasks] = useState(false);
+  }, [sessions, cloud.actors, cloud.cindyIds, botId, deviceId, sessionId, roster, groups]);
+  const [schedules, setSchedules] = useState<ReadonlyMap<string, ReadonlyMap<string, RemoteSessionScheduleInfo>>>(() => new Map());
+  const receiveSchedules = useCallback((id: string, index: ReadonlyMap<string, RemoteSessionScheduleInfo>) => {
+    setSchedules(previous => previous.get(id) === index ? previous : new Map(previous).set(id, index));
+  }, []);
+  const scheduleHosts = new Set(tasks.flatMap(task => task.deviceLinkDeviceId ? [task.deviceLinkDeviceId] : []));
+  if (tasks.some(task => task.orcaRole === 'lead')) {
+    for (const row of cached) {
+      if (row.orcaRole === 'worker' && row.deviceLinkDeviceId) scheduleHosts.add(row.deviceLinkDeviceId);
+    }
+  }
+  const isDeviceOnline = useCallback((id: string) => {
+    void presenceVersion;
+    return id === deviceId ? online :
+      remoteResourceConnectionState(status, getPresenceAvailability(id)) !== false;
+  }, [deviceId, online, status, getPresenceAvailability, presenceVersion]);
+  const [allSnoozed, setAllSnoozed] = useState(false);
+  const [allArchived, setAllArchived] = useState(false);
+  const statusVersion = useSyncExternalStore(
+    remoteSessionStore.subscribeHomeStatus,
+    () => (remoteSessionStore as { getHomeStatusVersion?: () => number }).getHomeStatusVersion?.() ?? 0,
+  );
+  const taskSummary = useMemo(
+    () => {
+      void statusVersion;
+      const runningIds = new Set<string>();
+      const hasActiveFollowUp = (id: string, host?: string | null) => !!host && schedules.get(host)?.get(id)?.hasActiveFollowUp === true;
+      const orcaLeadFollowingKeys = collectMobileOrcaLeadFollowingKeys([...cached, ...tasks], hasActiveFollowUp);
+      const storeWithRunning = remoteSessionStore as {
+        isSessionRunning?: (id: string, devId?: string) => boolean;
+        getPendingInteractions?: (id: string, devId?: string) => unknown[];
+      };
+      for (const task of tasks) {
+        if (storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined) ||
+            schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id)?.running) {
+          runningIds.add(task.id);
+        }
+      }
+      return classifyMobileTeammateTasks(
+        tasks,
+        {
+          runningSessionIds: runningIds,
+          getLiveActivity: (id, devId) =>
+            remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
+          hasPendingInteraction: (id) =>
+            (storeWithRunning.getPendingInteractions?.(id)?.length ?? 0) > 0,
+          isDeviceOnline,
+          isFollowing: (task) => hasActiveFollowUp(task.id, task.deviceLinkDeviceId),
+          inboxContext: { projectAliases, orcaLeadFollowingKeys },
+        },
+        Date.now(),
+      );
+    },
+    [tasks, cached, statusVersion, schedules, projectAliases, isDeviceOnline],
+  );
   const [results, setResults] = useState<Record<string, HomeSessionPrInfo | null>>({});
   const receive = useCallback((id: string, value: HomeSessionPrInfo | null) =>
     setResults(previous => previous[id] === value ? previous : { ...previous, [id]: value }), []);
@@ -251,30 +321,73 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     for (const value of values) if (!unique.has(prStatusKey(value.ref))) unique.set(prStatusKey(value.ref), value);
     return [...unique.values()];
   }, [results, tasks]);
-  const rows = (allTasks ? tasks : tasks.slice(0, TASK_PREVIEW)).map(task =>
-    <RecentTask key={taskKey(task)} task={task} onOpen={() => onOpenTask(task.id, task.deviceLinkDeviceId)} />);
+  const renderTaskRow = (item: MobileTeammateTaskItem) => (
+    <RecentTask
+      key={taskKey(item.session)}
+      item={item}
+      onOpen={() => onOpenTask(item.session.id, item.session.deviceLinkDeviceId)}
+    />
+  );
+  const inboxRows = taskSummary.inbox.map(renderTaskRow);
+  const workingRows = taskSummary.working.map(renderTaskRow);
+  const snoozedVisible = allSnoozed ? taskSummary.snoozed : taskSummary.snoozed.slice(0, TASK_PREVIEW);
+  const snoozedRows = snoozedVisible.map(renderTaskRow);
+  const archivedVisible = allArchived ? taskSummary.archived : taskSummary.archived.slice(0, TASK_PREVIEW);
+  const archivedRows = archivedVisible.map(renderTaskRow);
   return <>
     {[...hosts].map(([id, name]) => <TaskReader key={id} deviceId={id} deviceName={name} receive={receiveTasks} />)}
+    {[...scheduleHosts].filter(isDeviceOnline).map(id => <TaskScheduleReader key={id} deviceId={id} receive={receiveSchedules} />)}
     {tasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
-    {tasks.length ? <Section label={t('devices.glance.recentTasks')}>
-      {joinRows(rows, true, styles)}
-      {tasks.length > TASK_PREVIEW ? <FoldRow inset label={t(allTasks ? 'devices.glance.showLess' : 'devices.glance.showMore')}
-        open={allTasks} onPress={() => setAllTasks(value => !value)} testID="companion.glance.tasks.more" /> : null}
-    </Section> : null}
+    {inboxRows.length ? (
+      <Section label={t('devices.list.menu.inbox.inbox')}>
+        {joinRows(inboxRows, true, styles)}
+      </Section>
+    ) : null}
+    {workingRows.length ? (
+      <Section label={t('devices.list.menu.inbox.working')}>
+        {joinRows(workingRows, true, styles)}
+      </Section>
+    ) : null}
+    {snoozedRows.length ? (
+      <Section label={t('devices.list.menu.inbox.snoozed')}>
+        {joinRows(snoozedRows, true, styles)}
+        {taskSummary.snoozed.length > TASK_PREVIEW ? (
+          <FoldRow
+            inset
+            label={t(allSnoozed ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allSnoozed}
+            onPress={() => setAllSnoozed(value => !value)}
+            testID="companion.glance.snoozed.more"
+          />
+        ) : null}
+      </Section>
+    ) : null}
+    {archivedRows.length ? (
+      <Section label={t('devices.list.menu.inbox.archived')}>
+        {joinRows(archivedRows, true, styles)}
+        {taskSummary.archived.length > TASK_PREVIEW ? (
+          <FoldRow
+            inset
+            label={t(allArchived ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allArchived}
+            onPress={() => setAllArchived(value => !value)}
+            testID="companion.glance.tasks.more"
+          />
+        ) : null}
+      </Section>
+    ) : null}
     <Outputs botId={botId} deviceId={deviceId} sessionId={sessionId} online={online} onOpenTask={id => onOpenTask(id, deviceId)} prs={prs} />
   </>;
 }
 
 const taskKey = (task: RemoteSession) => JSON.stringify([task.deviceLinkDeviceId, task.id]);
 
-/** Read all statuses while this sheet is open; never replace Home's filtered snapshot. */
 function TaskReader({ deviceId, deviceName, receive }: {
   deviceId: string; deviceName: string; receive(host: string, rows: RemoteSession[]): void;
 }) {
   const { invoke, connectionEpoch } = useDeviceLink();
   const { accountGeneration } = useAuth();
   const { value, cause } = useRemoteCompanionQuery<RemoteSession[]>(deviceId, 'local-db:sessions:list', [200, 'all', { fresh: true }], {
-    // Home may be filtered; keep this independent snapshot current while the sheet is open.
     refreshIntervalMs: 30_000,
   });
   useEffect(() => {
@@ -287,10 +400,25 @@ function TaskReader({ deviceId, deviceName, receive }: {
       if (!disposed) receive(deviceId, rows.map(row => ({ ...row, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName })));
     }).catch(error => {
       if (!disposed && isAccessRevokedRemoteError(error)) receive(deviceId, []);
-      // Other failures keep the last known same-account snapshot.
     });
     return () => { disposed = true; };
   }, [value, cause, invoke, accountGeneration, connectionEpoch, deviceId, deviceName, receive]);
+  return null;
+}
+
+function TaskScheduleReader({ deviceId, receive }: {
+  deviceId: string;
+  receive(id: string, index: ReadonlyMap<string, RemoteSessionScheduleInfo>): void;
+}) {
+  const { invoke, connectionEpoch } = useDeviceLink();
+  const { version } = useRemoteScheduleEventSnapshot(deviceId);
+  useEffect(() => {
+    let active = true;
+    void loadDeviceSessionScheduleIndex(deviceId, invoke, () => active).then(index => {
+      if (active) receive(deviceId, index);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [deviceId, invoke, connectionEpoch, version, receive]);
   return null;
 }
 
@@ -301,17 +429,17 @@ function PrReader({ task, receive }: { task: RemoteSession; receive(id: string, 
   return null;
 }
 
-function RecentTask({ task, onOpen }: { task: RemoteSession; onOpen(): void }) {
-  const { colors } = useTheme();
+function RecentTask({ item, onOpen }: { item: MobileTeammateTaskItem; onOpen(): void }) {
   const { t } = useTranslation();
-  const styles = useThemedStyles(makeStyles);
-  const unread = useSyncExternalStore(remoteSessionStore.subscribeHomeStatus, () => {
-    const activity = remoteSessionStore.getSessionLiveActivity(task.id, task.deviceLinkDeviceId);
-    return activity?.phase === 'completed' && activity.attention === true;
-  });
-  return <Row icon={<MessageCircle size={ICON_GLYPH} color={colors.textSecondary} strokeWidth={iconStroke.regular} />}
-    title={task.title} inlineMeta onPress={onOpen} testID="companion.glance.task"
-    trailing={unread ? <View accessibilityLabel={t('devices.glance.unread')} style={styles.unreadDot} /> : undefined} />;
+  return (
+    <Row
+      icon={<MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} size={iconSize.md} />}
+      title={item.session.title?.trim() || t('devices.list.unnamedTitle')}
+      inlineMeta
+      onPress={onOpen}
+      testID="companion.glance.task"
+    />
+  );
 }
 
 function PrOutput({ pr }: { pr: HomeSessionPrInfo }) {
@@ -353,7 +481,6 @@ function PrOutput({ pr }: { pr: HomeSessionPrInfo }) {
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   unreadDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.statusDone },
-  // The sheet host already insets content by 16 (原型 .shbody 0 16).
   content: { paddingBottom: spacing.xxl },
   header: { flexDirection: 'row', alignItems: 'center', gap: ROW_GAP, paddingTop: spacing.sm, paddingBottom: spacing.lg, paddingHorizontal: spacing.xs },
   headerName: { flex: 1, color: colors.textPrimary, fontSize: typeScale.title, lineHeight: lineHeight.title, fontWeight: fontWeight.semibold },
@@ -362,7 +489,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold,
     paddingHorizontal: spacing.lg, paddingBottom: spacing.sm - 1,
   },
-  // Inset grouped card matching the native sheet Section, which iOS 26 rounds at 26 (registered exemption).
   card: { backgroundColor: colors.sheetActionSurface, borderRadius: 26, overflow: 'hidden' },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginLeft: spacing.lg },
   dividerInset: { marginLeft: spacing.lg + ICON_COLUMN + ROW_GAP },

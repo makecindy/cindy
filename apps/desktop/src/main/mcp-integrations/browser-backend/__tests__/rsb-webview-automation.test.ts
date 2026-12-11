@@ -69,8 +69,6 @@ describe('RsbWebviewAutomation lifecycle', () => {
 
     finishOld?.({ result: { value: 1 } });
     await expect(oldCall).rejects.toThrow(/generation was replaced/);
-    // Only dispose detached. The old call's late finally must not detach the
-    // replacement generation that has since attached to the same transport.
     expect(harness.detach).toHaveBeenCalledTimes(1);
 
     finishReplacement?.({ result: { value: 2 } });

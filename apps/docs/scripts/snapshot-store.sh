@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# The output branch contains guide data and review cursors and no executable source.
 set -euo pipefail
 ref=refs/heads/automation/docs-generated
 dir=apps/docs/.sync

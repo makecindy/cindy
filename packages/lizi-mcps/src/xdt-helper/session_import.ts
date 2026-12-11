@@ -1,15 +1,3 @@
-/**
- * xdt-helper/session_import.ts —— 任务导入（control 类，本机）。
- *
- * 与「设置 → 任务导入」同一个实现：扫描这台电脑上其他 AI 编程工具的任务（只读），
- * 按候选 key 在后台导入，查进度与结果。导入只复制，不改动原工具的任何记录。
- *
- * host 注入 sessionImport 回调后注册三个工具：
- *   - scan_importable_sessions：列出可导入的任务（可按来源、项目、关键词筛选，带分页上限）；
- *   - import_sessions：开始导入一批候选 key，立即返回进度标识；
- *   - get_session_import_status：查导入进度与逐项结果（导入后的任务 id、能否直接续做、问题）。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 

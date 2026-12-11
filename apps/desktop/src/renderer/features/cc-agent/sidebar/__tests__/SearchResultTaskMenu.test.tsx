@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Unit/component tests for right-clicking conversation search results.
- * Why: Right-clicking a searched task must open the same SessionTaskMenu as the
- * sidebar task list across both expanded inline search and collapsed rail search,
- * while excluding non-task companion private chats, hydrating out-of-window tasks,
- * gating offline/guest remote tasks, and staying open during dialogs.
- * Gap: Existing conversationSearchBox tests mock dropdown-menu and only cover
- * left-click navigation and filters; SessionTaskMenu tests do not cover search
- * rows, out-of-window hydration, live deletion/status filtering, or inline rename.
- */
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -77,6 +67,10 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ dataOwnerId: 'owner-1', isAuthenticated: true }),
+}));
+
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map(), subscribeAll: () => () => {}, stopSession: vi.fn() },
 }));
 
 vi.mock('@/lib/sessionService', async (importOriginal) => {
@@ -416,7 +410,6 @@ describe('SearchResultTaskMenu', () => {
     const row = document.querySelector('[data-session-id="task-rename"]') as HTMLElement;
     expect(row.querySelector('mark')?.textContent).toBe('Deploy');
 
-    // Open menu -> Rename -> Escape cancels without calling onRename
     fireEvent.contextMenu(row, { clientX: 50, clientY: 50 });
     fireEvent.click(await screen.findByRole('menuitem', { name: 'rename' }));
     const cancelInput = screen.getByRole('textbox') as HTMLInputElement;
@@ -425,7 +418,6 @@ describe('SearchResultTaskMenu', () => {
     fireEvent.keyDown(cancelInput, { key: 'Escape' });
     expect(onRenameSpy).not.toHaveBeenCalled();
 
-    // Open menu -> Rename -> Enter commits and clears old match indices
     fireEvent.contextMenu(row, { clientX: 50, clientY: 50 });
     fireEvent.click(await screen.findByRole('menuitem', { name: 'rename' }));
     const commitInput = screen.getByRole('textbox') as HTMLInputElement;
@@ -476,14 +468,12 @@ describe('SearchResultTaskMenu', () => {
       },
     });
 
-    // Connected remote task pins origin and passes deviceId to openInNewWindow
     const onlineRow = document.querySelector('[data-session-id="remote-online"]') as HTMLElement;
     fireEvent.contextMenu(onlineRow, { clientX: 40, clientY: 40 });
     expect(pinSpy).toHaveBeenCalledWith('dev-online', 'remote-online');
     fireEvent.click(await screen.findByRole('menuitem', { name: 'openInNewWindow' }));
     expect(mocks.openSessionInNewWindow).toHaveBeenCalledWith('remote-online', 'dev-online');
 
-    // Disconnected remote task disables mutations while keeping copy link active
     const offlineRow = document.querySelector('[data-session-id="remote-offline"]') as HTMLElement;
     fireEvent.contextMenu(offlineRow, { clientX: 40, clientY: 80 });
     await screen.findByRole('menu');
@@ -495,7 +485,6 @@ describe('SearchResultTaskMenu', () => {
     ).not.toBe('true');
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
 
-    // Shared guest task exposes only copy link and leave without worktree prefetch
     mocks.worktreeRemovalPreview.mockClear();
     const sharedRow = document.querySelector('[data-session-id="remote-shared"]') as HTMLElement;
     fireEvent.contextMenu(sharedRow, { clientX: 40, clientY: 120 });
@@ -605,7 +594,6 @@ describe('SearchResultTaskMenu', () => {
       return buildFallbackSessionFromSearchSummary(target, 'connected');
     });
 
-    // 1. statusFilter="active": cancelled archive stays visible, confirmed archive removes row.
     const activeView = renderSearchResults({
       results: [remoteActive],
       liveSessions: [],
@@ -625,7 +613,6 @@ describe('SearchResultTaskMenu', () => {
     expect(document.querySelector('[data-session-id="remote-oow-active"]')).toBeNull();
     activeView.view.unmount();
 
-    // 2. statusFilter="all": confirmed archive updates row status so reopening the menu offers unarchive.
     const allView = renderSearchResults({
       results: [remoteActive],
       liveSessions: [],
@@ -643,7 +630,6 @@ describe('SearchResultTaskMenu', () => {
     expect(screen.queryByRole('menuitem', { name: 'archived' })).toBeNull();
     allView.view.unmount();
 
-    // 3. statusFilter="archived": confirmed unarchive removes row immediately.
     renderSearchResults({
       results: [remoteArchived],
       liveSessions: [],
@@ -801,33 +787,28 @@ describe('SearchResultTaskMenu', () => {
     ) as HTMLButtonElement;
     const hit2Button = screen.getByRole('button', { name: /Second matching snippet/ });
 
-    // macOS Cmd+Click on row header opens latest chat (no content hit anchor) and does not navigate
     fireEvent.click(localRowButton, { metaKey: true });
     await waitFor(() =>
       expect(mocks.openSessionInNewWindow).toHaveBeenLastCalledWith('task-jump', undefined, null),
     );
     expect(navigate).not.toHaveBeenCalled();
 
-    // macOS Cmd+Click on nested hit #2 preserves hit #2's messageClientId
     fireEvent.click(hit2Button, { metaKey: true });
     await waitFor(() =>
       expect(mocks.openSessionInNewWindow).toHaveBeenLastCalledWith('task-jump', undefined, 'client-2'),
     );
     expect(navigate).not.toHaveBeenCalled();
 
-    // Middle-click on nested hit also opens in a new window
     fireEvent(hit2Button, new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
     await waitFor(() => expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(3));
     expect(navigate).not.toHaveBeenCalled();
 
-    // macOS Ctrl+Click stays normal navigation to latest chat (does not open in new window)
     fireEvent.click(localRowButton, { ctrlKey: true });
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith('/cc-agent/task-jump', { state: undefined }),
     );
     expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(3);
 
-    // Connected remote Cmd+Click pins origin and passes deviceId
     const onlineButton = document.querySelector(
       '[data-session-id="remote-online"] > button',
     ) as HTMLButtonElement;
@@ -837,7 +818,6 @@ describe('SearchResultTaskMenu', () => {
     );
     expect(pinSpy).toHaveBeenCalledWith('dev-online', 'remote-online');
 
-    // Offline remote Cmd+Click warns instead of opening a new window
     mocks.openSessionInNewWindow.mockClear();
     const offlineButton = document.querySelector(
       '[data-session-id="remote-offline"] > button',
@@ -846,7 +826,6 @@ describe('SearchResultTaskMenu', () => {
     expect(mocks.toastWarning).toHaveBeenCalledWith('actionsUnavailable');
     expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
 
-    // Connected shared-task guest Cmd+Click opens in a new window (aligned with SharedTasksSection)
     const sharedButton = document.querySelector(
       '[data-session-id="remote-shared"] > button',
     ) as HTMLButtonElement;
@@ -857,7 +836,6 @@ describe('SearchResultTaskMenu', () => {
     expect(pinSpy).toHaveBeenCalledWith(sharedPeer, 'remote-shared');
     expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
 
-    // Windows/Linux Ctrl+Click on row header opens latest chat; on nested hit preserves hit anchor
     window.electronAPI.platform = 'win32';
     navigate.mockClear();
     fireEvent.click(localRowButton, { ctrlKey: true });
@@ -932,7 +910,6 @@ describe('SearchResultTaskMenu', () => {
       };
     };
 
-    // 1. Dragging local row header writes split + link payloads and calls outside-drop check on dragEnd
     const localButton = document.querySelector(
       '[data-session-id="task-drag"] > button',
     ) as HTMLButtonElement;
@@ -942,7 +919,6 @@ describe('SearchResultTaskMenu', () => {
     const localDt = createDataTransfer('none');
     fireEvent.pointerDown(localButton.querySelector('span') ?? localButton);
     fireEvent.dragStart(localButton, { dataTransfer: localDt.dataTransfer });
-    // Tip must stay mounted during dragStart so Chromium never aborts the native drag gesture
     expect(document.querySelector('[data-session-id="task-drag"] > button')).toBe(localButton);
     expect(localButton.getAttribute('data-session-dragging')).toBe('true');
     expect(localDt.values.get(SPLIT_GROUP_SESSION_MIME)).toBe('task-drag');
@@ -956,7 +932,6 @@ describe('SearchResultTaskMenu', () => {
     fireEvent.dragEnd(localButton, { dataTransfer: localDt.dataTransfer });
     expect(mocks.openSessionInNewWindowIfDroppedOutside).toHaveBeenLastCalledWith('task-drag', undefined);
 
-    // 2. Dragging nested content hit writes the same session payload
     const hitButton = screen.getByRole('button', { name: /Draggable hit snippet/ });
     expect(hitButton.getAttribute('draggable')).toBe('true');
     expect(hitButton.getAttribute('data-split-group-drag-source')).toBe('true');
@@ -966,7 +941,6 @@ describe('SearchResultTaskMenu', () => {
     fireEvent.dragEnd(hitButton, { dataTransfer: hitDt.dataTransfer });
     expect(mocks.openSessionInNewWindowIfDroppedOutside).toHaveBeenLastCalledWith('task-drag', undefined);
 
-    // 3. Dragging remote result pins origin and passes deviceId into link + outside-drop check
     const remoteButton = document.querySelector(
       '[data-session-id="remote-drag"] > button',
     ) as HTMLButtonElement;
@@ -983,7 +957,6 @@ describe('SearchResultTaskMenu', () => {
       'dev-drag',
     );
 
-    // 4. Worker and shared-task guest rows are not draggable
     const workerButton = document.querySelector(
       '[data-session-id="worker-no-drag"] > button',
     ) as HTMLButtonElement;
@@ -996,7 +969,6 @@ describe('SearchResultTaskMenu', () => {
     expect(sharedButton.getAttribute('draggable')).toBe('false');
     expect(sharedButton.getAttribute('data-split-group-drag-source')).toBeNull();
 
-    // 5. Opening context menu or starting inline rename disables drag on the row
     const localRow = document.querySelector('[data-session-id="task-drag"]') as HTMLElement;
     fireEvent.contextMenu(localRow, { clientX: 50, clientY: 50 });
     await screen.findByRole('menu');
@@ -1066,7 +1038,6 @@ describe('SearchResultTaskMenu', () => {
         };
       };
 
-      // Drag start defers hiding by 1 animation frame so Chromium captures drag source cleanly
       fireEvent.dragStart(resultRow, { dataTransfer: makeDt('none') });
       expect(popoverContent.className).not.toContain('pointer-events-none');
       act(() => {
@@ -1075,13 +1046,11 @@ describe('SearchResultTaskMenu', () => {
       expect(popoverContent.className).toContain('pointer-events-none');
       expect(popoverContent.className).toContain('opacity-0');
 
-      // Cancelled / outside drag (dropEffect = 'none') keeps popover open and restores visibility
       fireEvent.dragEnd(resultRow, { dataTransfer: makeDt('none') });
       expect(popoverContent.className).not.toContain('pointer-events-none');
       expect(popoverContent.className).not.toContain('opacity-0');
       expect(onOpenChange).not.toHaveBeenCalledWith(false);
 
-      // In-window drop (dropEffect = 'move') closes the rail popover cleanly
       fireEvent.dragStart(resultRow, { dataTransfer: makeDt('move') });
       act(() => {
         while (rafCallbacks.length > 0) rafCallbacks.shift()!(32);

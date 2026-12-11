@@ -1,12 +1,3 @@
-/**
- * accountDeletionIpc.ts — desktop account-deletion IPC business handlers.
- *
- * Electron registration is only an adapter. This module validates untrusted
- * confirmation input, preserves auth-server error codes for localized UI, and
- * guarantees that a confirmed deletion tears down the account boundary before
- * clearing the initiating desktop's local session.
- */
-
 import {
   AuthApiError,
   type AccountDeletionAvailability,
@@ -22,7 +13,6 @@ import {
   type DesktopAccountDeletionStatusResult,
 } from '../shared/authIpc';
 
-/** Injected account lifecycle operations owned by authManager/bootstrap. */
 export interface AccountDeletionIpcDeps {
   getAvailability(): Promise<AccountDeletionAvailability>;
   requestChallenge(): Promise<DesktopAccountDeletionChallenge>;
@@ -35,7 +25,6 @@ export interface AccountDeletionIpcDeps {
   logWarn(message: string, error?: unknown): void;
 }
 
-/** Handler surface registered one-for-one on auth:account-deletion:* channels. */
 export interface AccountDeletionIpcHandlers {
   getAvailability(): Promise<DesktopAccountDeletionAvailabilityResult>;
   requestChallenge(): Promise<DesktopAccountDeletionChallengeResult>;
@@ -49,10 +38,6 @@ function failureCode(error: unknown): string {
   return error instanceof AuthApiError ? error.code : 'AUTH_REQUEST_FAILED';
 }
 
-/**
- * Build dependency-injected handlers so lifecycle ordering can be tested
- * without starting Electron or opening a real account database.
- */
 export function createAccountDeletionIpcHandlers(
   deps: AccountDeletionIpcDeps,
 ): AccountDeletionIpcHandlers {
@@ -98,8 +83,6 @@ export function createAccountDeletionIpcHandlers(
           return { success: false, code: failureCode(error) };
         }
 
-        // The server has accepted deletion and revoked refresh credentials.
-        // A newer login must never be torn down by this late response.
         if (!deps.isConfirmedLocalSessionCurrent()) {
           deps.logWarn(
             'account deletion confirmed after local auth identity changed; skip teardown',

@@ -1,26 +1,10 @@
-/**
- * Installer — pushes bootstrap.sh down a remote's SSH channel to set up
- * an agent CLI under ~/.xdt-server/<schemaVer>/. The script ALWAYS uses
- * a sandboxed Node downloaded into ~/.xdt-server/<ver>/node/ — system
- * Node is never trusted (see bootstrap-script.ts header for rationale).
- *
- * Entry points:
- *   - probeRemoteAgent(host, kind): non-mutating; returns install state.
- *   - installRemoteAgent(host, kind, onEvent): full bootstrap; relays
- *     progress events to the caller (so the UI can show a live log).
- *
- * Implementation note: we don't `scp` the script — we `exec('bash -s -- ...')`
- * and write the script bytes into the channel's stdin. One round trip, no
- * temp file on the remote, works through ProxyJump. Same pattern VSCode
- * Remote-SSH uses for its server install.
- */
-
 import type { RemoteHost } from '../RemoteHost.js';
 import claudeLatest from '../../../../tools/claude/latest.json';
 import codexLatest from '../../../../tools/codex-package/latest.json';
 import piLatest from '../../../../tools/pi/latest.json';
 import {
   BOOTSTRAP_SH,
+  CHECK_EXISTING_CODEX_SH,
   SELECT_DOWNLOADER_SH,
   BUNDLED_NODE_VERSION,
   NODE_DIST_BASE_URL_DEFAULT,
@@ -39,22 +23,40 @@ export const PINNED_PI_VERSION = piLatest.version;
 
 export interface ProbeResult {
   agentKind: RemoteAgentKind;
-  /** bundled Node is downloaded and runnable. */
   nodeReady: boolean;
-  /** version reported by bundled `node -p 'process.versions.node'`. */
   nodeVersion: string | null;
-  /** agent binary exists, runs, returned a `--version` string. */
   installed: boolean;
   installedVersion: string | null;
   installDir: string;
   binaryPath: string | null;
-  /** Terminal-failure message if probe gave up. */
   error: string | null;
 }
 
 export interface InstallResult extends ProbeResult {
-  /** true = bootstrap ran to completion (or sentinel was already valid). */
   ready: boolean;
+  codexCompletionMarkerFailed?: true;
+}
+
+export interface RemoteAgentInstallOptions {
+  copyCodexLogin?: boolean;
+  missingCodexOnly?: boolean;
+}
+
+export class RemoteCodexInstallPreflightError extends Error {
+  constructor(readonly reason: 'incompatible' | 'busy' | 'probe-failed') {
+    super(reason);
+    this.name = 'RemoteCodexInstallPreflightError';
+  }
+}
+
+function checkCodexPreflightExit(exitCode: number | null, stdout: string) {
+  const lines = stdout.split(/\r?\n/);
+  if (exitCode === 11 && lines.includes('CODEX_INSTALL_INCOMPATIBLE')) {
+    throw new RemoteCodexInstallPreflightError('incompatible');
+  }
+  if (exitCode === 12 && lines.includes('CODEX_INSTALL_BUSY')) {
+    throw new RemoteCodexInstallPreflightError('busy');
+  }
 }
 
 export type InstallProgressEvent =
@@ -72,18 +74,8 @@ export type InstallProgressEvent =
   | { kind: 'ready'; version: string }
   | { kind: 'error'; message: string };
 
-// First-time install needs to download ~30 MB Node + run npm install of the
-// agent CLI. On slow networks both stages combined can exceed a minute.
-// 5-minute cap is generous but bounded.
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
-
-// ── pi 专用安装(CDN/GitHub release tar.gz 整包,不经 bundled Node/npm)─────────
-//
-// pi 是 bun 编译的单文件目录分发(二进制 + theme/ 等运行时资产),与 claude-code
-// (npm install) / codex (install.sh standalone) 都不同。安装 = 下载官方 release
-// tar.gz → SHA256 校验 → 解压到 $INSTALL_DIR/pi/ (tar 根即 pi/ 目录)。
-// 远端 OS/arch 由脚本自探测,host 侧只传 4 个平台的期望 SHA256。
 
 const PI_PROBE_SH = String.raw`#!/usr/bin/env bash
 set -u
@@ -178,14 +170,10 @@ printf 'READY %s\n' "$V"
 exit 0
 `;
 
-/**
- * Inspect what's currently installed on the remote without making changes.
- * Reports bundled Node state + agent install state. Read-only: never
- * downloads Node, never runs npm install.
- */
 export async function probeRemoteAgent(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   agentKind: RemoteAgentKind,
+  options?: Pick<RemoteAgentInstallOptions, 'missingCodexOnly'>,
 ): Promise<ProbeResult> {
   if (agentKind === 'pi') return probeRemotePi(host);
   const probeScript = String.raw`#!/usr/bin/env bash
@@ -194,6 +182,7 @@ AGENT_KIND="${'$'}{1:-}"
 SERVER_VER="${'$'}{2:-v1}"
 CLAUDE_RELEASE="${'$'}{3:-}"
 CODEX_RELEASE="${'$'}{4:-}"
+MISSING_CODEX_ONLY="${'$'}{5:-0}"
 case "$AGENT_KIND" in
   claude-code) BIN_NAME="claude" ;;
   codex)       BIN_NAME="codex"  ;;
@@ -208,7 +197,8 @@ SENTINEL="$INSTALL_DIR/.installed-$AGENT_KIND"
 # legacy standalone installs use the same entrypoint. claude-code: npm install
 #        -> node_modules/.bin/claude. Stay in sync with bootstrap-script.ts.
 if [ "$AGENT_KIND" = "codex" ]; then
-  BIN_PATH="$INSTALL_DIR/codex-home/packages/standalone/current/codex"
+  CODEX_HOME_DIR="$INSTALL_DIR/codex-home"
+  BIN_PATH="$CODEX_HOME_DIR/packages/standalone/current/codex"
 else
   BIN_PATH="$INSTALL_DIR/node_modules/.bin/$BIN_NAME"
 fi
@@ -219,6 +209,16 @@ ${PROBE_BUNDLED_NODE_SH}
 # silently fail and we'll report NOT_INSTALLED, which is the right outcome.
 export PATH="$NODE_DIR/bin:$PATH"
 ${VERIFY_CODEX_LAYOUT_SH}
+if [ "$AGENT_KIND" = "codex" ] && [ "$MISSING_CODEX_ONLY" = "1" ]; then
+  emit() { printf '%s\n' "$*"; }
+  if [ -e "$INSTALL_DIR/.codex-install-lock" ] || [ -L "$INSTALL_DIR/.codex-install-lock" ]; then
+    emit "CODEX_INSTALL_BUSY"
+    exit 12
+  fi
+  ${CHECK_EXISTING_CODEX_SH}
+  emit "NOT_INSTALLED"
+  exit 0
+fi
 if [ -f "$SENTINEL" ] && { [ -x "$BIN_PATH" ] || [ -f "$BIN_PATH" ]; }; then
   if [ "$AGENT_KIND" = "codex" ] && ! verify_codex_layout; then
     printf 'NOT_INSTALLED\n'; exit 0
@@ -235,16 +235,15 @@ fi
 printf 'NOT_INSTALLED\n'; exit 0
 `;
 
-  // `bash -l` so login profile (~/.bash_profile / ~/.profile) gets sourced.
-  // Mostly defensive — bundled Node design means we don't actually depend on
-  // the user's profile setting PATH. Kept for parity with install command.
   const args = [
     agentKind,
     REMOTE_SERVER_SCHEMA_VERSION,
     PINNED_CLAUDE_CODE_VERSION,
     PINNED_CODEX_RELEASE_VERSION,
+    ...(options?.missingCodexOnly ? ['1'] : []),
   ].map(shellQuoteArg).join(' ');
-  const result = await host.exec(`bash -l -s -- ${args}`, {
+  const shell = options?.missingCodexOnly ? 'bash -s' : 'bash -l -s';
+  const result = await host.exec(`${shell} -- ${args}`, {
     input: probeScript,
     timeoutMs: PROBE_TIMEOUT_MS,
   });
@@ -254,22 +253,27 @@ printf 'NOT_INSTALLED\n'; exit 0
     if (!line) continue;
     parseProbeLine(line, state, agentKind);
   }
+  if (options?.missingCodexOnly) {
+    checkCodexPreflightExit(result.exitCode, result.stdout);
+    const decisions = result.stdout.split(/\r?\n/).filter(line => line === 'NOT_INSTALLED' || line.startsWith('READY '));
+    if (result.exitCode !== 0 || result.truncated || state.error
+        || decisions.length !== 1
+        || (decisions[0] !== 'NOT_INSTALLED' && decisions[0] !== `READY ${PINNED_CODEX_RELEASE_VERSION}`)) {
+      throw new RemoteCodexInstallPreflightError('probe-failed');
+    }
+  }
   if (result.exitCode !== 0 && !state.error) {
     state.error = result.stderr.trim() || `probe exited ${result.exitCode}`;
   }
   return state;
 }
 
-/**
- * Run the full bootstrap on the remote. Streams progress events so the
- * UI can render a live log. Idempotent — if both bundled Node and the
- * agent are already installed and runnable, it short-circuits to READY.
- */
 export async function installRemoteAgent(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   agentKind: RemoteAgentKind,
   onEvent: (event: InstallProgressEvent) => void = () => {},
   getProxySetup?: () => Promise<string>,
+  options?: RemoteAgentInstallOptions,
 ): Promise<InstallResult> {
   if (getProxySetup) {
     const probe = await probeRemoteAgent(host, agentKind);
@@ -290,12 +294,15 @@ export async function installRemoteAgent(
     NODE_DIST_BASE_URL_DEFAULT,
     PINNED_CODEX_RELEASE_VERSION,
     PINNED_CLAUDE_CODE_VERSION,
+    ...(options ? [options.copyCodexLogin === false ? '0' : '1', options.missingCodexOnly ? '1' : '0'] : []),
   ].map(shellQuoteArg).join(' ');
 
-  const result = await host.exec(`bash -l -s -- ${args}`, {
+  const shell = options?.missingCodexOnly ? 'bash -s' : 'bash -l -s';
+  const result = await host.exec(`${shell} -- ${args}`, {
     input: proxySetup + BOOTSTRAP_SH,
     timeoutMs: INSTALL_TIMEOUT_MS,
   });
+  if (options?.missingCodexOnly) checkCodexPreflightExit(result.exitCode, result.stdout);
 
   for (const line of result.stdout.split(/\r?\n/)) {
     if (!line) continue;
@@ -308,48 +315,24 @@ export async function installRemoteAgent(
     state.error = result.stderr.trim() || `install exited ${result.exitCode}`;
     onEvent({ kind: 'error', message: state.error });
   }
-  return { ...state, ready };
+  return {
+    ...state, ready,
+    ...(agentKind === 'codex' && result.exitCode === 13 ? { codexCompletionMarkerFailed: true } : {}),
+  };
 }
 
-/**
- * Remove the agent's sentinel for this schema version. Leaves the agent's
- * `node_modules/` and the shared bundled Node alone — flipping the sentinel
- * back triggers a quick re-verify on the next probe. To fully reclaim disk,
- * users can `rm -rf ~/.xdt-server/v1` manually.
- */
 export async function uninstallRemoteAgent(
   host: RemoteHost,
   agentKind: RemoteAgentKind,
 ): Promise<void> {
-  // 拼远端命令前把 agentKind 收窄回字面量白名单;"$HOME/..." 需远端展开,
-  // 不能整体单引号(CodeQL js/shell-command-constructed-from-input)。
   const kind: RemoteAgentKind = agentKind === 'codex' ? 'codex' : agentKind === 'pi' ? 'pi' : 'claude-code';
-  // pi 是整包目录分发(非 npm/standalone),卸载 = 删整个 pi/ 目录 + sentinel。
-  // 连带删 pi-manager 目录 + pi-oneshot(one-shot 测试目录)。
-  // 旧 host 的 pi-daemon 目录(python daemon 时代残留, 含旧 env-file 凭证)也
-  // 一并删除 —— python daemon 已退役, 目录惰性无进程读取, uninstall 清干净
-  // (退役审轮 8 LOW-2 补充, 轮 10 H-1 注释与代码对齐)。
   if (agentKind === 'pi') {
     const instDir = `"$HOME/.xdt-server/${REMOTE_SERVER_SCHEMA_VERSION}"`;
-    // 先杀运行中的 daemon + pi 进程, 再删文件 —— 顺序不能反:
-    // daemon 进程内存态仍持有 API key(删文件不会清进程内存), 且持有已删
-    // inode 的 pi 二进制(可经 /proc/<pid>/exe 恢复)。
-    // kill 失败不阻断 uninstall(rm 继续, 残留由 daemon 空闲超时兜底回收)。
     const killDaemons = [
-      // pi-manager daemon kill:按 pidfile 精确定位, 不用 pkill -f
-      // (会误杀含 pi-manager.mjs 字符串的无关进程 —— 自审轮 5 M-3)。
-      // daemon 的 SIGTERM handler 会 shutdownAll + 清理 env-file/socket。
-      // kill 前验证进程身份(kill -0 + ps 确认是 pi-manager.mjs)—— 防 pidfile
-      // 陈旧 + PID 被系统进程重用时误杀(深挖轮 5 M-3)。
       `if [ -f ${instDir}/pi-manager/pi-manager.pid ]; then`,
       `  PID=$(cat ${instDir}/pi-manager/pi-manager.pid 2>/dev/null || true)`,
       `  case "$PID" in`,
       `    *[!0-9]*|'') ;;`,
-      // 轮 42 P2(codex-connector):pidfile 陈旧 + PID 被复用成**别的** install
-      // root 的 pi-manager daemon 时, 只匹配进程名会误杀别的 manager 及其
-      // 活跃 Pi 会话。与 pi-manager-installer 的 kill 同口径: 同时匹配本
-      // install 的 `--socket <instDir>/pi-manager/pi-manager.sock` 才确认是
-      // 本 install 的 daemon 才杀。
       `    *) if kill -0 "$PID" 2>/dev/null && (ps -p "$PID" -o command= 2>/dev/null | grep -F -- "pi-manager.mjs" | grep -F -- "--socket ${instDir}/pi-manager/pi-manager.sock" || (grep -aq pi-manager.mjs /proc/$PID/cmdline 2>/dev/null && grep -aq -- "--socket ${instDir}/pi-manager/pi-manager.sock" /proc/$PID/cmdline 2>/dev/null)); then`,
       `         kill "$PID" >/dev/null 2>&1 || true`,
       `         # 等 daemon 退出(最多 3s) —— daemon 的 shutdownAll 要杀所有 pi 子进程`,
@@ -377,13 +360,7 @@ export async function uninstallRemoteAgent(
       `       fi ;;`,
       `  esac`,
       `fi`,
-      // 轮 42 P1(codex-connector):socket 存在但无 pidfile(SSH detach 打断 pidfile
-      // 创建)的存活 daemon 也要杀 —— 否则 uninstall 跳过 kill, rm 掉 pi-manager/
-      // 后旧 daemon 带着 pi 子进程与凭证 env 在 unlinked socket 后继续跑。
-      // 按 cmdline 扫本 install 的 daemon(socket 独有路径) + 确认退出。
       `if [ -S ${instDir}/pi-manager/pi-manager.sock ]; then`,
-      // 与 ensure 侧 orphan sweep 同口径:grep / 本 bash -c 命令行也含匹配串,
-      // 不排除会误杀卸载脚本自己, 随后 rm -rf 仍继续, 未扫到的 daemon 带着凭证残留。
       `  for ORPHAN in $(ps -axo pid=,command= | grep -F -- "pi-manager.mjs daemon --socket ${instDir}/pi-manager/pi-manager.sock" | grep -v -F "grep" | awk '{print $1}'); do`,
       `    [ "$ORPHAN" = "$$" ] && continue`,
       `    kill "$ORPHAN" >/dev/null 2>&1 || true`,
@@ -401,8 +378,6 @@ export async function uninstallRemoteAgent(
       label: 'uninstall-pi-kill-daemons',
     });
     await host.exec(
-      // 连带删旧 host 残留的 pi-daemon 目录(python daemon 时代, 含旧 env-file
-      // 凭证 —— 退役审轮 8 LOW-2:虽惰性, 但 uninstall 该清干净)。
       `rm -rf ${instDir}/pi ${instDir}/pi-manager ${instDir}/pi-daemon ${instDir}/../pi-oneshot && rm -f ${instDir}/.installed-pi`,
       { timeoutMs: 10_000, label: 'uninstall-pi' },
     );
@@ -414,10 +389,7 @@ export async function uninstallRemoteAgent(
   );
 }
 
-/**
- * pi 专用 probe:检查 $INSTALL_DIR/pi/pi 存在且版本匹配 pin。
- */
-async function probeRemotePi(host: RemoteHost): Promise<ProbeResult> {
+async function probeRemotePi(host: Pick<RemoteHost, 'exec'>): Promise<ProbeResult> {
   const state = blankState('pi');
   const args = [
     REMOTE_SERVER_SCHEMA_VERSION,
@@ -437,11 +409,8 @@ async function probeRemotePi(host: RemoteHost): Promise<ProbeResult> {
   return state;
 }
 
-/**
- * pi 专用安装:下载官方 release tar.gz(SHA256 校验)→ 解压到 $INSTALL_DIR/pi/。
- */
 async function installRemotePi(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   onEvent: (event: InstallProgressEvent) => void,
   proxySetup: string,
 ): Promise<InstallResult> {
@@ -451,7 +420,6 @@ async function installRemotePi(
   const args = [
     REMOTE_SERVER_SCHEMA_VERSION,
     PINNED_PI_VERSION,
-    // 4 个 POSIX 平台的期望 SHA256(远端脚本自探测 OS/arch 选择)。
     piRuntimeAssetSha256('darwin-arm64'),
     piRuntimeAssetSha256('darwin-x64'),
     piRuntimeAssetSha256('linux-arm64'),
@@ -476,10 +444,6 @@ async function installRemotePi(
   return { ...state, ready };
 }
 
-/**
- * 取 pi runtime 资产在 host 侧 pin 的 SHA256(tools/pi/latest.json runtimeAssets)。
- * 只含 POSIX 平台 —— 远端 SSH 主机一律 POSIX(maker-remote-ssh 不支持 Windows 远端)。
- */
 function piRuntimeAssetSha256(key: string): string {
   const asset = (piLatest as {
     runtimeAssets?: Record<string, { sha256?: string }>;
@@ -489,33 +453,12 @@ function piRuntimeAssetSha256(key: string): string {
   return sha;
 }
 
-// ── Codex credential sync ────────────────────────────────────────────────
-
 export interface CodexAuthState {
-  /**
-   * Remote `~/.codex/auth.json` exists. When true, callers SHOULD confirm
-   * before overwriting — user may have an active interactive login on the
-   * remote that the sync would clobber.
-   */
   remoteExists: boolean;
-  /** mtime ISO string for surfacing "last logged in N days ago" in the warning. */
   remoteMtime: string | null;
 }
 
-/**
- * Read-only check of remote `~/.codex/auth.json`. Returns exists + mtime
- * so the UI can build a meaningful "this will overwrite a login from X"
- * warning. Never reads / leaks the file contents.
- */
 export async function checkRemoteCodexAuth(host: RemoteHost): Promise<CodexAuthState> {
-  // Check the ISOLATED CODEX_HOME path under our xdt-server tree, NOT the
-  // user's system $HOME/.codex/. Philosophy: xdt-maker owns its own codex
-  // namespace + never touches the user's. The bootstrap-script.ts mirrors
-  // ~/.codex/auth.json into here on first install (cp -n), so existing
-  // logged-in users get a seamless start; thereafter the two are independent.
-  //
-  // POSIX `stat -f` (BSD/macOS) vs `stat -c` (GNU/Linux) — try both, take
-  // whichever returns a usable number. Output is epoch seconds.
   const script = String.raw`#!/usr/bin/env bash
 set -u
 F="$HOME/.xdt-server/v1/codex-home/auth.json"
@@ -540,25 +483,9 @@ printf 'EXISTS %s\n' "$M"
       : null;
     return { remoteExists: true, remoteMtime: mtime };
   }
-  // Unexpected output — treat as exists=false but log via caller.
   return { remoteExists: false, remoteMtime: null };
 }
 
-/**
- * Push `authJsonContent` to the remote's ISOLATED CODEX_HOME auth.json
- * (`$HOME/.xdt-server/v1/codex-home/auth.json`), NOT the user's system
- * `$HOME/.codex/auth.json`. Same philosophy as checkRemoteCodexAuth above:
- * xdt-maker owns its own codex namespace + never touches the user's.
- *
- * Dir created with `0700`, file with `0600` (matches what Codex CLI does on
- * first login). Caller MUST have confirmed the overwrite with the user when
- * `checkRemoteCodexAuth().remoteExists` is true — this function will
- * clobber without asking.
- *
- * Implementation: piped via stdin to a heredoc-free `cat > file` wrapper so
- * the file contents NEVER appear on the command line (which would show up
- * in remote `ps`, ssh audit logs, and our own timeout messages).
- */
 export async function pushRemoteCodexAuth(
   host: RemoteHost,
   authJsonContent: string,
@@ -579,10 +506,6 @@ chmod 600 "$TMP"
 mv "$TMP" "$F"
 printf 'OK\n'
 `;
-  // Stdin: <wrapper script>\n<auth.json content>?  NO — bash reads the script
-  // from stdin first via `bash -s`, but the `cat > TMP` inside ALSO reads
-  // stdin. Solution: use `bash -c <script>` (script is the arg, not stdin)
-  // so stdin is purely the auth.json bytes for `cat`.
   const result = await host.exec(`bash -c ${shellQuoteArg(script)}`, {
     input: authJsonContent,
     timeoutMs: 15_000,
@@ -595,8 +518,6 @@ printf 'OK\n'
     throw new Error(`remote write completed without OK marker: ${result.stdout.trim()}`);
   }
 }
-
-// ── helpers ────────────────────────────────────────────────────────────────
 
 function blankState(agentKind: RemoteAgentKind): ProbeResult {
   return {
@@ -621,15 +542,6 @@ function binaryName(kind: RemoteAgentKind): string {
   return 'claude';
 }
 
-/**
- * 跟 bootstrap-script.ts / installer.ts probe shell (line 97-101) 的 BIN_PATH
- * 分支保持一致:
- *   - codex 用 install.sh 安装完整 codex-package，保留官方 current/codex
- *     兼容入口（新布局指向 bin/codex，旧 standalone 是实际二进制）
- *   - claude-code 走 npm install, 在 $INSTALL_DIR/node_modules/.bin/claude
- * 任一端改路径都要同步 — 否则 RUN_AGENT_ONE_SHOT 等消费 binaryPath 的链路会
- * 执行不存在的路径, 已安装的 agent 也会跑不起来。
- */
 function binaryPathFor(kind: RemoteAgentKind, installDir: string): string {
   if (kind === 'codex') {
     return `${installDir}/codex-home/packages/standalone/current/codex`;
@@ -639,8 +551,6 @@ function binaryPathFor(kind: RemoteAgentKind, installDir: string): string {
   }
   return `${installDir}/node_modules/.bin/${binaryName(kind)}`;
 }
-
-// ── line parsers ──────────────────────────────────────────────────────────
 
 function parseProbeLine(line: string, state: ProbeResult, kind: RemoteAgentKind): void {
   if (line.startsWith('INSTALL_DIR ')) {

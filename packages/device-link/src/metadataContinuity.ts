@@ -1,21 +1,8 @@
 import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
 
-/** Bounded last-known metadata, never an execution grant or an authorization result. */
 export const PROVIDER_METADATA_TRUST_MS = 30 * 60_000;
-/**
- * One freshness rule for every remote catalog reader on a host: a snapshot read
- * this recently answers without another physical read. Source pushes and
- * permission changes still retire it at once (the scope key changes), and live
- * reads (probes, execution) never use it.
- */
 export const REMOTE_CATALOG_FRESH_MS = 15_000;
-/** With a snapshot on hand, a slow refresh is answered from it after this wait. */
 export const REMOTE_CATALOG_REFRESH_WAIT_MS = 2_000;
-/**
- * Push channels that invalidate a peer's remote provider/model/agent catalog.
- * Shared between controller listing-read coalescing and Desktop metadata continuity
- * so every catalog invalidation starts a fresh flight instead of joining a pre-push one.
- */
 export const CATALOG_SOURCE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   'maker:provider:changed',
   'maker:agents:changed',
@@ -24,15 +11,11 @@ export const CATALOG_SOURCE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 
 export interface ProviderMetadataContinuity { stale: boolean; remainingMs: number }
-/** Known permission failures retire displayed metadata as well as host snapshots. */
 export function isProviderAccessDeniedError(error: unknown): boolean {
   const row = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : {};
   const message = typeof error === 'string' ? error : typeof row.message === 'string' ? row.message : '';
   const code = typeof row.code === 'string' && row.code !== 'IPC_ERROR' ? row.code
     : /\[([A-Z0-9_]+)\]/.exec(message)?.[1];
-  // These two codes are produced only for explicit share/provider refusals,
-  // not for ordinary network loss. Keep them separate from the broad pattern
-  // so CHANNEL_NOT_ALLOWED and temporary transport errors keep their lifecycle.
   if (code === 'REMOTE_AGENT_SHARE_UNAVAILABLE' || code === 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED') return true;
   return typeof code === 'string' && /REVOKED|DENIED|REMOVED|PAUSED|DISABLED|SUSPENDED|UNAUTHORIZED|FORBIDDEN|SCOPE_CHANGED/.test(code);
 }
@@ -53,7 +36,6 @@ interface SnapshotDeadline {
   expired(): void;
 }
 
-/** View caches inherit a host deadline. Reading, mounting or forwarding never renews it. */
 export class MetadataSnapshotExpiry {
   private readonly entries = new Map<string, SnapshotDeadline>();
   constructor(private readonly options?: { boundUnstampedRetention?: boolean }) {}
@@ -75,8 +57,6 @@ export class MetadataSnapshotExpiry {
     return false;
   }
 
-  /** A legacy live catalog keeps its old lifecycle. Retaining it activates the
-   * fallback deadline measured from its original read, without extending it. */
   retain(key: string): void {
     const entry = this.entries.get(key);
     if (entry && entry.timer === undefined) this.arm(key, entry);
@@ -103,16 +83,12 @@ export class MetadataSnapshotExpiry {
 }
 
 export interface MetadataContinuityScope {
-  /** Includes owner/realm and the current permission generation, not a renderer-supplied identity. */
   key: string;
   current(): boolean;
   signalingAvailable(): boolean;
   validForMs?: number;
-  /** A forwarded snapshot carries its remaining budget, never a new 30-minute lease. */
   remainingTrustMs?(value: unknown): number;
-  /** A host with its own directory generation/coalescing may deliberately refresh again. */
   joinPending?: boolean;
-  /** A snapshot stored less than this long ago answers as fresh without a new read. */
   freshForMs?: number;
 }
 
@@ -129,7 +105,6 @@ interface Entry {
 
 const SNAPSHOT_CHARACTER_BUDGET = 8 * 1024 * 1024;
 
-/** Shared by all read entry points in one host; callers still enforce their own read permissions. */
 export class MetadataContinuityReader {
   private readonly entries = new Map<string, Entry>();
 
@@ -138,7 +113,6 @@ export class MetadataContinuityReader {
     wallNow?: () => number;
     monotonicNow?: () => number;
     refreshWaitMs?: number;
-    /** Called when an authoritative denial retires a metadata resource. */
     onDenied?(resource: string, error: unknown): void;
   }) {}
 
@@ -165,14 +139,10 @@ export class MetadataContinuityReader {
       this.entries.set(key, entry);
     }
     if (!entry) {
-      // A safety bound on host metadata memory, not a limit on work or permission.
       if (this.entries.size >= 256) {
         const disposable = [...this.entries].find(([, value]) => !value.flight);
         if (disposable) this.entries.delete(disposable[0]);
         else {
-          // The capacity bound limits storage, not the live reply. Use the same
-          // request-start wall/mono anchor and forwarded remainder as the normal
-          // flight so a healthy source is not reported as already expired.
           const wall = this.wall(), mono = this.mono();
           const requestedDuration = scope.validForMs ?? PROVIDER_METADATA_TRUST_MS;
           const duration = Number.isFinite(requestedDuration)
@@ -189,7 +159,6 @@ export class MetadataContinuityReader {
       this.entries.set(key, entry);
     }
     const currentEntry = entry;
-    // Keep recently used directories when the bounded host cache needs space.
     this.entries.delete(key); this.entries.set(key, currentEntry);
     const cached = (): MetadataContinuityResult<T> | null => {
       requireCurrent();
@@ -203,7 +172,6 @@ export class MetadataContinuityReader {
     const freshForMs = scope.freshForMs ?? 0;
     const stored = currentEntry.snapshot;
     if (snapshot && stored && freshForMs > 0) {
-      // Age by both clocks so a wall-clock jump cannot extend the fresh window.
       const age = Math.max(this.wall() - stored.storedWall, this.mono() - stored.storedMono);
       if (age >= 0 && age < freshForMs) return { ...snapshot, stale: false };
     }
@@ -222,8 +190,6 @@ export class MetadataContinuityReader {
         const remainingMs = Math.min(wall + lifetime - this.wall(), mono + lifetime - this.mono());
         if (this.entries.get(key) === currentEntry && remainingMs > 0) {
           const json = JSON.stringify(value);
-          // Directory responses are bounded on the wire; avoid retaining oversized
-          // metadata or unbounded caller-created objects in host memory as well.
           if (json !== undefined && json.length <= 4 * 1024 * 1024) {
             let retained = [...this.entries.values()].reduce((total, value) => total
               + (value === currentEntry ? 0 : value.snapshot?.json.length ?? 0), 0);
@@ -242,7 +208,7 @@ export class MetadataContinuityReader {
         const retryable = this.options.retryable(error);
         if (!retryable && this.entries.get(key) === currentEntry) this.entries.delete(key);
         if (!retryable && scope.current()) {
-          try { this.options.onDenied?.(resource, error); } catch { /* display invalidation is best-effort */ }
+          try { this.options.onDenied?.(resource, error); } catch { }
         }
         const fallback = retryable ? cached() : null;
         if (fallback) return fallback;
@@ -251,15 +217,11 @@ export class MetadataContinuityReader {
         if (currentEntry.flight === flight) delete currentEntry.flight;
       });
       currentEntry.flight = flight;
-      // Publish the single-flight before invoking user code, but preserve the
-      // existing synchronous request-start edge (directory epochs rely on it).
       try { void Promise.resolve(request()).then(resolveRequest, rejectRequest); }
       catch (error) { rejectRequest(error); }
     }
     const flight = currentEntry.flight as Promise<MetadataContinuityResult<T>>;
     if (!snapshot) return flight;
-    // A hung directory must not block an already verified model list. The one
-    // read remains shared; late authoritative denial invalidates its snapshot.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const fallback = new Promise<MetadataContinuityResult<T>>((resolve, reject) => {
       timer = setTimeout(() => {

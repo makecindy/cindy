@@ -1,4 +1,3 @@
-/** Hidden, hot-reloaded override for ordinary local Claude runtime reclamation. */
 import { app } from 'electron';
 import { readClaudeIdleMinutesFrom } from './claudeIdleReleaseSettingsCore.js';
 

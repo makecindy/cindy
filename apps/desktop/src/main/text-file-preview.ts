@@ -7,11 +7,6 @@ import { getSystemPathBlocklistWithRealpaths, isPathAllowedAgainst } from './fil
 export const TEXT_PREVIEW_LIMIT_MB = 10;
 export const TEXT_PREVIEW_MAX_BYTES = TEXT_PREVIEW_LIMIT_MB * 1024 * 1024;
 export const TEXT_PREVIEW_INLINE_TRANSPORT_BUDGET_BYTES = MAX_TRANSPORT_MESSAGE_BYTES - 64 * 1024;
-/**
- * Conservative single-frame JSON budget for launchers that cannot serve out-of-band file transfers
- * (Node Host). Aligns with `DEVICE_READ_MAX_JSON_BYTES` (1.8 MiB < 2 MiB MAX_FRAME_BYTES) so even
- * legacy non-reliable controllers receive structured `oversize` instead of `PAYLOAD_TOO_LARGE`.
- */
 export const TEXT_PREVIEW_SINGLE_FRAME_BUDGET_BYTES = Math.min(
   1_800_000,
   MAX_FRAME_BYTES - 256 * 1024,
@@ -29,29 +24,18 @@ export interface TextFilePreviewParams {
 export interface TextFilePreviewResult {
   success: boolean;
   error?: string;
-  /** 'oversize' = file > limitMb; renderer should switch to Oversize body. */
   reason?: 'oversize' | 'not_found' | 'forbidden' | 'read_failed';
   data?: string;
   transferRequired?: boolean;
   size: number;
-  /** Preview cap in MB — surfaced so renderer can render dynamic copy
-   * ("exceeding the {limitMb} MB preview limit") without hard-coding. */
   limitMb?: number;
 }
 
 export interface ReadTextFilePreviewOptions {
-  /** Override path allowlist check (defaults to system path blocklist + realpath variants). */
   isPathAllowed?: (filePath: string) => boolean;
-  /**
-   * Whether this launcher can serve out-of-band file transfers (e.g. `device-link:media:fetch`).
-   * Defaults to `true` (Desktop). Set `false` on Node Host so files exceeding the inline
-   * Device Link transport budget return structured `reason: 'oversize'` instead of advertising
-   * `transferRequired: true` to an unimplemented transfer endpoint.
-   */
   canServeFileTransfer?: boolean;
 }
 
-/** Keep envelope/codec metadata outside the body budget; count UTF-8 JSON, not characters. */
 export function textFilePreviewResult(bytes: Buffer, allowFileTransfer: boolean): TextFilePreviewResult {
   const metadata = { size: bytes.byteLength, limitMb: TEXT_PREVIEW_LIMIT_MB };
   if (bytes.byteLength > TEXT_PREVIEW_MAX_BYTES)
@@ -67,10 +51,6 @@ export function textFilePreviewResult(bytes: Buffer, allowFileTransfer: boolean)
 
 const READ_CHUNK_BYTES = 64 * 1024;
 
-/**
- * Read at most `maxBytes + 1` bytes from an already-opened regular-file handle so a
- * growing file cannot cause unbounded memory allocation.
- */
 async function readBoundedHandle(fh: fs.promises.FileHandle, maxBytes: number): Promise<Buffer> {
   const readLimit = maxBytes + 1;
   const chunks: Buffer[] = [];
@@ -86,12 +66,6 @@ async function readBoundedHandle(fh: fs.promises.FileHandle, maxBytes: number): 
   return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes);
 }
 
-/**
- * Shared `text-file:read-preview` handler body used by both Desktop main and Node Host.
- * Enforces absolute paths, system-directory blocklist (including symlink realpath targets),
- * regular-file-only checks (non-blocking open + fd re-stat to guard against FIFOs/TOCTOU),
- * bounded fd reads, and transport-budget handling.
- */
 export async function readTextFilePreview(
   params: unknown,
   options: ReadTextFilePreviewOptions = {},
@@ -109,9 +83,6 @@ export async function readTextFilePreview(
       params && typeof params === 'object' && !Array.isArray(params)
         ? (params as { allowFileTransfer?: unknown }).allowFileTransfer === true
         : false;
-    // SDK on Windows emits POSIX-style file_path (`/e/AIWork/...`); convert
-    // to native Win32 (`E:\AIWork\...`) before any path checks or fs calls.
-    // No-op on Mac/Linux.
     const filePath =
       typeof rawFilePath === 'string' && process.platform === 'win32' && rawFilePath
         ? posixDrivePathToWin32(rawFilePath)
@@ -153,8 +124,6 @@ export async function readTextFilePreview(
         limitMb,
       };
     }
-    // Re-check resolved realpath against the realpath-expanded system blocklist so a
-    // symlink inside a user directory cannot read `/etc/passwd` (or `/private/etc/passwd`).
     if (!checkAllowed(realPath) || !isPathAllowedAgainst(realPath, getSystemPathBlocklistWithRealpaths())) {
       return {
         success: false,
@@ -164,8 +133,6 @@ export async function readTextFilePreview(
         limitMb,
       };
     }
-    // Reject non-regular files (directories, FIFOs, sockets, devices) before opening so a
-    // writerless FIFO cannot block the read path or stall Host shutdown.
     if (!stat.isFile()) {
       return {
         success: false,
@@ -177,13 +144,9 @@ export async function readTextFilePreview(
     }
 
     if (stat.size > maxBytes) {
-      // Don't open/read the body — renderer will switch to Oversize view based
-      // on `reason: 'oversize'` and use `size` for the dynamic copy.
       return { success: false, reason: 'oversize', size: stat.size, limitMb };
     }
 
-    // Open with O_NONBLOCK on POSIX so a TOCTOU swap to a FIFO returns immediately
-    // rather than blocking inside open(2), then re-verify fdStat.isFile() & size.
     const openFlags =
       fs.constants.O_RDONLY |
       (process.platform !== 'win32' && typeof fs.constants.O_NONBLOCK === 'number'

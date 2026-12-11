@@ -154,7 +154,6 @@ describe('remote history query handler', () => {
       ),
     ).rejects.toThrow('authorized device link');
   });
-  // #15688, unit: both controllers use the same registered IPC handler without an MCP session.
   it('returns the full validation schema to each history query controller', async () => {
     registerHistoryQueryIpc();
     const handler = handlers.get(DL_HISTORY_QUERY_CHANNEL)!;

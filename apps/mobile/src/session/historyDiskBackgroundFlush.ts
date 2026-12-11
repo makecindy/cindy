@@ -22,10 +22,6 @@ async function acquireBackgroundWork(beginWork?: BeginBackgroundWorkFn): Promise
   }
 }
 
-/**
- * Flush parked history writes and registered disk caches under a native background-work grant.
- * Coalesces overlapping triggers (e.g. iOS `inactive` immediately followed by `background`).
- */
 export function flushBackgroundDiskCaches(
   options?: { beginWork?: BeginBackgroundWorkFn; trigger?: BackgroundFlushTrigger },
 ): Promise<void> {
@@ -69,13 +65,6 @@ export function flushBackgroundDiskCaches(
   return run;
 }
 
-/**
- * Leaving a task parks its history snapshot instead of serializing it on the navigation path.
- * Flush on both `inactive` (iOS app-switcher/lock before termination) and `background`, inside a
- * native background-work grant so serial disk writes complete before OS suspension.
- * The open task page parks its own snapshot from its AppState listener, which may run after this
- * root one; flush after every listener of this change event has run.
- */
 export function startHistoryDiskBackgroundFlush(options?: { beginWork?: BeginBackgroundWorkFn }): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pendingTrigger: 'inactive' | 'background' = 'background';

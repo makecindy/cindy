@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * confirmDialogA11y.test.tsx — ConfirmDialog 无障碍关联的契约。
- *
- * 锁两件事(都来自 Full access 确认弹窗的 review,PR #1586):
- * 1. describeContent 开启时 aria-describedby 指向「description + 富内容」整个
- *    滚动区 —— 授权确认的开场朗读必须覆盖权限清单全文,否则屏幕阅读器用户
- *    在没听到实际权限的情况下就能确认;缺省关闭时保持 Radix 原生行为不变。
- * 2. confirmIcon 是纯装饰:必须 aria-hidden,且按钮的可访问名称仍等于
- *    confirmText —— 图标不得混进读屏输出或破坏按名称查询。
- */
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -54,7 +44,6 @@ describe('ConfirmDialog describeContent', () => {
     const describedBy = dialog.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
     const target = document.getElementById(describedBy as string) as HTMLElement;
-    // 指向的是滚动区本体:开场朗读同时覆盖引导句与逐条权限。
     expect(target.className).toContain('overflow-y-auto');
     expect(target.textContent).toContain('Full access 会关闭工作区沙箱:');
     expect(target.textContent).toContain('终端命令:直接执行终端命令与脚本');
@@ -96,7 +85,6 @@ describe('ConfirmDialog confirmIcon', () => {
         confirmText="开启 Full access"
       />,
     );
-    // 图标不计入可访问名称:按 confirmText 原文查询必须命中。
     const confirmBtn = screen.getByRole('button', { name: '开启 Full access' });
     const iconWrapper = confirmBtn.querySelector('[aria-hidden="true"]') as HTMLElement;
     expect(iconWrapper).not.toBeNull();
@@ -164,9 +152,6 @@ describe('ConfirmDialog action layout', () => {
   });
 });
 
-// PR #11291 review: closing a background file tab must identify that task even
-// after selecting discard. The generic dialog tests above do not call the archive
-// hook with a target. Unit input: one named task, recoverable base text, dirty state.
 describe('archive target identity', () => {
   it('keeps the target name in both states without the recovery promise on discard', () => {
     function ArchiveButton() {
@@ -187,9 +172,6 @@ describe('archive target identity', () => {
     expect(screen.getByRole('button', { name: 'ccAgent.sidebar.confirmArchive.discardAndArchive' })).toBeTruthy();
   });
 
-  // 2026-11-27: archiving a task with active linked automations must offer an opt-in
-  // checkbox to delete them (matching the dirty-worktree discard checkbox flow), and
-  // support both checkboxes independently when dirty-discardable + automations coincide.
   it('offers opt-in deletion for linked automations and combines cleanly with dirty-worktree discard', async () => {
     const bound: ActiveBoundSchedule[] = [
       { id: 'sched-1', name: 'PR #13076', deviceId: null, deletable: true },
@@ -219,7 +201,6 @@ describe('archive target identity', () => {
 
     render(<ConfirmDialogProvider><ArchiveActions /></ConfirmDialogProvider>);
 
-    // 1. Clean worktree + deletable automation: checkbox defaults unchecked, toggling switches to destructive delete.
     fireEvent.click(screen.getByRole('button', { name: 'Archive clean with schedule' }));
     let dialog = screen.getByRole('alertdialog');
     const deleteBox = within(dialog).getByRole('checkbox', { name: 'ccAgent.sidebar.confirmArchive.deleteSchedules' });
@@ -236,10 +217,8 @@ describe('archive target identity', () => {
       deleteSchedules: bound,
     }));
 
-    // Wait for dialog close cleanup timer before opening next queued dialog in provider.
     await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
-    // 2. Dirty-discardable + deletable automation: both checkboxes work independently and together.
     fireEvent.click(screen.getByRole('button', { name: 'Archive dirty with schedule' }));
     dialog = await screen.findByRole('alertdialog');
     const discardBox = within(dialog).getByRole('checkbox', { name: 'ccAgent.sidebar.confirmArchive.discardChanges' });
@@ -256,7 +235,6 @@ describe('archive target identity', () => {
 
     await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
-    // 3. Project-sourced schedule (deletable: false): keeps warning without offering delete checkbox.
     fireEvent.click(screen.getByRole('button', { name: 'Archive with project schedule' }));
     dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).queryByRole('checkbox')).toBeNull();

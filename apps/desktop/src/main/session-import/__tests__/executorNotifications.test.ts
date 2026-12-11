@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：startImport / cancelImport；真实 sessions:created 协议在任务可见后通知本机和设备互联。
- * - Bug：PR #9997 discussion_r4541187195，未打开设置页时引导导入完成却不刷新列表。
- * - 覆盖缺口：适配器测试只读来源，设置页测试只验证扫描；均未运行批次收尾与真实广播出口。
- * - 最小输入：内存来源的一条消息，控制读取暂停以覆盖取消、失败和换号；不挂载任何页面。
- * - tier：unit，I/O 和数据库端口用内存 fake；执行器与通知出口真实运行。独立文件隔离主进程生命周期。
- * - 实测耗时：见 PR 描述。
- */
 import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +13,7 @@ const h = vi.hoisted(() => ({
   sources: new Map<string, SourceSession>(),
   visible: new Set<string>(),
   visibleAtNotification: [] as Array<{ sessionId: string; visible: string[] }>,
+  checkDirectory: vi.fn<() => Promise<boolean | null>>(),
   send: vi.fn(),
   tap: vi.fn(),
   read: vi.fn<(source: SourceSession) => AsyncIterable<NormalizedMessage>>(),
@@ -29,6 +21,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
+vi.mock('../checkImportDirectory.js', () => ({ checkImportDirectory: h.checkDirectory }));
 vi.mock('node:fs', () => ({ default: { mkdirSync: vi.fn() }, promises: { stat: async () => null } }));
 vi.mock('../../utils/atomicWriteFile.js', () => ({ atomicWriteFileSync: vi.fn(), readAtomicFileSync: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
@@ -46,7 +39,6 @@ vi.mock('../../git-context/prRefsStore.js', () => ({ recordPrRefsForImportedMess
 vi.mock('../../logger.js', () => ({ createLogger: () => ({
   warn: vi.fn(),
   info: (message: string) => {
-    // 账号变化没有终态进度；日志端口只用于等待 detached runJob 确实退出，不参与协议断言。
     if (message === 'session import job finished' || message === 'session import paused by account change') h.settled();
   },
 }) }));
@@ -110,11 +102,11 @@ beforeEach(() => {
   h.owner = 'owner-a'; h.epoch++;
   h.sources.clear(); h.visible.clear();
   h.visibleAtNotification.length = 0;
+  h.checkDirectory.mockReset().mockResolvedValue(false);
   h.send.mockReset(); h.tap.mockReset();
   h.read.mockReset().mockImplementation(async function* () {
     yield { key: 'one', role: 'user', content: 'hello', createdAt: 1 };
   });
-  // 广播时所有成功项必须已提交可见，不能在 start() 受理时抢先通知。
   h.send.mockImplementation((channel: string, payload: { sessionId: string }) => {
     if (channel === 'local-db:sessions:created') h.visibleAtNotification.push({ sessionId: payload.sessionId, visible: [...h.visible] });
   });
@@ -130,11 +122,21 @@ describe('import completion notifications without an import page', () => {
     const job = await startImport([source('ready'), source('needs-folder', true)]);
     await done.promise;
     expect(job.items.map((item) => item.status)).toEqual(['ready', 'action']);
+    expect(job.items[1]?.issue).toBe('missing-dir');
     expect(h.visible.size).toBe(2);
     expect(notifications()).toHaveLength(1);
     expect(h.visibleAtNotification).toEqual([{ sessionId: notifications()[0]![1].sessionId, visible: [...h.visible] }]);
     expect(h.visible.has(h.visibleAtNotification[0]!.sessionId)).toBe(true);
     expect(h.tap.mock.calls).toEqual(notifications());
+  });
+
+  it('keeps manually imported history accessible when its directory cannot be confirmed', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    h.checkDirectory.mockResolvedValue(null);
+    const job = await startImport([source('unreachable', true)]);
+    await done.promise;
+    expect(job.items[0]).toMatchObject({ status: 'action', issue: 'directory-unconfirmed', messagesWritten: 1 });
+    expect(h.visible.size).toBe(1);
   });
 
   it('still notifies for successful tasks when the rest of the batch is cancelled', async () => {
@@ -185,8 +187,6 @@ describe('import completion notifications without an import page', () => {
     } finally { off(); }
   });
 
-  // Unit regression (PR #14408): importing a batch containing archived sources must flag
-  // includeArchived so sessionsStore also refreshes its loaded archived bucket.
   it('sets includeArchived when a completed batch imports any archived source', async () => {
     const done = deferred(); h.settled = done.resolve;
     await startImport([source('active-one', false, false), source('archived-one', false, true)]);
@@ -232,7 +232,6 @@ describe('import completion notifications without an import page', () => {
       providerId: 'plugin-engine:dsh',
       harnessLabel: 'DeepSeek Harness',
     });
-    // Non-native generic source follows user's selected local plugin engine, ignoring remote plugin engines.
     expect(pickPluginEngineRoute(undefined, { providerId: 'plugin-engine:antigravity', modelId: 'gemini-3-pro', effort: 'high' }, [agyView])).toMatchObject({
       agentKind: 'acp',
       providerId: 'plugin-engine:antigravity',

@@ -22,8 +22,6 @@ const point = read('control-point.json');
 
 afterEach(() => vi.useRealTimers());
 
-// Active memory search always returns allow on errors, so action alone
-// cannot distinguish an intentional reply from gateway degradation.
 it.each([
   ['explicit allow', { action: 'allow' }, false],
   ['unsupported verdict', { action: 'block' }, true],
@@ -54,8 +52,6 @@ it.each([
   }, { isCurrent: () => true, readInstall: () => ghost })).resolves.toMatchObject({ ok: true, resultType, failure });
 });
 
-// Unit: the Forge report identifies where a simulated tool outcome failed
-// even when different failures produce the same native decision.
 it.each([
   ['host validation rejection', { action: 'tool', tool: { input: {} } }, 'deny', true],
   ['timeout', 'timeout', 'allow', true],
@@ -81,10 +77,6 @@ it('reports a rejected tool verdict as a failed denial', async () => {
     .resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType: 'deny', failure: false });
 });
 
-// Value: the Forge tool uses the production gateway and runtime policy with a
-// synthetic transport. Existing gateway tests have no Forge installation fence.
-// Minimum failure: a valid Forge sample is not delivered or an unapproved point is
-// delivered. Tier: unit, one recipient and memory-only data.
 it('predicts buffered event delivery and applies an approved control result', async () => {
   const deps = { isCurrent: () => true, readInstall: vi.fn(() => approved) };
   await expect(simulateForgePlugin({ instanceId, scenario: { ...event, runtime: 'asleep' } }, deps))
@@ -97,9 +89,6 @@ it('predicts buffered event delivery and applies an approved control result', as
   })).resolves.toMatchObject({ ok: true, wouldDeliver: false, resultType: 'block', failure: true });
 });
 
-// Value: a default-on plugin must not obtain a task's explicit blocking
-// privilege through simulation. Minimum input: the same deny in both modes.
-// Tier: unit, reuses the native tool-result guard without running an engine.
 it('applies a native tool denial only when the synthetic task selected the plugin', async () => {
   const optimizations: InstalledGhost = {
     ...approved, approvedRuntimeDefaultOn: true,
@@ -117,9 +106,6 @@ it('applies a native tool denial only when the synthetic task selected the plugi
     .resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType: 'allow' });
 });
 
-// Value: origin must come from the exact host registry and matching approval,
-// even when a market plugin presents an equivalent manifest. Minimum failure:
-// a market record or a stale Forge receipt with the same id is accepted. Tier: unit.
 it('requires the exact Forge registry key and matching approval provenance', () => {
   const packageSha256 = 'a'.repeat(64);
   const record: PluginInstanceRecord = { instanceKey: instanceId, contentRelId: '_ns/local/forge-simulation-example',
@@ -143,9 +129,6 @@ it('requires the exact Forge registry key and matching approval provenance', () 
   expect(readForgeSimulationInstall(manager, instanceId)).toBeNull();
 });
 
-// Value: a delayed reply or a simulated timeout cannot survive a changed
-// owner/approval. Minimum failure: owner B receives a result from owner A.
-// Tier: unit, fake deadline, no native calls.
 it.each(['timeout', 'account', 'approval'] as const)('handles %s during the control-point wait', async change => {
   vi.useFakeTimers();
   let current = true;

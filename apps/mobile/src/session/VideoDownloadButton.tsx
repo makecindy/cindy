@@ -12,10 +12,6 @@ import { extOfMime } from './remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { createTransferProgressMeter, formatTransferProgress } from './transferProgress';
 
-/**
- * Export a separate local copy so the OS sheet outlives the preview's cache lease.
- * The preview shell draws its own (native) button with this hook; inline players use VideoDownloadButton.
- */
 export function useVideoDownload({ source, mimeType, active = true }: {
   source: string | null;
   mimeType?: string;
@@ -49,8 +45,6 @@ export function useVideoDownload({ source, mimeType, active = true }: {
       || (inferred.startsWith('video/') ? inferred : 'video/mp4');
     const ext = mime === 'video/x-m4v' ? 'm4v' : extOfMime(mime);
     try {
-      // File export cannot turn a streaming playlist into a standalone video.
-      // Keep the existing failure path rather than handing the OS a fake MP4.
       if (/\.(?:m3u8?|mpd)$/i.test(sourcePath)
         || /^(?:(?:application|audio|video)\/(?:vnd\.apple\.mpegurl|x-mpegurl|mpegurl)|application\/dash\+xml)$/.test(mime)) {
         throw new Error('STREAMING_MANIFEST_NOT_DOWNLOADABLE');
@@ -81,7 +75,6 @@ export function VideoDownloadButton({ source, mimeType, active = true, immersive
   mimeType?: string;
   active?: boolean;
   immersive?: boolean;
-  /** 由宿主画按钮(预览外壳用原生按钮);不传时画本组件自己的按钮。 */
   render?: (download: VideoDownloadState) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -89,7 +82,6 @@ export function VideoDownloadButton({ source, mimeType, active = true, immersive
   const state = useVideoDownload({ source, mimeType, active });
   if (render) return render(state);
   const { busy, progress, disabled, download } = state;
-  // Lightbox is an intentionally black immersive surface, like its other controls.
   const color = immersive ? '#ffffff' : colors.textPrimary;
   return <Pressable accessibilityRole="button" accessibilityLabel={t('message.richAnswer.downloadVideo')}
     accessibilityState={{ busy, disabled }}

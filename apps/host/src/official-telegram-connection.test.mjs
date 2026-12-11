@@ -103,8 +103,6 @@ async function hookRelay(t, options = {}) {
   return { host, root, frames, cancelled, relay, refreshes: () => refreshes, upgrades: () => upgrades };
 }
 
-// The local CLI receives a pending link, then its watchdog expires without a
-// server terminal frame. The old Host kept the lane enabled and reconnected on restart.
 test('expired official Telegram link closes the connection and stays disabled after restart', { timeout: 5_000 }, async t => {
   const { host, root, relay, upgrades } = await hookRelay(t, { bindExpiresInMs: 80 });
   await host.control('official-connect');
@@ -131,8 +129,6 @@ test('expired official Telegram link closes the connection and stays disabled af
   assert.equal(upgrades(), beforeRestart);
 });
 
-// A retired owner can invalidate the CLI's wait while the bind reply is in flight.
-// The failed local operation must close its persisted enable bit before a restart.
 test('account change during official Telegram connect clears the pending enabled state', { timeout: 5_000 }, async t => {
   const { host, root } = await hookRelay(t, { retireOwnerOnBindStart: true });
   await assert.rejects(host.control('official-connect'), /Account changed/);
@@ -143,9 +139,6 @@ test('account change during official Telegram connect clears the pending enabled
   assert.equal(store.get().telegramEnabled, false);
 });
 
-// Integration: the local Host control handler uses the real shared manager and
-// socket. Existing Desktop cases do not guard Host status/persistence against
-// exposing a link the server returns to a local authorization command.
 test('an official Telegram authorization link is returned only by its local connect operation', { timeout: 5_000 }, async t => {
   const { host, root, cancelled } = await hookRelay(t);
   const result = await host.control('official-connect');
@@ -206,9 +199,6 @@ test('hello identity rejection retains the stage and code without the close reas
   assert.equal(frames.filter(frame => frame.type === 'hello').length, 1);
 });
 
-// Integration: one missed token refresh on an already enabled Host used to
-// strand the bot. A later explicit identity refusal is reported separately,
-// and an owner can explicitly reconnect the same binding.
 test('an enabled Host retries a temporary refresh failure and allows an explicit reconnect', { timeout: 8_000 }, async t => {
   const binding = {
     ...CURRENT, state: 'confirmed', bindingId: 'saved-binding', principalId: 'fixture-user',

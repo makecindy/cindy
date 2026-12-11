@@ -1,6 +1,3 @@
-/**
- * claudeSubscriptionUsageRefresh —— CLI get_usage 余量 reader 的节流、失败退避与换号清理。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage.js';
@@ -65,7 +62,6 @@ describe('createClaudeSubscriptionUsageReader', () => {
     expect(state.cached).toMatchObject({ source: 'oauth-endpoint', accountFingerprint: 'acct-a' });
   });
 
-  // Standard regression: fresh recovery reads must await the new account even if an old refresh is in flight.
   it.each([false, true])('waits for the current account after discarding its old cache; inFlight=%s', async (inFlight) => {
     const { deps, reader, state } = setup({ cached: { ...SNAPSHOT, accountFingerprint: 'acct-a' } });
     let release!: (value: ClaudeSubscriptionUsageSnapshot) => void;
@@ -100,7 +96,7 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.onRefreshError).toHaveBeenCalledTimes(1);
 
-    state.now += 5_000; // 过了节流,仍在 10s 退避内
+    state.now += 5_000;
     reader.triggerRefresh();
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(1);
@@ -110,7 +106,7 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
 
-    state.now += 15_000; // 第二次失败退避翻倍到 20s
+    state.now += 15_000;
     reader.triggerRefresh();
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
@@ -220,29 +216,24 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    // 被动轮询(activity: false)不标活跃,8 分钟时仍在 30m 空闲窗内。
     now += 8 * 60_000;
     reader.triggerRefresh({ activity: false });
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(1);
 
-    // 跨过 fiveHour.resetsAt (+10m, 距上次刷新 >= 3m) 触发一次重查。
     now += 2 * 60_000;
     await reader.read();
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
 
-    // 同一陈旧 resetsAt 不死循环;无新活动时 20m 内不重查。
     now += 20 * 60_000;
     await reader.read();
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
 
-    // 限额恢复 fresh 读取按活跃档 (3m) 放行,不被 30m 空闲缓存卡住。
     await reader.read({ fresh: true });
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(3);
 
-    // markActivity (如 SDK rate_limit_event) 切回 3m 活跃档。
     reader.markActivity();
     now += 2 * 60_000;
     await reader.read();
@@ -253,7 +244,6 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(4);
 
-    // 之后无新活动,需等满 30m 才再次刷新。
     now += 29 * 60_000;
     await reader.read();
     await flush();
@@ -263,7 +253,6 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(5);
 
-    // 手动刷新在 15s 冷却内被抑制,超过 15s 即使处于 30m 空闲窗内也会立即刷新。
     now += 10_000;
     reader.triggerRefresh({ manual: true });
     await flush();

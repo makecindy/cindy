@@ -1,24 +1,3 @@
-/**
- * The Host side of the Chromium proxy helper (release table row 28, 28c). The helper
- * (chromium-proxy-worker.cjs, run by the Electron the Host release carries on macOS and Windows) asks
- * Chromium which proxy a URL takes, PAC and auto-discovery included, as the desktop's session.resolveProxy
- * does. This module starts it on demand, waits for it with limits, restarts it with backoff and stops it by its
- * handle. outbound-proxy.ts decides when it is asked: never while proxy environment variables are set (the
- * resolver core answers from them first); on macOS only when the system settings use PAC or auto-discovery;
- * on Windows at startup, before the first upstream request.
- *
- * Every wait has a limit: a resolution that the helper cannot answer within ANSWER_WAIT_MS (starting,
- * restarting, slow or gone) rejects, and the caller falls back (macOS: the static settings, 28b; Windows:
- * direct, reported unknown by the resolver core). The limit stays under the core's own 2 s timeout so that the
- * caller's fallback, not the core's, applies. A helper that does not become ready within START_TIMEOUT_MS, or
- * stops answering a ping, is stopped and started again later, after a backoff that doubles up to
- * MAX_BACKOFF_MS and resets once it is ready.
- *
- * The helper is told only the URL, without user info, query or fragment, and answers only a PAC result string.
- * The helper process, its transport and its start timer are unreferenced, so an idle helper never keeps a short Host
- * command alive; a resolution in progress keeps it alive through its own bounded timer. When the Host exits,
- * the transport closes and the helper quits.
- */
 import { spawn as nodeSpawn, type ChildProcess, type StdioOptions } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -30,13 +9,9 @@ import { hostRuntimeLayout, resolveSourceElectronBinary } from './runtime-layout
 
 const log = createMakerLogger('outbound-proxy');
 
-/** Total wait of one resolution, from the call to the answer (below the resolver core's 2 s). */
 export const ANSWER_WAIT_MS = 1800;
-/** A helper not ready by then is stopped and started again after the backoff. */
 export const START_TIMEOUT_MS = 15_000;
-/** Startup alone allows a cold PAC longer than the individual request deadline. */
 export const WARMUP_WAIT_MS = 8_000;
-/** A helper that does not answer a ping within this, after a resolution timed out, is stopped. */
 export const PING_TIMEOUT_MS = 3000;
 export const STOP_TIMEOUT_MS = 3000;
 export const FIRST_BACKOFF_MS = 1000;
@@ -54,24 +29,19 @@ export class ChromiumProxyUnavailableError extends Error {
 
 export interface ChromiumProxyHelper {
   warmUp(): Promise<void>;
-  /** Chromium's PAC result string for the URL; rejects with ChromiumProxyUnavailableError when it has none in time. */
   resolveProxy(url: string): Promise<string>;
   state(): ChromiumProxyHelperState;
-  /** Stops the helper by its handle (transport closed, then SIGTERM, then SIGKILL); nothing starts afterwards. */
   close(): Promise<void>;
 }
 
 export interface ChromiumProxyHelperOptions {
-  /** The Host data directory; the helper's userData is its own subdirectory. */
   profileDir: string;
-  /** Electron and the helper script; by default the release's, or the repository's when run from source. */
   assets?: () => { binary: string; script: string } | null;
   spawnImpl?: typeof nodeSpawn;
   now?: () => number;
   platform?: NodeJS.Platform;
 }
 
-/** Only scheme, host, port and path go to the helper: never user info, a query or a fragment. */
 export function helperUrl(url: string): string {
   const parsed = new URL(url);
   parsed.username = '';
@@ -81,7 +51,6 @@ export function helperUrl(url: string): string {
   return parsed.href;
 }
 
-/** Only platform paths and locale reach Chromium. Host environments can carry arbitrary provider credentials. */
 const SYSTEM_ENV = new Set([
   'HOME', 'PATH', 'TMP', 'TEMP', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE',
   'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'PROGRAMDATA',
@@ -106,7 +75,6 @@ function defaultAssets(): { binary: string; script: string } | null {
 }
 
 export function chromiumProxyWorkerStdio(platform: NodeJS.Platform, stderr: 'ignore' | 'pipe' = 'ignore'): StdioOptions {
-  // Electron's Windows main process exposes an already-ended stdin even when fd 0 is a pipe.
   return platform === 'win32' ? ['ignore', 'ignore', stderr, 'ipc'] : ['pipe', 'pipe', stderr];
 }
 
@@ -114,7 +82,6 @@ type WriteResult = (error: Error | null | undefined) => void;
 type ReadLine = (line: string) => void;
 type StreamError = (error: Error) => void;
 
-/** Both transports carry the same JSON text, with a newline only as stream framing. */
 export function createChromiumProxyWorkerTransport(child: ChildProcess, platform: NodeJS.Platform) {
   if (platform === 'win32') {
     return {
@@ -200,7 +167,6 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
     warnOnce(reason);
   }
 
-  /** Stop this worker and allow the next start only after the backoff. */
   function fail(target: Worker, reason: string): void {
     if (worker !== target) return;
     void stopWorker(target);
@@ -244,7 +210,6 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
       request(message, timeoutMs) {
         const id = ++sequence;
         return new Promise<string>((resolve, reject) => {
-          // Referenced: a short command (cindy-host login) waiting for this answer must not exit meanwhile.
           const timer = setTimeout(() => { pending.delete(id); reject(new ChromiumProxyUnavailableError('no answer in time')); }, timeoutMs);
           pending.set(id, {
             resolve: (value) => { clearTimeout(timer); resolve(value); },
@@ -294,7 +259,6 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
     return self;
   }
 
-  /** After a resolution timed out: a helper that does not answer a ping is stopped. */
   function checkAlive(target: Worker): void {
     target.request({ method: 'ping' }, PING_TIMEOUT_MS).catch(() => fail(target, 'no answer to a ping'));
   }
@@ -313,7 +277,6 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
           }, WARMUP_WAIT_MS);
         })]);
       } catch {
-        // The exit handler already entered backoff. Startup uses the existing fallback.
       } finally {
         clearTimeout(timer);
       }
@@ -329,7 +292,6 @@ export function createChromiumProxyHelper(options: ChromiumProxyHelperOptions): 
       }
       const target = worker;
       if (!target.isReady()) {
-        // Never an answer before the helper is ready: wait for it, within the limit.
         let timer: NodeJS.Timeout | undefined;
         try {
           await Promise.race([target.ready, new Promise<never>((_, reject) => {

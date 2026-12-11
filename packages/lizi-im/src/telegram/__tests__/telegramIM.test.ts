@@ -1,9 +1,3 @@
-/**
- * TelegramIM 主类测试: 配置流转(保存/回滚)、轮询状态映射(401/409)、
- * owner 过滤、群窗口数据面、群触发 lane 路由与出站目标解码。
- * Bot API 用假客户端(apiFactory 注入), 不出网。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -50,7 +44,6 @@ function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string } = {}): 
       if (waiter) {
         const w = waiter;
         waiter = null;
-        // 让挂起的长轮询立刻以失败返回
         w([]);
       }
     },
@@ -115,8 +108,6 @@ function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string } = {}): 
 }
 
 function createHost(tmpDir: string): { host: IMHost; broadcasts: unknown[]; secrets: Map<string, string>; handlers: Map<string, (p?: unknown) => Promise<unknown> | unknown> } {
-  // Existing transport scenarios use a previously approved group. Admission regressions below
-  // start without this persisted grant and exercise actual updates/callbacks.
   const secrets = new Map<string, string>([['telegram-group-admission-v1', JSON.stringify({
     identity: '999:111', groups: { '-100200': { status: 'approved', token: 'fixture', title: 'Ops' } },
   })]]);
@@ -147,10 +138,6 @@ function createHost(tmpDir: string): { host: IMHost; broadcasts: unknown[]; secr
   return { host, broadcasts, secrets, handlers };
 }
 
-/**
- * 图片总仓桩: 图片只在 host 提供媒体总仓时才下载(不再落 legacy 目录)。
- * 需要「附件下载在途」窗口的用例挂上它, 让照片真正走到 getFile。
- */
 function stubImageStore(host: IMHost) {
   const cacheImage = vi.fn(async ({ token }: { token: string }) => ({
     absPath: `/blobs/${token}.jpg`,
@@ -164,13 +151,6 @@ function stubImageStore(host: IMHost) {
   return { cacheImage };
 }
 
-/**
- * 固件消息默认「刚刚到达」。
- *
- * 写死一个过去的时间戳会让每条固件消息都撞上离线积压判据(STALE_MESSAGE_MS);
- * 这些固件模拟的本来就是实时到达的 update, 时间戳按当下取。要造陈旧消息的
- * 用例显式传 `ageSec`。
- */
 function nowSec(ageSec = 0): number {
   return Math.floor(Date.now() / 1_000) - ageSec;
 }
@@ -315,11 +295,6 @@ describe('TelegramIM', () => {
     }
   });
 
-  // A getMe that never answers used to leave the connection in `connecting` forever
-  // (and held back every companion connection started after it). Runs through the real
-  // Bot API client with fetch stubbed (no network): a stall before the headers and a
-  // stalled body after HTTP 200 must both become a retryable network error. Only the
-  // handshake is bounded: the 50s long poll must not inherit the short timeout.
   it.each(['headers', 'body'] as const)('times out a handshake stalled on %s and retries', async (stall) => {
     vi.useFakeTimers();
     ctx.host.secrets.write('telegram-bot-token', '999:saved-token');
@@ -391,9 +366,6 @@ describe('TelegramIM', () => {
     expect(ctx.secrets.has('telegram-bot-token')).toBe(false);
   });
 
-  // Maintainer review on #11994: a new binding whose handshake only timed out reports that
-  // separately (the UI keeps the typed values and offers "try again"), leaves nothing
-  // half-saved, and the identical payload then connects. An invalid token stays a plain failure.
   it('set-config 握手超时: 标出超时、不留半套凭证, 同一份输入重试即连上', async () => {
     vi.useFakeTimers();
     const original = api.call.bind(api);
@@ -423,8 +395,6 @@ describe('TelegramIM', () => {
       expect(im.getStatus()).toEqual({ kind: 'connected', appId: String(BOT.id) });
       expect(ctx.secrets.get('telegram-bot-token')).toBe(payload.token);
 
-      // Replacing that saved binding is not a new binding: on timeout the previous one is
-      // restored and reconnected, so the result must not ask the UI to keep the draft.
       stall = true;
       const replacing = save({ token: '999:other-token-abcdefghijk', ownerUserId: '222' }) as Promise<{
         saveTimedOut?: boolean;
@@ -459,7 +429,6 @@ describe('TelegramIM', () => {
 
     const originalWrite = ctx.host.secrets.write;
     ctx.host.secrets.write = (name, value) => {
-      // 新 token 已经落盘；模拟连接失败后恢复旧 token 时安全存储拒写。
       if (name === 'telegram-bot-token' && value === oldToken) return false;
       return originalWrite(name, value);
     };
@@ -474,7 +443,6 @@ describe('TelegramIM', () => {
     expect(ctx.secrets.get('telegram-bot-offline')).toBe('1');
     ctx.host.secrets.write = originalWrite;
 
-    // 模拟重启：即使磁盘仍是未完成回滚的新 token，也只能停在 offline，零联网。
     await im.dispose();
     const rebootApi = createFakeApi();
     const rebooted = new TelegramIM(ctx.host, { apiFactory: () => rebootApi });
@@ -499,10 +467,7 @@ describe('TelegramIM', () => {
     });
   });
 
-  // 测试价值：真实 TelegramIM 入站入口；复现伙伴 guestDm=true 导致陌生私信进 Agent。
-  // 原有测试只有个人 bot 默认配置，未覆盖旧伙伴选项。最小输入为陌生人普通私信；
-  // unit tier，假 Bot API，不联网；同时保留主人私聊和群成员 @ 的可观察行为。
-  it('伙伴连接的旧 guestDm 选项不能放行陌生私信，主人和群成员仍可发言', async () => {
+  it('伙伴连接的旧 guestDm 选项不能放行陌生私信，用户和群成员仍可发言', async () => {
     await im.dispose();
     const legacyCompanionOptions = {
       apiFactory: () => api,
@@ -520,10 +485,9 @@ describe('TelegramIM', () => {
       privateMessage('最近更新的有哪些项目', 222, 1),
       privateMessage('还有吗', 222, 2),
       privateMessage('/help', 222, 3),
-      privateMessage('主人私聊', 111, 4),
+      privateMessage('本人私聊', 111, 4),
       groupMessage({ text: '群成员提问', fromId: 222, messageId: 5, mentionBot: true }),
     ]);
-    // 等正向消息被处理，避免以“暂时没收到事件”误判拒绝成功；不同 lane 不约定顺序。
     await vi.waitFor(() => {
       expect(events.some((event) => event.senderId === OWNER_ID)).toBe(true);
       expect(events.some((event) => event.senderId === 'g/-100200')).toBe(true);
@@ -532,7 +496,7 @@ describe('TelegramIM', () => {
     expect(events.find((event) => event.senderId === 'g/-100200')?.speaker?.isOwner).toBe(false);
     const strangerReplies = api.calls.filter((call) => call.method === 'sendMessage' && call.params.chat_id === '222');
     expect(strangerReplies).toHaveLength(1);
-    expect(strangerReplies[0].params.text).toContain('只响应主人本人的指令');
+    expect(strangerReplies[0].params.text).toContain('只响应已绑定用户的消息');
   });
 
   it('群里 owner 裸斜杠命令视为召唤(不带 @ 也进 slash); 成员裸命令仍静默', async () => {
@@ -542,13 +506,10 @@ describe('TelegramIM', () => {
     api.pushUpdates([
       groupMessage({ text: '/project', fromId: 111, messageId: 55 }),
       groupMessage({ text: '/new', fromId: 222, messageId: 56 }),
-      // 显式发给其它 bot 的命令: 本 bot 不抢答(多 bot 群, review P1)
       groupMessage({ text: '/new@another_bot', fromId: 111, messageId: 58 }),
       groupMessage({ text: '/nonsense extra args', fromId: 111, messageId: 57 }),
     ]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
-    // owner 裸命令(55/57)按原文进事件流(slash 层消费);
-    // 成员裸命令(56)与发给其它 bot 的命令(58)静默丢弃
     expect(events[0]).toMatchObject({ senderId: 'g/-100200', text: '/project' });
     expect(events[1]).toMatchObject({ senderId: 'g/-100200', text: '/nonsense extra args' });
   });
@@ -558,7 +519,6 @@ describe('TelegramIM', () => {
     im.onMessage((e) => events.push(e));
     await connect();
     api.pushUpdates([
-      // 显示名 Cindy ≠ username my_cindy_bot: 手打 @Cindy 没有 mention entity
       groupMessage({ text: '@Cindy 你在?', fromId: 111, messageId: 30 }),
       groupMessage({ text: 'cindy 帮我看看这个', fromId: 222, messageId: 31 }),
       groupMessage({ text: '我问过 Cindy 了不用管', fromId: 111, messageId: 32 }),
@@ -584,9 +544,6 @@ describe('TelegramIM', () => {
   });
 
   it('受保护群的消息一个字都不落本地窗口, 但仍可照常触发一轮', async () => {
-    // 「禁止保存内容」的群: 与官方 bot 服务端「has_protected_content 的消息
-    // 不中继」同一条边界 —— 本地池是个人 bot 的记忆, 不能成为绕过它的通道。
-    // 触发判定不受影响: owner @ 机器人照常起 turn, 只是不留历史。
     const events: IMMessageEvent[] = [];
     const windowEntries: TelegramGroupWindowEntry[] = [];
     im.onMessage((e) => events.push(e));
@@ -601,7 +558,6 @@ describe('TelegramIM', () => {
         mentionBot: true,
         hasProtectedContent: true,
       }),
-      // 同一用例里放一条未保护消息, 证明判据只挡带标的那些。
       groupMessage({ text: '普通闲聊', fromId: 222, messageId: 42 }),
     ]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
@@ -625,20 +581,16 @@ describe('TelegramIM', () => {
     ]);
     await vi.waitFor(() => expect(windowEntries).toHaveLength(4));
     await vi.waitFor(() => expect(events).toHaveLength(2));
-    // 一群一 lane(OpenClaw 模型): 成员与 owner 的触发进同一条会话,
-    // speaker 标签区分发言人 — 群公共上下文连续。
     expect(events[0]).toMatchObject({
       senderId: 'g/-100200',
       text: 'ping',
       speaker: { id: '222', isOwner: false },
     });
-    // 成员发命令(消息 13)被静默丢弃 — 只有两个事件
     expect(events[1]).toMatchObject({
       senderId: 'g/-100200',
       text: '部署一下',
       speaker: { id: '111', isOwner: true },
     });
-    // 不再有陌生人礼貌回应(群成员全员可对话, D1)
     const notice = api.calls.find(
       (c) =>
         c.method === 'sendMessage' &&
@@ -663,7 +615,6 @@ describe('TelegramIM', () => {
       date: nowSec(150),
       text: '这是 Cindy 呀',
     };
-    // 成员回复 bot → 同一条群 lane
     api.pushUpdates([
       {
         update_id: 41,
@@ -679,7 +630,6 @@ describe('TelegramIM', () => {
     ]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
     expect(events[1].senderId).toBe('g/-100200');
-    // owner 回复同一条 bot 消息 → 也是同一条群 lane(接得上成员刚才的话头)
     api.pushUpdates([
       {
         update_id: 42,
@@ -695,7 +645,6 @@ describe('TelegramIM', () => {
     ]);
     await vi.waitFor(() => expect(events).toHaveLength(3));
     expect(events[2].senderId).toBe('g/-100200');
-    // 换话题裸 @ → 仍是同一条 lane(群公共上下文不切碎; 要重开用 /new)
     api.pushUpdates([groupMessage({ text: '换个话题', fromId: 111, messageId: 80, mentionBot: true })]);
     await vi.waitFor(() => expect(events).toHaveLength(4));
     expect(events[3].senderId).toBe('g/-100200');
@@ -716,7 +665,7 @@ describe('TelegramIM', () => {
     // real-wait: cross the production cooldown window before checking that no reply is sent.
     await new Promise((r) => setTimeout(r, 200));
     const after = api.calls.filter((c) => c.method === 'sendMessage' && c.params.chat_id === '222').length;
-    expect(after).toBe(before); // 冷却期内不再回
+    expect(after).toBe(before);
   });
 
   it('topic 消息的 lane 带 threadId, 出站解码回 message_thread_id', async () => {
@@ -766,7 +715,6 @@ describe('TelegramIM', () => {
       groupMessage({ text: '第二问', fromId: 222, messageId: 61, mentionBot: true }),
     ]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
-    // 两轮输出按触发顺序先后开始(lane 内 turn 串行)
     await im.sendText(events[0].senderId, '答一');
     await im.sendText(events[0].senderId, '答二');
     const sends = api.calls.filter(
@@ -793,8 +741,6 @@ describe('TelegramIM', () => {
         body: '要修改 src/app.ts 吗？',
         buttons: [{ id: 'allow', label: '允许', type: 'primary' }],
       },
-      // 授权卡由调用方点名转私聊, 并把用户可见说明与**本轮触发消息 id** 一起传进来
-      // (传输层不造文案, 也不猜这张卡属于哪一轮)
       {
         deliverToOwnerDm: true,
         ownerDmNote: '群聊里的任务需要你授权。',
@@ -802,14 +748,11 @@ describe('TelegramIM', () => {
       },
     );
     const card = api.calls.filter((c) => c.method === 'sendMessage').at(-1)!;
-    // 群里的授权卡消不掉, 且只有 owner 能回答它 —— 一律投宿主私聊, 群里一条都不发
     expect(card.params.chat_id).toBe(OWNER_ID);
     expect(
       api.calls.some((c) => c.method === 'sendMessage' && c.params.chat_id === '-100200'),
     ).toBe(false);
-    // 私聊里看不出是哪个群问的, 所以带触发消息深链(-100 前缀私有超级群)
     expect(String(card.params.text)).toContain('https://t.me/c/200/70');
-    // 群里的回挂目标不被卡片消耗: 本轮真正的回答仍然挂回那条提问
     expect(card.params.reply_parameters).toBeUndefined();
     await im.sendText(events[0].senderId, '改完了');
     const answer = api.calls
@@ -852,8 +795,6 @@ describe('TelegramIM', () => {
     ]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
 
-    // 不传 deliverToOwnerDm: 这类卡的回调要落在原群 lane, 转到私聊会让
-    // exitControl 释放宿主私聊那把锁而不是原群锁。
     await im.sendInteractiveCard(events[0].senderId, {
       title: '选择要接管的任务',
       body: '挑一个',
@@ -868,7 +809,6 @@ describe('TelegramIM', () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
     await connect();
-    // 群里连发两问 —— 处理中的是 80, 81 已在队列里等下一轮
     api.pushUpdates([
       groupMessage({ text: '第一问', fromId: 111, messageId: 80, mentionBot: true }),
       groupMessage({ text: '第二问', fromId: 111, messageId: 81, mentionBot: true }),
@@ -898,7 +838,6 @@ describe('TelegramIM', () => {
     ]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
 
-    // 不传来源 id: 传输层不得靠回挂状态/流式回合猜, 直接不渲染深链
     await im.sendInteractiveCard(
       events[0].senderId,
       { title: '需要授权', body: '改文件？', buttons: [{ id: 'allow', label: '允许' }] },
@@ -908,7 +847,6 @@ describe('TelegramIM', () => {
       String(api.calls.filter((c) => c.method === 'sendMessage').at(-1)!.params.text),
     ).not.toContain('t.me/c/');
 
-    // 来源 id 属于别的 chat: 链到别的会话比没有链更糟 —— 同样不渲染
     await im.sendInteractiveCard(
       events[0].senderId,
       { title: '需要授权', body: '改文件？', buttons: [{ id: 'allow', label: '允许' }] },
@@ -932,8 +870,6 @@ describe('TelegramIM', () => {
     ]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
 
-    // 正常时序: agent 先流式回一句, 再请求授权。默认 replyQuoteGroup='first' 下这条
-    // 群回复会把 turnReplyTargets 消耗掉 —— 深链身份不能借用回挂状态。
     const handle = await im.startStreamingText(events[0].senderId, '我看一下');
     await handle.finalize('先读配置文件');
     await im.sendInteractiveCard(
@@ -987,7 +923,6 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => {
       expect(api.calls.some((c) => c.method === 'getUpdates')).toBe(true);
     });
-    // 先让游标前进一格, 验证下线不会把它一并清掉。
     api.pushUpdates([privateMessage('hi', Number(OWNER_ID), 7)]);
     await vi.waitFor(() => {
       expect(ctx.secrets.get('telegram-updates-offset')).toBeDefined();
@@ -998,12 +933,10 @@ describe('TelegramIM', () => {
 
     expect(im.getStatus()).toEqual({ kind: 'offline', appId: String(BOT.id) });
     expect(ctx.secrets.get('telegram-bot-offline')).toBe('1');
-    // 解绑才清凭证; 下线只是让位, 绑定信息必须原样留着。
     expect(ctx.secrets.get('telegram-bot-token')).toBe('999:secret-token-abcdefghijk');
     expect(ctx.secrets.get('telegram-owner-user-id')).toBe(OWNER_ID);
     expect(ctx.secrets.get('telegram-updates-offset')).toBe(offsetBeforeOffline);
 
-    // 轮询确已停: 之后不再产生新的 getUpdates 调用。
     const pollsAtOffline = api.calls.filter((c) => c.method === 'getUpdates').length;
     // real-wait: allow the production polling interval to elapse after disconnect.
     await new Promise((r) => setTimeout(r, 50));
@@ -1047,11 +980,8 @@ describe('TelegramIM', () => {
     await ctx.handlers.get('telegramBot:set-online')!({ online: true });
     api.pushUpdates([attachment]);
 
-    // 同 chat 的重放排在旧任务后；旧任务一收口，重放开始并继续悬在下载中。
     releaseOldDownload();
     await vi.waitFor(() => expect(getFileCalls).toBe(2));
-    // 另一 chat 的后续 update 收口会尝试补写游标。先等它确实处理完成，再断言
-    // 游标仍不能越过仍在途的重放 50（避免只读到上一个批次留下的旧值）。
     api.pushUpdates([
       groupMessage({ text: 'other chat', fromId: 111, messageId: 51, mentionBot: true }),
     ]);
@@ -1064,7 +994,6 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => {
       expect(ctx.secrets.get('telegram-updates-offset')).toBe(`${BOT.id}:52`);
     });
-    // 旧/新世代都不往 legacy telegramMediaDir 写任何东西。
     expect(fs.readdirSync(tmpDir)).toEqual([]);
   });
 
@@ -1095,7 +1024,6 @@ describe('TelegramIM', () => {
       expect(ctx.secrets.has('telegram-bot-offline')).toBe(false);
     }
 
-    // 轮询仍在继续，证明畸形输入没有暗中走到 goOffline。
     const pollsBefore = api.calls.filter((c) => c.method === 'getUpdates').length;
     api.pushUpdates([privateMessage('still online', Number(OWNER_ID), 23)]);
     await vi.waitFor(() => {
@@ -1108,7 +1036,6 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => {
       expect(api.calls.some((c) => c.method === 'getUpdates')).toBe(true);
     });
-    // 模拟 safeStorage 写失败(Linux 无 keychain / 磁盘写不进)。
     const originalWrite = ctx.host.secrets.write;
     ctx.host.secrets.write = (name, value) =>
       name === 'telegram-bot-offline' ? false : originalWrite(name, value);
@@ -1117,7 +1044,6 @@ describe('TelegramIM', () => {
 
     expect(im.getStatus().kind).toBe('error');
     expect(ctx.secrets.has('telegram-bot-offline')).toBe(false);
-    // 关键: 轮询仍在跑 —— 用户看到明确失败, 而不是"看着下线了、重启又上来抢"。
     const pollsBefore = api.calls.filter((c) => c.method === 'getUpdates').length;
     api.pushUpdates([privateMessage('still here', Number(OWNER_ID), 21)]);
     await vi.waitFor(() => {
@@ -1131,9 +1057,6 @@ describe('TelegramIM', () => {
   it('存储在 remove→read 窗口读取失败: isAvailable 仍为 true 也必须 fail closed', async () => {
     await connect();
     await ctx.handlers.get('telegramBot:set-online')!({ online: false });
-    // remove 看似成功(不抛), 但紧接着单文件读取失败；此时 isAvailable 仍为 true。
-    // 若把"读不到"当成"已删除", 删除失败就被静默放过: 用户看到已上线,
-    // 重启后存储恢复、标志还在, 又被打回 offline。
     const originalRemove = ctx.host.secrets.remove;
     const originalReadResult = ctx.host.secrets.readResult!;
     ctx.host.secrets.remove = (name) => {
@@ -1147,7 +1070,6 @@ describe('TelegramIM', () => {
     await ctx.handlers.get('telegramBot:set-online')!({ online: true });
 
     expect(im.getStatus().kind).toBe('error');
-    // 标志确实还在盘上 —— 证明"读不出来"时放行会是真的错。
     ctx.host.secrets.readResult = originalReadResult;
     expect(ctx.secrets.get('telegram-bot-offline')).toBe('1');
     ctx.host.secrets.remove = originalRemove;
@@ -1186,7 +1108,6 @@ describe('TelegramIM', () => {
   it('下线标志删不掉时上线要报错, 不能假装已上线(重启会打回 offline)', async () => {
     await connect();
     await ctx.handlers.get('telegramBot:set-online')!({ online: false });
-    // 模拟 remove 失败(文件锁/权限/磁盘错误 —— 真实实现吞掉异常且无返回值)。
     const originalRemove = ctx.host.secrets.remove;
     ctx.host.secrets.remove = (name) => {
       if (name !== 'telegram-bot-offline') originalRemove(name);
@@ -1194,7 +1115,6 @@ describe('TelegramIM', () => {
 
     await ctx.handlers.get('telegramBot:set-online')!({ online: true });
 
-    // 标志还在 → 重启会回到 offline, 所以此刻绝不能显示成已上线。
     expect(ctx.secrets.get('telegram-bot-offline')).toBe('1');
     expect(im.getStatus().kind).toBe('error');
     ctx.host.secrets.remove = originalRemove;
@@ -1210,14 +1130,11 @@ describe('TelegramIM', () => {
 
     await im.goOffline();
 
-    // 关键: 不是 idle。idle 会让设置页显示"未配置"、而轮询其实还在跑。
     expect(im.getStatus().kind).toBe('error');
     ctx.host.secrets.isAvailable = originalAvailable;
   });
 
   it('getMe 在途时被下线: 连接结果作废, 不得写 connected、不得起轮询', async () => {
-    // 复现远程下线的真实窗口: 目标机正在 connect 等 getMe, 另一台设备把它下线。
-    // 控制端已收到「已下线」, 这里若无条件写回 connected 就会回来继续抢同一个 bot。
     ctx.secrets.set('telegram-bot-token', '999:secret-token-abcdefghijk');
     ctx.secrets.set('telegram-owner-user-id', OWNER_ID);
     let releaseGetMe: (() => void) | null = null;
@@ -1236,7 +1153,6 @@ describe('TelegramIM', () => {
 
     const connecting = slowIm.init();
     await vi.waitFor(() => expect(releaseGetMe).not.toBeNull());
-    // getMe 还挂着 —— 此刻下线
     await slowIm.goOffline();
     releaseGetMe!();
     await connecting;
@@ -1254,7 +1170,6 @@ describe('TelegramIM', () => {
       ).botUsername,
     ).toBe(BOT.username);
 
-    // 账号 A 登出 → 账号 B 的 bot 已持久化为下线态
     await im.dispose();
     ctx.secrets.set('telegram-bot-token', '888:another-account-token-xyz');
     ctx.secrets.set('telegram-owner-user-id', '222');
@@ -1267,7 +1182,6 @@ describe('TelegramIM', () => {
     };
     expect(status.status.kind).toBe('offline');
     expect(status.status.appId).toBe('888');
-    // 关键: 不是 A 的 my_cindy_bot
     expect(status.botUsername).toBeNull();
   });
 
@@ -1278,7 +1192,6 @@ describe('TelegramIM', () => {
 
     await im.init();
 
-    // botId 从 token 前缀解析而来, 不发 getMe。
     expect(im.getStatus()).toEqual({ kind: 'offline', appId: String(BOT.id) });
     expect(api.calls).toHaveLength(0);
   });
@@ -1302,8 +1215,6 @@ describe('TelegramIM', () => {
   it('先下线再解绑: 仍要清掉 Telegram 里的命令菜单(否则失效命令永久残留)', async () => {
     await connect();
     await ctx.handlers.get('telegramBot:set-online')!({ online: false });
-    // 下线已把 this.api 置空;此时解绑若不复活 client, deleteMyCommands 会被跳过,
-    // 而 token 随即删除 —— 以后再没机会清, /help 等入口就永久留在 Telegram 里。
     const before = api.calls.filter((c) => c.method === 'deleteMyCommands').length;
 
     await ctx.handlers.get('telegramBot:disconnect')!();
@@ -1355,7 +1266,6 @@ describe('TelegramIM', () => {
       ownerUserId: OWNER_ID,
     });
 
-    // 标志还在 → 重启必回 offline, 所以不能报告成功。
     expect(ctx.secrets.get('telegram-bot-offline')).toBe('1');
     expect(im.getStatus().kind).toBe('error');
     ctx.host.secrets.remove = originalRemove;
@@ -1388,7 +1298,6 @@ describe('TelegramIM', () => {
         photo: [{ file_id: `f${messageId}`, file_unique_id: `u${messageId}`, width: 10, height: 10 }],
       },
     });
-    // 同一批次: 相册两张 + 紧跟的追问文本 — 追问必须排在相册事件之后
     api.pushUpdates([member(35, '看这组图'), member(36), privateMessage('顺便再查个东西', 111, 37)]);
     await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 5000 });
     expect(events[0].text).toBe('看这组图');
@@ -1400,7 +1309,6 @@ describe('TelegramIM', () => {
     im.onMessage((e) => events.push(e));
     stubImageStore(ctx.host);
     await connect();
-    // 让 getFile 悬住 — 模拟 settle 已触发、附件仍在下载的处理窗口
     let releaseGetFile!: () => void;
     const gate = new Promise<void>((r) => (releaseGetFile = r));
     const origCall = api.call.bind(api);
@@ -1423,13 +1331,11 @@ describe('TelegramIM', () => {
       },
     });
     api.pushUpdates([member(45), member(46)]);
-    // 等 settle 触发进入下载(getFile 悬住), 此时游标不得越过 45
     // real-wait: exercise the production settle delay before inspecting the persisted cursor.
     await new Promise((r) => setTimeout(r, 1400));
     expect(events).toHaveLength(0);
     const persistedDuring = Number((ctx.secrets.get('telegram-updates-offset') ?? ':0').split(':')[1]);
     expect(persistedDuring).toBeLessThanOrEqual(45);
-    // 放行下载 → 相册收口 → 游标补写越过整组
     releaseGetFile();
     await vi.waitFor(() => expect(events).toHaveLength(1), { timeout: 4000 });
     await vi.waitFor(() => {
@@ -1458,10 +1364,7 @@ describe('TelegramIM', () => {
     api.pushUpdates([albumMember(31, '这三张图帮我看看'), albumMember(32), albumMember(33)]);
     await vi.waitFor(() => expect(events).toHaveLength(1), { timeout: 4000 });
     expect(events[0].text).toBe('这三张图帮我看看');
-    // 假 API 的 getFile 不返回 file_path → 三张图都落 download 失败标注,
-    // 关键断言是"三个成员合进同一个事件", 不是下载成功与否。
     expect(events[0].attachments.length + events[0].unsupported.length).toBe(3);
-    // 静默窗后不再有第二个事件
     // real-wait: cross the production media aggregation quiet window.
     await new Promise((r) => setTimeout(r, 1300));
     expect(events).toHaveLength(1);
@@ -1506,7 +1409,6 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => {
       expect(ctx.secrets.get('telegram-updates-offset')).toBe(`${BOT.id}:42`);
     });
-    // 模拟重启: 同一 host secrets 上起新实例
     await im.dispose();
     const api2 = createFakeApi();
     const im2 = new TelegramIM(ctx.host, { apiFactory: () => api2 });
@@ -1520,11 +1422,9 @@ describe('TelegramIM', () => {
 
   it('生命周期静默: dispose 与重启后的 init 不发任何 owner 播报(不刷屏)', async () => {
     await connect();
-    // set-config 只发一次性 linked 确认; dispose 不追加任何播报。
     const afterLinked = api.calls.filter((c) => c.method === 'sendMessage').length;
     await im.dispose();
     expect(api.calls.filter((c) => c.method === 'sendMessage').length).toBe(afterLinked);
-    // 模拟重启: 同一 host secrets 上起新实例, init 全程静默。
     const api2 = createFakeApi();
     const im2 = new TelegramIM(ctx.host, { apiFactory: () => api2 });
     await im2.init();
@@ -1544,10 +1444,8 @@ describe('TelegramIM', () => {
       },
       { timeout: 3_000, interval: 50 },
     );
-    // 私聊不再依赖 sendMessageDraft(草稿只能一行纯文本, 装不下过程时间线)
     expect(api.calls.some((c) => c.method === 'sendMessageDraft')).toBe(false);
     await handle.finalize('最终回答');
-    // 定稿是独立的 Rich 消息：过程载体不会再被最终答案覆盖。
     const richSends = api.calls.filter((c) => c.method === 'sendRichMessage');
     expect(richSends).toHaveLength(1);
     expect((richSends[0].params.rich_message as { markdown?: string }).markdown).toBe('最终回答');
@@ -1568,16 +1466,12 @@ describe('TelegramIM', () => {
       },
       { timeout: 3_000, interval: 50 },
     );
-    // 收口后只留干净正文(过程区由编排层移除), 与群同口径
     await handle.finalize('看完了');
     const richSends = api.calls.filter((c) => c.method === 'sendRichMessage');
     expect((richSends.at(-1)?.params.rich_message as { markdown?: string }).markdown).toBe('看完了');
   });
 
   it('Rich 新发 429(退避后仍限流)降级 HTML, 答案不停在过程消息', async () => {
-    // turnRunner 的终态路径只把 finalize() 异常记成 non-fatal 警告、不会重试,
-    // 所以 Rich 的 429 抛出去 = 用户永远停在"工作中"。callSend 已按 retry_after
-    // 退避过, 仍 429 就是明确拒绝 —— 这条 Rich 没落地, HTML 补发不会重复。
     await connect();
     const originalCall = api.call.bind(api);
     api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
@@ -1591,7 +1485,6 @@ describe('TelegramIM', () => {
     const handle = await im.startStreamingText(OWNER_ID, '⚙️ 工作中 · 8m');
     vi.useFakeTimers();
     try {
-      // callSend 对 429 会按 retry_after 退避重试一次, 之后才交回这里降级。
       const finalized = handle.finalize('flood 下也必须送到的答案');
       await vi.advanceTimersByTimeAsync(10_000);
       await finalized;
@@ -1599,12 +1492,10 @@ describe('TelegramIM', () => {
       vi.useRealTimers();
     }
 
-    // HTML 新发承载了答案。
     const answer = api.calls.find(
       (c) => c.method === 'sendMessage' && String(c.params.text ?? '').includes('必须送到的答案'),
     );
     expect(answer).toBeDefined();
-    // 429 不是方法缺失, 不该熔断: 下一轮仍会尝试 Rich。
     const richBefore = api.calls.filter((c) => c.method === 'sendRichMessage').length;
     const handle2 = await im.startStreamingText(OWNER_ID);
     vi.useFakeTimers();
@@ -1634,7 +1525,6 @@ describe('TelegramIM', () => {
     const handle = await im.startStreamingText(OWNER_ID);
     await handle.finalize('回答一');
     const richSendCount = () => api.calls.filter((c) => c.method === 'sendRichMessage').length;
-    // Rich 试了一次 → 404 latch; 正文仍由新发 sendMessage 落地不丢。
     expect(richSendCount()).toBe(1);
     expect(api.calls.some((c) => c.method === 'sendMessage')).toBe(true);
 
@@ -1664,8 +1554,6 @@ describe('TelegramIM', () => {
     vi.useFakeTimers();
     try {
       const finalized = handle.finalize('完整的最终答案');
-      // 旧实现把退避封在 10s: 此刻已经重试, 而 flood 窗口还剩 16s → 必然二次
-      // 失败, 整条终稿就是这样丢的(2026-08-04 线上实测)。
       await vi.advanceTimersByTimeAsync(10_000);
       expect(richSendAttempts).toBe(1);
       await vi.advanceTimersByTimeAsync(16_000);
@@ -1675,7 +1563,6 @@ describe('TelegramIM', () => {
       vi.useRealTimers();
     }
 
-    // 新鲜 Rich 终稿最终送达，过程消息随后清理。
     expect(sendCount()).toBe(sendsBeforeFinalize);
     const richFinal = api.calls.filter((c) => c.method === 'sendRichMessage').at(-1);
     expect((richFinal?.params.rich_message as { markdown?: string }).markdown).toContain('完整的最终答案');
@@ -1701,7 +1588,6 @@ describe('TelegramIM', () => {
       (c) => c.method === 'sendMessage' && String(c.params.text ?? '').includes('必须送到的答案'),
     );
     expect(answer).toBeDefined();
-    // 先发新、后删旧: 补送落地后才撤掉那条停在"工作中"的过程消息。
     const deleted = api.calls.filter((c) => c.method === 'deleteMessage');
     expect(deleted).toHaveLength(1);
     expect(api.calls.indexOf(answer!)).toBeLessThan(api.calls.indexOf(deleted[0]!));
@@ -1717,7 +1603,6 @@ describe('TelegramIM', () => {
     await handle.finalize('群里的最终回答');
     expect(api.calls.some((c) => c.method === 'sendMessageDraft')).toBe(false);
     expect(api.calls.some((c) => c.method === 'sendMessage')).toBe(true);
-    // 定稿是新的 Rich 消息(表格/LaTeX 原生渲染), 非 HTML edit。
     const richSends = api.calls.filter((c) => c.method === 'sendRichMessage');
     expect(richSends).toHaveLength(1);
     expect((richSends[0].params.rich_message as { markdown?: string }).markdown).toBe(
@@ -1732,7 +1617,6 @@ describe('TelegramIM', () => {
       fs.writeFileSync(p, 'fake-png');
       return p;
     };
-    // 多图: 相册一条
     const handle = await im.startStreamingText(OWNER_ID);
     handle.addExtraImageAbsPath?.(img('a.png'));
     handle.addExtraImageAbsPath?.(img('b.png'));
@@ -1740,7 +1624,6 @@ describe('TelegramIM', () => {
     await handle.finalize('三张图的回答');
     expect(api.calls.filter((c) => c.method === 'sendMediaGroup').length).toBe(1);
     expect(api.calls.filter((c) => c.method === 'sendPhoto').length).toBe(0);
-    // 单图: 不动用相册
     const handle2 = await im.startStreamingText(OWNER_ID);
     handle2.addExtraImageAbsPath?.(img('d.png'));
     await handle2.finalize('一张图的回答');
@@ -1749,9 +1632,6 @@ describe('TelegramIM', () => {
   });
 
   describe('相册发送失败的回落判据', () => {
-    // Telegram 没有发送端幂等键: 一次 sendMediaGroup 只要被接受, 图片就已经在
-    // 聊天里了 —— 哪怕响应在网络上丢了。逐张补发会让用户看到两套同样的图, 且
-    // 无法分辨哪些是重复。只有 400(确定性拒绝相册形状)才可以安全回落。
 
     function threeImages(): string[] {
       return ['x1.png', 'x2.png', 'x3.png'].map((name) => {
@@ -1780,21 +1660,17 @@ describe('TelegramIM', () => {
     }
 
     it('某张图读不出来 → 逐张回落, 其余照发(不因一张丢整组)', async () => {
-      // 本地读盘失败时请求根本没发出, 一张都没进聊天 —— 与 Telegram 回 400
-      // 同一类确定性失败。把它混进 uncertain 会让整组静默消失。
       await connect();
       const present = ['ok1.png', 'ok2.png'].map((name) => {
         const abs = path.join(tmpDir, name);
         fs.writeFileSync(abs, 'fake-png');
         return abs;
       });
-      const missing = path.join(tmpDir, 'gone.png'); // 故意不创建
+      const missing = path.join(tmpDir, 'gone.png');
       const handle = await im.startStreamingText(Number(OWNER_ID).toString());
       for (const abs of [present[0], missing, present[1]]) handle.addExtraImageAbsPath?.(abs);
       await handle.finalize('三张图, 其中一张缺失');
-      // 相册组装即失败, 一次 sendMediaGroup 都没打成
       expect(api.calls.filter((c) => c.method === 'sendMediaGroup')).toHaveLength(0);
-      // 两张可读的仍然逐张发了出去; 缺失那张在读盘处失败, 不产生出站
       expect(api.calls.filter((c) => c.method === 'sendPhoto')).toHaveLength(2);
     });
 
@@ -1807,7 +1683,6 @@ describe('TelegramIM', () => {
 
     it('网络错误 → 不逐张补发(可能已经发出去了)', async () => {
       const { singles } = await sendAlbumWith(new TypeError('fetch failed'));
-      // 这一组宁可丢失也不重复 —— 重复的图进了聊天记录就撤不回来了。
       expect(singles).toBe(0);
     });
 
@@ -1891,12 +1766,10 @@ describe('TelegramIM', () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
     await connect();
-    // emoji off: reactToMessage 直接返回 null, 不发 setMessageReaction
     expect(await im.reactToMessage('111|5', '👍')).toBeNull();
     expect(await im.reactToMessage('111|5', '🤔')).toBeNull();
     expect(await im.reactToMessage('111|5', '👀')).toBeNull();
     expect(api.calls.some((c) => c.method === 'setMessageReaction')).toBe(false);
-    // DM replyQuote=first: 首条回复挂回触发消息, 第二条不挂
     api.pushUpdates([privateMessage('问个事', 111, 95)]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
     await im.sendText(OWNER_ID, '第一条');
@@ -1921,12 +1794,10 @@ describe('TelegramIM', () => {
     await connect();
     api.pushUpdates([privateMessage('问个事', 111, 96)]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
-    // connect 的 linked 确认也发往 owner 私聊 —— 取基线后只看本例新增的出站。
     const dmSendsBefore = api.calls.filter(
       (c) => c.method === 'sendMessage' && c.params.chat_id === OWNER_ID,
     ).length;
 
-    // 首条 sendMessage 非 400 失败(网络类), 之后恢复 —— 回挂目标不能被那次失败吃掉。
     const originalCall = api.call.bind(api);
     let failedOnce = false;
     api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
@@ -1940,13 +1811,11 @@ describe('TelegramIM', () => {
 
     await expect(im.sendText(OWNER_ID, '第一条(会失败)')).rejects.toThrow();
     await im.sendText(OWNER_ID, '重试的第一条');
-    // 已成功一条 → 'first' 档后续不再挂回
     await im.sendText(OWNER_ID, '第二条');
     const dmSends = api.calls
       .filter((c) => c.method === 'sendMessage' && c.params.chat_id === OWNER_ID)
       .slice(dmSendsBefore);
     expect(dmSends).toHaveLength(3);
-    // 失败那条 + 重试那条都带引用(引用只在成功后被消耗); 第三条不带
     for (const call of dmSends.slice(0, 2)) {
       expect((call.params.reply_parameters as { message_id: number } | undefined)?.message_id).toBe(
         96,
@@ -1966,7 +1835,6 @@ describe('TelegramIM', () => {
     im.onMessage((e) => events.push(e));
     await connect();
 
-    // 第一轮触发(msg 300) → 开流 → 首条 send 挂在途(模拟慢请求/限流退避)
     api.pushUpdates([privateMessage('第一问', 111, 300)]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
     const originalCall = api.call.bind(api);
@@ -1986,12 +1854,10 @@ describe('TelegramIM', () => {
     const firstSend = firstHandle.finalize('第一轮答案');
     await vi.waitFor(() => expect(releaseFirstSend).not.toBeNull());
 
-    // 旧请求还在途, 第二轮触发(msg 301)已 claim 新目标
     api.pushUpdates([privateMessage('第二问', 111, 301)]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
     await im.startStreamingText(OWNER_ID);
 
-    // 旧请求现在才成功 —— 不得删掉新轮的 301
     releaseFirstSend!();
     await firstSend;
     api.call = originalCall;
@@ -2018,7 +1884,6 @@ describe('TelegramIM', () => {
     im.onMessage((e) => events.push(e));
     await connect();
 
-    // 第一条触发(msg 400): 领取目标后出站失败, 调用方直接放弃(不重试)
     api.pushUpdates([privateMessage('一', 111, 400)]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
     const originalCall = api.call.bind(api);
@@ -2033,7 +1898,6 @@ describe('TelegramIM', () => {
     }) as FakeApi['call'];
     await expect(im.sendText(OWNER_ID, '丢掉的回答')).rejects.toThrow();
 
-    // 第二条触发(msg 401): 新目标必须能领到, 不能被上一轮残留的 400 堵死
     api.pushUpdates([privateMessage('二', 111, 401)]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
     const sendsBefore = api.calls.filter(
@@ -2069,7 +1933,6 @@ describe('TelegramIM', () => {
       return originalCall(method, params, signal);
     }) as FakeApi['call'];
 
-    // 过程消息先落地 —— 'first' 档下它已经把回挂目标 80 消耗掉了。
     const handle = await im.startStreamingText(lane, '⚙️ 工作中 · 11m');
     const progressSend = api.calls.filter(
       (c) => c.method === 'sendMessage' && String(c.params.chat_id) === '-100200',
@@ -2078,7 +1941,6 @@ describe('TelegramIM', () => {
 
     await handle.finalize('Rich 不可用后补送出来的答案');
 
-    // 补送的答案不能脱离提问脉络 —— 重新 lease 会拿到空目标, 必须沿用本轮的 80。
     const answer = api.calls.find(
       (c) =>
         c.method === 'sendMessage' && String(c.params.text ?? '').includes('补送出来的答案'),
@@ -2172,7 +2034,6 @@ describe('TelegramIM', () => {
       const sending = im.sendText(OWNER_ID, '停止边界').catch((err: unknown) => err);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(sendAttempts).toBe(1);
-      // 退避还没走完就销毁 —— 等待必须被取消, 且醒来后不得用旧 api 补发。
       await im.dispose();
       await vi.advanceTimersByTimeAsync(120_000);
       const outcome = await sending;
@@ -2181,7 +2042,6 @@ describe('TelegramIM', () => {
     } finally {
       vi.useRealTimers();
     }
-    // 后台没有遗留任务: 再放一段时间也不会冒出新的请求。
     await vi.waitFor(() => expect(sendAttempts).toBe(1));
   });
 
@@ -2190,10 +2050,8 @@ describe('TelegramIM', () => {
     const handle = await im.startStreamingText(OWNER_ID, '⚙️ 工作中 · 5m');
     const callsBefore = api.calls.length;
 
-    // 只换主人: 不 stopPolling, api 对象不变 —— 唯一能识别授权易主的是世代/主人。
     await ctx.handlers.get('telegramBot:set-config')!({ ownerUserId: '777888' });
 
-    // sendFinal 是 finalize 的第一步，核验失败即抛——整个收口放弃。
     await expect(handle.finalize('旧回合的终稿')).rejects.toThrow(/round abandoned/);
 
     const after = api.calls.slice(callsBefore);
@@ -2209,14 +2067,12 @@ describe('TelegramIM', () => {
     const callsBefore = api.calls.length;
     await ctx.handlers.get('telegramBot:set-config')!({ ownerUserId: '777889' });
 
-    // NO_REPLY 的删除被 finalize 内部 catch 吞掉, 所以不抛 —— 但一定不能真删。
     await handle.finalize('NO_REPLY');
     expect(api.calls.slice(callsBefore).filter((c) => c.method === 'deleteMessage')).toEqual([]);
   });
 
   it('多组图片中途换 owner: 第一组之后不再向旧 chat 出站', async () => {
     await connect();
-    // 11 张 → 分两组(每组 ≤10), 第一组落地后换主人。
     const paths = Array.from({ length: 11 }, (_, i) => {
       const p = path.join(tmpDir, `g${i}.png`);
       fs.writeFileSync(p, 'fake-png');
@@ -2238,9 +2094,7 @@ describe('TelegramIM', () => {
       return result;
     }) as FakeApi['callForm'];
 
-    // uploadImages 的核验在第二组之前失败 → finalize 抛出。
     await expect(handle.finalize('十一张图的回答')).rejects.toThrow(/round abandoned/);
-    // 只发出了第一组, 第二组被挡住。
     expect(groups).toBe(1);
     expect(api.calls.filter((c) => c.method === 'sendMediaGroup')).toHaveLength(1);
   });
@@ -2262,7 +2116,6 @@ describe('TelegramIM', () => {
     vi.useFakeTimers();
     try {
       const sending = im.sendText(OWNER_ID, 'bot-wide flood');
-      // 旧实现封在 60s: 此刻已经重试, 而 flood 窗口还剩两分钟 → 必然再失败。
       await vi.advanceTimersByTimeAsync(60_000);
       expect(attempts).toBe(1);
       await vi.advanceTimersByTimeAsync(120_000);
@@ -2280,7 +2133,6 @@ describe('TelegramIM', () => {
     api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
       if (method === 'sendMessage') {
         attempts += 1;
-        // 缺失 retry_after
         if (attempts === 1) throw new TelegramApiError('sendMessage', 429, 'Too Many Requests');
       }
       return originalCall(method, params, signal);
@@ -2306,8 +2158,6 @@ describe('TelegramIM', () => {
         throw new TelegramApiError('sendRichMessage', 404, 'Not Found');
       }
       const result = await originalCall(method, params, signal);
-      // 首段补送刚落地就换主人 —— 此刻 assertRoundStillLive 已经放行过一次,
-      // 剩余分段与图片若不各自核验就会继续发给已失权的旧 userId。
       if (
         method === 'sendMessage' &&
         String(params?.text ?? '').includes('第一段') &&
@@ -2320,17 +2170,14 @@ describe('TelegramIM', () => {
     }) as FakeApi['call'];
 
     const handle = await im.startStreamingText(OWNER_ID, '⚙️ 工作中 · 7m');
-    // chunkTelegramSource 不会按 | 分段, 用一段超长正文迫使终稿分片。
     const long = `第一段${'甲'.repeat(4200)}\n\n第二段尾巴`;
     await handle.finalize(long).catch(() => {});
 
     expect(ownerSwitched).toBe(true);
-    // 首段已经发出(那时回合还有效), 但换主人之后的剩余分段一律不许再出站。
     const tailSends = api.calls.filter(
       (c) => c.method === 'sendMessage' && String(c.params.text ?? '').includes('第二段尾巴'),
     );
     expect(tailSends).toEqual([]);
-    // 也不许对新主人产生任何出站。
     expect(
       api.calls.filter((c) => c.method === 'sendMessage' && c.params.chat_id === '444555'),
     ).toEqual([]);
@@ -2347,7 +2194,6 @@ describe('TelegramIM', () => {
         throw new TelegramApiError('editMessageText', 429, 'Too Many Requests: retry after 26', 26);
       }
       const result = await originalCall(method, params, signal);
-      // 补送刚落地就换主人 —— 图片上传排在它后面, 若不各自核验就会照传。
       if (method === 'sendMessage' && String(params?.text ?? '').includes('带图答案')) {
         ownerSwitched = true;
         await ctx.handlers.get('telegramBot:set-config')!({ ownerUserId: '444556' });
@@ -2356,7 +2202,6 @@ describe('TelegramIM', () => {
     }) as FakeApi['call'];
 
     const handle = await im.startStreamingText(OWNER_ID, '⚙️ 工作中 · 4m');
-    // 走 abs: 旁路(与既有相册用例同一搭法), 不依赖 resolveImageUrl 注入。
     handle.addExtraImageAbsPath?.(imgPath);
     vi.useFakeTimers();
     try {
@@ -2391,29 +2236,21 @@ describe('TelegramIM', () => {
     try {
       const finalized = handle.finalize(answer).catch((err: unknown) => err);
       await vi.advanceTimersByTimeAsync(1_000);
-      // 只换 ownerUserId、不带 token: 这条分支不 stopPolling, this.api 完全不变,
-      // 只有 configVersion / ownerUserId 变了 —— Rich 终稿若按当前世代重新取 api
-      // 就会把这轮答案照发给已经失去授权的旧主人。
       await ctx.handlers.get('telegramBot:set-config')!({ ownerUserId: '222333' });
       await vi.advanceTimersByTimeAsync(120_000);
       const outcome = await finalized;
-      // 先断言泄露本身: 一个字都不许发出去。
       expect(
         api.calls
           .filter((c) => c.method === 'sendMessage')
           .map((c) => String(c.params.text ?? ''))
           .filter((text) => text.includes('完整答案')),
       ).toEqual([]);
-      // Rich 的 429 是明确拒绝 → 降级 HTML; 而 HTML 补送前的身份核验发现 owner
-      // 已换, 于是整轮收口作废。关键不变量是"一个字都没发给旧主人"(上面已断言),
-      // 错误类型只需证明它是被生命周期拦下的, 不是普通发送失败。
       expect(outcome).toBeInstanceOf(Error);
       expect(String(outcome)).toMatch(/round abandoned/);
     } finally {
       vi.useRealTimers();
     }
 
-    // 过程消息保留(没有补送成功就不该删), 也没有对新主人产生任何出站。
     expect(api.calls.filter((c) => c.method === 'deleteMessage')).toEqual([]);
     expect(progressMessageId).not.toBe('');
     expect(
@@ -2423,7 +2260,6 @@ describe('TelegramIM', () => {
 
   it('dispose() 后重新 init(): 退避重试在新世代恢复可用', async () => {
     await connect();
-    // 退出登录 → 再登录(同一实例复用; init 里就有 this.disposing = false)。
     await im.dispose();
     await im.init();
     expect(im.getStatus()).toEqual({ kind: 'connected', appId: String(BOT.id) });
@@ -2448,8 +2284,6 @@ describe('TelegramIM', () => {
     } finally {
       vi.useRealTimers();
     }
-    // 一次性的生命周期控制器若不重建, 新世代每次退避都当场判"已停止"→ 永久
-    // 关掉 429 重试, 这里就只会有 1 次尝试。
     expect(sendAttempts).toBe(2);
   });
 
@@ -2467,14 +2301,9 @@ describe('TelegramIM', () => {
 
     vi.useFakeTimers();
     try {
-      // dispose 的同步段已经 abort 了生命周期取消源, 但它随后要 await stopPolling
-      // (那里等 pollLoop 才把 this.api 置空) —— 这个窗口里的出站拿到的是一个
-      // **进来就已 aborted** 的信号。
       const disposing = im.dispose();
       const sending = im.sendText(OWNER_ID, '收尾窗口的出站').catch((err: unknown) => err);
       await disposing;
-      // 一个定时器都不推进: 已取消的等待必须当场结束, 否则这里会挂到用例超时
-      // (旧实现 addEventListener 对已发生的 abort 不触发, 会干等满 26s)。
       expect(await sending).toBeInstanceOf(TelegramApiError);
       expect(sendAttempts).toBe(1);
     } finally {
@@ -2499,8 +2328,6 @@ describe('TelegramIM', () => {
       const sending = im.sendText(OWNER_ID, '下线边界').catch((err: unknown) => err);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(sendAttempts).toBe(1);
-      // 主动下线: stopPolling 会 abort 当前世代并把 this.api 置空 —— 退避必须
-      // 就此放弃, 不能用那个已经作废的客户端补发。
       await ctx.handlers.get('telegramBot:set-online')!({ online: false });
       await vi.advanceTimersByTimeAsync(120_000);
       expect(await sending).toBeInstanceOf(TelegramApiError);
@@ -2536,7 +2363,6 @@ describe('TelegramIM', () => {
     }
   });
 
-  // issue #1558: 回挂目标的归属单位是逻辑 turn, 不是流式段。
   function groupQuotedSince(from: number): Array<number | undefined> {
     return api.calls
       .slice(from)
@@ -2569,7 +2395,6 @@ describe('TelegramIM', () => {
 
     const turnA = im.beginOutboundTurn(lane);
     const first = await im.startStreamingText(lane, undefined, { turn: turnA });
-    // 交互卡前 Host 会 finalize 当前流式段 —— turn 并未结束
     await first.finalize('A 等待确认');
 
     api.pushUpdates([groupMessage({ text: 'B 问', fromId: 333, messageId: 71, mentionBot: true })]);
@@ -2578,7 +2403,6 @@ describe('TelegramIM', () => {
     await im.sendMarkdownText(lane, '你排在第 1 位', { replyToMessageId: events[1].messageId });
     expect(groupQuotedSince(mark)).toEqual([71]);
 
-    // A 交互后续流: 必须仍挂回 70(修复前从空队列领取 → undefined)
     mark = api.calls.length;
     const resumed = await im.startStreamingText(lane, undefined, { turn: turnA });
     await resumed.finalize('A 的续答');
@@ -2586,9 +2410,8 @@ describe('TelegramIM', () => {
     expect(quotedA.length).toBeGreaterThan(0);
     expect(quotedA.every((id) => id === 70)).toBe(true);
     im.endOutboundTurn(turnA);
-    im.endOutboundTurn(turnA); // 幂等
+    im.endOutboundTurn(turnA);
 
-    // B 的目标没有被提示消耗: B 自己的 turn 领到 71
     mark = api.calls.length;
     const turnB = im.beginOutboundTurn(lane);
     const b = await im.startStreamingText(lane, undefined, { turn: turnB });
@@ -2621,7 +2444,6 @@ describe('TelegramIM', () => {
     const first = await im.startStreamingText(OWNER_ID, undefined, { turn });
     await first.finalize('第一段(交互前)');
     let mark = api.calls.length;
-    // 'first' 档: 槽位已被首段消耗; 交互后的续流终稿必须仍挂回 500(修复前为 undefined)
     const resumed = await im.startStreamingText(OWNER_ID, undefined, { turn });
     await resumed.finalize('交互后的续答');
     const quoted = dmQuotedSince(mark);
@@ -2629,7 +2451,6 @@ describe('TelegramIM', () => {
     expect(quoted[quoted.length - 1]).toBe(500);
     im.endOutboundTurn(turn);
 
-    // 下一轮提问照常领到自己的目标
     api.pushUpdates([privateMessage('再问', 111, 501)]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
     mark = api.calls.length;
@@ -2647,9 +2468,9 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => expect(events).toHaveLength(1));
     const lane = events[0].senderId;
 
-    const first = im.beginOutboundTurn(lane); // 首次派发领取 80, FIFO 抽空
-    im.endOutboundTurn(first); // 竞态回队
-    const retry = im.beginOutboundTurn(lane); // 无新入站再 begin: 不得清掉槽位里的 80
+    const first = im.beginOutboundTurn(lane);
+    im.endOutboundTurn(first);
+    const retry = im.beginOutboundTurn(lane);
     const mark = api.calls.length;
     const h = await im.startStreamingText(lane, undefined, { turn: retry });
     await h.finalize('重试后的答案');
@@ -2670,11 +2491,9 @@ describe('TelegramIM', () => {
     a.replace('A 的第一段');
     await vi.waitFor(() => expect(groupQuotedSince(0)).toEqual([70]), { timeout: 3_000, interval: 50 });
 
-    // 另一条触发消息入队(其目标 71 留在队列里等它自己的 turn)
     api.pushUpdates([groupMessage({ text: 'C 问', fromId: 444, messageId: 72, mentionBot: true })]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
 
-    // 无 token 的独立流式: 既不能拿 72, 也不能拿 A 的 70
     let mark = api.calls.length;
     const stray = await im.startStreamingText(lane);
     await stray.finalize('调度转播内容');
@@ -2689,7 +2508,6 @@ describe('TelegramIM', () => {
     expect(quotedA.every((id) => id === 70)).toBe(true);
     im.endOutboundTurn(turnA);
 
-    // 72 仍在队列: 下一轮 turn 正常领到
     mark = api.calls.length;
     const turnC = im.beginOutboundTurn(lane);
     const c = await im.startStreamingText(lane, undefined, { turn: turnC });
@@ -2709,7 +2527,6 @@ describe('TelegramIM', () => {
     im.onMessage((e) => events.push(e));
     await connect();
 
-    // A 触发(msg 70) → 开流(回合持有目标 70)
     api.pushUpdates([groupMessage({ text: 'A 问', fromId: 222, messageId: 70, mentionBot: true })]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
     const lane = events[0].senderId;
@@ -2726,12 +2543,10 @@ describe('TelegramIM', () => {
       { timeout: 3_000, interval: 50 },
     );
 
-    // B 在 A 流式期间到达并入队 → 排队提示走独立出站(sendMarkdownText)
     api.pushUpdates([groupMessage({ text: 'B 问', fromId: 333, messageId: 71, mentionBot: true })]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
     await im.sendMarkdownText(lane, '你排在第 1 位');
 
-    // A 继续输出并定稿 —— 仍须挂回 70, 不得变 71
     await handle.finalize('A 的最终答案');
     const isGroupSend = (c: { method: string; params: Record<string, unknown> }) =>
       (c.method === 'sendMessage' || c.method === 'sendRichMessage') &&
@@ -2742,7 +2557,6 @@ describe('TelegramIM', () => {
     expect(quoted.length).toBeGreaterThanOrEqual(2);
     expect(quoted.every((id) => id === 70)).toBe(true);
 
-    // B 的目标没被那条提示偷走: B 自己的回合能领到 71
     const beforeB = api.calls.filter(isGroupSend).length;
     const bHandle = await im.startStreamingText(lane);
     await bHandle.finalize('B 的答案');
@@ -2766,19 +2580,15 @@ describe('TelegramIM', () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
     await connect();
-    // 未 @ 的普通消息也进 turn, 带 ambient 标记
     api.pushUpdates([groupMessage({ text: '今天天气不错', fromId: 222, messageId: 50 })]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
     expect(events[0].ambient).toBe(true);
     expect(events[0].senderId).toBe('g/-100200');
-    // ambient 触发的表情回应被抑制
     expect(await im.reactToMessage('-100200|50', '👀')).toBeNull();
-    // ambient 路径不消费成员命令(owner 裸命令走显式召唤通道, 另有用例)
     api.pushUpdates([groupMessage({ text: '/new', fromId: 222, messageId: 51 })]);
     // real-wait: let the production command dispatch debounce settle before asserting no event.
     await new Promise((r) => setTimeout(r, 100));
     expect(events).toHaveLength(1);
-    // NO_REPLY 哨兵: 惰性占位下从头到尾零消息(不发送、无需删除 — 真零痕迹)
     const sendsBefore = api.calls.filter((c) => c.method === 'sendMessage').length;
     const handle = await im.startStreamingText('g/-100200');
     handle.replace('NO_REPLY');
@@ -2796,7 +2606,6 @@ describe('TelegramIM', () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
     await connect();
-    // DM: 收到消息即 typing
     api.pushUpdates([privateMessage('查个东西', 111, 97)]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
     await vi.waitFor(() => {
@@ -2804,13 +2613,11 @@ describe('TelegramIM', () => {
         api.calls.some((c) => c.method === 'sendChatAction' && c.params.chat_id === '111'),
       ).toBe(true);
     });
-    // 发出首条真实消息 → typing 循环停(不再有新的 sendChatAction)
     await im.sendText(OWNER_ID, '答复');
     const countAfterSend = api.calls.filter((c) => c.method === 'sendChatAction').length;
     // real-wait: allow the production typing loop interval to elapse after the reply.
     await new Promise((r) => setTimeout(r, 120));
     expect(api.calls.filter((c) => c.method === 'sendChatAction').length).toBe(countAfterSend);
-    // 群触发同样 typing
     api.pushUpdates([groupMessage({ text: '帮个忙', fromId: 111, messageId: 98, mentionBot: true })]);
     await vi.waitFor(() => expect(events).toHaveLength(2));
     await vi.waitFor(() => {
@@ -2836,8 +2643,6 @@ describe('TelegramIM', () => {
         ).toBe(true);
       });
 
-    // 卡片投的是宿主私聊 —— callSend 只会停它自己那条 chat 的 typing loop,
-    // 群里那条必须由转发分支显式停掉, 否则每 4.5s 继续打一次 sendChatAction。
       await im.sendInteractiveCard(
         events[0].senderId,
         { title: '需要授权', body: '改 src/app.ts？', buttons: [{ id: 'allow', label: '允许' }] },
@@ -2846,7 +2651,6 @@ describe('TelegramIM', () => {
       const groupTypingAfterCard = api.calls.filter(
         (c) => c.method === 'sendChatAction' && c.params.chat_id === '-100200',
       ).length;
-      // 跨过一个 TYPING_REFRESH_MS(4.5s)，验证循环确实已停止。
       await vi.advanceTimersByTimeAsync(4_700);
       expect(
         api.calls.filter((c) => c.method === 'sendChatAction' && c.params.chat_id === '-100200')
@@ -2896,8 +2700,6 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => expect(seen).toHaveLength(2));
     expect(messages).toHaveLength(0);
     expect(seen[1]).toMatchObject({ messageId: sent.messageId, buttonId: 'question:reply', payload: { answerText: 'PDF' } });
-    // PR #10511, unit via real inbound transport: a closed question must not
-    // swallow ordinary quoted messages from the owner or other admitted members.
     await im.updateInteractiveCard(sent.messageId, { body: 'Answered', buttons: [] },
       { questionRespondentId: '222', questionClosed: true });
     api.pushUpdates([reply(111), reply(333)]);
@@ -2917,8 +2719,6 @@ describe('TelegramIM', () => {
       { questionRespondentId: '222' })).rejects.toThrow('expired connection');
   });
 
-  // 交互卡的 callback token 只活在进程内存里(codec 的 callbackRefs), 重启或被淘汰后
-  // 解不出来。此前只弹一次「已过期」、按钮原样留在消息上, 看起来还能点。
   describe('失效回调的卡片收口', () => {
     const NOTICE = 'NOTICE-EXPIRED';
 
@@ -2934,7 +2734,6 @@ describe('TelegramIM', () => {
       fromId: number;
       updateId: number;
       queryId?: string;
-      /** 该消息当前挂着的键盘(Telegram 会随 callback_query 一起送来)。 */
       keyboard?: string[];
     }): TgUpdate {
       return {
@@ -2962,7 +2761,6 @@ describe('TelegramIM', () => {
     it('ref 失效: 唯一一次应答带过期 alert, 并清掉该消息的键盘', async () => {
       await connect();
       api.calls.length = 0;
-      // 重启后整卡 token 全丢 —— 键盘上每个按钮都解不开, 这才是该清键盘的情形。
       api.pushUpdates([
         callbackUpdate({
           data: 'cbr:gone-after-restart',
@@ -2975,7 +2773,6 @@ describe('TelegramIM', () => {
       await vi.waitFor(() =>
         expect(api.calls.some((c) => c.method === 'editMessageReplyMarkup')).toBe(true),
       );
-      // 只应答一次 —— 二次 answer 会被 Telegram 拒掉, 先发空 answer 会把 alert 吞掉。
       const answers = api.calls.filter((c) => c.method === 'answerCallbackQuery');
       expect(answers).toHaveLength(1);
       expect(answers[0].params).toMatchObject({ text: NOTICE, show_alert: true });
@@ -2990,7 +2787,6 @@ describe('TelegramIM', () => {
       await connect();
       const live = encodeCallbackData('deny', { requestId: 'req-multi' });
       api.calls.length = 0;
-      // 被点的那个 token 已被淘汰, 但同卡的「拒绝」还在 —— 这次交互仍然能完成。
       api.pushUpdates([
         callbackUpdate({
           data: 'cbr:evicted-one',
@@ -3028,8 +2824,6 @@ describe('TelegramIM', () => {
 
     it('容量淘汰后同卡幸存按钮仍可用: 不清键盘且照常派发', async () => {
       await connect();
-      // 真实触发容量淘汰: 先发的按钮被 512 个后来者挤出 callbackRefs, 后发的还在。
-      // (survivor 必须在填充**之后**创建 —— 否则它会和 evicted 一起被挤掉。)
       const evicted = encodeCallbackData('allow', { requestId: 'req-old' });
       for (let i = 0; i < 512; i += 1) encodeCallbackData('filler', { n: i });
       const survivor = encodeCallbackData('deny', { requestId: 'req-old' });
@@ -3037,7 +2831,6 @@ describe('TelegramIM', () => {
       const seen: IMCardActionEvent[] = [];
       im.onCardAction((e) => void seen.push(e));
       api.calls.length = 0;
-      // 被挤掉的那个先点: 只提示, 不能把幸存的「拒绝」一起清掉。
       api.pushUpdates([
         callbackUpdate({
           data: evicted,
@@ -3055,7 +2848,6 @@ describe('TelegramIM', () => {
       });
       expect(api.calls.some((c) => c.method === 'editMessageReplyMarkup')).toBe(false);
 
-      // 幸存按钮照常派发, 这次交互仍然能被完成。
       api.pushUpdates([
         callbackUpdate({ data: survivor, fromId: 111, updateId: 15, keyboard: [evicted, survivor] }),
       ]);
@@ -3114,9 +2906,6 @@ describe('TelegramIM', () => {
   });
 
   describe('离线期积压消息(stale update)', () => {
-    // Telegram 会替离线的 bot 保留最长 24h 的 update, 一上线整批推来。桌面端
-    // 天天关机开机, 这是个人 bot 的常态而非异常 —— 官方 bot 服务端早有这道闸
-    // (2026-07-27 实踩: 整批历史消息被诈尸回复), 个人侧此前一道都没有。
 
     it('隔夜私聊消息不再起 turn', async () => {
       const events: IMMessageEvent[] = [];
@@ -3127,7 +2916,6 @@ describe('TelegramIM', () => {
         privateMessage('刚发的', Number(OWNER_ID), 81),
       ]);
       await vi.waitFor(() => expect(events).toHaveLength(1));
-      // 只有新鲜那条进了 turn; 陈旧那条静默消费。
       expect(events[0]).toMatchObject({ text: '刚发的' });
       // real-wait: cross the production stale-message quiet period before checking for duplicates.
       await new Promise((r) => setTimeout(r, 200));
@@ -3140,7 +2928,6 @@ describe('TelegramIM', () => {
       api.pushUpdates([privateMessage('在吗', 999, 82, 8 * 3_600)]);
       // real-wait: cross the production stale-message rejection window before checking for output.
       await new Promise((r) => setTimeout(r, 300));
-      // 隔夜再回一句拒绝语同样是诈尸 —— 一条出站都不该有。
       expect(api.calls.filter((c) => c.method === 'sendMessage').length).toBe(before);
     });
 
@@ -3154,7 +2941,6 @@ describe('TelegramIM', () => {
         groupMessage({ text: '昨晚问的', fromId: 111, messageId: 83, mentionBot: true, ageSec: 8 * 3_600 }),
         groupMessage({ text: '刚问的', fromId: 111, messageId: 84, mentionBot: true }),
       ]);
-      // 群消息的历史价值与「该不该现在回答」是两件事: 两条都入窗, 只有一条起 turn。
       await vi.waitFor(() => expect(windowEntries).toHaveLength(2));
       await vi.waitFor(() => expect(events).toHaveLength(1));
       expect(events[0]).toMatchObject({ text: '刚问的' });
@@ -3164,7 +2950,6 @@ describe('TelegramIM', () => {
       const events: IMMessageEvent[] = [];
       im.onMessage((e) => events.push(e));
       await connect();
-      // 用户合上电脑二十分钟再打开, 那条正等回复的消息仍然该被处理。
       api.pushUpdates([privateMessage('二十分钟前发的', Number(OWNER_ID), 85, 20 * 60)]);
       await vi.waitFor(() => expect(events).toHaveLength(1));
       expect(events[0]).toMatchObject({ text: '二十分钟前发的' });
@@ -3181,7 +2966,6 @@ describe('TelegramIM', () => {
     });
   });
 
-  // Unit: a host that silently fails to unlink a credential must not produce a successful IPC receipt.
   it.each([
     ['telegram-bot-token', 'retained'],
     ['telegram-owner-user-id', 'retained'],
@@ -3220,8 +3004,6 @@ describe('TelegramIM', () => {
     expect(ctx.secrets.has(key)).toBe(false);
   });
 
-  // Unit: a later unlink failure must leave the existing bot offline across restart,
-  // with credentials and cursor available for a retry only when recovery succeeds.
   it.each([false, true])('fails disconnect safely after a partial unlink (rollback fails: %s)', async (rollbackFails) => {
     await connect();
     const tokenKey = 'telegram-bot-token';
@@ -3259,7 +3041,6 @@ describe('TelegramIM', () => {
     expect(api.calls.map(({ method }) => method)).toEqual(['deleteMyCommands', 'sendMessage']);
   });
 
-  // Unit: unreadable ciphertext can still be unbound when the host can confirm physical deletion.
   it('allows a confirmed disconnect even when the stored token cannot be read', async () => {
     await connect();
     const tokenKey = 'telegram-bot-token';
@@ -3284,7 +3065,6 @@ describe('TelegramIM', () => {
 });
 
 describe('TelegramIM 音视频与群历史媒体', () => {
-  /** getFile 给出 file_path、文件下载 fetch 返回固定字节 —— 让下载真正落盘。 */
   function enableDownloads(): string[] {
     const fetched: string[] = [];
     const origCall = api.call.bind(api);
@@ -3302,7 +3082,6 @@ describe('TelegramIM 音视频与群历史媒体', () => {
     return fetched;
   }
 
-  /** 媒体总仓桩: 只收白名单 MIME, 落到临时目录。 */
   const MEDIA_STORE_MIMES = new Set(['video/mp4', 'video/quicktime', 'audio/ogg', 'audio/mpeg']);
   let cachedMedia: Array<{ token: string; mimeType: string }>;
   beforeEach(() => {
@@ -3516,7 +3295,6 @@ describe('TelegramIM 音视频与群历史媒体', () => {
     enableDownloads();
     api.pushUpdates([groupVideo(80), groupMessage({ text: '能鉴定吗', fromId: 222, messageId: 81, mentionBot: true })]);
     await vi.waitFor(() => expect(events).toHaveLength(1));
-    // 触发消息本身不带附件 —— 视频在前一条消息里。
     expect(events[0].attachments).toEqual([]);
 
     const history = await im.collectGroupHistoryMedia('-100200', ['80', '81']);
@@ -3528,7 +3306,6 @@ describe('TelegramIM 音视频与群历史媒体', () => {
       mimeType: 'video/mp4',
       author: 'Tom · 消息 80',
     });
-    // 不在上下文 id 里的消息不下载; 其它群同 id 不串。
     expect((await im.collectGroupHistoryMedia('-100200', ['81'])).attachments).toEqual([]);
     expect((await im.collectGroupHistoryMedia('-100300', ['80'])).attachments).toEqual([]);
     const missing = await im.collectGroupHistoryMedia('-100200', ['999'], undefined, { attachmentMessageIds: ['999'] });
@@ -3552,13 +3329,10 @@ describe('TelegramIM 音视频与群历史媒体', () => {
     expect(events[0].replyContext?.attachmentCount).toBe(1);
 
     await new Promise((r) => setTimeout(r, 20));
-    // 同一轮: 被引消息已送达, 排除。
     expect((await im.collectGroupHistoryMedia('-100200', ['90', '92'], reply.message)).attachments).toEqual([]);
-    // 轮次若被拒(游标未推进), 下次触发仍能补齐 —— 不随轮次出池。
     expect((await im.collectGroupHistoryMedia('-100200', ['90'])).attachments.map((a) => a.originalName)).toEqual([
       'IMG_90.MP4',
     ]);
-    // 受保护群从不入池。
     expect((await im.collectGroupHistoryMedia('-100200', ['92'])).attachments).toEqual([]);
   });
 
@@ -3601,7 +3375,6 @@ describe('TelegramIM 音视频与群历史媒体', () => {
       'IMG_105.MP4',
     ]);
     expect(history.unavailable).toEqual(['另有 1 个更早的群历史附件超过数量上限，未提供']);
-    // 超出名额的不下载(只下载 4 个)。
     expect(api.calls.filter((c) => c.method === 'getFile' && c.params.file_id === 'v101')).toEqual([]);
   });
 });
@@ -3769,7 +3542,7 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     expect(poll.params.allowed_updates).toEqual(['message', 'callback_query', 'my_chat_member']);
   });
 
-  it('被拉进群 / 移出群: 群窗口记一条系统行, 并私聊告知主人', async () => {
+  it('被拉进群 / 移出群: 群窗口记一条系统行, 并私聊告知用户', async () => {
     const window: TelegramGroupWindowEntry[] = [];
     im.onGroupWindowMessage((e) => window.push(e));
     await connect();
@@ -3801,8 +3574,6 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     );
   });
 
-  // Unit: keep localized membership notices when merging admission transport changes.
-  // The existing membership case checks routing, but not send-time locale or interpolation.
   it('进退群通知经准入发送流程时仍现取文案并填充群信息', async () => {
     let locale = 'en';
     setTransportTextResolver((key, vars) => {
@@ -3940,9 +3711,6 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
 });
 
 
-// 测试价值：真实 TelegramIM 轮询入口；2026-11-12 强制群准入规则。
-// 既有测试只覆盖已准入群的触发/媒体；最小失败输入是陌生人把 bot 加群后 @。
-// unit，内存 API/存储；覆盖批准身份、持久化、相册前置拦截、退群及换绑定用户。
 describe('TelegramIM mandatory group admission', () => {
   const admissionKey = 'telegram-group-admission-v1';
   function membership(updateId: number, actor = 222, joined = true): TgUpdate {
@@ -4101,7 +3869,6 @@ describe('TelegramIM mandatory group admission', () => {
     im = new TelegramIM(ctx.host, { apiFactory: () => api });
     const messages: IMMessageEvent[] = [];
     im.onMessage((m) => messages.push(m));
-    // Telegram retains this batch because no request acknowledged offset > 451.
     api.pushUpdates([revoked, membership(452), groupMessage({ text: 'old grant', fromId: 222, messageId: 453, mentionBot: true })]);
     await im.init();
     await drained(453);
@@ -4117,7 +3884,7 @@ describe('TelegramIM mandatory group admission', () => {
     api.pushUpdates([click(button, 461)]);
     await drained(461);
     await im.dispose();
-    ctx.secrets.delete(admissionKey); // Host has switched to another account's store.
+    ctx.secrets.delete(admissionKey);
     await im.init();
     api.pushUpdates([click(button, 462), groupMessage({ text: 'new account', fromId: 222, messageId: 463, mentionBot: true })]);
     await drained(463);
@@ -4208,9 +3975,6 @@ describe('TelegramIM mandatory group admission', () => {
     expect(captured!.aborted).toBe(true);
   });
 
-  // Round 3: awaiting the old unbounded membership notice stalled every chat.
-  // Real polling entry, unit tier; hanging notices must not hold the durable membership
-  // decision, owner DM delivery, next poll, or lifecycle cancellation in any branch.
   it.each([
     { name: '用户邀请', actor: 111, joined: true, expected: 'approved' },
     { name: '他人邀请待批准', actor: 222, joined: true, expected: 'pending' },
@@ -4364,7 +4128,6 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     expect(events[0].text).toContain('帮我看一下这张图');
     expect(events[0].text).toContain('[转发自 DailyTech]');
 
-    // Already merged into the trigger event -> collectGroupHistoryMedia must not duplicate it.
     const history = await im.collectGroupHistoryMedia(
       '-100200',
       ['501'],
@@ -4412,8 +4175,6 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     });
   });
 
-  // PR #13355 review (unit): mention-mode group text without @bot must not consume a following
-  // forwarded photo whose caption explicitly @mentions the bot.
   it('默认群模式下普通文本不吞掉同批次紧随的带 @bot 转发图片', async () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
@@ -4453,8 +4214,6 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     expect(events[0].invoked).toBe(true);
   });
 
-  // PR #13355 review (unit): when a forward burst settles on timeout, a later photo with an explicit
-  // @bot caption must win primary selection over an earlier photo with ordinary caption text.
   it('转发突发超时收口优先以显式 @bot 成员为主消息, 附带前序转发图片', async () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
@@ -4499,8 +4258,6 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     expect(events[0].invoked).toBe(true);
   });
 
-  // PR #13355 review (unit): when 6 forwarded photos already fill a burst and a comment + 7th
-  // forwarded photo arrive in the same batch, the 7th photo overflows to a fresh burst instead of dropping.
   it('转发媒体满六条后再同批跟进附言与第七张转发图时, 第七张图不丢失', async () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
@@ -4581,12 +4338,12 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     };
 
     api.pushUpdates([
-      mkGroupMedia(30, 601, 222, 300, 'photo'), // >2min old -> skip
-      mkGroupMedia(31, 602, 333, 20, 'photo'),  // other sender -> skip
-      mkGroupMedia(32, 603, 222, 15, 'video'),  // video -> skip under imagesOnly
-      mkGroupMedia(33, 604, 222, 12, 'photo'),  // older of 3 recent images -> capped out
-      mkGroupMedia(34, 605, 222, 8, 'photo'),   // kept (#1)
-      mkGroupMedia(35, 606, 222, 4, 'photo'),   // kept (#2)
+      mkGroupMedia(30, 601, 222, 300, 'photo'),
+      mkGroupMedia(31, 602, 333, 20, 'photo'),
+      mkGroupMedia(32, 603, 222, 15, 'video'),
+      mkGroupMedia(33, 604, 222, 12, 'photo'),
+      mkGroupMedia(34, 605, 222, 8, 'photo'),
+      mkGroupMedia(35, 606, 222, 4, 'photo'),
     ]);
     await vi.waitFor(() => {
       expect(ctx.secrets.get('telegram-updates-offset')).toBe(`${BOT.id}:36`);
@@ -4607,22 +4364,19 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     const window: TelegramGroupWindowEntry[] = [];
     im.onGroupWindowMessage((e) => window.push(e));
     await connect();
-    window.length = 0; // 排除 connect() 时的入群系统行
+    window.length = 0;
 
-    // 1. HTML 回落路径(sendRichMessage 404): 先建过程载体再定稿 -> 群窗口只有最终答案 1 条。
     api.failNextCall('sendRichMessage', new TelegramApiError('sendRichMessage', 404, 'Not Found'));
     const htmlHandle = await im.startStreamingText('g/-100200', '⚙️ 工作中 · 2s');
     await htmlHandle.finalize('HTML 最终回复');
     expect(window.map((e) => e.text)).toEqual(['HTML 最终回复']);
     expect(api.calls.some((c) => c.method === 'deleteMessage')).toBe(true);
 
-    // 2. NO_REPLY 路径: 建过过程载体后撤回 -> 群窗口不新增任何记录。
     window.length = 0;
     const silentHandle = await im.startStreamingText('g/-100200', '⚙️ 思考中');
     await silentHandle.finalize('NO_REPLY');
     expect(window).toEqual([]);
 
-    // 3. 新实例走 Rich 终稿路径: 先建过程载体再发 Rich -> 群窗口只有 Rich 终稿 1 条。
     await im.dispose();
     const api2 = createFakeApi();
     const im2 = new TelegramIM(ctx.host, {
@@ -4637,5 +4391,61 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     await richHandle.finalize('Rich 最终回复');
     expect(richWindow.map((e) => e.text)).toEqual(['Rich 最终回复']);
     await im2.dispose();
+  });
+
+  it('routesOwnerDmCard 识别群/话题并保持群流式载体跨连续私聊授权单条收口', async () => {
+    const events: IMMessageEvent[] = [];
+    const windowEntries: TelegramGroupWindowEntry[] = [];
+    im.onMessage((e) => events.push(e));
+    im.onGroupWindowMessage((e) => windowEntries.push(e));
+    await connect();
+    windowEntries.length = 0;
+
+    expect(im.routesOwnerDmCard('g/-100200')).toBe(true);
+    expect(im.routesOwnerDmCard('g/-100200/42')).toBe(true);
+    expect(im.routesOwnerDmCard('111')).toBe(false);
+
+    api.pushUpdates([
+      groupMessage({ text: '看一下这份 PDF', fromId: 111, messageId: 95, mentionBot: true }),
+    ]);
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    windowEntries.length = 0;
+
+    const lane = events[0].senderId;
+    const callOffset = api.calls.length;
+    const turn = im.beginOutboundTurn(lane);
+    const handle = await im.startStreamingText(lane, '⚙️ 工作中 · 1 项 · 0s', { turn });
+
+    const groupSendBefore = api.calls.slice(callOffset).filter(
+      (c) => (c.method === 'sendMessage' || c.method === 'sendRichMessage') && String(c.params.chat_id) === '-100200',
+    );
+    expect(groupSendBefore).toHaveLength(1);
+
+    for (const tool of ['WebFetch', 'Bash']) {
+      await im.sendInteractiveCard(
+        lane,
+        { title: `授权 ${tool}`, body: `运行 ${tool}？`, buttons: [{ id: 'allow', label: '允许' }] },
+        { deliverToOwnerDm: true, ownerDmNote: '群聊里的任务需要你授权。', ownerDmSourceMessageId: events[0].messageId },
+      );
+      handle.replace(`⚙️ 工作中 · 1 项 · 2s\n> ⏳ 等待授权 · 需要你确认`);
+    }
+
+    const dmCards = api.calls.slice(callOffset).filter((c) => c.method === 'sendMessage' && String(c.params.chat_id) === '111');
+    expect(dmCards).toHaveLength(2);
+    expect(String(dmCards[0]!.params.text)).toContain('https://t.me/c/200/95');
+
+    await handle.finalize('最终总结：PDF 核心结论已整理完成。');
+    im.endOutboundTurn(turn);
+
+    const groupFinalSends = api.calls.slice(callOffset).filter(
+      (c) => (c.method === 'sendMessage' || c.method === 'sendRichMessage') && String(c.params.chat_id) === '-100200',
+    );
+    expect(groupFinalSends).toHaveLength(2);
+    expect(groupFinalSends[1]!.params.reply_parameters).toEqual({
+      message_id: 95,
+      allow_sending_without_reply: true,
+    });
+    expect(api.calls.slice(callOffset).filter((c) => c.method === 'deleteMessage' && String(c.params.chat_id) === '-100200')).toHaveLength(1);
+    expect(windowEntries.map((e) => e.text)).toEqual(['最终总结：PDF 核心结论已整理完成。']);
   });
 });

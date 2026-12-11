@@ -11,9 +11,6 @@ const MAX_PENDING_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_REQUESTS = 256;
 const MAX_ACTIVE_RESPONSE_CALLS = 256;
 const MAX_RESPONSE_ARGUMENT_BYTES = 16 * 1024 * 1024;
-// The desktop proxy's upstream socket timeout is ten minutes. Keep mappings strictly longer so
-// no request that can still be live is evicted, while failed/cancelled requests are eventually
-// reclaimed instead of exhausting the bounded map for the rest of the process lifetime.
 const PENDING_REQUEST_TTL_MS = 15 * 60 * 1000;
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -36,8 +33,6 @@ function stringifyInput(value: unknown): string {
 
 const MAX_DIAGNOSTIC_FIELDS = 8;
 const MAX_DIAGNOSTIC_CALL_ID_LENGTH = 256;
-// Field names are model text and may themselves carry user data, so only names that describe
-// where a model put its tool input are logged verbatim.
 const DIAGNOSTIC_FIELD_NAMES = new Set([
   'input', 'code', 'patch', 'command', 'cmd', 'script', 'source', 'content', 'text', 'arguments', 'args',
 ]);
@@ -46,11 +41,6 @@ function jsonType(value: unknown): string {
   return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
 }
 
-/**
- * Describes arguments that are not a `{input:string}` envelope for the malformed-call
- * diagnostic: top-level field names, JSON types and lengths only. Argument text never reaches
- * the log, and field names outside the fixed diagnostic set are redacted.
- */
 function describeArgumentsShape(argumentsText: unknown): Record<string, unknown> {
   if (typeof argumentsText !== 'string') return { shape: 'missing-arguments' };
   const base = { argumentsLength: argumentsText.length };
@@ -78,28 +68,11 @@ function describeArgumentsShape(argumentsText: unknown): Record<string, unknown>
   };
 }
 
-/**
- * Item ids are dialect-coupled. Codex >=0.152 stamps a `<kind>_<uuid7>` id on every input item
- * it replays, and a Responses upstream rejects an item whose id prefix disagrees with its type
- * (`Invalid 'input[n].id' ... Expected an ID that begins with 'fc'`). Flipping an item to the
- * function dialect therefore has to flip its id prefix too.
- */
 const CUSTOM_TO_FUNCTION_ID_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ['ctco_', 'fco_'],
   ['ctc_', 'fc_'],
 ];
 
-/**
- * Rewrites one adapted item's id for the function dialect.
- *
- * Ids already in the function dialect are left untouched: the upstream minted them, so it is the
- * authority on what it accepts, and `fc` is the prefix its own validator asks for. An id that is
- * in neither dialect is dropped rather than forwarded — omitting `id` is exactly what Codex did
- * before 0.152 and every Responses upstream accepts it, so a future Codex prefix we do not know
- * about degrades to a missing id instead of failing the whole request. The
- * `codexExecFunctionAdapter` e2e enforces this invariant against the pinned binary so a new
- * prefix surfaces on the next bump instead of in production.
- */
 function adaptItemId(item: Record<string, unknown>): Record<string, unknown> {
   const id = item.id;
   if (typeof id !== 'string') return item;
@@ -112,18 +85,8 @@ function adaptItemId(item: Record<string, unknown>): Record<string, unknown> {
   return next;
 }
 
-/**
- * Legacy histories (Pi / chat-completions bridges) minted the tool item `id` from the invocation's
- * `call_...` id (issue #4023, `Invalid 'input[5].id': 'call_00_…'. Expected an ID that begins with 'ctc'`).
- * Other saved histories contain tool items with message-shaped `msg_...` ids (issue #9645).
- * These known shapes are rewritten to the target dialect instead of being forwarded and rejected.
- * The suffix is kept; invocation pairing remains in the unchanged `call_id`.
- */
 const LEGACY_TOOL_ITEM_ID_PREFIXES = ['call_', 'msg_'] as const;
 
-/** Repair only known dialect mismatches; opaque provider ids and absent ids stay intact.
- * `call_id` identifies the invocation/result pair and must never be rewritten.
- */
 function normalizeToolItemId(item: Record<string, unknown>): Record<string, unknown> {
   const prefixes: readonly [string, string] | null = item.type === 'custom_tool_call' ? ['fc_', 'ctc_']
     : item.type === 'custom_tool_call_output' ? ['fco_', 'ctco_']
@@ -134,16 +97,9 @@ function normalizeToolItemId(item: Record<string, unknown>): Record<string, unkn
   const from = id.startsWith(prefixes[0]) ? prefixes[0]
     : LEGACY_TOOL_ITEM_ID_PREFIXES.find(prefix => id.startsWith(prefix));
   if (from === undefined) return item;
-  // Prefix repair can grow a valid 64-character msg_ output into a 65-character ctco_ id.
-  // Apply the existing stable wire limit after rewriting, including SSE item references.
   return { ...item, id: shortenResponsesItemId(prefixes[1] + id.slice(from.length)) };
 }
 
-/**
- * Repair legacy histories on the wire, including tool-less compact requests and native-custom
- * routes. Do not rewrite the rollout, tool payloads, opaque compaction blobs or unrelated ids.
- * Return null for an unchanged body, following the proxy request-transform contract.
- */
 export function normalizeResponsesToolItemIds(body: unknown): Record<string, unknown> | null {
   if (!isObject(body) || !Array.isArray(body.input)) return null;
   let changed = false;
@@ -153,13 +109,10 @@ export function normalizeResponsesToolItemIds(body: unknown): Record<string, unk
     if (next !== item) changed = true;
     return next;
   });
-  // item_reference ids address server-owned stored items, not local payloads. Keep them opaque.
   return changed ? { ...body, input } : null;
 }
 
-/** SSE argument events reference the output item, not the invocation's call_id. */
 function customToolEvent(event: Record<string, unknown>): Record<string, unknown> {
-  // Use the item's rules for references too, including legacy msg_ / call_ responses.
   const item = normalizeToolItemId({ type: 'custom_tool_call', id: event.item_id });
   return item.id !== event.item_id ? { ...event, item_id: item.id } : event;
 }
@@ -191,22 +144,9 @@ interface AdaptedCall {
 type CompletedInput = { spec: ChatBridgeToolSpec; input: string };
 
 export interface ResponsesCustomToolFunctionAdapterOptions {
-  /** Receives one shape-only WARN per adapted call whose arguments are not `{input:string}`. */
   logger?: Pick<ChatBridgeLogger, 'warn'>;
 }
 
-/**
- * Restores one adapted upstream response to the Responses custom-tool dialect.
- *
- * SSE frames may split UTF-8, JSON, and parallel function arguments across chunks, so `pending`
- * holds incomplete framing while `calls` tracks each output index until its matching done event.
- * Non-streaming JSON is buffered until EOF. Oversized buffers fail explicitly. Every adapted call is
- * restored as a custom tool call, never passed through as a function call Codex would execute
- * under the wrong protocol. Arguments that are not a `{input:string}` envelope become the raw
- * custom input, as in the Anthropic bridge and the upstream repair: the tool handles them like any
- * other input (typically returning an error the model can act on) instead of the whole response
- * failing.
- */
 class CustomToolResponseTransform extends Transform {
   private readonly decoder = new TextDecoder();
   private readonly calls = new Map<number, AdaptedCall>();
@@ -228,21 +168,12 @@ class CustomToolResponseTransform extends Transform {
 
   private restoreInput(argumentsText: unknown, spec: ChatBridgeToolSpec, callId: unknown): string {
     const input = unwrapFreeformToolInput(argumentsText);
-    // A real envelope's input is strictly shorter than its JSON text, so the shared unwrapper
-    // returns the text itself (or '' when it is missing) exactly when it fell back.
     if (typeof argumentsText === 'string' && input !== argumentsText) return input;
     this.reportMalformedArguments(argumentsText, spec, callId);
     return input;
   }
 
-  /**
-   * One shape-only WARN per malformed call. SSE restores the same call again from
-   * output_item.done and the terminal response, so reports are keyed by call_id. Calls carried
-   * only by output_item.done never become active and escape the active-call and argument limits,
-   * so reports and remembered ids stop at the same per-response bound, with one summary line.
-   */
   private reportMalformedArguments(argumentsText: unknown, spec: ChatBridgeToolSpec, callId: unknown): void {
-    // Call through the logger so methods that depend on their receiver keep it.
     const logger = this.logger;
     if (!logger?.warn) return;
     const id = typeof callId === 'string' && callId.length <= MAX_DIAGNOSTIC_CALL_ID_LENGTH ? callId : undefined;
@@ -443,7 +374,6 @@ class CustomToolResponseTransform extends Transform {
     )).join('');
   }
   private drainFrames(): void {
-    // Keep the incomplete tail in `pending`; only complete SSE frames are safe to rewrite.
     for (;;) {
       const lf = this.pending.indexOf('\n\n');
       const crlf = this.pending.indexOf('\r\n\r\n');
@@ -473,7 +403,6 @@ class CustomToolResponseTransform extends Transform {
         this.drainFrames();
         if (this.pending) this.push(this.rewriteFrame(this.pending, ''));
       } else {
-        // A JSON response has no stable item boundary before EOF, so rewrite it as one document.
         const parsed = JSON.parse(this.pending) as unknown;
         const rewritten = this.rewriteEvent({ type: 'response.completed', response: parsed });
         this.push(JSON.stringify(rewritten?.[0]?.response ?? parsed));
@@ -489,14 +418,12 @@ class CustomToolResponseTransform extends Transform {
 export interface ResponsesCustomToolFunctionAdapter {
   adaptRequest(body: unknown, requestId: number): unknown | null;
   adaptedFunctionNames(requestId: number): ReadonlySet<string> | undefined;
-  /** Idempotently release request-scoped response metadata after the request settles. */
   releaseResponse(requestId: number): void;
   createResponseTransform(requestId: number, response: {
     contentType: string; contentEncoding: string;
   }): Transform | null;
 }
 
-/** Symmetric adapter for Responses providers that only accept function tools. */
 export function createResponsesCustomToolFunctionAdapter(
   customToolNames: readonly string[],
   options: ResponsesCustomToolFunctionAdapterOptions = {},

@@ -1,9 +1,3 @@
-/**
- * chat-data-localization F5：messageService 切层为 IPC（HTTP → IPC）。
- *
- * 函数签名与原 HTTP 版完全一致——上层调用零改动。
- */
-
 import type { AgentMeta, Message, MessageRole } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
@@ -35,6 +29,7 @@ export async function estimatedSessionValue(
   options?: { includeBreakdown?: boolean; clientId?: string },
 ): Promise<{
   costBreakdown?: import('@cindy/maker-shared/usage-cost-details').UsageCostRow[];
+  recordedTaskTokens?: number;
   totalValueMoney?: RegionalMoney | null;
   totalValueUsd?: number;
   entries: Array<{
@@ -72,11 +67,6 @@ export async function create(
     content: unknown;
     toolUseId?: string;
     createdAt?: string;
-    /**
-     * SDK 元信息（仅 cc 来源消息有）。可省略——renderer 当前调用方
-     * 在不知道 SDK 字段时（比如 mid-turn 抢救 assistant 流式累积）传 undefined，
-     * 由 main agentManager 在 SDK echo 路径上独立写入完整 cc 消息。
-     */
     agentMeta?: AgentMeta | null;
   },
 ): Promise<Message> {
@@ -107,11 +97,6 @@ export async function updateContent(
   }
 }
 
-/**
- * error-tail-banner:忽略(dismiss)一条 role='error' 行。main 侧读原 content 后
- * merge dismissed:true 写回 —— 不要在 renderer 用解析后的展示字段重建 content
- * (会丢 sdkError 等未透传字段)。
- */
 export async function dismissError(
   sessionId: string,
   clientId: string,

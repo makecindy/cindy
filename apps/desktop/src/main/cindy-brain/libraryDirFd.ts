@@ -1,12 +1,3 @@
-/**
- * Custom Library first-create: mkdir/open/meta stay on a held parent directory
- * fd. Darwin uses a fixed /usr/bin/perl mkdirat/openat helper (SYS_mkdirat=475,
- * SYS_openat=463 from MacOSX.sdk sys/syscall.h). Linux uses /proc/self/fd.
- * Windows uses the same PowerShell NtCreateFile helper: FILE_OPEN_IF dirs and
- * FILE_CREATE meta from the inherited parent handle. Missing helpers fail
- * closed before any mutation. No path mkdir fallback. Segments are
- * fixed/validated names, never concatenated user paths.
- */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -205,7 +196,6 @@ function linuxInit(parentFd: number, ghostId: string, metaJson: string): CustomT
       try {
         fs.closeSync(fd);
       } catch {
-        /* always close helper fds */
       }
     }
   }
@@ -341,7 +331,6 @@ function extractJsonValue(source: string, from: number): { json: string; end: nu
   return null;
 }
 
-/** Existing-open helper payload: `OK` + complete JSON value(s), or `MISSING`. Pretty or compact. */
 export function parseExistingStdout(text: string): CustomExistingResult {
   const body = text.replace(/^\uFEFF/, '');
   const trimmed = body.replace(/^\s+/, '');
@@ -471,13 +460,11 @@ function linuxOpenExisting(parentFd: number, ghostId: string): CustomExistingRes
       try {
         fs.closeSync(fd);
       } catch {
-        /* always close */
       }
     }
   }
 }
 
-/** Read an already-initialized custom library from the held parent fd. Never mkdir. */
 export async function openExistingCustomLibrary(req: {
   parentFd: number;
   ghostId: string;
@@ -508,15 +495,9 @@ function windowsPowerShellPath(): string | null {
   }
 }
 
-/** Staging leftovers from atomicWrite (`uuid.tmp`) and streams (`uuid.stream`). Not unique originals. */
 export const PROVABLE_STAGING_NAME =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(tmp|stream)$/i;
 
-/**
- * Age + empty streams Map cannot prove uuid.tmp/.stream are garbage:
- * atomicWrite/stream may have fsynced a complete unique payload before rename.
- * Diagnostic list only. No unlink. P2_tmp UNRESOLVED.
- */
 export function listProvableStagingOnLinux(
   parentFd: number,
   ghostId: string,
@@ -548,7 +529,6 @@ export function listProvableStagingOnLinux(
       try {
         fs.closeSync(fd);
       } catch {
-        /* always close */
       }
     }
   }

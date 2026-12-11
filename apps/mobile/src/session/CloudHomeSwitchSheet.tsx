@@ -1,8 +1,3 @@
-/**
- * 手机上更换伙伴的主力电脑（docs/product-rules/cloud-companions.md §3.1）：主力电脑在线时，经 device-link
- * 读那台电脑视角下可接手的电脑，选中后请它交出（与桌面同一条路径，交出前同步对话与资料）。伙伴还在回复时
- * 可以等这一轮结束或停止后再换。主力电脑版本较旧或连不上时只说明原因；离线时由离线页面「换一台电脑继续」。
- */
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -39,10 +34,8 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
   name: string;
   homeDeviceId: string;
   homeName: string;
-  /** This phone (never a target). */
   selfDeviceId?: string | null;
   onMoved: (target: CompanionCloudRemoteTarget) => void;
-  /** The companion's main computer as the server has it now. */
   readHome: () => Promise<string | null>;
 }) {
   const { t } = useTranslation();
@@ -81,9 +74,6 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
       result = parseCompanionCloudRemoteActionResult(await invoke(homeDeviceId, COMPANION_CLOUD_HAND_OVER_CHANNEL,
         whenBusy ? [botId, target.deviceId, { whenBusy }] : [botId, target.deviceId]));
     } catch {
-      // The hand-over can take minutes (the phone often goes to the background meanwhile): a lost
-      // answer may still have moved it, so show where the server says it runs now (cloud-companions.md).
-      // Only a read naming the target is a success; a failed read keeps the failure.
       const now = await readHome().catch(() => undefined);
       result = now === target.deviceId ? { ok: true as const }
         : typeof now === 'string' && now !== homeDeviceId ? { ok: false as const, code: 'HOME_CONFLICT' }

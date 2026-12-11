@@ -1,32 +1,13 @@
-/**
- * mediaTransfer.test.ts — device-link OSS 中转 client 的传输编排契约。
- * ---------------------------------------------------------------------------
- * mock electron net.fetch + globalThis.fetch + serverApiClient.serverApiFetch + fs,只验编排:
- *   - 上传:小文件整体 PUT(ArrayBuffer body,带 Content-Length)/ 大文件流式 PUT(ReadableStream + duplex half)
- *   - presign 走 serverApiFetch、OSS PUT 走 undici(globalThis.fetch)、OSS GET 走 net.fetch(绝对 URL)
- *   - OSS PUT 的传输栈回退:undici 网络层失败 → Electron net.fetch 重试一次
- *   - 下载整文件 / range 流式(206 不当错误,透传原始 Response)
- *   - delete 失败被吞(best-effort 清理,不阻断主流程)
- *   - ext / mime 推断
- *
- * 两个 fetch 分开 mock:PUT 与 GET 走的是不同网络栈(undici 不吃系统代理,
- * Electron net 吃),把它们混成一个 mock 就测不出回退是否真的换了栈。
- */
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { PassThrough, Readable, addAbortSignal } from 'node:stream';
 
-/** Electron net.fetch(Chromium 网络栈):OSS GET / range,以及 PUT 的回退跳。 */
 const netFetchMock = vi.hoisted(() => vi.fn());
-/** globalThis.fetch(Node undici):OSS PUT 主路径。 */
 const undiciFetchMock = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => ({ net: { fetch: netFetchMock } }));
 vi.mock('../agentNetDeviceDirectory.js', () => ({ readCurrentDeviceDirectory: vi.fn() }));
-// The API assembly imports these modules statically. Media requests never read
-// device-management secrets or enumerate devices; fail if that boundary changes.
 vi.mock('../agentNetRuntime.js', () => ({
   agentNetClientForRelay: () => { throw new Error('unexpected device-management runtime'); },
-  // The API assembly registers the device-list reader at load; registering reads nothing.
   useDeviceLinkDeviceList: () => {},
 }));
 vi.mock('../../appSessionState.js', () => ({
@@ -48,7 +29,6 @@ vi.mock('../../appCapabilities.js', () => ({
   requireAppCapability: vi.fn(),
 }));
 
-// presign 经 deviceLinkApi 发往当前中转;未启用自建中转时即官方清单里的 device-link 地址。
 vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: () => 'http://relay.test:3335',
 }));
@@ -91,7 +71,6 @@ const GET_PATH = '/api/device-link/media/presign-get';
 const DEL_PATH = '/api/device-link/media';
 const KEY = 'cindy/device-link/user-aaa/uuid.png';
 
-/** 默认 presign 路由:put→putUrl/key、get→getUrl、delete→deleted。 */
 function wirePresign() {
   apiFetch.mockImplementation(async (path: string) => {
     if (path === PUT_PATH) return { putUrl: 'https://oss.example/put', key: KEY, expiresAt: 'x' };
@@ -107,7 +86,6 @@ function okPut() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // 传输栈记忆跨用例泄漏会让"先走哪条栈"的断言互相污染。
   __testing.electronNetPreferredHosts.clear();
   wirePresign();
   renameMock.mockResolvedValue(undefined);
@@ -116,8 +94,6 @@ beforeEach(() => {
 });
 afterEach(() => installAgentNetMediaBackend(null));
 
-// Gap: the legacy orchestration tests did not run the installed V2 media port. Preserve the public
-// mediaTransfer entry and ensure neither encrypted traffic nor encrypted-only failures use a legacy presign.
 it('uploads through the encrypted backend and never requests a legacy object URL', async () => {
   const backend: AgentNetMediaBackend = { guard: () => () => {}, available: () => true, cacheScope: () => 'test',
     async upload(size, contentType, read) {
@@ -139,7 +115,6 @@ it('rejects legacy media before fetching a presign when encrypted-only is requir
   expect(apiFetch).not.toHaveBeenCalled(); expect(netFetchMock).not.toHaveBeenCalled(); expect(undiciFetchMock).not.toHaveBeenCalled();
 });
 
-// docs/self-hosted-relay-plan.md §7:共享任务附件的成员授权在官方服务,走自建中转时不能向中转换地址。
 describe('走自建中转时的对象路由', () => {
   const relay = {
     baseUrl: 'http://192.168.1.20:47820', credential: 'relay-credential', role: 'member' as const,
@@ -175,7 +150,6 @@ describe('uploadLocalFile — 小文件整体 PUT', () => {
 
   it('presign-put 带 size/ext/contentType + relay baseUrl,PUT body 为 ArrayBuffer + Content-Length + acl:private', async () => {
     const r = await uploadLocalFile('/tmp/a.png');
-    // presign 走 relay base URL
     expect(apiFetch).toHaveBeenCalledWith(
       PUT_PATH,
       expect.objectContaining({
@@ -193,10 +167,8 @@ describe('uploadLocalFile — 小文件整体 PUT', () => {
     expect(init.method).toBe('PUT');
     expect(init.body).toBeInstanceOf(ArrayBuffer);
     expect(init.duplex).toBeUndefined();
-    // Content-Length 不手动设(undici 自动计算;手动设无意义且历史上撞过 Chromium net.fetch 限制)
     expect(init.headers['Content-Length']).toBeUndefined();
     expect(init.headers['Content-Type']).toBe('image/png');
-    // 隐私关键:device-link 媒体对象一律 private(canonical header,与 server signPutUrl 签名一致)
     expect(init.headers['x-oss-object-acl']).toBe('private');
     expect(r).toEqual({
       key: KEY,
@@ -266,7 +238,6 @@ describe('uploadLocalFile — 小文件整体 PUT', () => {
     expect(undiciFetchMock).toHaveBeenCalledTimes(1);
     expect(netFetchMock).not.toHaveBeenCalled();
     expect(apiFetch.mock.calls.map(([path]) => path)).toEqual([PUT_PATH, DEL_PATH]);
-    // Already cancelled: nothing is presigned or sent.
     apiFetch.mockClear();
     undiciFetchMock.mockClear();
     await expect(uploadLocalFile('/tmp/a.png', { signal: abort.signal })).rejects.toThrow();
@@ -284,7 +255,6 @@ describe('uploadLocalFile — 小文件整体 PUT', () => {
     abort.abort();
     await expect(upload).rejects.toThrow('UPLOAD_CANCELLED');
     expect(undiciFetchMock).not.toHaveBeenCalled();
-    // A cancelled PUT does not wait for the (possibly hanging) delete; the delete itself is bounded.
     apiFetch.mockClear();
     apiFetch.mockImplementation((path: string) =>
       path === PUT_PATH
@@ -323,8 +293,6 @@ describe('uploadLocalFile — 小文件整体 PUT', () => {
 });
 
 describe('uploadLocalFile — bounded snapshots', () => {
-  // #6530 / r4322420399, unit: the OSS entry must classify pathless local fd denials,
-  // unlike fetch failures. Existing source-error tests cover EIO, not permission recovery.
   it.each(['buffer', 'bounded-stream', 'large-stream'] as const)(
     'returns a safe access error for a pathless %s source denial', async mode => {
       const size = mode === 'large-stream' ? __testing.STREAM_THRESHOLD + 1 : 100;
@@ -427,7 +395,6 @@ describe('uploadLocalFile — 流式上传取消', () => {
   it('取消时等源文件流真正关闭后才返回(Windows 删除暂存目录前文件必须已关闭)', async () => {
     const size = __testing.STREAM_THRESHOLD + 1;
     statMock.mockResolvedValue({ isFile: () => true, size });
-    // Slow close, like a busy disk: a caller that settles early would observe `closed === false`.
     const source = new Readable({
       read() {
         this.push(Buffer.alloc(1024, 1));
@@ -459,7 +426,6 @@ describe('uploadLocalFile — 小文件预读取消', () => {
   it('预读卡在慢盘时取消 → 立即停止读取,等读流关闭后返回,不发 PUT', async () => {
     statMock.mockResolvedValue({ isFile: () => true, size: 100 });
     let source!: Readable;
-    // A read that never completes, honouring the signal the way fs streams do.
     createReadStreamMock.mockImplementation((_path: string, options: { signal?: AbortSignal }) => {
       source = new Readable({
         read() {},
@@ -486,7 +452,6 @@ describe('uploadLocalFile — 换栈重试后取消', () => {
   it('等所有尝试打开过的源文件流都关闭后才返回', async () => {
     const size = __testing.STREAM_THRESHOLD + 1;
     statMock.mockResolvedValue({ isFile: () => true, size });
-    // The first attempt's stream closes more slowly than the retry's.
     const slowSource = (closeMs: number) =>
       new Readable({
         read() {
@@ -503,7 +468,6 @@ describe('uploadLocalFile — 换栈重试后取消', () => {
       opened.push(source);
       return source;
     });
-    // undici fails at the network layer → retry via Electron net, which the user cancels.
     undiciFetchMock.mockRejectedValue(new TypeError('fetch failed'));
     const abort = new AbortController();
     netFetchMock.mockImplementation(
@@ -527,7 +491,6 @@ describe('uploadLocalFile — 大文件流式 PUT', () => {
   it('超阈值 → body 为 ReadableStream + duplex half,不读进内存', async () => {
     const size = __testing.STREAM_THRESHOLD + 1;
     statMock.mockResolvedValue({ isFile: () => true, size });
-    // 用复用的 1 MiB chunk 产出阈值+1 字节，避免测试自身分配 64 MiB 连续 Buffer。
     const chunk = Buffer.alloc(1024 * 1024, 0x62);
     createReadStreamMock.mockImplementation(() =>
       Readable.from(
@@ -540,7 +503,7 @@ describe('uploadLocalFile — 大文件流式 PUT', () => {
     );
     undiciFetchMock.mockImplementation(drainingPut);
     const result = await uploadLocalFile('/tmp/big.mp4');
-    expect(readFileMock).not.toHaveBeenCalled(); // 流式不读全文件
+    expect(readFileMock).not.toHaveBeenCalled();
     const [, init] = undiciFetchMock.mock.calls[0];
     expect(init.body).toBeInstanceOf(ReadableStream);
     expect(init.duplex).toBe('half');
@@ -550,13 +513,7 @@ describe('uploadLocalFile — 大文件流式 PUT', () => {
   });
 });
 
-/**
- * 回归:被控端在代理 / 分流网络里,undici 直连 OSS 全挂而 Electron net 能通,
- * 导致手机端所有 OSS 中转预览(PDF / 图片原图 / 视频 / 导出分享)只回一句裸
- * 'TypeError: fetch failed'。PUT 因此必须能换栈重试,并把 cause 展开出来。
- */
 describe('putBytesToOss — 传输栈回退', () => {
-  /** 带签名 query 的 presign URL:用于确认错误串不外泄可复用的上传凭证。 */
   const SIGNED_PUT_URL =
     'https://oss-cn-hangzhou.example/bucket/obj.png?OSSAccessKeyId=AK-TEST&Signature=SECRET-SIG';
 
@@ -584,10 +541,8 @@ describe('putBytesToOss — 传输栈回退', () => {
     const [url, init] = netFetchMock.mock.calls[0];
     expect(url).toBe('https://oss.example/put');
     expect(init.method).toBe('PUT');
-    // ACL header 与签名绑定:回退跳必须照带,否则 OSS 只会 403,不会静默降级成公开对象。
     expect(init.headers['x-oss-object-acl']).toBe('private');
     expect(init.body).toBeInstanceOf(ArrayBuffer);
-    // 上传最终成功,不该顺手把对象删掉。
     expect(apiFetch).not.toHaveBeenCalledWith(DEL_PATH, expect.anything());
   });
 
@@ -604,7 +559,6 @@ describe('putBytesToOss — 传输栈回退', () => {
 
     expect(message).toContain('ETIMEDOUT');
     expect(message).toContain('net::ERR_PROXY_CONNECTION_FAILED');
-    // 这条会原样显示在手机预览页:host、地址族与完整 cause 链只进主进程日志。
     expect(message).not.toContain('oss-cn-hangzhou.example');
     expect(message).not.toContain('10.0.0.1');
     expect(message).not.toContain('SECRET-SIG');
@@ -612,8 +566,6 @@ describe('putBytesToOss — 传输栈回退', () => {
   });
 
   it('happy-eyeballs 的 AggregateError → 可见串仍给出地址族的真实 errno', async () => {
-    // undici 开着 autoSelectFamily 时,每个地址族的 errno 只存在于聚合分支里,
-    // 只沿 cause 链找会退化成一句没信息量的 NETWORK_ERROR。
     const undiciErr = new TypeError('fetch failed');
     undiciErr.cause = new AggregateError([
       Object.assign(new Error('connect ECONNREFUSED 10.0.0.1:443'), { code: 'ECONNREFUSED' }),
@@ -637,7 +589,7 @@ describe('putBytesToOss — 传输栈回退', () => {
     expect(undiciFetchMock).toHaveBeenCalledTimes(1);
 
     await uploadLocalFile('/tmp/b.png');
-    expect(undiciFetchMock).toHaveBeenCalledTimes(1); // 第二次没再碰 undici
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
     expect(netFetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -648,7 +600,6 @@ describe('putBytesToOss — 传输栈回退', () => {
     const firstStamp = __testing.electronNetPreferredHosts.get('oss.example');
     expect(firstStamp).toBeTypeOf('number');
 
-    // 记忆有效期内再传若干次,时间戳必须保持首次回退那一刻。
     await uploadLocalFile('/tmp/b.png');
     await uploadLocalFile('/tmp/c.png');
 
@@ -656,8 +607,6 @@ describe('putBytesToOss — 传输栈回退', () => {
   });
 
   it('记忆命中的 Electron 跳被 HTTP 拒绝 → 仍回落 undici,并清掉这条记忆', async () => {
-    // 记忆只是顺序优化,不该让结果比默认顺序更糟:Electron 是"对自定义 header
-    // 不可靠"的那条,它的 403 不能当最终结论,否则环境一变就卡到 TTL 到期。
     __testing.electronNetPreferredHosts.set('oss.example', Date.now());
     netFetchMock.mockResolvedValue({ ok: false, status: 403, text: async () => '<Error/>' });
     undiciFetchMock.mockResolvedValue({ ok: true, status: 200, text: async () => '' });
@@ -671,8 +620,6 @@ describe('putBytesToOss — 传输栈回退', () => {
   });
 
   it('记忆命中跳被拒 + 默认栈网络失败 → 可见串只留 errno,不混入中间态的 HTTP 码', async () => {
-    // 那一跳的 403 是"已判定不可信、已换栈"的中间态;混进可见串会把人往权限
-    // 方向带,而真正卡住的是后面这跳的网络故障。
     __testing.electronNetPreferredHosts.set('oss.example', Date.now());
     netFetchMock.mockResolvedValue({ ok: false, status: 403, text: async () => '' });
     const undiciErr = new TypeError('fetch failed');
@@ -700,9 +647,6 @@ describe('putBytesToOss — 传输栈回退', () => {
     );
   });
 
-  // 海外加速兜底:presign-put 可选返回 accelerateUrl(同一 bucket/key)。只有普通地址两栈都因
-  // 网络层失败才换加速线路;HTTP 拒绝不换(加速解决不了签名/权限,还要多付加速流量费),
-  // 没有或无效的 accelerateUrl 时调用序列与原来完全一致。
   it.each([
     { name: '普通地址网络失败 → 加速地址成功', accelerateUrl: 'https://bucket.oss-accelerate.example/obj.png?Signature=ACC', normal: 'network', outcome: 'ok',
       calls: ['undici https://oss.example/put', 'electron-net https://oss.example/put', 'undici https://bucket.oss-accelerate.example/obj.png?Signature=ACC'] },
@@ -723,7 +667,6 @@ describe('putBytesToOss — 传输栈回退', () => {
     const seen: string[] = [];
     const route = (transport: string) => async (url: string, init: RequestInit) => {
       seen.push(`${transport} ${url}`);
-      // 加速地址与普通地址是同一份签名契约:ACL 头照带,body 复用同一份字节。
       expect((init.headers as Record<string, string>)['x-oss-object-acl']).toBe('private');
       expect(init.body).toBeInstanceOf(ArrayBuffer);
       if (url === accelerateUrl) return { ok: true, status: 200, text: async () => '' };
@@ -745,8 +688,6 @@ describe('putBytesToOss — 传输栈回退', () => {
   });
 
   it('写入记忆时顺手清掉过期条目,长跑进程不会攒下一堆一次性 host', async () => {
-    // 清理原本只在"再次命中同一 host"时发生,多 region / 多 bucket 场景下这张
-    // 表会在 main 进程整个生命周期里只增不减。
     __testing.electronNetPreferredHosts.set(
       'stale-1.example',
       Date.now() - __testing.TRANSPORT_PREFERENCE_TTL_MS - 1,
@@ -783,7 +724,7 @@ describe('putBytesToOss — 传输栈回退', () => {
 
     await uploadLocalFile('/tmp/a.png');
 
-    expect(netFetchMock).toHaveBeenCalledTimes(1); // 记忆让它先试 Electron net
+    expect(netFetchMock).toHaveBeenCalledTimes(1);
     expect(undiciFetchMock).toHaveBeenCalledTimes(1);
     expect(__testing.electronNetPreferredHosts.has('oss.example')).toBe(false);
   });
@@ -810,9 +751,7 @@ describe('putBytesToOss — 传输栈回退', () => {
 
     const r = await uploadLocalFile('/tmp/big.mp4');
 
-    // 两跳各开一次流:流只能消费一次,回退不重开就会传 0 字节还算出错误摘要。
     expect(createReadStreamMock).toHaveBeenCalledTimes(2);
-    // 被放弃的那条必须关掉,否则每次换栈上传都漏一个 fd。
     expect(opened[0].destroyed).toBe(true);
     expect(r.size).toBe(size);
     expect(r.sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -821,7 +760,6 @@ describe('putBytesToOss — 传输栈回退', () => {
   it('源流异步读盘失败 → 不换栈重试,原样抛源错误(不埋进两栈汇总里)', async () => {
     const size = __testing.STREAM_THRESHOLD + 1;
     statMock.mockResolvedValue({ isFile: () => true, size });
-    // 真实的 createReadStream 失败是异步 'error' 事件,不在调用点 throw。
     createReadStreamMock.mockImplementation(
       () =>
         new Readable({
@@ -836,7 +774,6 @@ describe('putBytesToOss — 传输栈回退', () => {
 
     expect(netFetchMock).not.toHaveBeenCalled();
     expect(createReadStreamMock).toHaveBeenCalledTimes(1);
-    // 本地故障也要清掉已 presign 的对象。
     expect(apiFetch).toHaveBeenCalledWith(
       DEL_PATH,
       expect.objectContaining({ method: 'DELETE', body: { key: KEY } }),
@@ -946,12 +883,6 @@ describe('downloadToFile — 原子完整性校验', () => {
   });
 });
 
-/**
- * 回归(2026-10-31):手机发来的附件取件卡在 presign / OSS 响应上永不结束,被控端一直不回复;
- * 手机超时后只能当作「结果未知」反复重发,任务的第一条消息始终进不去。首次数据前必须在
- * 最短的 15s 等待窗口内以带码错误结束(上层据此回 DEVICE_LINK_MEDIA_TRANSFER_FAILED),
- * 但只要数据还在到,就不能按总耗时截断大附件。
- */
 describe('downloadToFile — 无进展超时', () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
   afterEach(() => vi.useRealTimers());
@@ -1002,7 +933,6 @@ describe('downloadToFile — 无进展超时', () => {
     netFetchMock.mockResolvedValueOnce({
       ok: true,
       status: 200,
-      // 每 10s 到一个字节,总计 40s:每段都短于无进展上限,总时长远超它。
       body: new ReadableStream({
         pull: (c) =>
           new Promise<void>((resolve) =>
@@ -1100,7 +1030,7 @@ describe('openMediaStream — range 流式', () => {
     const [url, init] = netFetchMock.mock.calls[0];
     expect(url).toBe('https://oss.example/get');
     expect(init.headers['Range']).toBe('bytes=0-1023');
-    expect(out).toBe(resp); // 原样透传
+    expect(out).toBe(resp);
   });
 
   it('无 Range → 整文件 GET,不带 Range 头', async () => {
@@ -1194,7 +1124,6 @@ describe('integrity regression coverage', () => {
     });
 
     await expect(uploadLocalFile('/tmp/source-error.mp4')).rejects.toThrow('source read failed');
-    // 源流打不开是本机故障,换传输栈重试没有意义。
     expect(netFetchMock).not.toHaveBeenCalled();
     expect(apiFetch).toHaveBeenCalledWith(
       DEL_PATH,
@@ -1213,12 +1142,10 @@ describe('integrity regression coverage', () => {
   });
 });
 
-/** 像 undici / Chromium 那样把流式 body 抽干后回 200(不抽干 counter 不会 flush)。 */
 async function drainingPut(_url: string, init: RequestInit) {
   if (init.body instanceof ReadableStream) {
     const reader = init.body.getReader();
     while (!(await reader.read()).done) {
-      /* drain */
     }
   }
   return { ok: true, status: 200, text: async () => '' };

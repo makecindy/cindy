@@ -43,7 +43,6 @@ import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 
 export const APP_DEFAULT_MODEL_GROUP_ID_PREFIX = 'model-group:';
-/** Both saved defaults defer a custom route's effort to its own routing configuration. */
 export function savedModelChoiceEffortError(
   choice: { route: Pick<BotModelRoute, 'modelGroup'>; efforts: readonly string[] },
   effort: string | undefined,
@@ -88,19 +87,16 @@ interface AppDefaultModelLocationDeps {
   findShareProviderId?: (shareId: string) => string | undefined;
 }
 
-/** A narrow bridge to the existing renderer-owned default, never a second settings file. */
 let dispatchSelection: ((selection: AppDefaultModelSelection) => void) | null = null;
 export function configureAppDefaultModelSelection(dispatch: typeof dispatchSelection): void {
   dispatchSelection = dispatch;
 }
 
-/** Injected by desktop IPC startup to discover remote computers / shares without heavy imports. */
 let locationDeps: AppDefaultModelLocationDeps | null = null;
 export function configureAppDefaultModelLocations(deps: AppDefaultModelLocationDeps | null): void {
   locationDeps = deps;
 }
 
-/** Dry-run resolver for a model group's current pick (model-groups.md §6.2), injected by registerMakerIpc. */
 type TaskModelGroupPreview = (groupId: string) => Promise<BotModelRoute | null>;
 let previewTaskModelGroup: TaskModelGroupPreview | null = null;
 export function configureTaskModelGroupPreview(preview: TaskModelGroupPreview | null): void {
@@ -121,7 +117,6 @@ function parseShareId(deviceId: string): string | null {
   return shareId || null;
 }
 
-/** Parse a choice id returned by `inspectAppDefaultModel` (3-tuple = local, 4-tuple = remote). */
 export function parseAppDefaultModelChoiceId(id: string): {
   harness: CompanionModelRoute['harness'];
   providerId: string | null;
@@ -142,13 +137,10 @@ export function parseAppDefaultModelChoiceId(id: string): {
   return { harness, providerId, model, agentDeviceId: null };
 }
 
-/** Validate exactly the requested model; recommendations belong to default
- * selection, never to admission of an explicit task or teammate route. */
 function resolveAvailableLocalRoute(
   args: Parameters<typeof resolveNewMakerDefaultTuple>[0] & { preferredRoute?: ModelRoute | null },
 ): ModelRoute | null {
   const preferred = args.preferredRoute;
-  // Remote routes are validated against their own authorized catalog below.
   if (!preferred || preferred.agentDeviceId || args.providersLoading || !args.availableAgentsLoaded) return null;
   const agent = preferred.harness === 'claude' ? 'claude-code' : preferred.harness;
   if (!args.availableAgents.has(agent === 'claude-code' ? 'cc' : agent)) return null;
@@ -194,7 +186,6 @@ export function availableAppDefaultModels(input: {
         if (model.efforts.some(effort => effort === current.effort)) route.effort = current.effort;
         route.fastMode = resolveSupportedFastMode(agent, model, current.fastMode);
       }
-      // The picker preference is authoritative for a remembered target, including false Fast.
       if (remembered?.effort !== undefined) route.effort = model.efforts.some(effort => effort === remembered.effort)
         ? remembered.effort : (model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : '');
       if (remembered?.fastMode !== undefined) route.fastMode = resolveSupportedFastMode(agent, model, remembered.fastMode);
@@ -237,7 +228,6 @@ function availableRemoteBuiltinModels(input: {
         if (current.effort === '' || model.efforts.some(effort => effort === current.effort)) route.effort = current.effort;
         route.fastMode = resolveSupportedFastMode(agent, model, current.fastMode);
       }
-      // Per-device picker preferences are authoritative when switching to a previously configured remote model.
       if (remembered?.effort !== undefined) {
         route.effort = model.efforts.some(effort => effort === remembered.effort)
           ? remembered.effort
@@ -257,10 +247,6 @@ function availableRemoteBuiltinModels(input: {
   }));
 }
 
-/**
- * Available plugin engines as choices for both the application default and teammate chains:
- * available, not hidden on the queried computer, and not suspended/disabled.
- */
 export function pluginEngineModelChoices(
   engines: ReturnType<typeof listPluginEngineViews> = listPluginEngineViews(),
   options: {
@@ -282,12 +268,7 @@ export function pluginEngineModelChoices(
     && !engine.hidden
     && !engine.suspended);
   const standaloneChoices: AppDefaultModelChoice[] = selectableEngines.flatMap(engine => {
-    // Pure host-routed plugin harnesses (`models: []` + `hostModelRouting`) only run on Cindy host
-    // providers (`acp-plugin:<key>@<hostProviderId>`) and never accept a standalone `default` route.
     if (isPureHostRoutedPluginEngine(engine)) return [];
-    // The engine default stays a choice whenever the engine allows it, as the saved-chain check
-    // (`resolveAvailableTaskModels`) does: a chain or default saved with it must stay editable once
-    // the engine reports its models.
     const models = engine.defaultModelAllowed === false || engine.models.some(model => model.id === PLUGIN_ENGINE_DEFAULT_MODEL)
       ? engine.models
       : [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }, ...engine.models];
@@ -375,7 +356,6 @@ export function pluginEngineModelChoices(
   return [...standaloneChoices, ...hostRoutedChoices];
 }
 
-/** Compatibility alias for callers that project local plugin engine choices (e.g. Group Cindy fallback). */
 export function teammatePluginEngineModelChoices(engines: ReturnType<typeof listPluginEngineViews> = listPluginEngineViews()) {
   return pluginEngineModelChoices(engines);
 }
@@ -625,7 +605,6 @@ export async function inspectAppDefaultModel(options: {
   };
 }
 
-/** Model choices for a teammate's own chain: custom routes first on local, unified with built-in and plugin engines across locations. */
 export async function inspectTeammateModelChoices(options: {
   agentDeviceId?: string | null;
   includeLocations?: boolean;
@@ -647,13 +626,59 @@ export async function inspectTeammateModelChoices(options: {
   };
 }
 
+export async function resolveTeammateModelSelections(
+  selections: readonly TaskModelSelection[],
+  guards: { assertOwner: () => void; preSend?: () => void; inspect?: typeof inspectTeammateModelChoices },
+): Promise<{ ok: true; routes: BotModelRoute[] } | { ok: false; reason: 'unavailable' | 'effort'; message: string }> {
+  if (!selections.length || selections.length > 5) return { ok: false, reason: 'unavailable', message: 'Invalid model chain' };
+  const locationIds = new Set<string | null>();
+  for (const selection of selections) {
+    if (selection.id.startsWith(APP_DEFAULT_MODEL_GROUP_ID_PREFIX)) {
+      locationIds.add(null);
+      continue;
+    }
+    const parsed = parseAppDefaultModelChoiceId(selection.id);
+    if (!parsed) return { ok: false, reason: 'unavailable', message: 'Model route or settings are unavailable' };
+    locationIds.add(parsed.agentDeviceId);
+  }
+  const catalogByLocation = new Map<string | null, AppDefaultModelInspection['available']>();
+  const preSend = () => {
+    guards.assertOwner();
+    guards.preSend?.();
+  };
+  for (const agentDeviceId of locationIds) {
+    const { available } = await (guards.inspect ?? inspectTeammateModelChoices)({ agentDeviceId, live: Boolean(agentDeviceId), preSend });
+    guards.assertOwner();
+    catalogByLocation.set(agentDeviceId, available);
+  }
+  const seen = new Set<string>();
+  const routes: BotModelRoute[] = [];
+  for (const selection of selections) {
+    const targetLocation = selection.id.startsWith(APP_DEFAULT_MODEL_GROUP_ID_PREFIX)
+      ? null
+      : parseAppDefaultModelChoiceId(selection.id)!.agentDeviceId;
+    const choice = catalogByLocation.get(targetLocation)?.find(item => item.id === selection.id);
+    if (!choice || seen.has(selection.id)
+      || (selection.fastMode && (!choice.supportsFastMode || (selection.fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))) {
+      return { ok: false, reason: 'unavailable', message: 'Model route or settings are unavailable' };
+    }
+    const effortError = savedModelChoiceEffortError(choice, selection.effort);
+    if (effortError) return { ok: false, reason: 'effort', message: effortError };
+    seen.add(selection.id);
+    routes.push({ ...choice.route,
+      ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
+      ...(selection.fastMode !== undefined ? { fastMode: choice.route.harness === 'acp' ? false : selection.fastMode } : {}),
+    });
+  }
+  return { ok: true, routes };
+}
+
 export interface TaskModelSelection {
   id: string;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
 }
 
-/** Resolve one per-task built-in selection from the live local catalog; never mutate picker/default preferences. */
 export async function resolveTaskModelSelection(selection: TaskModelSelection): Promise<ModelRoute> {
   const { builtinAvailable } = await readLocalSelection();
   const option = builtinAvailable.find(entry => entry.id === selection.id);
@@ -670,7 +695,6 @@ export async function resolveTaskModelSelection(selection: TaskModelSelection): 
   };
 }
 
-/** Resolve legacy implicit sources using the ordinary default policy, without persisting changes. */
 export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[]): Promise<Array<BotModelRoute | null>> {
   const owner = activeOwnerScopeKey();
   const assertOwner = () => {
@@ -703,8 +727,6 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
   };
   assertOwner();
   return Promise.all(routes.map(async route => {
-    // A route carrying a usable model group passes admission on the group's current pick
-    // even when its saved fallback model is stale or hidden in its individual provider (model-groups.md §6.2).
     if (route.modelGroup) {
       const picked = await previewGroup(route.modelGroup);
       assertOwner();
@@ -735,8 +757,6 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
     }
     if (route.agentDeviceId) {
       const { readRemoteProviderRoute } = await import('../remote-agent/controller/deviceCatalog.desktop.js');
-      // An unavailable saved source must leave the form open for reselection.
-      // Owner changes still invalidate the whole read, including failed requests.
       const assertOwner = () => {
         if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('账号已变化，请重新选择');
       };
@@ -765,12 +785,10 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
   }));
 }
 
-/** Check a saved full route without changing the application or teammate's primary model. */
 export async function validateTaskModel(route: BotModelRoute): Promise<boolean> {
   return !!(await resolveAvailableTaskModels([route]))[0];
 }
 
-/** Wait for a fresh owner-fenced mirror after the real setter persisted the selected route. */
 export async function changeAppDefaultModel(
   id: string,
   effort?: string,

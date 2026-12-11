@@ -76,8 +76,6 @@ describe('browserCommentPreload command protocol', () => {
   });
 
   afterEach(async () => {
-    // Keep the preload's IPC registration for the file, but dispose each mode
-    // through the same command used by the browser host before restoring spies.
     dispatchCommand(BROWSER_COMMENT_EXIT_MODE_CHANNEL, { requestId: 'cleanup-mode' });
     await expectCommandResult('cleanup-mode', true);
     expect(latestOverlayShadow?.host.isConnected ?? false).toBe(false);
@@ -170,10 +168,6 @@ describe('browserCommentPreload command protocol', () => {
     );
   });
 
-  // #9639: enter-mode must leave an input surface and visible annotations even
-  // when the page rejects inline stylesheets. jsdom cannot enforce CSP or hit
-  // testing; remove the stylesheet here and check the production DOM/CSSOM path.
-  // Real Chromium geometry, CSP and trusted mouse input are tested separately.
   it('keeps selection and cancellation usable without an inline stylesheet', async () => {
     const target = document.createElement('button');
     target.textContent = 'Save';

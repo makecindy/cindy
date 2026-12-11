@@ -1,22 +1,3 @@
-/**
- * Hysteresis-gated seamless upgrade controller for V1 Device-Link provider shares
- * that have moved onto Agent-Net (linked shares).
- *
- * When a linked share is temporarily holding an open or recovering Device Link
- * (e.g. startup race, host restart, or transient Agent-Net outage) — even with
- * active outbound subscriptions — this controller waits until the Agent-Net
- * transport has stayed continuously healthy for the stability window, verifies
- * that the old Device Link has drained all queued frames and in-flight requests,
- * pre-establishes the Agent-Net session, and triggers `openLink` so sessionRouting
- * hands off atomically and retires the old Device Link.
- *
- * Anti-flap protection: if an upgraded session drops rapidly (< 30s), the
- * stability window widens progressively (5s -> 15s -> 30s -> 60s) and resets
- * once a session stays live for >= 60s.
- *
- * Pure state machine with no Electron dependency; all platform checks are injected.
- */
-
 export const LINKED_UPGRADE_STABILITY_LADDER_MS = [5_000, 15_000, 30_000, 60_000] as const;
 export const LINKED_UPGRADE_FLAP_THRESHOLD_MS = 30_000;
 export const LINKED_UPGRADE_FLAP_RESET_MS = 60_000;
@@ -25,21 +6,13 @@ export const LINKED_UPGRADE_FAILURE_LADDER_MS = [15_000, 30_000, 60_000] as cons
 const MAX_TRACKED_PEERS = 512;
 
 export interface LinkedShareUpgradeDeps {
-  /** Peer is a migrated linked-share host/executor, owner is active, not revoked/disabled, and its linked Agent-Net socket is currently open. */
   isEligiblePeer(peer: string): boolean;
-  /** Outbound control link already lives on the Agent-Net session. */
   isOnSession(peer: string): boolean;
-  /** Authenticated Agent-Net session handle is already live for this peer. */
   isSessionAvailable(peer: string): boolean;
-  /** Old Device Link currently holds a ready or recovering control link for this peer. */
   hasOldDeviceLink(peer: string): boolean;
-  /** Old Device Link has no queued reliable frames and no in-flight requests. */
   isOldDeviceLinkDrained(peer: string): boolean;
-  /** Per-peer explicit close/revoke generation fence (index.ts openLinkCloseEpochs). */
   getCloseEpoch(peer: string): number;
-  /** Dial and wait for the Agent-Net session without disturbing the existing Device Link. */
   prepareSession(peer: string): Promise<void>;
-  /** Re-open control link (goes through sessionRouting handoff when session is ready and old DL is drained). */
   openLink(peer: string): Promise<void>;
   now?: () => number;
   log?: { debug(message: string): void; info(message: string): void };
@@ -163,7 +136,6 @@ export function createLinkedShareUpgradeController(deps: LinkedShareUpgradeDeps)
         scheduleCheck(peer, entry, entry.cooldownUntil - now());
         return;
       }
-      // Re-check drain after async session preparation so newly started in-flight work on old DL is never disrupted.
       if (!deps.isOldDeviceLinkDrained(peer)) {
         scheduleCheck(peer, entry, LINKED_UPGRADE_DRAIN_RETRY_MS);
         return;
@@ -192,9 +164,6 @@ export function createLinkedShareUpgradeController(deps: LinkedShareUpgradeDeps)
       }
     } finally {
       entry.inFlight = false;
-      // If a newer generation became ready while this superseded attempt was awaiting (e.g.
-      // socket closed & reopened mid-prepareSession), restore scheduling so subscription-only
-      // peers are never left stranded on old Device Link.
       if (!disposed && peers.get(peer) === entry && entry.generation !== gen && entry.healthySince !== null
         && entry.timer === null && deps.isEligiblePeer(peer) && !deps.isOnSession(peer) && deps.hasOldDeviceLink(peer)) {
         const t = now();
@@ -270,7 +239,6 @@ export function createLinkedShareUpgradeController(deps: LinkedShareUpgradeDeps)
         return false;
       }
       if (t < entry.cooldownUntil) return false;
-      // Record a bounded pacing cooldown so repeated synchronous background invokes cannot stampede handoff.
       entry.cooldownUntil = t + LINKED_UPGRADE_FAILURE_LADDER_MS[0];
       return true;
     },

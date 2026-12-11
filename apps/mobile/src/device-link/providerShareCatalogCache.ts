@@ -1,15 +1,3 @@
-/**
- * 供应商分享 · 被控电脑「收到的分享」目录缓存(**纯逻辑,零 react-native**,便于 node 单测)。
- *
- * 手机读不到另一个账号的电脑,所以由被控电脑经同账号 channel
- * `maker:provider-share:received-catalogs` 代读分享者电脑的 `maker:provider:list` 并转交
- * (见 packages/device-link/src/providerShareCatalog.ts)。目录来自另一个账号,在这里按桌面
- * `parseDeviceProvidersPayload` 同口径严格收窄后才交给模型选择器。
- *
- * 缓存语义对齐 deviceProvidersCache:按被控设备隔离、在途去重、代际作废(换账号 / 设备下线时
- * 驱逐,作废在途回写)。有缓存先显示,再在后台刷新;某个分享这次读不到目录时沿用上次读到的。
- * 旧版桌面没有该 channel(CHANNEL_NOT_ALLOWED)= 没有分享,静默处理。
- */
 import { isProviderAccessDeniedError, parseProviderShareReceivedCatalogs, scrubSharedProvider,
   readProviderMetadataContinuity, MetadataSnapshotExpiry, PROVIDER_METADATA_TRUST_MS,
   type ProviderShareFavoriteSource } from '@cindy/device-link';
@@ -21,24 +9,15 @@ import {
   type DeviceProvidersPayload,
 } from './deviceProvidersCache';
 
-/**
- * 一个别人分享给被控电脑的供应商(只含展示用字段,身份只有昵称)。不带分享者的电脑名:
- * 受邀者看不到它(provider-sharing.md §6)。
- */
 export interface ProviderShareCatalogEntry {
-  /** 任务记录里「Agent 在哪台电脑」的值:`share:<shareId>`。 */
   agentDeviceId: string;
   shareId: string;
   providerId: string;
-  /** 分享的供应商名称(已去掉登录身份)。 */
   providerLabel: string;
-  /** 分享者昵称。 */
   ownerName: string;
   status: 'active' | 'paused';
   hostOnline: boolean;
-  /** 被控电脑给出的收藏身份。没有时不能收藏，也不用别的成员身份代替。 */
   favoriteSource?: ProviderShareFavoriteSource;
-  /** 分享者电脑上该供应商的目录;从未读到过时为 null。 */
   payload: DeviceProvidersPayload | null;
 }
 
@@ -88,7 +67,6 @@ function isProviderRoute(value: unknown): boolean {
   );
 }
 
-/** 同桌面 isProviderView,但不改写入参:非法模型丢弃,结构不对的供应商整条丢弃。 */
 function parseProvider(value: unknown): ProviderView | null {
   if (!isRecord(value)) return null;
   if (typeof value.id !== 'string' || value.id.length === 0 || typeof value.name !== 'string') return null;
@@ -104,21 +82,13 @@ function parseProvider(value: unknown): ProviderView | null {
   if (rawRouting !== undefined && (!isRecord(rawRouting) || !Object.values(rawRouting).every(isProviderRoute))) {
     return null;
   }
-  // 只读展示投影可能省略 routing;connectedProvidersForAgent 要求每个声明的 agent 都有一条
-  // routing entry。与桌面一样只在远程解析边界补空 entry,保留已有 disabled 标记。
   const routing: Record<string, unknown> = { ...(rawRouting ?? {}) };
   for (const agent of value.agents) {
     if (routing[agent] === undefined) routing[agent] = {};
   }
-  // 另一个账号的目录：不保留分享者的账号身份(登录邮箱等)。
   return scrubSharedProvider({ ...value, models, routing }) as unknown as ProviderView;
 }
 
-/**
- * 分享者电脑 `maker:provider:list` 的结果(已由分享者电脑过滤到被分享的供应商)。只保留
- * 被分享的那个供应商(结构不对的丢弃)。null = 读不到(没有回包或回包结构不对);读到了但
- * 里面没有可用的分享供应商(例如对方关了「允许被远程调用」)时返回空目录,不沿用旧目录。
- */
 export function parseProviderShareCatalogPayload(
   value: unknown,
   providerId: string,
@@ -142,7 +112,6 @@ export function parseProviderShareCatalogPayload(
   });
 }
 
-/** 严格解析 received-catalogs 回包;单条不合法时丢弃这一条。 */
 export function parseProviderShareCatalogs(value: unknown): ProviderShareCatalogEntry[] {
   return parseProviderShareReceivedCatalogs(value).map((share) => ({
     agentDeviceId: share.agentDeviceId,
@@ -157,17 +126,11 @@ export function parseProviderShareCatalogs(value: unknown): ProviderShareCatalog
   }));
 }
 
-/** The controlled host reports whether every region has answered. Only a
- * complete list may treat a missing share as removed. Older hosts omit it. */
 export function parseProviderShareCatalogsResult(value: unknown): { entries: ProviderShareCatalogEntry[]; ready: boolean } {
   const row = value && typeof value === 'object' && !Array.isArray(value) ? value as { ready?: unknown } : {};
   return { entries: parseProviderShareCatalogs(value), ready: row.ready !== false };
 }
 
-/**
- * 这次读不到目录(payload = null)的分享沿用上次读到的(同一个分享、同一个供应商);
- * 读到了空目录就用空目录;消失的分享直接丢掉。
- */
 export function mergeProviderShareCatalogs(
   previous: readonly ProviderShareCatalogEntry[],
   next: readonly ProviderShareCatalogEntry[],
@@ -181,7 +144,6 @@ export function mergeProviderShareCatalogs(
   });
 }
 
-// 按被控设备隔离;代际同 deviceProvidersCache(驱逐时自增,作废在途回写)。
 const cache = new Map<string, ProviderShareCatalogEntry[]>();
 const expiry = new MetadataSnapshotExpiry();
 const completeness = new Map<string, boolean>();
@@ -211,9 +173,6 @@ function notifyCatalogs(deviceId: string, entries: ProviderShareCatalogEntry[]):
   for (const listener of listeners.get(deviceId) ?? []) listener(entries);
 }
 
-/** A synchronous getter can retire an entry before its timer runs. Notify from
- * a microtask so the subscriber still sees the row removal, without updating
- * React state during render and without scheduling another read. */
 function scheduleCatalogNotification(deviceId: string): void {
   if (pendingNotifications.has(deviceId)) return;
   pendingNotifications.add(deviceId);
@@ -269,8 +228,6 @@ function armRetention(row: Retention): void {
   (row.timer as { unref?: () => void }).unref?.();
 }
 
-/** Keep a missing entry only within the directory/trust budget it already had.
- * Repeated partial reads must not extend this deadline. */
 function retainMissing(deviceId: string, share: ProviderShareCatalogEntry): boolean {
   const key = expiryKey(deviceId, share.shareId);
   const existing = retention.get(key);
@@ -303,26 +260,19 @@ function pruneExpiredRetention(deviceId: string): boolean {
   return removed;
 }
 
-/** false = the host returned only loaded regions; missing shares are not proved removed.
- * undefined = no read in this runtime. */
 export function isProviderShareCatalogComplete(deviceId: string): boolean | undefined {
   return completeness.get(deviceId);
 }
 
-/** 读缓存(同步);undefined = 这台被控电脑还没读到过。 */
 export function getCachedProviderShareCatalogs(deviceId: string): ProviderShareCatalogEntry[] | undefined {
   if (pruneExpiredRetention(deviceId)) scheduleCatalogNotification(deviceId);
   const entries = cache.get(deviceId);
   if (!entries) return undefined;
-  // Evaluate each deadline once. valid() retires an expired entry and returns
-  // false; a second call would see the removed entry as "no deadline" and
-  // hand the payload back for this synchronous read.
   const checked = entries.map(share => ({ share, valid: expiry.valid(expiryKey(deviceId, share.shareId)) }));
   if (checked.every(row => row.valid)) return entries;
   return checked.map(row => row.valid ? row.share : { ...row.share, payload: null });
 }
 
-/** 订阅某台被控电脑的新快照。 */
 export function subscribeProviderShareCatalogs(
   deviceId: string,
   listener: (entries: ProviderShareCatalogEntry[]) => void,
@@ -336,10 +286,6 @@ export function subscribeProviderShareCatalogs(
   };
 }
 
-/**
- * 向被控电脑重新读一次(同一台在途时复用)。成功后写缓存并通知订阅者;旧版桌面没有该
- * channel 时按「没有分享」处理;其他失败保留旧缓存并把错误抛给调用方。
- */
 export function refreshProviderShareCatalogs(
   deviceId: string,
   fetcher: () => Promise<unknown>,
@@ -378,9 +324,6 @@ export function refreshProviderShareCatalogs(
             if (!entries) return;
             const next = entries.map(entry => entry.shareId === share.shareId ? { ...entry, payload: null } : entry);
             cache.set(deviceId, next);
-            // A suspended timer can make the synchronous getter discover the
-            // expiry during render. Clear the cache now, but notify from a
-            // microtask so a mounted picker is not updated while rendering.
             scheduleCatalogNotification(deviceId);
           })) {
             payloadDeadlines.delete(key);
@@ -398,21 +341,15 @@ export function refreshProviderShareCatalogs(
       const next = parsed.map(share => invalid.has(share.shareId) ? { ...share, payload: null } : share);
       for (const share of next) {
         if (share.payload || share.status !== 'active') continue;
-        // A present entry with no catalog is still a fresh metadata observation.
-        // Only keep the old payload deadline when merge can reuse that payload.
         if (!previousById.get(share.shareId)?.payload) payloadDeadlines.delete(expiryKey(deviceId, share.shareId));
       }
       if (!result.ready) {
-        // A host that has not loaded every region cannot prove a missing share
-        // was removed. Keep the last bounded entry only for its existing
-        // directory/trust deadline; repeated partial reads never renew it.
         const present = new Set(next.map(share => share.agentDeviceId));
         for (const share of previous) {
           if (present.has(share.agentDeviceId)) continue;
           if (retainMissing(deviceId, share)) next.push(share);
         }
       } else {
-        // A complete list is authoritative: missing shares are removed now.
         clearDeviceRetention(deviceId);
       }
       const merged = mergeProviderShareCatalogs(previous, next);
@@ -445,8 +382,10 @@ export function refreshProviderShareCatalogs(
   return request;
 }
 
-/** 被控设备下线 / 撤权时驱逐(只清该设备,并作废在途回写)。 */
+const evictedShareVersions = new Map<string, number>();
+
 export function evictProviderShareCatalogs(deviceId: string): void {
+  evictedShareVersions.delete(deviceId);
   clearDeviceRetention(deviceId);
   pendingNotifications.delete(deviceId);
   for (const key of [...observedAt.keys()]) if (JSON.parse(key)[0] === deviceId) observedAt.delete(key);
@@ -457,14 +396,19 @@ export function evictProviderShareCatalogs(deviceId: string): void {
   cache.delete(deviceId);
   inflight.delete(deviceId);
   generations.set(deviceId, generationOf(deviceId) + 1);
-  // The cache and its expiry timers are gone; any mounted picker must stop
-  // showing rows immediately instead of retaining an unbounded stale list.
   for (const listener of listeners.get(deviceId) ?? []) listener([]);
 }
 
-/** 登出 / 切号时清空全部,防止下一个账号看到上一个账号收到的分享。 */
+export function evictProviderShareCatalogsForVersion(deviceId: string, version: number): boolean {
+  if (evictedShareVersions.get(deviceId) === version) return false;
+  evictProviderShareCatalogs(deviceId);
+  evictedShareVersions.set(deviceId, version);
+  return true;
+}
+
 export function clearAllProviderShareCatalogs(): void {
-  const ids = new Set([...cache.keys(), ...inflight.keys(), ...generations.keys()]);
+  const ids = new Set([...cache.keys(), ...inflight.keys(), ...generations.keys(), ...listeners.keys()]);
+  evictedShareVersions.clear();
   cache.clear();
   completeness.clear();
   clearAllRetention();
@@ -474,4 +418,7 @@ export function clearAllProviderShareCatalogs(): void {
   expiry.clear(); expiryKeys.clear();
   inflight.clear();
   for (const id of ids) generations.set(id, generationOf(id) + 1);
+  for (const bucket of [...listeners.values()]) {
+    for (const listener of [...bucket]) listener([]);
+  }
 }

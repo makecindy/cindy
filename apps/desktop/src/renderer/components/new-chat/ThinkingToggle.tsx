@@ -2,7 +2,6 @@ import { Brain } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 
-/** 思考开关：视觉对齐 FastModeToggle，仅开/关两档的模型使用。 */
 export function ThinkingToggle({
   enabled,
   onToggle,

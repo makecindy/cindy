@@ -11,17 +11,12 @@ import type {
 import type { SyncTarget } from './syncTarget.js';
 import { resumable } from './upstreamMergeController.js';
 
-/** Sharing through the user's GitHub; absent when the personal version stays on this computer. */
 export interface PersonalSyncRemote {
-  /** Fetch, take over what is safe and upload established changes; the resulting state. */
   sync(): Promise<CindyMakeRemoteSync | undefined>;
-  /** The GitHub version the last fetch saw, with its official base. */
   tips(): Promise<{ commit: string; base: string } | undefined>;
-  /** Keep one side when the two cannot be combined; the other stays backed up. */
   keep(side: 'github' | 'local'): Promise<CindyMakeRemoteSync | undefined>;
 }
 
-/** What survives a restart: the operation Sync waits for, and the last result. */
 export interface PersonalSyncRecord {
   waiting?: string;
   done?: CindyMakeSyncDone;
@@ -30,20 +25,10 @@ export interface PersonalSyncRecord {
 export interface PersonalSyncDeps {
   remote(): PersonalSyncRemote | undefined;
   target(): Promise<SyncTarget>;
-  /**
-   * Official commit this computer's personal version is based on. Recorded on first
-   * use when an older source has none, so every later step reads the same base.
-   */
   base(): Promise<string | undefined>;
   isAncestor(ancestor: string, descendant: string): Promise<boolean>;
-  /**
-   * The personal version carries changes not generated yet. An official update would
-   * rewrite them out of reach of the rollback a failed generation needs, so it waits.
-   */
   unbuilt(): Promise<boolean>;
-  /** The retained source operation, if any. */
   operation(): CindyMakeMergeState | undefined;
-  /** Finish a retained source operation first; opens its conflict task when it has none. */
   resume(options?: CindyMakeTaskOptions): Promise<CindyMakeMergeState | undefined>;
   combine(
     remote: { commit: string; base: string },
@@ -53,11 +38,8 @@ export interface PersonalSyncDeps {
     target: { ref: string; commit: string },
     options?: CindyMakeTaskOptions,
   ): Promise<CindyMakeMergeState | undefined>;
-  /** Stop the conflict task and discard its candidate; nothing is adopted. */
   abandon(operationId: string): Promise<CindyMakeMergeState | undefined>;
-  /** Use a checked result although some changes are missing from it (the user's decision). */
   accept(operationId: string): Promise<CindyMakeMergeState | undefined>;
-  /** Keep builds from starting while Sync moves the source; returns the release. */
   reserve(): () => void;
   load(): PersonalSyncRecord;
   save(record: PersonalSyncRecord): void;
@@ -82,11 +64,6 @@ function classify(error: unknown): CindyMakeSyncError {
   return 'failed';
 }
 
-/**
- * The line a retained source operation shows while it is not adopted, or undefined
- * when it is not Sync's to show (finished, a change-history operation, or another
- * account's).
- */
 export function syncWaiting(state: CindyMakeMergeState | undefined): CindyMakeSyncWaiting | undefined {
   if (
     !state ||
@@ -95,10 +72,8 @@ export function syncWaiting(state: CindyMakeMergeState | undefined): CindyMakeSy
     !['conflict', 'resolving', 'checking', 'failed'].includes(state.status)
   )
     return undefined;
-  // Shown, never handled here: only its own account may continue or abandon it.
   if (state.ownedByAnotherAccount)
     return { kind: state.remote ? 'combine' : 'official', reason: 'otherAccount' };
-  // A cancellation that failed is offered again through Abandon, not shown as progress.
   const abandoning = !!state.cancellationRequested && state.status !== 'failed';
   const reason: CindyMakeSyncWaiting['reason'] = abandoning
     ? 'working'
@@ -127,17 +102,9 @@ export function syncWaiting(state: CindyMakeMergeState | undefined): CindyMakeSy
 const sameWaiting = (a?: CindyMakeSyncWaiting, b?: CindyMakeSyncWaiting) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-/**
- * The single Sync of a personal version. Every step decides from the current Git
- * facts what is left to do, so pressing Sync again, a restart or a finished
- * conflict task simply continue where the work stopped. Durable state lives in
- * the shared source-merge lifecycle and the GitHub binding; Sync only remembers
- * which operation it waits for and its last result.
- */
 export class PersonalSync {
   private current: CindyMakeSyncState = {};
   private active?: Promise<void>;
-  /** The operation this Sync waits for, and the preferences to continue with. */
   private waitingFor?: { operationId: string; options?: CindyMakeTaskOptions };
   private done?: CindyMakeSyncDone;
 
@@ -146,7 +113,6 @@ export class PersonalSync {
     try {
       record = deps.load();
     } catch {
-      // Nothing to continue: Sync starts fresh.
     }
     if (record.waiting) this.waitingFor = { operationId: record.waiting };
     this.done = record.done;
@@ -158,12 +124,10 @@ export class PersonalSync {
     return this.current;
   }
 
-  /** Start Sync (a no-op while one runs); progress arrives through `publish`. */
   sync(options?: CindyMakeTaskOptions, keep?: 'github' | 'local'): CindyMakeSyncState {
     if (!this.active) {
       this.active = this.run(options, keep).finally(() => {
         this.active = undefined;
-        // An operation that changed while Sync ran is shown now.
         this.operationChanged(this.deps.operation());
       });
     }
@@ -174,7 +138,6 @@ export class PersonalSync {
     return this.active ?? Promise.resolve();
   }
 
-  /** Give up the operation Sync waits for; both versions stay as they were. */
   async abandon(): Promise<CindyMakeSyncState> {
     const operation = this.deps.operation();
     const line = syncWaiting(operation);
@@ -188,10 +151,6 @@ export class PersonalSync {
     return this.current;
   }
 
-  /**
-   * The two personal versions cannot be combined, or the user gave up combining them:
-   * keep one side as chosen, then continue like Sync. Only offered with GitHub.
-   */
   keep(side: 'github' | 'local', options?: CindyMakeTaskOptions): CindyMakeSyncState {
     const choosable =
       this.current.error === 'diverged' ||
@@ -200,7 +159,6 @@ export class PersonalSync {
     return this.sync(options, side);
   }
 
-  /** Use the result although the named changes are missing; Sync then continues. */
   async accept(): Promise<CindyMakeSyncState> {
     const operation = this.deps.operation();
     if (this.active || !operation || syncWaiting(operation)?.reason !== 'missing')
@@ -214,10 +172,6 @@ export class PersonalSync {
     return this.current;
   }
 
-  /**
-   * The shared source operation changed: continue a Sync that waited for it, or show it.
-   * At startup an operation adopted before the restart is not continued unasked.
-   */
   operationChanged(state: CindyMakeMergeState | undefined, restoring = false): void {
     const waiting = this.waitingFor;
     if (waiting && state?.id === waiting.operationId) {
@@ -237,10 +191,8 @@ export class PersonalSync {
         return;
       }
     } else if (waiting && state && state.id !== waiting.operationId) {
-      // Replaced by a newer operation: there is nothing of the old one to continue.
       this.wait(undefined);
     }
-    // While Sync runs it publishes its own steps.
     if (this.active) return;
     const line = syncWaiting(state);
     if (line) {
@@ -266,7 +218,6 @@ export class PersonalSync {
         ...(this.done ? { done: this.done } : {}),
       });
     } catch {
-      // The in-memory state still continues Sync in this session.
     }
   }
 
@@ -275,7 +226,6 @@ export class PersonalSync {
     this.persist();
   }
 
-  /** Sync continues once this operation is adopted, whoever started it. */
   private adopt(operationId: string): void {
     if (this.waitingFor?.operationId !== operationId)
       this.wait({ operationId, options: this.waitingFor?.options });
@@ -286,7 +236,6 @@ export class PersonalSync {
     this.set({ running: true, step, ...this.kept() });
   }
 
-  /** The operation needs its task or the user: remember it and stop until it is adopted. */
   private waits(
     result: CindyMakeMergeState | undefined,
     options: CindyMakeTaskOptions | undefined,
@@ -308,7 +257,6 @@ export class PersonalSync {
     let release: (() => void) | undefined;
     try {
       release = this.deps.reserve();
-      // 1. An earlier operation (this session or before a restart) is finished first.
       const retained = this.deps.operation();
       if (retained?.feature && retained.hasWorkspace && retained.status !== 'merged')
         throw syncError('featurePending');
@@ -330,7 +278,6 @@ export class PersonalSync {
 
       let done: Omit<CindyMakeSyncDone, 'at'> = {};
       let sharing: CindyMakeSyncError | undefined;
-      // Another computer may upload while this one combines: take that in once more.
       for (let round = 0; round < 2; round += 1) {
         const outcome = await this.round(options);
         if (outcome === 'waiting') return;
@@ -349,13 +296,9 @@ export class PersonalSync {
     }
   }
 
-  /** Take in GitHub's changes, move to the official version and upload once. */
   private async round(
     options: CindyMakeTaskOptions | undefined,
   ): Promise<'waiting' | { done: Omit<CindyMakeSyncDone, 'at'>; sharing?: CindyMakeSyncError }> {
-    // 2. Changes saved by other computers. Safe cases are taken over by the binding;
-    //    overlapping ones are combined in the shared lifecycle. A GitHub problem never
-    //    stops the official update on this computer; it is reported at the end.
     const remote = this.deps.remote();
     let sharing: CindyMakeSyncError | undefined;
     let buildFirst = false;
@@ -365,7 +308,6 @@ export class PersonalSync {
       try {
         const shared = await remote.sync();
         if (shared === 'diverged') sharing = 'diverged';
-        // The source was busy or dirty: nothing was taken in or uploaded this time.
         else if (shared === 'pending') sharing = 'busy';
         else if (shared === 'buildFirst') buildFirst = true;
         else if (shared === 'needsMerge') tips = (await remote.tips()) ?? undefined;
@@ -380,7 +322,6 @@ export class PersonalSync {
       }
     }
 
-    // 3. The official version, never moving backwards.
     this.step('official');
     const target = await this.deps.target();
     let base = await this.deps.base();
@@ -396,7 +337,6 @@ export class PersonalSync {
       }
     }
 
-    // 4. Share the result.
     let uploadAfterBuild = false;
     if (remote && !sharing && !buildFirst) {
       this.step('upload');
@@ -404,10 +344,8 @@ export class PersonalSync {
         const shared = await remote.sync();
         if (shared === 'diverged') sharing = 'diverged';
         else if (shared === 'pending') sharing = 'busy';
-        // Not generated yet: it is uploaded automatically after the next generation.
         else if (shared === 'pendingBuild') uploadAfterBuild = true;
         else if (shared === 'buildFirst') buildFirst = true;
-        // Another computer uploaded meanwhile.
         else if (shared === 'needsMerge' || shared === 'remoteAhead') sharing = 'changed';
       } catch (error) {
         sharing = classify(error);
@@ -415,8 +353,6 @@ export class PersonalSync {
     }
     return {
       done: {
-        // On a newer official version than the target (another computer's): no version name;
-        // still on an older one because changes wait to be generated: named by Settings.
         ...(base === target.commit ? { ref: target.ref } : generateFirst ? {} : { ahead: true }),
         ...(target.held ? { held: target.held.ref } : {}),
         ...(uploadAfterBuild ? { uploadAfterBuild: true } : {}),

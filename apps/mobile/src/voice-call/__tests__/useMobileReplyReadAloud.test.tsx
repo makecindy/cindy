@@ -46,8 +46,6 @@ async function mount(supported: boolean, recordingBusy = () => false) {
     act(async () => { root.render(<Harness enabled={enabled} sessionId={sessionId} />); }) };
 }
 
-// #15500, unit: a configured older host has voice calls yet cannot read selected history.
-// The existing call controller tests exercise microphone sessions, not the output-only action.
 it('leaves the reply action unavailable on a host without the capability', async () => {
   const { current, invoke } = await mount(false);
   expect(current()).toBeNull();
@@ -80,7 +78,6 @@ it('ignores an already open history menu when microphone acquisition starts', as
   expect(invoke.mock.calls.map(call => call[2][0].op)).toEqual(['probe']);
 });
 
-// #15509: transport may split a PCM sample, and local playback can outlast the host lease.
 it('keeps the host session alive across a long split PCM segment until the next segment', async () => {
   vi.useFakeTimers();
   h.subscribe.mockReturnValue(() => {});

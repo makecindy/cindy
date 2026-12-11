@@ -38,11 +38,6 @@ function replaceTail(messages: ChatMessage[], change: Partial<ChatMessage>): Cha
 }
 
 describe('streaming history projection', () => {
-  // Unit regression for the 2026-10-21 input stalls: the ready-history path
-  // rebuilt all work groups on every text delta, bypassing the local cache.
-  // Existing cases only project raw rows. Use the production history boundary
-  // with one completed tool group and a live answer, including copied rows and
-  // authoritative timestamps, to protect both reuse and the displayed content.
   it('reuses ready history across live text updates without losing history order or corrections', async () => {
     let messages: HistoryChatMessage[] = fixture().map((message, index) => ({
       ...message,
@@ -70,7 +65,6 @@ describe('streaming history projection', () => {
     >();
     const render = (reuse = true) => {
       const snapshot = view.getSnapshot();
-      // MessageStream normalizes live rows into new objects on every batch.
       const live = messages.map((message) => ({ ...message }));
       return buildMessageStreamRenderProjection({
         historyView: view,
@@ -341,13 +335,6 @@ describe('incremental work-run grouping', () => {
     },
   );
 
-  // Thinking deltas used to miss every fast path, so each 32ms flush of an
-  // extended-thinking / reasoning stream rebuilt and regrouped the whole history
-  // (streamingTailProjection.bench.ts: ~2.5ms per flush at 1.2k rows). Grouping
-  // never reads thinking text; the existing cases only stream answer text. The
-  // tail here is standalone (after a user row) or the last child of the active
-  // work group (after tools). Minimal failing input: any thinking delta whose
-  // fast path diverges from the full builder; unit tier.
   it.each(['after user', 'after tools'] as const)(
     'streams a thinking tail %s through the fast paths and matches full grouping',
     (scenario) => {
@@ -433,7 +420,6 @@ describe('incremental work-run grouping', () => {
     const settled = group(items, false);
     expect(settled).toEqual(groupWorkRuns(items, false));
     expect(group(items, true)).toEqual(groupWorkRuns(items, true));
-    // Remote snapshots already contain authoritative groups; do not regroup them.
     const remote = groupWorkRuns(items, false);
     expect(group(remote, true, true)).toEqual(remote);
     expect(fullGroup).toHaveBeenCalledTimes(7);

@@ -1,9 +1,3 @@
-/**
- * hook-control store 单测(单配置形态): os.tmpdir 临时文件(规则 23:
- * 测试路径一律走系统临时目录, 收尾清理)。覆盖默认态 / 持久化 / 校验 /
- * urlOverride / 旧多连接文件一次性迁移。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,8 +8,6 @@ import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../shared/hookControlIpc';
 import { createSlackHookStore, HookConnectionValidationError, validateWorkspaces } from '../store';
 
 const noopLog = { info: () => {}, warn: () => {} };
-// 生产的 defaultUrl 来自运行期端点清单(getClientEndpoint('slackHookWsUrl'));
-// 测试注入中性 fixture,断言"无覆写时回落注入默认值"的语义。
 const TEST_DEFAULT_URL = 'wss://hook-default.example.invalid';
 
 let dir: string;
@@ -118,8 +110,6 @@ describe('默认态与持久化', () => {
 
 describe('workspaces 校验', () => {
   it('非法名称 / 相对路径拒绝; 侧栏项目名(含中文、空格)可以用', () => {
-    // 名称来自侧栏项目名, 不限字符集; 但像绝对路径的名称会被协议拒收(路径不出本机),
-    // 控制字符与首尾空白也不行。
     for (const name of ['/etc/passwd', 'C:\\repo', 'a\nb', ' 前导空格', 'x'.repeat(33)]) {
       expect(() => validateWorkspaces({ [name]: path.join(dir, 'x') })).toThrow(
         HookConnectionValidationError,
@@ -196,11 +186,10 @@ describe('旧多连接文件迁移', () => {
     const store = makeStore((ids) => cleaned.push(ids));
     const state = store.get();
     expect(state.enabled).toBe(true);
-    expect(state.workspaces).toEqual({ xdmaker: abs }); // 最早创建的启用条目 a
-    expect(state.urlOverride).toBeNull(); // 旧自部署地址不迁移
+    expect(state.workspaces).toEqual({ xdmaker: abs });
+    expect(state.urlOverride).toBeNull();
     expect(fs.existsSync(legacyPath())).toBe(false);
     expect(cleaned.flat().sort()).toEqual(['a', 'b', 'c']);
-    // 迁移结果已落盘, 二次读不再触发迁移
     expect(makeStore().get().workspaces).toEqual({ xdmaker: abs });
   });
 
@@ -264,10 +253,10 @@ describe('(multi-team)bindingsCache 持久化', () => {
         workspaces: {},
         bindingsCache: [
           T1,
-          { teamId: '', slackUserId: 'U9' }, // teamId 空串 → 丢
-          { teamId: 'T3' }, // 缺 slackUserId → 丢
-          'not-an-object', // 非对象 → 丢
-          { teamId: 'T4', teamName: 42, slackUserId: 'U4', slackUserName: 7 }, // 非字符串名 → null
+          { teamId: '', slackUserId: 'U9' },
+          { teamId: 'T3' },
+          'not-an-object',
+          { teamId: 'T4', teamName: 42, slackUserId: 'U4', slackUserName: 7 },
         ],
       }),
     );
@@ -330,7 +319,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       telegramBindingCache: null,
       feishuBindingCache: null,
     });
-    // 只开飞书也算有 provider 开着(决定是否需要建连)。
     store.setProviderEnabled('feishu', true);
     expect(store.anyProviderEnabled()).toBe(true);
     store.setProviderEnabled('feishu', false);
@@ -398,8 +386,6 @@ describe('provider 与 Cindy 账号隔离', () => {
 
       expect(store.setProviderDefaultWorkspace('x', 'cindy').xDefaultWorkspace).toBe('cindy');
       expect(store.get().xDefaultWorkspace).toBe('cindy');
-      // 「对话」伪目录不是 workspaces 的键, 与「没设过」语义相同 —— 存 null,
-      // 免得同一状态有两种表示, 消费方各写一套判断。
       expect(
         store.setProviderDefaultWorkspace('x', HOOK_CHAT_WORKSPACE_ALIAS).xDefaultWorkspace,
       ).toBeNull();
@@ -407,8 +393,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       expect(store.setProviderDefaultWorkspace('x', null).xDefaultWorkspace).toBeNull();
     });
 
-    // 规则: 清单由侧栏项目投影而来(projectWorkspaces.ts)。项目改名时默认项目必须跟着改名 ——
-    // 按「清单外」清掉的话, 侧栏里改个名字, 默认项目就悄悄退回「对话」。
     it('按项目列表落清单: 改名的默认项目跟着改名, 移除的清掉, 旧名称与迁移标记落盘', () => {
       const store = makeStore();
       store.setWorkspaces({ xdmaker: '/code/cindy', docs: '/code/docs' });
@@ -432,10 +416,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       });
     });
 
-    // 规则: 默认项目所有官方机器人共用一个(不再每个机器人各选一个)。
-    // 生产入口: store 的读写。可观察结果: 从任一机器人的入口改, 各处读到同一个值, 清空也一起清;
-    // 官方 Discord 的 hello 默认项目也是这一个(否则 Discord 任务落在用户没选过的「对话」里)。
-    // 最小失败输入: 先后从两个入口各写一次。tier: unit。
     it('默认项目所有官方机器人共用一个: 任一入口写入或清空, 各处一起变', () => {
       const store = makeStore();
       store.setWorkspaces({ cindy: '/code/cindy', other: '/tmp/other' });
@@ -457,9 +437,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       });
     });
 
-    // 持久化兼容: 升级前每个机器人各存各的默认项目, 存档里三处可能不一样(也可能缺键)。
-    // 可观察结果: 不需要迁移动作, 读出来按 飞书 -> Telegram -> X 取第一个仍然可选的。
-    // 最小失败输入: 飞书没设、Telegram 缺键、X 设过。tier: unit。
     it('升级前各存各的默认项目: 读出来按 飞书 -> Telegram -> X 取第一个可选的', () => {
       const store = makeStore();
       store.setWorkspaces({ cindy: '/code/cindy', other: '/tmp/other' });
@@ -496,7 +473,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       expect(store.get().xDefaultWorkspace).toBeNull();
       expect(store.get().feishuDefaultWorkspace).toBeNull();
 
-      // 漏清一个 provider 会让它的失效别名留在盘上, 用户重建同名别名时复活。
       const raw = JSON.parse(fs.readFileSync(filePath(), 'utf-8')) as {
         accounts: Record<
           string,
@@ -525,8 +501,6 @@ describe('provider 与 Cindy 账号隔离', () => {
       store.setProviderDefaultWorkspace('x', 'cindy');
       expect(store.get().xDefaultWorkspace).toBe('cindy');
 
-      // 用户在设置里删掉了 cindy 这条映射。留着旧默认值会让 hello 带上清单外的
-      // 别名被协议拒收 —— X 连接断在握手上, 且界面上没有任何线索。
       store.setWorkspaces({ other: '/tmp/other' });
       expect(store.get().xDefaultWorkspace).toBeNull();
     });
@@ -537,13 +511,9 @@ describe('provider 与 Cindy 账号隔离', () => {
       store.setProviderDefaultWorkspace('x', 'cindy');
       store.setWorkspaces({ other: '/tmp/other' });
 
-      // 别名是用户自己起的名字, 删掉 cindy 之后再建一个同名的很常见, 但它现在
-      // 指向另一个目录。若旧值只在读侧被投影成 null、仍留在盘上, 这一步就会让
-      // 它无声复活, X 任务被派发到用户从未选过的目录。
       store.setWorkspaces({ cindy: '/tmp/somewhere-else', other: '/tmp/other' });
       expect(store.get().xDefaultWorkspace).toBeNull();
 
-      // 存档层面的反向锚点: 落盘的文档里也不该还留着这个别名。
       const raw = JSON.parse(fs.readFileSync(filePath(), 'utf-8')) as {
         accounts: Record<string, { x: { defaultWorkspace: string | null } }>;
       };
@@ -552,8 +522,6 @@ describe('provider 与 Cindy 账号隔离', () => {
   });
 });
 
-// New behavior: explicit X assignment survives restart, is isolated per account,
-// and removal restores ordinary tasks. Existing workspace tests do not cover it (unit).
 it('persists X companion assignment only for the current account', () => {
   let owner = 'owner-one';
   const store = makeStore(undefined, () => owner);
@@ -569,9 +537,6 @@ it('persists X companion assignment only for the current account', () => {
 });
 
 
-// User requirement: the account list is presentation-only and must survive restart
-// without leaking identities when the Cindy account changes. Uses the production store.
-// Review gap: a null display name on the first identity must survive disk reload too.
 it('persists store Feishu identities by Cindy account and preserves the legacy first-account cache', () => {
   let account = 'account-a';
   const rows = ['alice', 'bob'].map((id) => ({ bindingId: id, principalId: `ou_${id}`, principalName: id,
@@ -586,8 +551,6 @@ it('persists store Feishu identities by Cindy account and preserves the legacy f
   expect(store.get().feishuBindingsCache).toEqual([rows[1]]);
 });
 
-// 设置 → IM 机器人 → 某平台「谁来回复」(2026-11-24): 每个官方渠道各自一份伙伴归属, 重启后仍在,
-// 按账号隔离, 改一个渠道不影响别的渠道; X 仍与旧字段 xCompanionBotId 同值(老文件照读)。
 it.each(['slack', 'telegram', 'feishu', 'discord'] as const)(
   'persists the %s companion per account without touching other channels',
   (provider) => {

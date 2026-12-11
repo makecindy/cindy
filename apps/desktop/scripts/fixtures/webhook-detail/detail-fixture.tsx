@@ -62,7 +62,6 @@ function Detail() {
 mountPage({
   route: '/cc-agent/scheduled',
   host: {
-    // 运行卡片会读项目别名；没有别名时按未命名显示，不收任何写入。
     localDb: { projectAliases: {
       list: async () => [],
       set: forbid('setProjectAlias'),
@@ -88,6 +87,7 @@ mountPage({
         if (token === 'confirm') feishuAuthorized = true;
         return { state: feishuAuthorized ? 'authorized' : 'confirm', name: '测试项目群', token: 'confirm' };
       },
+      groupDelivery: async () => null,
       webhookAccount: async () => ({ used: released ? 1 : 2, limit: 10, endpoints: [] }),
       setWebhookSecret: forbid('setWebhookSecret'),
       rotateWebhookUrl: forbid('rotateWebhookUrl'),

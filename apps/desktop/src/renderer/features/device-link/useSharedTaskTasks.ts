@@ -26,15 +26,12 @@ import {
 import { forgetLegacySharedTaskCompletions } from './remoteSessionActivityStore';
 
 const membershipChangedEvent = 'cindy:shared-task-membership-changed';
-// Dispatched by notifySharedTaskEnded when a host revokes this guest.
 const accessEndedEvent = 'cindy:shared-task-access-ended';
 
-/** Rereads the guest directory now, e.g. after joining on this device. */
 export function notifySharedTaskMembershipChanged(): void {
   window.dispatchEvent(new Event(membershipChangedEvent));
 }
 
-/** SharedTask peers have their own authority list, independent of the user's device directory. */
 export function useSharedTaskTasks(): void {
   const { isAuthenticated, dataOwnerId, dataOwnerRecoveryEpoch } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
@@ -50,7 +47,6 @@ export function useSharedTaskTasks(): void {
       const bypassAllCooldown = bypassNextPoll;
       bypassNextPoll = false;
       try {
-        // Event-driven reads bypass Main's short list reuse.
         const sharedTasks = await window.electronAPI.sharedTask.account({ action: 'list', ...(fresh ? { fresh: true } : {}) }) as SharedTaskListItem[];
         if (!currentOwner()) return null;
         const current = new Set(sharedTasks.map((sharedTask) => sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId)));
@@ -103,7 +99,7 @@ export function useSharedTaskTasks(): void {
           }
         }
         return sharedTasks.length;
-      } catch { return null; /* No authority response is not evidence of departure. */ }
+      } catch { return null; }
     };
     const poller = startSharedTaskListPoller({ poll, isVisible: () => document.visibilityState !== 'hidden' });
     const refresh = () => poller.refresh();
@@ -112,7 +108,6 @@ export function useSharedTaskTasks(): void {
       poller.refresh();
     };
     const visibilityChanged = () => poller.visibilityChanged();
-    // Window focus is deliberately ignored: switching windows is too frequent.
     document.addEventListener('visibilitychange', visibilityChanged);
     window.addEventListener(membershipChangedEvent, refreshMembershipChanged);
     window.addEventListener(accessEndedEvent, refreshMembershipChanged);
@@ -133,8 +128,6 @@ export function useSharedTaskTasks(): void {
         clearSharedTaskHostRemoteDisabled(snap.deviceId);
       }
     });
-    // Shared peers have independent routes: ordinary relay status is not proof
-    // of a gap. Use the existing per-peer offline/transport-reset notification.
     const forgetReadCompletion = ({ deviceId }: { deviceId: string }) => {
       if (currentOwner()) forgetLegacySharedTaskCompletions(deviceId);
     };

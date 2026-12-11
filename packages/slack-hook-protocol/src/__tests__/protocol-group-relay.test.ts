@@ -1,11 +1,3 @@
-/**
- * slack-hook-protocol 阶段 14(群消息中继帧)测试:
- *   1. group.message 构造 -> 序列化 -> 解析 round-trip(全字段 / 最小字段)
- *   2. 字段校验: 必填、text/fileNames 至少其一、上限、threadId/chatName 显式 null
- *   3. 能力标识常量 group-relay-v1
- *   4. 老端兼容: 不认识 group.message 的端按未知类型拒收(丢帧不断连语义)
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -79,7 +71,6 @@ describe('group.message(阶段 14)', () => {
       'author.name',
     );
     expectReject({ ...makeGroupMessage(FULL), payload: { ...FULL, sentAt: 0 } }, 'sentAt');
-    // threadId / chatName 必须显式 null, 不接受缺省。
     const noThread: Record<string, unknown> = { ...FULL };
     delete noThread.threadId;
     expectReject({ ...makeGroupMessage(FULL), payload: noThread }, 'threadId');
@@ -133,25 +124,20 @@ describe('group.message(阶段 14)', () => {
   });
 
   it('author.id / author.username(阶段 19 追加, 可选): 携带时 round-trip, 省略时(老形态)仍照常通过', () => {
-    // 老形态: 无 id/username, 与 FULL 完全一致 —— 已在上面的 round-trip 用例覆盖,
-    // 这里再显式断言一次解析结果里两个字段确实缺席(而非被静默填充成 undefined 之外的值)。
     const legacy = roundTrip(makeGroupMessage(FULL));
     expect((legacy.payload as GroupMessagePayload).author).toEqual({
       name: '@user202',
       isBot: false,
     });
 
-    // 新形态: 两个字段都带上(Telegram 真实契约: id 纯数字, username 字母数字下划线)。
     roundTrip(
       makeGroupMessage({
         ...FULL,
         author: { name: '@user202', isBot: false, id: '202', username: 'user202' },
       }),
     );
-    // 只带其中一个也应放行。
     roundTrip(makeGroupMessage({ ...FULL, author: { name: '@user202', id: '202' } }));
     roundTrip(makeGroupMessage({ ...FULL, author: { name: '@user202', username: 'user202' } }));
-    // 边界: id 恰好为 52-bit 上限、username 恰好 32 位字符都必须放行。
     roundTrip(makeGroupMessage({ ...FULL, author: { name: '@user202', id: '4503599627370495' } }));
     roundTrip(
       makeGroupMessage({ ...FULL, author: { name: '@user202', username: 'u'.repeat(32) } }),
@@ -186,7 +172,6 @@ describe('group.message(阶段 14)', () => {
       },
       'author.id',
     );
-    // 收紧前(通用可打印 ASCII)允许的形态, 收紧后必须拒收: 字母、符号、负号。
     expectReject(
       {
         ...makeGroupMessage(FULL),
@@ -232,7 +217,6 @@ describe('group.message(阶段 14)', () => {
       },
       'author.username',
     );
-    // 收紧前(通用可打印 ASCII)允许的形态, 收紧后必须拒收: 连字符、@ 前缀、点号。
     expectReject(
       {
         ...makeGroupMessage(FULL),

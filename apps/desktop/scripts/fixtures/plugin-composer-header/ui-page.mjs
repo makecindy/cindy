@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import companion from '../companion-composer/ui-page.mjs';
 
-// Browser tier: measure the real ChatInput mount, not a reconstructed composer.
-// Existing toolbar cases cannot detect a misplaced header or an empty layout gap.
-// A truncated button must reveal its full label on hover and retain its accessible keyboard name.
-// Checking the native title attribute alone missed the unusable overflow tooltip.
 export default {
   name: 'plugin-composer-header',
   entry: '../companion-composer/companion-composer-fixture.tsx',
@@ -246,8 +242,6 @@ export default {
         await page.keyboard.press('Tab');
       }
       assert.ok(await extra.evaluate(button => button === document.activeElement), 'the overflow action is reachable by keyboard');
-      // The shared Radix tooltip closes on ancestor scroll, including focus scrolling.
-      // Keyboard access retains the full name even when that transient tooltip closes.
       assert.equal(await extra.evaluate(button => button.getAttribute('aria-label') || button.textContent), fullTitle);
       await extra.click();
       await tooltip.waitFor({ state: 'detached' });

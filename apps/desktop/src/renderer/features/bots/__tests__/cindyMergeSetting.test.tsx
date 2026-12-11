@@ -52,7 +52,6 @@ describe('CindyMergeSetting', () => {
     maker.mergeCindy.mockResolvedValue({ ok: true, merged: 1, messages: 12, memories: 3, skills: 0, renamed: [] });
     render(<CindyMergeSetting bot={{ id: 'cindy-default', name: 'Cindy' }} />);
     fireEvent.click(await screen.findByTestId('cindy-merge-row'));
-    // Keep the one on the laptop instead.
     fireEvent.click(screen.getByText('bots.cloud.runsOn:{"device":"Laptop"}'));
     fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.mergeAction' }));
     await waitFor(() => expect(maker.mergeCindy).toHaveBeenCalledWith('bot_laptop', ['cindy-default']));

@@ -24,8 +24,6 @@ describe('read_sheet XLSX worker packaging contract', () => {
     const controller = new AbortController();
     onTestFinished(() => controller.abort());
     try {
-      // Copying/pruning the real dependency trees can block for >60s on Windows.
-      // Await a child so Vitest can process RPC replies during that synchronous IO.
       const probe = await execFileAsync(
         process.execPath,
         [

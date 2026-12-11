@@ -37,9 +37,8 @@ export interface AgentActivityState {
   attentionCount: number;
   url: string;
   staleDetail: string;
-  /** Companion the selected task speaks for while it waits or has replied. Optional in
-   * `CindyAgentActivityAttributes.ContentState`; older payloads and APNs updates omit it. */
   companion?: HostTaskActivityCompanion;
+  labels?: { attention: string; running: string; stale: string };
 }
 
 export interface MobileLiveActivityFilterScope {
@@ -52,6 +51,7 @@ export interface MobileLiveActivityFilterScope {
 export interface ProjectAgentActivityOptions {
   scope?: MobileLiveActivityFilterScope;
   nowMs?: number;
+  ongoingOnly?: boolean;
   isRunning?: (session: RemoteSession) => boolean;
   pendingInteractionCount?: (session: RemoteSession) => number;
   visibleWorkerIds?: ReadonlySet<string>;
@@ -80,7 +80,6 @@ function mobileProjectGroupKey(session: RemoteSession): string {
   return `device:${encodeURIComponent(deviceId)}:${normalizeProjectOrderPath(sessionTaskProjectDirectory(session) ?? '__unknown_project__')}`;
 }
 
-/** Resolve the saved Home scope. Roster aliases affect matching, not the user's selection. */
 export function resolveMobileLiveActivityFilterScope(
   preferences: HomeViewPreferences,
 ): MobileLiveActivityFilterScope {
@@ -107,7 +106,6 @@ export function resolveMobileLiveActivityFilterScope(
   };
 }
 
-/** Inbox itself narrows live tasks, even when all of its content filters are off. */
 export function hasActiveMobileLiveActivityFilters(scope: MobileLiveActivityFilterScope): boolean {
   if (scope.selectedDeviceId !== null) return true;
   if (scope.taskListMode === 'inbox' || scope.statusFilter === 'archived') return true;
@@ -127,23 +125,22 @@ function toHomeContentFilters(filters: HomeFilterSelection): HomeContentFilters 
   };
 }
 
-/**
- * Eligibility from the Home row alone, shared by fresh publication and offline retention.
- * Inbox rules that require fresh activity signals are evaluated separately.
- * - selectedDeviceId and tasks-mode statusFilter='archived' apply to all tasks (including pinned).
- * - Ordinary pinned rows bypass content filters. Shared rows, including pinned ones,
- *   live in Home's shared group and skip only the project filter.
- */
 export function createMobileLiveActivityScopeMatcher(
   scope: MobileLiveActivityFilterScope | undefined,
-  options?: Pick<ProjectAgentActivityOptions, 'nowMs' | 'visibleWorkerIds' | 'cloudTeammateIds' | 'cindyTeammateIds' | 'homeMetadata'>,
+  options?: Pick<
+    ProjectAgentActivityOptions,
+    'nowMs' | 'visibleWorkerIds' | 'cloudTeammateIds' | 'cindyTeammateIds' | 'homeMetadata' | 'pendingInteractionCount'
+  > & { readActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null },
 ) {
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
   const cindyIds = options?.cindyTeammateIds ?? EMPTY_ID_SET;
+  const normalizedTeammateFilter = scope
+    ? normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds)
+    : undefined;
   const matchesContent = scope && createHomeTaskContentPredicate({
     ...toHomeContentFilters(scope.filters),
-    teammates: normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds),
+    teammates: normalizedTeammateFilter === 'none' ? 'all' : normalizedTeammateFilter,
   }, nowMs);
   return (session: RemoteSession, visibleWorkerIds = options?.visibleWorkerIds): boolean => {
     const deviceId = session.deviceLinkDeviceId;
@@ -163,8 +160,9 @@ export function createMobileLiveActivityScopeMatcher(
     }
     return matchesContent({
       session,
-      scheduleInfo: options?.homeMetadata?.scheduleIndex.get(session.id),
       lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
+      liveActivity: options?.readActivity?.(session) ?? null,
+      pendingInteractionCount: options?.pendingInteractionCount?.(session) ?? 0,
     }, () => {
       const id = taskTeammateId(session);
       return id ? taskTeammateKey(id, deviceId, cloudIds, cindyIds) : undefined;
@@ -172,7 +170,6 @@ export function createMobileLiveActivityScopeMatcher(
   };
 }
 
-/** Mac island ordering, aligned with Mobile Home rows, filters, hides, mute and inbox rules. */
 export function projectAgentActivity(
   sessions: readonly RemoteSession[],
   read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
@@ -183,7 +180,7 @@ export function projectAgentActivity(
 ): { row: RemoteSession; state: AgentActivityState } | null {
   const nowMs = options?.nowMs ?? Date.now();
   const scope = options?.scope;
-  const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs });
+  const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs, readActivity: read });
   const candidates = sessions.flatMap(session => {
     if (!matchesScope(session)) return [];
 
@@ -214,9 +211,9 @@ export function projectAgentActivity(
 
     let status: AgentActivityState['status'];
     if (isAwaiting) status = 'attention';
-    else if (isError) status = 'error';
+    else if (!options?.ongoingOnly && isError) status = 'error';
     else if (running) status = 'running';
-    else if (isUnread) status = 'completed';
+    else if (!options?.ongoingOnly && isUnread) status = 'completed';
     else return [];
 
     return [{ session, status }];
@@ -235,13 +232,15 @@ export function projectAgentActivity(
     state: {
       status: selected.status,
       title: [...selected.session.title].slice(0, 100).join(''),
-      // Never copy tool arguments or message previews onto a locked phone.
       detail: labels[selected.status],
       count: candidates.length,
       runningCount: candidates.filter(candidate => candidate.status === 'running').length,
       attentionCount: candidates.filter(candidate => candidate.status === 'attention').length,
       url: url(selected.session),
       staleDetail,
+      ...(options?.ongoingOnly
+        ? { labels: { attention: labels.attention, running: labels.running, stale: staleDetail } }
+        : {}),
     },
   };
 }

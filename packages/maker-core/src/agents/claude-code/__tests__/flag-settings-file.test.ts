@@ -35,7 +35,6 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-// 被测模块导入的是被 mock 过的命名空间, 断言侧要走真实实现, 否则会自我递归。
 const realFs = (await vi.importActual<typeof import('node:fs')>('node:fs')).promises;
 
 const { materializeClaudeFlagSettings, CLAUDE_INLINE_SETTINGS_ARGV_BUDGET } = await import(
@@ -73,7 +72,6 @@ describe('materializeClaudeFlagSettings', () => {
 
     await expect(materializeClaudeFlagSettings(longSettings())).rejects.toMatchObject({ code: 'ENOSPC' });
 
-    // mkdtemp 已经建成目录, 写入失败时调用方拿不到 disposer, 只能由这里删掉。
     expect(createdDirs).toHaveLength(1);
     expect(path.dirname(createdDirs[0])).toBe(os.tmpdir());
     await expect(realFs.stat(createdDirs[0])).rejects.toMatchObject({ code: 'ENOENT' });
@@ -93,9 +91,6 @@ describe('materializeClaudeFlagSettings', () => {
   });
 });
 
-// 测试价值：受邀者路由令牌是凭证。设置超过命令行上限时会整份序列化进临时文件，
-// 文件里不能出现 routeToken；会话仍要从子进程环境拿到同一个请求头。
-// 最小输入：一个受邀者会话 + 一份超过内联预算的模型白名单；tier unit，无进程或网络。
 const ROUTE_TOKEN = 'guest-route-token-must-not-hit-disk';
 const sessionTempDirs: string[] = [];
 const liveHandles: Array<{ close: () => Promise<void> }> = [];

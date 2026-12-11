@@ -27,35 +27,16 @@ import {
 } from './avatarCropGeometry';
 import type { AvatarSource } from './avatarCropImage';
 
-/**
- * AvatarCropEditor — 头像「移动和缩放」编辑台(受控:取景状态由调用方持有)。
- *
- * 画面:整张图画在 stage 画布上,正中一个固定直径的取景圆,圆外用模态遮罩色压暗——
- * 圆内就是最终头像,圆外保留上下文方便判断构图。
- *
- * 输入(全部只作用于 stage 自身,不劫持弹窗或页面滚动):
- *   - 指针拖动平移;两指(触屏)捏合缩放并跟随中点;
- *   - 触控板捏合 / ⌘·Ctrl+滚轮 / 鼠标滚轮以光标为焦点缩放,触控板双指滑动平移
- *     (设备推断与 wheel 数学复用图片 lightbox 的 lightboxGestures);
- *   - 聚焦 stage 后方向键平移(Shift 大步),+ / - 缩放;滑杆与两侧按钮以圆心缩放。
- * 直接操纵不加缓动(DESIGN §14.4:跟手即反馈),所以没有需要 reduced-motion 关闭的动效。
- */
-
-/** 取景圆在屏幕上的直径(CSS px)。 */
 const VIEW_SIDE = 240;
-/** 取景圆与 stage 边缘至少留出的距离,stage 被压窄时取景圆随之缩小。 */
 const VIEW_MIN_GUTTER = 24;
 const KEY_PAN_STEP = 8;
 const KEY_PAN_STEP_LARGE = 40;
-// 到达缩放边界时用 aria-disabled 而不是 disabled:真 disabled 会把正在连点的按钮
-// 焦点甩到 body;边界处点击本就是 no-op(zoomAvatarCrop 会夹住倍率)。
 const ZOOM_BUTTON_CLASS = 'w-8 shrink-0 px-0 aria-disabled:cursor-default aria-disabled:opacity-60';
 
 interface AvatarCropEditorProps {
   source: AvatarSource;
   crop: AvatarCrop;
   onCropChange: (crop: AvatarCrop) => void;
-  /** 弹窗内 Tooltip 需要盖过宿主弹窗的层级(DESIGN §4 Dialog & Modal)。 */
   tipClassName?: string;
 }
 
@@ -78,7 +59,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const [stage, setStage] = useState<StageSize>({ width: 0, height: 0 });
     const [dragging, setDragging] = useState(false);
-    // 原生 wheel listener 与 pointer handler 读最新值,不受闭包过期影响。
     const cropRef = useRef(crop);
     cropRef.current = crop;
     const onCropChangeRef = useRef(onCropChange);
@@ -97,7 +77,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
       [forwardedRef],
     );
 
-    // stage 尺寸:首帧同步量一次(避免空白帧),之后跟随 ResizeObserver。
     useLayoutEffect(() => {
       const node = stageRef.current;
       if (!node) return;
@@ -116,7 +95,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
       return () => observer.disconnect();
     }, []);
 
-    // 每次取景 / 尺寸变化同步重画(layout effect:与本帧 DOM 一起提交,拖动不拖影)。
     useLayoutEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas || stage.width === 0 || viewSide === 0) return;
@@ -157,15 +135,12 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
       [emit, source.size],
     );
 
-    /** 屏幕坐标 → 相对取景圆心(= stage 中心)的视图坐标。 */
     const toViewPoint = useCallback((clientX: number, clientY: number): AvatarViewPoint => {
       const rect = stageRef.current?.getBoundingClientRect();
       if (!rect) return { x: 0, y: 0 };
       return { x: clientX - rect.left - rect.width / 2, y: clientY - rect.top - rect.height / 2 };
     }, []);
 
-    // 滚轮 / 触控板:native listener + passive:false 才能 preventDefault,事件只在
-    // stage 上被消费,指针在 stage 外时弹窗照常滚动。
     useEffect(() => {
       const node = stageRef.current;
       if (!node) return;
@@ -191,7 +166,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
           zoomTo(zoom * wheelZoomFactor(e.deltaY, e.deltaMode), toViewPoint(e.clientX, e.clientY));
           return;
         }
-        // 触控板双指滑动:内容跟手走(与 lightbox 放大后的平移方向一致)。
         panBy(
           -normalizeWheelDelta(e.deltaX, e.deltaMode),
           -normalizeWheelDelta(e.deltaY, e.deltaMode),
@@ -203,7 +177,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
 
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      // 抑制文字选区与原生拖拽;焦点仍交给 stage,方便随后用键盘微调。
       e.preventDefault();
       e.currentTarget.focus({ preventScroll: true });
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -221,7 +194,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
         panBy(next.x - prev.x, next.y - prev.y);
         return;
       }
-      // 两指:中点位移 → 平移,指间距比例 → 以新中点为焦点缩放。
       const others = [...pointers.entries()].filter(([id]) => id !== e.pointerId);
       const other = others[0]?.[1];
       pointers.set(e.pointerId, next);
@@ -287,7 +259,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
     };
 
     const zoom = avatarCropZoom(crop, source.size);
-    // 浮点误差容差:避免 1.0000001 让「缩小」按钮停在可点状态。
     const atMinZoom = zoom <= 1 + 1e-6;
     const atMaxZoom = zoom >= AVATAR_CROP_MAX_ZOOM - 1e-6;
     const zoomPercent = Math.round(zoom * 100);
@@ -313,10 +284,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
           )}
         >
           <canvas ref={canvasRef} aria-hidden className="absolute inset-0 h-full w-full" />
-          {/* 取景圆:圆外由超大 spread 的阴影压暗,圆内即最终头像;内侧一圈半透白细线
-              让圆边在花哨照片上也清晰(恒定浅色,同 lightbox 浮在暗底上的 chrome)。
-              压暗是「看图」语义,取跨主题恒定的 lightbox 暗底并减淡到约 60%,保留圆外
-              构图上下文;--overlay-modal 专属模态遮罩,这里不能用(modalSurfaceContract)。 */}
           <div
             aria-hidden
             className="pointer-events-none absolute left-1/2 top-1/2 rounded-full"
@@ -329,7 +296,6 @@ export const AvatarCropEditor = forwardRef<HTMLDivElement, AvatarCropEditorProps
                 '0 0 0 9999px color-mix(in srgb, var(--overlay-lightbox) 70%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--lightbox-toolbar-fg-hover) 55%, transparent)',
             }}
           />
-          {/* 焦点环单独一层:画在画布之上,且不会被弹窗滚动区裁掉。 */}
           <div
             aria-hidden
             className={cn(

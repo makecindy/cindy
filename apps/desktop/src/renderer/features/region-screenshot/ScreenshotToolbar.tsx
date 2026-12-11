@@ -97,7 +97,6 @@ function IconButton({
         aria-label={label}
         aria-pressed={active || undefined}
         aria-disabled={disabled || undefined}
-        // 鼠标点按钮不把焦点留在按钮上, 快捷键与文字输入照常交给浮层。
         onMouseDown={(event) => event.preventDefault()}
         onClick={disabled ? undefined : onClick}
         className={cn(
@@ -131,7 +130,6 @@ export interface ScreenshotToolbarProps {
   onCancel: () => void;
 }
 
-/** 选区下方的工具条: 标注工具 | 撤销重做 | 贴图 保存 | 退出 复制。 */
 export const ScreenshotToolbar = forwardRef<HTMLDivElement, ScreenshotToolbarProps>(
   function ScreenshotToolbar(props, ref) {
     const { t } = useTranslation();
@@ -203,7 +201,6 @@ export interface ScreenshotAiMenuProps {
   onTranslationPreferenceChange: (value: ScreenshotTranslationPreference) => Promise<void>;
 }
 
-/** Shared by screen capture and the image editor; switching languages never sends. */
 export function ScreenshotAiMenu(props: ScreenshotAiMenuProps) {
   const { t, i18n } = useTranslation();
   const [languagePickerOpen, setLanguagePickerOpen] = useState(false);
@@ -218,8 +215,6 @@ export function ScreenshotAiMenu(props: ScreenshotAiMenuProps) {
     const previous = document.activeElement;
     const menu = menuRef.current;
     return () => {
-      // Dismissal returns to annotation input or the keyboard trigger, but never
-      // steals focus from a different control selected while closing the menu.
       const active = document.activeElement;
       if (active !== document.body && active !== triggerRef.current && !menu?.contains(active)) return;
       const target = previous instanceof HTMLElement && previous !== document.body && previous.isConnected
@@ -248,7 +243,6 @@ export function ScreenshotAiMenu(props: ScreenshotAiMenuProps) {
   const rowClass = 'flex min-h-8 items-center gap-2 rounded-lg px-2.5 text-left text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50';
   return <div className="relative [-webkit-app-region:no-drag]" onPointerDown={(event) => event.stopPropagation()}
     onKeyDown={(event) => {
-      // Enter/Space on Cindy must not reach the screenshot's global copy shortcut.
       if (event.key === 'Escape' && !props.aiMenuOpen) return;
       event.stopPropagation();
       if (event.key === 'Escape') props.onToggleAiMenu();
@@ -303,7 +297,6 @@ export function ScreenshotAiMenu(props: ScreenshotAiMenuProps) {
   </div>;
 }
 
-/** Screen-top mode switcher stays available before and after selecting a region. */
 export function ScreenshotModeBar(props: {
   mode: ScreenshotMode;
   onMode: (mode: ScreenshotMode) => void;
@@ -314,7 +307,6 @@ export function ScreenshotModeBar(props: {
   onTranslationPreferenceChange: (value: ScreenshotTranslationPreference) => Promise<void>;
   onToggleAiMenu: () => void;
   onAction: (action: RegionScreenshotAiAction) => void;
-  /** 可拖动的横向范围 (本显示器 DIP 的安全区), 不拖进刘海或屏幕外。 */
   area: { x: number; width: number };
   onPositionChange: (center: number) => void;
 }) {
@@ -361,7 +353,6 @@ export function ScreenshotModeBar(props: {
   </div>;
 }
 
-/** 当前工具 (或选中标注) 的颜色与粗细; 马赛克 / 模糊只有强度。 */
 export function ScreenshotStyleBar({
   tool,
   color,
@@ -413,7 +404,6 @@ export function ScreenshotStyleBar({
                 color === value ? 'bg-[var(--surface-chip)]' : 'hover:bg-[var(--surface-hover)]',
               )}
             >
-              {/* 色块是墨水本身 (用户内容色); 细边框让白 / 黑色块在两种模式下都看得清。 */}
               <span
                 className="h-4 w-4 rounded-full border border-[var(--border-default)]"
                 style={{ background: SCREENSHOT_INK[value] }}

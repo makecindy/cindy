@@ -18,7 +18,6 @@ import { throwIpcError } from './utils/ipcValidate.js';
 type LocalTurnWrites = { activeDirs: string[]; projectDirs: Set<string> };
 const inheritedSessions = new WeakMap<Session, LocalTurnWrites | null>();
 
-/** One task edit, including its rollback. Only the turn hook may add to an inherited profile. */
 export function createTaskWritableDirsUpdater(session: Session) {
   let turn: LocalTurnWrites | null | undefined;
   let beforeEdit: string[] = [];
@@ -47,7 +46,6 @@ const parseLegacy = (raw: string | null) => {
   }
 };
 
-/** Take one project snapshot at the next turn boundary; never mutate task overrides or running turns. */
 export async function applyProjectDirectoriesForTurn(session: Session): Promise<void> {
   const owner = getActiveDataOwnerPushStamp();
   const [row] = await getDbClient()
@@ -77,7 +75,6 @@ export async function applyProjectDirectoriesForTurn(session: Session): Promise<
       )
     : undefined;
   if (!defaults && !inheritedSessions.has(session)) return;
-  // Never pass a stored path that now resolves elsewhere to an agent. A failed check stops this turn.
   const projectDefaults = await validateProjectDirectories(key, row.workspaceKind === 'project' ? (defaults ?? []) : []);
   const legacyRead = parseLegacy(row.extraDirs);
   const legacyWrite = parseLegacy(row.writableDirs);
@@ -88,7 +85,6 @@ export async function applyProjectDirectoriesForTurn(session: Session): Promise<
     ]),
   ];
   const projectWrites = new Set(projectDefaults.filter(item => item.access === 'write').map(item => item.path));
-  // A pre-existing read-only task override is never silently promoted by project inheritance.
   const write = row.remoteHostId
     ? [...new Set([...legacyWrite, ...projectWrites])].filter(
         (item) =>
@@ -117,7 +113,6 @@ export async function applyProjectDirectoriesForTurn(session: Session): Promise<
   };
   assertCurrent();
   const runtime = directoryGrantsForRuntime(read);
-  // Install the new write scope first: removed writable roots cannot survive a write → read change.
   if (session.capabilities.writableDirs?.supported)
     await session.setWritableDirs(write, row.remoteHostId ? {
       hostId: row.remoteHostId,

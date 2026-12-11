@@ -1,12 +1,6 @@
 import {initializeCloudHostAccess,readCloudGuest,cloudGuestAuthorization,cloudGuestSaved,markCloudGuestSaved} from '@cindy/auth-client/linux-cloud';
 import { readHostProcessStatus } from './control.mjs';
 import { getOrCreateHostDeviceId, readSessionDeviceId } from './auth/device-identity.mjs';
-/**
- * `cindy-host login` — complete the existing Cindy browser login from the host.
- *
- * Prints the authorize URL the user must open, exchanges the callback for the
- * same session record the Desktop stores, and never prints a token.
- */
 
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -36,11 +30,6 @@ import { restoreDeviceLinkRegistration } from './auth/device-link-registration.m
 import { createCredentialStore } from './credentials/store.mjs';
 import { resolveHostDataDir, resolveHostRegion } from './profile-path.mjs';
 
-/**
- * Coexistence plan A for the login (release table row 25, 25b condition 1): a desktop that opens this
- * profile's database must not run while the login publishes the projection owner. An unreadable
- * registry refuses too, as the scan does, and says why.
- */
 export async function assertNoDesktopOnProfile(scan) {
   let pids;
   try { pids = await scan(); }
@@ -51,12 +40,6 @@ export async function assertNoDesktopOnProfile(scan) {
   if (pids.length > 0) throw new Error('Quit the Cindy desktop app that is using this profile, then run cindy-host login again.');
 }
 
-/**
- * Whether a running serve allows this login (25b condition A). Without an account runtime any
- * account may sign in (nothing to tear down); with account A's runtime, only A may sign in again:
- * replacing A requires its runtime stopped (its Skill projections and Pi Subagents are swept then).
- * Returns the account check to run once the exchange names the account.
- */
 export function serveLoginAdmission(status) {
   if (status.running === false) return () => {};
   if (status.running !== true) throw new Error('Cindy Host is not responding. Stop it before changing its sign-in, then start it again.');
@@ -72,7 +55,6 @@ import { hostAuthFetch } from './auth-fetch.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 
 
-/** Open the system browser without blocking the login flow on its exit. */
 function openInSystemBrowser(url) {
   const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
   const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
@@ -97,7 +79,6 @@ export class LoginMethodRequiredError extends Error {
   }
 }
 
-/** Use the Desktop's English social-button labels and browser-step description. */
 async function choosePersonalLoginMethod(methods, io, out) {
   out('Choose how to sign in:');
   methods.forEach((method, index) => {
@@ -125,7 +106,6 @@ async function choosePersonalLoginMethod(methods, io, out) {
   }
 }
 
-/** Keep all other login errors and their exit status unchanged. */
 export function reportLoginCommandFailure(error, write = (line) => console.error(line)) {
   const needsMethod = error instanceof LoginMethodRequiredError;
   write(`cindy-host login failed: ${needsMethod ? `[${error.code}] ` : ''}${error instanceof Error ? error.message : String(error)}`);
@@ -162,7 +142,6 @@ export async function runLoginCommand(argv, io = {}) {
   const running = await (deps.readStatus ?? readHostProcessStatus)(userDataDir);
   const admitAccount = serveLoginAdmission(running);
   await assertNoDesktopOnProfile(deps.scanDesktops ?? createDesktopScanner(userDataDir));
-  // This process is the one that publishes the Skill projection owner of a Host's own profile.
   configureUserDataDir(userDataDir);
   configureAppDataDir(resolveHostAppDataDir());
   allowSkillProjectionOwnerCommit();
@@ -231,7 +210,6 @@ export async function runLoginCommand(argv, io = {}) {
       if (parseAuthSessionRecord(session)?.realm !== region || readSessionDeviceId(session) !== deviceId ||
         !isGhostSkillProjectionBoundaryStableForOwner(guest.membershipId))
         throw new Error('Guest profile has a different account or device. Run cindy-host login to sign in.');
-      // Recover a crash between committing the session and recording first boot.
       await markCloudGuestSaved(guest, guestStore);
       return;
     }
@@ -252,13 +230,9 @@ export async function runLoginCommand(argv, io = {}) {
     admitAccount,
     persistSession: async (record, membership, pair) => {
       if (cloudGuest) await initializeCloudHostAccess(userDataDir);
-      // The browser step can take minutes: check the desktop and serve again right before committing.
       await assertNoDesktopOnProfile(deps.scanDesktops ?? createDesktopScanner(userDataDir));
       const now = await (deps.readStatus ?? readHostProcessStatus)(userDataDir);
       serveLoginAdmission(now)(membership);
-      // A running serve's sessions use the current projections: a transition would revoke them under
-      // it, and serve cannot project them again. Only a boundary already stable for this account may
-      // be committed while serve runs; otherwise serve must stop first.
       if (now.running === true && now.runtime?.owner && !isGhostSkillProjectionBoundaryStableForOwner(membership.id)) {
         throw new Error('Stop Cindy Host (cindy-host stop), run cindy-host login again, then start it: this sign-in needs to set up the account\'s Skills.');
       }
@@ -271,7 +245,6 @@ export async function runLoginCommand(argv, io = {}) {
             if (!lock.held) throw new Error('Saved account credentials are busy; retry cindy-host login');
             return task();
           }),
-        // §3.4: write the same saved-account vault & passport state as Desktop completeLogin.
         writeVault: pair ? () => {
           const vault = readAuthAccountVaultFromStore(store, { recoverInvalidForExplicitLogin: true });
           applyLoginCredentialsToVault(vault, {
@@ -306,23 +279,19 @@ export async function runLoginCommand(argv, io = {}) {
     choosePersonalMethod: !organization && !cloudGuest && !method
       ? (methods) => choosePersonalLoginMethod(methods, io, out)
       : undefined,
-    // A Host removed from the account in Device Link registers again only with this fresh sign-in (serve starts from a
-    // refreshed token, which cannot): say hello once with it (auth/device-link-registration.mjs).
     onSignedIn: async (token) => {
       if (!endpoints.deviceLinkApiBaseUrl) return;
-      // Started while the browser sign-in was open: a second hello with this device would replace its live connection.
       if ((await readHostProcessStatus(userDataDir)).running !== false) return;
       let registration = 'failed';
       try {
         registration = await restoreDeviceLinkRegistration({ apiBaseUrl: endpoints.deviceLinkApiBaseUrl, token,
           version: hostRuntimeLayout().version });
-      } catch { /* The sign-in is saved either way. */ }
+      } catch { }
       if (registration !== 'registered') err('This computer could not register with remote connections now; start Cindy Host and try signing in again if it stays unavailable.');
     },
   });
   if (cloudGuest) await markCloudGuestSaved(cloudGuest.guest, guestStore);
   out(`Signed in (${result.realm}). Cindy host will reuse this login on restart.`);
-  // serve keeps its current session until it restarts (it does not adopt a new one while running).
   if (running.running === true) {
     out('This sign-in takes effect after Cindy Host restarts. As a systemd user service (docs/host/systemd.md): '
       + 'systemctl --user restart cindy-host. Otherwise: cindy-host stop, then start cindy-host again.');

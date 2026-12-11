@@ -4,7 +4,6 @@ import { t } from '../i18n.desktop.js';
 import { requestHostInteraction } from '../maker-ipc/interactionRouter.js';
 import { MediaDownloadError, type MediaDownloadContext } from './mediaDownload.js';
 
-/** Bind approval to the live Host turn, never to a model-supplied approval flag. */
 export function createMediaDownloadContext(
   session: Session,
   isCurrent: () => boolean,
@@ -28,7 +27,6 @@ export function createMediaDownloadContext(
     assertActive,
     confirm: async ({ source, reasons }) => {
       assertActive();
-      // Bound only the human decision; generation has its own request timeout.
       const approvalSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(8 * 60_000)]);
       const details = reasons.map((reason) => t(`newChat.mediaDownload.${reason}`)).join('\n');
       const request: InteractionRequest = {
@@ -43,7 +41,6 @@ export function createMediaDownloadContext(
       const decision = await session.runHostInteraction(request, () =>
         requestHostInteraction(session, request, approvalSignal));
       assertActive();
-      // No permissionUpdates or updatedInput is consumed. Only this request can be approved.
       return decision.kind === 'permission' && decision.behavior === 'allow';
     },
   };

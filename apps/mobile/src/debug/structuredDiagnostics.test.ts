@@ -1,0 +1,496 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DIAGNOSTIC_EVENTS_SLS_TOPIC,
+  DIAGNOSTIC_QUEUE_STORAGE_KEY,
+  type DiagnosticUploadPermission,
+} from '@cindy/maker-shared/diagnostic-events';
+import { AUTO_DIAGNOSTICS_PREFERENCE_KEY } from './autoDiagnosticsSettingsStore';
+import { buildMediaUploadFailureDiagnostic, buildJsErrorDiagnostic } from './structuredDiagnosticEvents';
+import {
+  createMobileStructuredDiagnostics,
+  type DiagnosticFetch,
+  type DiagnosticFetchResponse,
+} from './structuredDiagnostics';
+
+const TARGET = JSON.stringify({
+  region: 'cn',
+  project: 'cindy-client-logs',
+  logstore: 'mobile',
+  endpointHost: 'cn-shanghai.log.aliyuncs.com',
+});
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const values = new Map(Object.entries(initial));
+  const storage = {
+    values,
+    failReads: false,
+    getItem: vi.fn(async (key: string) => {
+      if (storage.failReads) throw new Error('read failed');
+      return values.get(key) ?? null;
+    }),
+    setItem: vi.fn(async (key: string, value: string) => {
+      values.set(key, value);
+    }),
+    removeItem: vi.fn(async (key: string) => {
+      values.delete(key);
+    }),
+  };
+  return storage;
+}
+
+function manualScheduler() {
+  let now = 1_700_000_000_000;
+  let nextId = 0;
+  const tasks = new Map<number, { due: number; run: () => void }>();
+  return {
+    now: () => now,
+    schedule(callback: () => void, delayMs: number) {
+      const id = ++nextId;
+      tasks.set(id, { due: now + delayMs, run: callback });
+      return () => {
+        tasks.delete(id);
+      };
+    },
+    async advance(ms: number) {
+      now += ms;
+      for (const [id, task] of [...tasks].sort((a, b) => a[1].due - b[1].due)) {
+        if (task.due > now || !tasks.has(id)) continue;
+        tasks.delete(id);
+        task.run();
+        await flushPromises();
+      }
+    },
+  };
+}
+
+async function flushPromises(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
+}
+
+function response(status: number, retryAfter: string | null = null): DiagnosticFetchResponse {
+  return { status, headers: { get: (name: string) => (name.toLowerCase() === 'retry-after' ? retryAfter : null) } };
+}
+
+function setup(options: {
+  channel?: Partial<{ isTestFlight: boolean; isBeta: boolean; isCanary: boolean; appVersion: string | null }>;
+  preference?: boolean | null;
+  failPreferenceRead?: boolean;
+  rawTarget?: string;
+  region?: string;
+  permission?: DiagnosticUploadPermission;
+  queue?: string;
+  channelUnknown?: boolean;
+} = {}) {
+  const scheduler = manualScheduler();
+  const queueStorage = memoryStorage(options.queue ? { [DIAGNOSTIC_QUEUE_STORAGE_KEY]: options.queue } : {});
+  const preferenceStorage = memoryStorage(
+    typeof options.preference === 'boolean'
+      ? { [AUTO_DIAGNOSTICS_PREFERENCE_KEY]: JSON.stringify({ enabled: options.preference }) }
+      : {},
+  );
+  preferenceStorage.failReads = options.failPreferenceRead === true;
+  const channel = { isTestFlight: false, isBeta: false, isCanary: false, appVersion: '1.20.0', ...options.channel };
+  const channelState = { known: options.channelUnknown !== true };
+  let permission: DiagnosticUploadPermission = options.permission ?? 'allowed';
+  let idCounter = 0;
+  const fetchMock = vi.fn<DiagnosticFetch>(async () => response(200));
+  const stopStall = vi.fn();
+  const startStallMonitor = vi.fn((_report: (stalledMs: number) => void) => stopStall);
+  const diagnostics = createMobileStructuredDiagnostics({
+    queueStorage,
+    preferenceStorage,
+    rawTarget: options.rawTarget ?? TARGET,
+    region: options.region ?? 'cn',
+    platform: 'ios',
+    appVersion: channel.appVersion ?? '',
+    osVersion: '18.2',
+    fetch: fetchMock,
+    randomBytes: (size) => Uint8Array.from({ length: size }, (_, index) => (index * 7 + idCounter) % 200),
+    randomId: () => `id-${++idCounter}`,
+    now: scheduler.now,
+    scheduleTimer: scheduler.schedule,
+    readChannel: () => (channelState.known ? channel : null),
+    readUploadPermission: async () => permission,
+    getLocale: () => 'zh-CN',
+    readSnapshotCounters: () => ({ appState: 'active', networkType: 'wifi', status: 'online' }),
+    startStallMonitor,
+  });
+  return {
+    diagnostics,
+    scheduler,
+    queueStorage,
+    preferenceStorage,
+    channel,
+    channelState,
+    fetchMock,
+    startStallMonitor,
+    stopStall,
+    setPermission(next: DiagnosticUploadPermission) {
+      permission = next;
+    },
+    bodies: () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body) as {
+      __topic__: string;
+      __tags__: Record<string, string>;
+      __logs__: Array<Record<string, string>>;
+    }),
+  };
+}
+
+const runtimeError = () => buildJsErrorDiagnostic('uncaught', { name: 'TypeError', line1: 12, column1: 34 });
+
+describe('auto diagnostics default policy', () => {
+  it('keeps store releases off until the user opts in', async () => {
+    const env = setup();
+    await env.diagnostics.start();
+    expect(env.diagnostics.getState()).toMatchObject({ ready: true, configured: true, enabled: false, defaultEnabled: false });
+    expect(env.diagnostics.record(runtimeError())).toBe(false);
+    expect(env.startStallMonitor).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['TestFlight', { isTestFlight: true }],
+    ['Beta', { isBeta: true }],
+    ['Canary', { isCanary: true }],
+    ['prerelease version', { appVersion: '1.21.0-beta.3' }],
+  ])('turns on by default for %s builds', async (_label, channel) => {
+    const env = setup({ channel });
+    await env.diagnostics.start();
+    expect(env.diagnostics.getState()).toMatchObject({ enabled: true, defaultEnabled: true, userOverride: null });
+    expect(env.diagnostics.record(runtimeError())).toBe(true);
+    expect(env.startStallMonitor).toHaveBeenCalledTimes(1);
+  });
+
+  it('always respects an explicit user choice over the channel default', async () => {
+    const env = setup({ channel: { isBeta: true }, preference: false });
+    await env.diagnostics.start();
+    expect(env.diagnostics.getState()).toMatchObject({ enabled: false, userOverride: false, defaultEnabled: true });
+    const optedIn = setup({ preference: true });
+    await optedIn.diagnostics.start();
+    expect(optedIn.diagnostics.getState().enabled).toBe(true);
+  });
+
+  it('follows live beta or canary channel changes while the user has not chosen', async () => {
+    const env = setup();
+    await env.diagnostics.start();
+    env.channel.isCanary = true;
+    env.diagnostics.refreshDefault();
+    expect(env.diagnostics.getState().enabled).toBe(true);
+    env.channel.isCanary = false;
+    env.diagnostics.refreshDefault();
+    expect(env.diagnostics.getState().enabled).toBe(false);
+    expect(env.stopStall).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the saved queue while the channel default is still unknown and resumes once it resolves', async () => {
+    const seed = setup({ channel: { isTestFlight: true } });
+    await seed.diagnostics.start();
+    seed.diagnostics.setAuthScope('acct-1');
+    seed.diagnostics.record(runtimeError());
+    await flushPromises();
+    const stored = seed.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    const env = setup({ channel: { isTestFlight: true }, channelUnknown: true, queue: stored });
+    await env.diagnostics.start();
+    await flushPromises();
+    expect(env.diagnostics.getState()).toMatchObject({ ready: true, enabled: false });
+    expect(env.diagnostics.record(runtimeError())).toBe(false);
+    expect(env.queueStorage.removeItem).not.toHaveBeenCalled();
+    expect(env.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(stored);
+    env.channelState.known = true;
+    env.diagnostics.refreshDefault();
+    await flushPromises();
+    env.diagnostics.setAuthScope('acct-1');
+    expect(env.diagnostics.getState()).toMatchObject({ enabled: true, pendingCount: 1 });
+  });
+
+  it('applies an explicit user choice even before the channel default is known', async () => {
+    const env = setup({ preference: true, channelUnknown: true });
+    await env.diagnostics.start();
+    expect(env.diagnostics.getState().enabled).toBe(true);
+  });
+
+  it('stays off and leaves the stored queue untouched when the preference cannot be read', async () => {
+    const env = setup({ channel: { isBeta: true }, failPreferenceRead: true, queue: '{"v":1,"entries":[]}' });
+    await env.diagnostics.start();
+    await flushPromises();
+    expect(env.diagnostics.getState()).toMatchObject({ enabled: false, preferenceReadable: false });
+    expect(env.queueStorage.removeItem).not.toHaveBeenCalled();
+    expect(env.queueStorage.values.has(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(true);
+  });
+
+  it('cannot be enabled without a valid single-region upload target', async () => {
+    const mismatch = setup({ channel: { isBeta: true }, region: 'global' });
+    await mismatch.diagnostics.start();
+    expect(mismatch.diagnostics.getState()).toMatchObject({ configured: false, enabled: false });
+    expect(await mismatch.diagnostics.uploadRecord()).toEqual({ kind: 'unconfigured' });
+    const empty = setup({ channel: { isBeta: true }, rawTarget: '' });
+    await empty.diagnostics.start();
+    expect(await empty.diagnostics.sendSnapshot()).toEqual({ kind: 'unconfigured' });
+    expect(empty.fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('queue lifecycle', () => {
+  it('clears the pending queue immediately when the user turns diagnostics off', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.record(runtimeError());
+    await flushPromises();
+    expect(env.diagnostics.getState().pendingCount).toBe(1);
+    expect(await env.diagnostics.setUserEnabled(false)).toBe(true);
+    expect(env.diagnostics.getState()).toMatchObject({ enabled: false, pendingCount: 0, userOverride: false });
+    await flushPromises();
+    expect(env.queueStorage.values.has(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(false);
+    expect(env.preferenceStorage.values.get(AUTO_DIAGNOSTICS_PREFERENCE_KEY)).toBe('{"enabled":false}');
+    expect(env.stopStall).toHaveBeenCalled();
+  });
+
+  it('keeps events while sign-in is still loading and uploads them once the account is known', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.record(runtimeError());
+    expect(await env.diagnostics.sendSnapshot()).toEqual({ kind: 'auth-pending' });
+    expect(env.diagnostics.getState().pendingCount).toBe(2);
+    expect(env.fetchMock).not.toHaveBeenCalled();
+    env.diagnostics.setAuthScope('acct-1');
+    const result = await env.diagnostics.sendSnapshot();
+    expect(result.kind).toBe('uploaded');
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+  });
+
+  it('clears the queue on sign-out and on account switch', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.record(runtimeError());
+    env.diagnostics.setAuthScope(null);
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+    env.diagnostics.setAuthScope('acct-2');
+    env.diagnostics.record(runtimeError());
+    expect(env.diagnostics.getState().pendingCount).toBe(1);
+    env.diagnostics.setAuthScope(undefined);
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+  });
+
+  it('keeps the queue when consent is unknown and clears it when consent is denied', async () => {
+    const env = setup({ channel: { isBeta: true }, permission: 'unknown' });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.record(runtimeError());
+    expect(await env.diagnostics.sendSnapshot()).toEqual({ kind: 'consent-unknown' });
+    expect(env.diagnostics.getState().pendingCount).toBe(2);
+    env.setPermission('denied');
+    expect(await env.diagnostics.sendSnapshot()).toEqual({ kind: 'consent-required' });
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+    expect(env.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('drains pending events when the app moves to the background', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.handleAppStateChange('background');
+    await flushPromises();
+    expect(env.fetchMock).not.toHaveBeenCalled();
+    env.diagnostics.record(runtimeError());
+    env.diagnostics.handleAppStateChange('active');
+    await flushPromises();
+    expect(env.fetchMock).not.toHaveBeenCalled();
+    env.diagnostics.handleAppStateChange('background');
+    await flushPromises();
+    expect(env.fetchMock).toHaveBeenCalledTimes(1);
+    expect(env.bodies()[0]!.__tags__.reason).toBe('drain');
+  });
+
+  it('holds events while offline and resends them when the network comes back', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.setOnline(false);
+    env.diagnostics.record(runtimeError());
+    expect(await env.diagnostics.sendSnapshot()).toEqual({ kind: 'queued-offline' });
+    expect(env.diagnostics.getState()).toMatchObject({ online: false, pendingCount: 2 });
+    env.diagnostics.setOnline(true);
+    await env.scheduler.advance(0);
+    expect(env.fetchMock).toHaveBeenCalledTimes(1);
+    expect(env.bodies()[0]!.__tags__.reason).toBe('online');
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+  });
+
+  it('persists the bounded queue to storage and restores it on the next launch', async () => {
+    const first = setup({ channel: { isBeta: true } });
+    await first.diagnostics.start();
+    first.diagnostics.setAuthScope('acct-1');
+    for (let index = 0; index < 60; index += 1) {
+      first.diagnostics.record({ ...runtimeError(), code: `JS_CASE_${index}` });
+    }
+    await flushPromises();
+    const stored = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    expect(stored.length).toBeLessThanOrEqual(24 * 1024);
+    expect((JSON.parse(stored) as { entries: unknown[] }).entries.length).toBeLessThanOrEqual(40);
+    const second = setup({ channel: { isBeta: true }, queue: stored });
+    await second.diagnostics.start();
+    await flushPromises();
+    second.diagnostics.setAuthScope('acct-1');
+    expect(second.diagnostics.getState().pendingCount).toBe((JSON.parse(stored) as { entries: unknown[] }).entries.length);
+    expect(second.diagnostics.getState().pendingCount).toBeGreaterThan(0);
+  });
+});
+
+describe('sls transport', () => {
+  it('sends the batch to the cindy-diag-event topic with a region-matched upload code', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.record(runtimeError());
+    const result = await env.diagnostics.sendSnapshot();
+    expect(result).toMatchObject({ kind: 'uploaded', uploadCode: expect.stringMatching(/^CN-[2-9A-HJKMNP-TV-Z]{4}-[2-9A-HJKMNP-TV-Z]{4}$/) });
+    const [url, init] = env.fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://cindy-client-logs.cn-shanghai.log.aliyuncs.com/logstores/mobile/track');
+    expect(init).toMatchObject({ method: 'POST', credentials: 'omit', redirect: 'error' });
+    const body = env.bodies()[0]!;
+    expect(body.__topic__).toBe(DIAGNOSTIC_EVENTS_SLS_TOPIC);
+    expect(body.__tags__).toMatchObject({ region: 'cn', platform: 'ios', reason: 'manual' });
+    expect(body.__tags__.userId).toBeUndefined();
+    expect(body.__tags__.deviceId).toBeUndefined();
+    expect(body.__logs__.map((log) => log.category)).toEqual(['runtime-error', 'manual-snapshot']);
+    expect(env.diagnostics.getState().lastUploadCode).toBe((result as { uploadCode: string }).uploadCode);
+  });
+
+  it('drops a single event the server rejects as too large and backs off on Retry-After', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.fetchMock.mockResolvedValueOnce(response(503, '120'));
+    env.diagnostics.record(runtimeError());
+    expect(await env.diagnostics.sendSnapshot()).toEqual({ kind: 'queued-retry' });
+    expect(env.diagnostics.getState().pendingCount).toBe(2);
+    expect(await env.diagnostics.sendSnapshot()).toEqual({ kind: 'queued-retry' });
+    expect(env.fetchMock).toHaveBeenCalledTimes(1);
+    await env.scheduler.advance(120_000);
+    expect(env.fetchMock).toHaveBeenCalledTimes(2);
+
+    const poison = setup({ channel: { isBeta: true } });
+    await poison.diagnostics.start();
+    poison.diagnostics.setAuthScope('acct-1');
+    poison.fetchMock.mockResolvedValueOnce(response(413));
+    poison.diagnostics.record(runtimeError());
+    await poison.scheduler.advance(2_000);
+    expect(poison.fetchMock).toHaveBeenCalledTimes(1);
+    expect(poison.diagnostics.getState().pendingCount).toBe(0);
+  });
+
+  it('never sends file names, paths or tokens from a failed media upload', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    env.diagnostics.record(buildMediaUploadFailureDiagnostic({
+      error: Object.assign(new Error('upload /Users/alice/Secret Plan.png failed token=sk-abcdefghijklmnop https://oss.example.com/a.png?sig=xyz'), { status: 403 }),
+      uploadKind: 'image',
+      mimeType: 'image/png',
+      sizeBytes: 12 * 1024 * 1024,
+      stage: 'composer',
+    }));
+    await env.diagnostics.sendSnapshot();
+    const raw = env.fetchMock.mock.calls[0]![1].body;
+    expect(raw).not.toMatch(/Secret Plan|alice|sk-abcdefghijklmnop|sig=xyz|oss\.example\.com/);
+    const media = env.bodies()[0]!.__logs__.find((log) => log.category === 'media-error')!;
+    expect(media.code).toBe('UPLOAD_UNAUTHORIZED');
+    expect(JSON.parse(media.msg)).toMatchObject({
+      message: 'media upload failed',
+      meta: { uploadKind: 'image', mediaType: 'image', sizeBucket: '10-50MB', stage: 'composer', httpStatus: 403 },
+    });
+  });
+});
+
+describe('manual upload', () => {
+  it('sends a one-off status snapshot when automatic diagnostics are off', async () => {
+    const env = setup();
+    await env.diagnostics.start();
+    const result = await env.diagnostics.uploadRecord();
+    expect(result).toMatchObject({ kind: 'uploaded', uploadCode: expect.stringMatching(/^CN-/) });
+    const body = env.bodies()[0]!;
+    expect(body.__topic__).toBe('cindy-diag-event');
+    expect(body.__logs__).toHaveLength(1);
+    expect(JSON.parse(body.__logs__[0]!.msg)).toMatchObject({
+      category: 'manual-snapshot',
+      meta: { appState: 'active', networkType: 'wifi', status: 'online', online: true, kind: 'manual' },
+    });
+    expect(env.queueStorage.setItem).not.toHaveBeenCalled();
+  });
+
+  it('refuses a one-off upload without privacy consent or network', async () => {
+    const env = setup({ permission: 'denied' });
+    await env.diagnostics.start();
+    expect(await env.diagnostics.uploadRecord()).toEqual({ kind: 'consent-required' });
+    env.setPermission('unknown');
+    expect(await env.diagnostics.uploadRecord()).toEqual({ kind: 'consent-unknown' });
+    env.setPermission('allowed');
+    env.diagnostics.setOnline(false);
+    expect(await env.diagnostics.uploadRecord()).toEqual({ kind: 'offline' });
+    expect(env.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reports the snapshot action as disabled while automatic diagnostics are off', async () => {
+    const env = setup();
+    await env.diagnostics.start();
+    expect(await env.diagnostics.sendSnapshot()).toEqual({ kind: 'disabled' });
+  });
+
+  it('runs the stall monitor only while enabled', async () => {
+    const off = setup();
+    await off.diagnostics.start();
+    expect(off.startStallMonitor).not.toHaveBeenCalled();
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    expect(env.startStallMonitor).toHaveBeenCalledTimes(1);
+    await env.diagnostics.setUserEnabled(false);
+    expect(env.stopStall).toHaveBeenCalledTimes(1);
+    await env.diagnostics.setUserEnabled(true);
+    expect(env.startStallMonitor).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts an upload in flight when diagnostics are turned off or the user signs out', async () => {
+    for (const stop of ['disable', 'sign-out'] as const) {
+      const env = setup({ channel: { isBeta: true } });
+      await env.diagnostics.start();
+      env.diagnostics.setAuthScope('acct-1');
+      let signal: AbortSignal | undefined;
+      env.fetchMock.mockImplementationOnce((_url, init) => {
+        signal = init.signal;
+        return new Promise(() => undefined);
+      });
+      env.diagnostics.record(runtimeError());
+      void env.diagnostics.sendSnapshot();
+      await flushPromises();
+      expect(signal?.aborted).toBe(false);
+      if (stop === 'disable') await env.diagnostics.setUserEnabled(false);
+      else env.diagnostics.setAuthScope(null);
+      expect(signal?.aborted).toBe(true);
+    }
+  });
+
+  it('returns the reference code of the batch that carries the snapshot', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    for (let index = 0; index < 60; index += 1) env.diagnostics.record({ ...runtimeError(), code: `JS_CASE_${index}` });
+    const result = await env.diagnostics.sendSnapshot();
+    expect(result.kind).toBe('uploaded');
+    const bodies = env.bodies();
+    const carrying = bodies.find((body) => body.__logs__.some((log) => log.category === 'manual-snapshot'))!;
+    expect(carrying.__tags__.uploadCode).toBe((result as { uploadCode: string }).uploadCode);
+  });
+
+  it('records severe JS stalls through the stall monitor', async () => {
+    const env = setup({ channel: { isBeta: true } });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    const report = env.startStallMonitor.mock.calls[0]![0];
+    report(7_500);
+    expect(env.diagnostics.getState().pendingCount).toBe(1);
+    await env.diagnostics.sendSnapshot();
+    const stall = env.bodies()[0]!.__logs__.find((log) => log.code === 'JS_STALL_SEVERE')!;
+    expect(JSON.parse(stall.msg).meta).toEqual({ durationMs: 7500, appState: 'active' });
+  });
+});

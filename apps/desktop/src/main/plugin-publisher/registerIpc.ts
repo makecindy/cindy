@@ -32,9 +32,6 @@ export function registerPluginPublisherIpc(): void {
   if (registered) return;
   registered = true;
 
-  // Renderer never supplies a file path (an XSS could forge one). It names an installed local
-  // plugin; Main snapshots that exact approved installation, and the user still confirms the
-  // publish on the confirmation screen.
   ipcMain.handle('plugin-publisher:start-installed', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const parsed = startInstalledSchema.safeParse(raw);

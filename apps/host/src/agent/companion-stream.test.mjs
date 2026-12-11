@@ -13,11 +13,14 @@ import { CompanionDeviceIdentityMismatch, createHostCompanionEntry } from './com
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { startHostCompanionRuntime } from './companion-runtime.ts';
 
-function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn } = {}) {
+function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn, onResumed, readProfiles,
+  verifyLocalHome, request } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1000 });
   t.mock.method(Math, 'random', () => randomness);
   const sockets = [];
   const reads = [];
+  const preferenceKeys = [];
+  const resumed = [];
   const homes = createCompanionHomeRegistry();
   let deviceMismatch = false;
   let readError;
@@ -35,11 +38,14 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
       },
       invalidate() { onInvalidate?.(); },
       setIdentityBlocked() {},
+      verifyLocalHome,
     },
     endpoint: 'https://chat.invalid', selfDeviceId: 'fixture', token: () => 'fixture-token',
     refreshToken: async () => { throw new Error('Fixture has a current token'); },
-    request: async () => { throw new Error('Unexpected room request'); }, readProfiles: async () => [],
-    current: () => true, changed() {}, deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
+    request: request ?? (async () => { throw new Error('Unexpected room request'); }), readProfiles: readProfiles ?? (async () => []),
+    current: () => true, changed() {}, accountPreferenceChanged(key) { preferenceKeys.push(key); },
+    accountChangesResumed(missed) { resumed.push(missed); onResumed?.(missed); },
+    deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
     host: {
       homes,
       openState: () => createCompanionCloudState({ filePath: '<fixture>', io: { read: () => null, write() {} } }),
@@ -59,7 +65,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     },
   });
   t.after(() => runtime.dispose());
-  return { sockets, runtime, homes, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
+  return { sockets, runtime, homes, preferenceKeys, resumed, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
     setReadError(error) { readError = error; },
     async ackReady() {
       const ws = sockets.at(-1);
@@ -72,8 +78,6 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
   };
 }
 
-// §3.2 unit through the Host's stream assembly with a virtual clock. A ready
-// frame alone used to erase backoff every time the scope subscription broke.
 test('backs off after ready until the actor subscription succeeds and pings the quiet connection', async t => {
   const s = stream(t);
   await setImmediate();
@@ -102,8 +106,90 @@ test('backs off after ready until the actor subscription succeeds and pings the 
   assert.equal(s.sockets.length, 4, 'a valid change batch resets reconnect backoff');
 });
 
-// §3.2 unit: an authenticated server rejecting the actor identity does not
-// re-open this account's WebSocket or re-read its identity until auth_changed.
+test('hands account preference changes to their users and keeps the stream going', async t => {
+  const s = stream(t);
+  await setImmediate();
+  const ws = await s.ackReady();
+  ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:human', cursor: '4', changes: [
+    { type: 'preference.changed', entityId: 'providers.index.v1' },
+    { type: 'preference.changed' },
+    { type: 'work.available', data: { work: [] } },
+    { type: 'preference.changed', entityId: 'providers.use.v1:device-a' },
+  ] }));
+  assert.deepEqual(s.preferenceKeys, ['providers.index.v1', 'providers.use.v1:device-a']);
+  assert.deepEqual(ws.sent.at(-1), { type: 'ack', scope: 'actor:human', cursor: '4' });
+  assert.equal(ws.readyState, ws.OPEN);
+  assert.equal(s.reads(), 2, 'a preference change is not a reason to re-read the account');
+});
+
+test('says when the account change stream is back, and whether the notices in between can be replayed', async t => {
+  const warnings = [];
+  let failing = false;
+  const s = stream(t, 0.5, undefined, {
+    onWarn: message => warnings.push(message),
+    onResumed() { if (failing) throw new Error('a user of account preferences failed'); },
+  });
+  await setImmediate();
+  assert.deepEqual(s.resumed, [], 'nothing is subscribed yet');
+  const first = await s.ackReady();
+  assert.deepEqual(s.resumed, [false]);
+  first.emit('message', '{"type":"changes","scope":"actor:human","cursor":"7","changes":[]}');
+  assert.deepEqual(s.resumed, [false], 'a batch of changes is not a reconnect');
+
+  first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"99"}}}');
+  assert.deepEqual(s.resumed, [false], 'not before it has subscribed again');
+  await setImmediate();
+  assert.deepEqual(first.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '99' });
+  assert.deepEqual(s.resumed, [false, true]);
+
+  first.emit('message', '{"type":"changes","scope":"actor:human","cursor":"100","changes":[]}');
+  first.terminate();
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  const second = await s.ackReady();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '100' });
+  assert.deepEqual(s.resumed, [false, true, false]);
+
+  second.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"CURSOR_AHEAD"}}');
+  await setImmediate();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '0' });
+  assert.deepEqual(s.resumed, [false, true, false, true]);
+
+  failing = true;
+  second.emit('message', '{"type":"changes","scope":"actor:human","cursor":"3","changes":[]}');
+  second.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"CURSOR_AHEAD"}}');
+  await setImmediate();
+  assert.deepEqual(s.resumed, [false, true, false, true, true]);
+  assert.equal(second.readyState, second.OPEN);
+  assert.deepEqual(warnings, ['Account change resume listener failed']);
+});
+
+test('still says that notices were lost when it could not pick the stream back up the first time', async t => {
+  const s = stream(t);
+  await setImmediate();
+  const first = await s.ackReady();
+  assert.deepEqual(s.resumed, [false]);
+
+  s.setReadError(new Error('the account cannot be read right now'));
+  first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"99"}}}');
+  await setImmediate();
+  assert.notEqual(first.readyState, first.OPEN, 'the connection is given up');
+  assert.deepEqual(s.resumed, [false], 'nothing has been picked back up yet');
+
+  s.setReadError(undefined);
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  const second = await s.ackReady();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '99' });
+  assert.deepEqual(s.resumed, [false, true], 'the notices before 99 will never be replayed');
+
+  second.terminate();
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  await s.ackReady();
+  assert.deepEqual(s.resumed, [false, true, false], 'and that is said once');
+});
+
 test('stops reconnecting for an identity mismatch until auth_changed', async t => {
   const s = stream(t);
   await setImmediate();
@@ -123,8 +209,6 @@ test('stops reconnecting for an identity mismatch until auth_changed', async t =
   assert.equal(s.sockets.length, 1);
 });
 
-// §3.2 unit (B2 review P3-5): HTTP and scope failures alone carry no device or
-// account mismatch evidence. Each must recover without waiting for auth_changed.
 test('recovers from a generic forbidden read and actor scope error', async t => {
   const s = stream(t);
   await setImmediate();
@@ -141,8 +225,6 @@ test('recovers from a generic forbidden read and actor scope error', async t => 
   assert.equal(s.homes.snapshot().enabled, true);
 });
 
-// §3.2 unit (B2 review N1/N2): a slow initial registry read cannot push the
-// fallback beyond its TTL. The range endpoints also verify the scan is spread out.
 for (const [randomness, delay] of [[0, 40_500], [0.99, 49_410]]) {
   test(`schedules the fallback ${delay}ms after the registry read started`, async t => {
     const release = Promise.withResolvers();
@@ -161,9 +243,6 @@ for (const [randomness, delay] of [[0, 40_500], [0.99, 49_410]]) {
   });
 }
 
-// Live-acceptance P1 #2: a stalled readRegistry (even one ignoring AbortSignal) must
-// time out cleanly, invalidate the entry cache, and self-heal on the next refresh
-// instead of permanently wedging ready() / companionCloudReceive at 0.
 test('recovers when a registry refresh hangs without settling', async t => {
   let invalidations = 0;
   const warnings = [];
@@ -185,25 +264,20 @@ test('recovers when a registry refresh hangs without settling', async t => {
   await setImmediate();
   await s.ackReady();
   assert.equal(s.runtime.ready(), true);
-  // Next scheduled refresh hangs forever; captureHome must not wedge indefinitely.
   hangNext = true;
   t.mock.timers.tick(65_000);
   await setImmediate();
   assert.equal(s.runtime.ready(), false, 'expired registry stops advertising readiness');
   const capture = s.runtime.captureHome('missing-bot');
-  // Advance past REFRESH_TIMEOUT_MS (30s): stalled flight aborts, invalidates entry, and settles waiters.
   t.mock.timers.tick(30_000);
   await setImmediate();
   assert.equal(await capture, null);
   assert.ok(invalidations >= 1, 'timed-out refresh invalidates the wedged entry');
   assert.ok(warnings.includes('Companion identity refresh timed out'));
-  // Subsequent scheduled refresh (or authChanged) immediately restores ready().
   await s.runtime.authChanged();
   assert.equal(s.runtime.ready(), true);
 });
 
-// Live-acceptance P1 #2: dispose() must unblock an in-flight captureHome() immediately
-// even if the underlying readRegistry ignores AbortSignal (no 90s systemd TimeoutStopSec).
 test('unblocks in-flight captureHome immediately on dispose even when readRegistry hangs', async t => {
   const s = stream(t, 0.5, undefined, {
     readRegistryImpl() {
@@ -215,8 +289,191 @@ test('unblocks in-flight captureHome immediately on dispose even when readRegist
   assert.equal(await pending, null);
 });
 
-// Live-acceptance P1 #2: actor.changed invalidation detaches a stalled refreshFlight so
-// the new refresh runs immediately and restores readiness without waiting on the old flight.
+test('invitation authority requires a fresh read without WebSocket events, including on recovery', async t => {
+  let actor;
+  let cached;
+  let patches = 0;
+  let failRead = false;
+  const s = stream(t, 0.5, undefined, {
+    readRegistryImpl(_count, startedAt, maxAgeMs) {
+      if (failRead) throw new Error('Fixture registry read failed');
+      const registered = actor && { ...actor };
+      if (!cached || maxAgeMs === 0) {
+        cached = { enabled: true, humanActorId: 'human', registeredActors: registered ? [registered] : [],
+          actors: new Map(registered?.homeDeviceId === 'fixture' ? [[registered.externalId, registered]] : []),
+          assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+      }
+      return Promise.resolve(cached);
+    },
+    onInvalidate() { cached = undefined; },
+    readProfiles: async () => [{ id: 'new-bot', status: 'active' }],
+    verifyLocalHome: async () => actor?.homeDeviceId === 'fixture' ? {
+      actorId: actor.id, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true,
+    } : null,
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(route, '/actors/new-actor');
+      assert.equal(method, 'PATCH');
+      assert.deepEqual(body, { expectedHomeDeviceId: null, homeDeviceId: 'fixture' });
+      assertCurrent();
+      patches++;
+      actor.homeDeviceId = body.homeDeviceId;
+    },
+  });
+  await s.runtime.refresh();
+  assert.deepEqual(cached.registeredActors, []);
+  actor = { id: 'new-actor', kind: 'bot', externalId: 'new-bot', name: 'Fixture', homeDeviceId: null };
+  const proof = await s.runtime.captureInvitationHome('new-bot', () => {});
+  assert.equal(proof?.actorId, actor.id);
+  proof.assertCurrent();
+  assert.equal(patches, 1);
+
+  const recovered = await s.runtime.captureInvitationHome('new-bot', () => {});
+  assert.equal(recovered?.actorId, actor.id);
+  assert.equal(patches, 1);
+
+  failRead = true;
+  await assert.rejects(s.runtime.captureInvitationHome('new-bot', () => {}), /COMPANION_AUTHORITY_UNAVAILABLE/);
+  failRead = false;
+
+  actor.homeDeviceId = 'another-device';
+  assert.equal(await s.runtime.captureInvitationHome('new-bot', () => {}), null);
+  assert.equal(patches, 1, 'A retry does not claim another device’s actor');
+  await assert.rejects(s.runtime.captureInvitationHome('new-bot', () => { throw new Error('profile held'); }), /profile held/);
+});
+
+test('overlapping invitations preserve each other’s unassigned-home check and local home proof', { timeout: 5_000 }, async t => {
+  const actors = ['first', 'second'].map(id => ({ id, externalId: id, kind: 'bot', name: id, homeDeviceId: null }));
+  const firstPatch = Promise.withResolvers();
+  const allowFirstPatch = Promise.withResolvers();
+  const secondProof = Promise.withResolvers();
+  const allowSecondProof = Promise.withResolvers();
+  let invalidations = 0;
+  const s = stream(t, 0.5, undefined, {
+    readRegistryImpl(_count, startedAt) {
+      const registeredActors = actors.map(actor => ({ ...actor }));
+      return { enabled: true, humanActorId: 'human', registeredActors,
+        actors: new Map(registeredActors.filter(actor => actor.homeDeviceId === 'fixture').map(actor => [actor.externalId, actor])),
+        assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+    },
+    onInvalidate() { invalidations++; },
+    readProfiles: async () => actors.map(actor => ({ id: actor.externalId, status: 'active' })),
+    async verifyLocalHome(botId) {
+      if (botId === 'second') {
+        secondProof.resolve();
+        await allowSecondProof.promise;
+      }
+      return { actorId: botId, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true };
+    },
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(method, 'PATCH');
+      const actor = actors.find(candidate => route === '/actors/' + candidate.id);
+      assert.ok(actor);
+      if (actor.id === 'first') {
+        firstPatch.resolve();
+        await allowFirstPatch.promise;
+      }
+      assertCurrent();
+      assert.equal(actor.homeDeviceId, body.expectedHomeDeviceId);
+      actor.homeDeviceId = body.homeDeviceId;
+    },
+  });
+  const first = s.runtime.captureInvitationHome('first', () => {});
+  await firstPatch.promise;
+  const second = s.runtime.captureInvitationHome('second', () => {});
+  const proofs = Promise.all([first, second]);
+  void proofs.catch(() => {});
+  await secondProof.promise;
+  allowFirstPatch.resolve();
+  try {
+    assert.equal((await first)?.actorId, 'first');
+  } finally {
+    allowSecondProof.resolve();
+  }
+  const [firstHome, secondHome] = await proofs;
+  assert.equal(secondHome?.actorId, 'second');
+  firstHome.assertCurrent();
+  secondHome.assertCurrent();
+  assert.equal(invalidations, 0);
+});
+
+for (const outcome of ['same home', 'moved home', 'profile held']) test(
+  'an invitation follows notification replacement reads: ' + outcome, { timeout: 5_000 }, async t => {
+  const actor = { id: 'invited-actor', externalId: 'invited-bot', kind: 'bot', name: 'Fixture', homeDeviceId: null };
+  const firstRead = Promise.withResolvers();
+  const replacement = Promise.withResolvers();
+  const verifyStarted = Promise.withResolvers();
+  const verify = Promise.withResolvers();
+  let nextRead;
+  let verifications = 0;
+  let patches = 0;
+  let held = false;
+  const s = stream(t, 0.5, undefined, {
+    async readRegistryImpl(_count, startedAt) {
+      const barrier = nextRead;
+      nextRead = undefined;
+      await barrier?.();
+      const record = { ...actor };
+      return { enabled: true, humanActorId: 'human', registeredActors: [record],
+        actors: new Map(record.homeDeviceId === 'fixture' ? [[record.externalId, record]] : []),
+        assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+    },
+    readProfiles: async () => [{ id: actor.externalId, status: 'active' }],
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(route, '/actors/' + actor.id);
+      assert.equal(method, 'PATCH');
+      assertCurrent();
+      patches++;
+      actor.homeDeviceId = body.homeDeviceId;
+      nextRead = () => {
+        firstRead.resolve();
+        return new Promise(() => {});
+      };
+    },
+    async verifyLocalHome() {
+      if (++verifications === 1) {
+        verifyStarted.resolve();
+        await verify.promise;
+        throw new Error('Fixture read invalidated');
+      }
+      return { actorId: actor.id, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true };
+    },
+  });
+  await s.runtime.refresh();
+  const ws = await s.ackReady();
+  const notify = cursor => ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:human', cursor,
+    changes: [{ type: 'actor.changed', entityId: actor.id }] }));
+  const invitation = s.runtime.captureInvitationHome(actor.externalId, () => {
+    if (held) throw new Error('Fixture profile held');
+  });
+  let settled = false;
+  void invitation.then(() => { settled = true; }, () => { settled = true; });
+  await firstRead.promise;
+  nextRead = () => replacement.promise;
+  notify('1');
+  await setImmediate();
+  const settledBeforeReplacement = settled;
+  replacement.resolve();
+  assert.equal(settledBeforeReplacement, false, 'an aborted read is not the completion of the invitation');
+  await verifyStarted.promise;
+
+  if (outcome === 'moved home') actor.homeDeviceId = 'another-device';
+  if (outcome === 'profile held') held = true;
+  notify('2');
+  verify.resolve();
+  if (outcome === 'profile held') {
+    await assert.rejects(invitation, /Fixture profile held/);
+  } else {
+    const proof = await invitation;
+    if (outcome === 'moved home') assert.equal(proof, null);
+    else {
+      assert.equal(proof?.actorId, actor.id);
+      proof.assertCurrent();
+    }
+  }
+  assert.equal(patches, 1, 'observing a replacement never replays the home write');
+  assert.equal(verifications, outcome === 'same home' ? 2 : 1);
+});
+
 test('actor.changed detaches a stalled refresh and restores readiness', async t => {
   let hangNext = false;
   const s = stream(t, 0.5, undefined, {
@@ -245,8 +502,6 @@ test('actor.changed detaches a stalled refresh and restores readiness', async t 
   assert.equal(s.runtime.ready(), true);
 });
 
-// Live-acceptance P1 #2: companion-entry must settle readRegistry on invalidate() or
-// caller AbortSignal even if ports.request ignores AbortSignal and never resolves.
 test('companion-entry settles readRegistry on invalidate and caller signal even when request hangs', async t => {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-entry-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -260,13 +515,14 @@ test('companion-entry settles readRegistry on invalidate and caller signal even 
     rmSync(profile, { recursive: true, force: true });
   });
   let calls = 0;
+  let respond = () => new Promise(() => {});
   const entry = createHostCompanionEntry({
     selfDeviceId: () => 'host-1',
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
-    request() {
+    request(route) {
       calls++;
-      return new Promise(() => {});
+      return respond(route);
     },
   });
   t.after(() => entry.dispose());
@@ -283,4 +539,20 @@ test('companion-entry settles readRegistry on invalidate and caller signal even 
   assert.equal(calls, 2, 'second readRegistry entered ports.request');
   caller.abort(reason);
   await assert.rejects(pending2, err => err === reason);
+
+  entry.invalidate();
+  const previous = Promise.withResolvers();
+  const actor = { id: 'new-actor', externalId: 'new-bot', kind: 'bot', name: 'New', homeDeviceId: 'host-1' };
+  let actorReads = 0;
+  respond = route => route === '/me'
+    ? Promise.resolve({ actor: { id: 'human' }, deviceId: 'host-1', capabilities: { companionHome: true } })
+    : ++actorReads === 1 ? previous.promise : Promise.resolve([actor]);
+  const stale = entry.readRegistry();
+  await setImmediate();
+  const fresh = entry.readRegistry(0);
+  previous.resolve([]);
+  const staleSnapshot = await stale;
+  assert.equal(staleSnapshot.actors.size, 0);
+  assert.equal((await fresh).actors.get('new-bot')?.id, actor.id);
+  staleSnapshot.assertCurrent();
 });

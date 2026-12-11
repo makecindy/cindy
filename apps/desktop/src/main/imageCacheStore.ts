@@ -1,41 +1,3 @@
-/**
- * imageCacheStore.ts (image-local-cache M1)
- * ---------------------------------------------------------------------------
- * Low-level CRUD utilities for the local image cache:
- *   userData/cc-agent/images/{sessionId}/{uuid-timestamp}.{ext}
- *   userData/cc-agent/images/{sessionId}/{uuid-timestamp}.{ext}.xdt-meta.json
- *
- * Used by:
- *   - IPC handlers (image-cache:from-path / from-buffer / read-base64 /
- *     cleanup-session / cleanup-files)
- *   - xdt-image:// protocol handler
- *   - agentManager.buildContentBlocks (F5 temporary base64 read)
- *
- * Security model: every URL→absPath resolution funnels through `resolveSafe`
- * which path-resolves against the cache root and rejects anything that escapes.
- *
- * ── Reserved hosts (non-session namespaces) ─────────────────────────────────
- * In addition to per-session URLs (`xdt-image://{sessionId}/{filename}`),
- * the resolver recognises a small set of reserved hosts that route to OTHER
- * cache directories under `userData/cc-agent/`. These are used by integrations
- * that maintain their own globally-cached media (not tied to chat sessions):
- *
- *   xdt-image://feishu-media-images/{token}.{ext}          → feishu-media/images/...
- *   xdt-image://feishu-media-files/{token}.{ext}           → feishu-media/files/...
- *   xdt-image://lizi-art-media-images/{fileId}.png         → lizi-art-media/images/...
- *   xdt-image://lizi-confluence-attachments/{attId}.{ext}  → lizi-confluence/attachments/...
- *   xdt-image://lizi-jira-attachments/{attId}.{ext}        → lizi-jira/attachments/...
- *
- * Reserved hosts are matched as exact hostnames before the resolver treats the
- * host as a session ID, so UUID session IDs (which also contain hyphens) remain
- * unambiguous unless they exactly equal a reserved host string.
- *
- * NOTE on FLAT layout: reserved hosts require a flat filename under the root
- * (the resolver rejects `/` and `\` in the URL path segment — see resolveSafe).
- * Hosts that previously stored files as `{id}/{name}` (early Confluence layout)
- * must migrate to `{id}.{ext}` directly under the root to be xdt-image://-renderable.
- */
-
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { existsSync, readdirSync } from 'node:fs';
@@ -66,13 +28,10 @@ export interface SweepDraftImagesResult {
   errors: number;
 }
 
-/**
- * Reserved hostname → absolute base directory. The resolver checks this map
- * BEFORE treating the hostname as a session ID. Add new entries here when an
- * integration needs to expose its own cache namespace under xdt-image://.
- */
+export function legacyImageCacheRoot(profileDir: string): string {
+  return path.join(profileDir, 'cc-agent', 'images');
+}
 
-/** The existing image-cache format; each launcher supplies its own profile root. */
 export function createImageCacheStore(getUserDataDir: () => string) {
 const SCHEME = 'xdt-image';
 const META_SUFFIX = '.xdt-meta.json';
@@ -107,15 +66,10 @@ const EXT_BY_MIME: Record<string, string> = {
   'text/plain': '.txt',
 };
 
-/** A bounded portable suffix; dangerous executable types are filtered separately. */
 const SAFE_ATTACHMENT_EXT_RE = /^\.[a-z0-9][a-z0-9+_-]{0,23}$/;
 
-// ---------------------------------------------------------------------------
-// Path helpers
-// ---------------------------------------------------------------------------
-
 function getCacheRoot(): string {
-  return path.join(getUserDataDir(), 'cc-agent', 'images');
+  return legacyImageCacheRoot(getUserDataDir());
 }
 
 function getSessionDir(sessionId: string): string {
@@ -153,16 +107,10 @@ function assertSafeCacheFilename(filename: string): void {
 }
 
 function inferExt(originalName?: string, mimeType?: string): string {
-  // A dangerous display name always wins over MIME hints. Device-link refs are remote input;
-  // a spoofed image MIME must not restore an executable extension or make it image-openable.
   if (originalName && isDangerousAttachmentName(originalName)) return '.bin';
-  // Otherwise a trusted image mimeType wins over the name's extension: `writeBuffer` passes
-  // the real content type, so a suggestedName like `clipboard.pdf` must not mislabel a PNG.
   if (mimeType && EXT_BY_MIME[mimeType]) return EXT_BY_MIME[mimeType];
   if (originalName) {
     const candidate = attachmentExtension(originalName);
-    // Preserve every syntactically safe non-executable extension. A narrow format allowlist
-    // previously changed valid files such as .zip/.blend/.psd into .bin on the receiving side.
     if (
       candidate &&
       SAFE_ATTACHMENT_EXT_RE.test(candidate) &&
@@ -179,8 +127,6 @@ function buildFilename(ext: string): string {
 }
 
 function buildUrl(sessionId: string, filename: string): string {
-  // Use a host (sessionId) + absolute path (filename) so it parses as a
-  // standard URL: xdt-image://{sessionId}/{filename}
   return `${SCHEME}://${sessionId}/${filename}`;
 }
 
@@ -289,10 +235,6 @@ async function writeImageMeta(params: {
   await writeMeta(params.absPath, buildMeta({ ...params, now, existing }));
 }
 
-// ---------------------------------------------------------------------------
-// Write APIs
-// ---------------------------------------------------------------------------
-
 async function copyFromPath(params: {
   sessionId: string;
   sourcePath: string;
@@ -390,7 +332,6 @@ function collectSessionImageUrls(value: unknown): string[] {
         try {
           visit(JSON.parse(trimmed) as unknown);
         } catch {
-          // Plain text that only looks like JSON; regex collection above is enough.
         }
       }
       return;
@@ -543,10 +484,6 @@ async function sweepDraftImages(params: {
   return result;
 }
 
-// ---------------------------------------------------------------------------
-// Read / resolve APIs
-// ---------------------------------------------------------------------------
-
 function resolveSafe(url: string): { absPath: string; mimeType: string } {
   if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`)) {
     throw new Error('xdt-image: invalid url');
@@ -561,7 +498,6 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
   let filename: string;
   try {
     host = decodeURIComponent(parsed.hostname);
-    // pathname is e.g. "/abc-123.png" → strip leading slash
     const pathnameRaw = parsed.pathname.startsWith('/') ? parsed.pathname.slice(1) : parsed.pathname;
     filename = decodeURIComponent(pathnameRaw);
   } catch {
@@ -581,9 +517,6 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
     throw new Error('xdt-image: path out of bounds');
   }
 
-  // ── Reserved-host fast path ───────────────────────────────────────────────
-  // Routes like xdt-image://feishu-media-images/{filename} bypass the
-  // session-id rules and resolve under their own integration cache root.
   const reservedDirFn = RESERVED_HOSTS[host];
   if (reservedDirFn) {
     const baseDir = path.resolve(reservedDirFn());
@@ -596,7 +529,6 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
     return { absPath, mimeType };
   }
 
-  // ── Session-id path (existing behaviour) ──────────────────────────────────
   const sessionId = host;
   try {
     assertSafeSessionId(sessionId);
@@ -606,10 +538,6 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
 
   const cacheRoot = path.resolve(getCacheRoot());
   const absPath = path.resolve(getSessionDir(sessionId), filename);
-  // path.sep guards prefix matching: prevents `/cache_evil` matching `/cache`.
-  // Since sessionId + filename are validated to contain no path separators,
-  // absPath is always two levels deeper than cacheRoot — equality check would
-  // be unreachable, so we only check the prefix.
   if (!absPath.startsWith(cacheRoot + path.sep)) {
     throw new Error('xdt-image: path out of bounds');
   }
@@ -619,21 +547,6 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
   return { absPath, mimeType };
 }
 
-/**
- * resolveSessionImageLenient — 宽容版会话图片解析,仅供 ghost 附件过户等
- * "AI 递地址"的低频场景;`xdt-image://` 协议 handler 等安全敏感路径继续用
- * 严格的 `resolveSafe`。
- *
- * 模型对同一张会话图片可能只握有三种写法之一(实测两个会话都把规范地址
- * 拼错过),三种写法都无歧义地指向缓存内同一文件,这里统一归一化,不再
- * 指望模型拼对格式:
- *   1. 规范地址 `xdt-image://<sessionId>/<filename>`(含保留 host)→ resolveSafe;
- *   2. 本地绝对路径(用户消息里 @ 出来的 `cc-agent/images/<sessionId>/<file>`)
- *      → 必须落在缓存根内、恰好 <sessionId>/<filename> 两级,否则拒;
- *   3. 丢了会话段的 `xdt-image://<filename>` → 文件名为 uuid-timestamp 全局
- *      唯一,同步扫一层会话目录定位宿主(过户低频,扫描量 = 会话目录数)。
- * 归一化不放宽任何边界:成功结果永远指向 session 图片缓存根之内的文件。
- */
 function resolveSessionImageLenient(input: string): { absPath: string; mimeType: string } {
   let strictErr: unknown;
   try {
@@ -647,7 +560,6 @@ function resolveSessionImageLenient(input: string): { absPath: string; mimeType:
   const mimeFor = (name: string): string =>
     MIME_BY_EXT[path.extname(name).toLowerCase()] ?? 'application/octet-stream';
 
-  // ── 2. 缓存根内的本地绝对路径 ─────────────────────────────────────────────
   if (path.isAbsolute(input)) {
     const absPath = path.resolve(input);
     const rel = path.relative(cacheRoot, absPath);
@@ -665,9 +577,6 @@ function resolveSessionImageLenient(input: string): { absPath: string; mimeType:
     throw strictErr;
   }
 
-  // ── 3. 丢了会话段的 xdt-image://<filename> ────────────────────────────────
-  // 不走 URL 解析(hostname 会被小写化),直接对原文匹配"单段文件名 + 扩展名";
-  // 字符类排除了路径分隔符,拼接后不可能逃出会话目录。
   const droppedSession = input.match(/^xdt-image:\/\/([^/\\?#]+\.[A-Za-z0-9]+)$/);
   if (droppedSession) {
     const filename = droppedSession[1];
@@ -677,7 +586,6 @@ function resolveSessionImageLenient(input: string): { absPath: string; mimeType:
         .filter((d) => d.isDirectory())
         .map((d) => d.name);
     } catch {
-      // 缓存根不存在 → 按未命中处理
     }
     for (const dir of sessionDirs) {
       const candidate = path.join(cacheRoot, dir, filename);
@@ -702,22 +610,14 @@ async function readAsBase64(url: string): Promise<{ base64: string; mimeType: st
   return { base64: buffer.toString('base64'), mimeType };
 }
 
-// ---------------------------------------------------------------------------
-// Delete APIs
-// ---------------------------------------------------------------------------
-
 async function removeFile(url: string): Promise<void> {
   let absPath: string;
   try {
     absPath = resolveSafe(url).absPath;
   } catch {
-    return; // invalid url → nothing to delete
+    return;
   }
-  // `force: true` already silently ignores ENOENT — no extra catch needed for
-  // missing files. Remove the sidecar too; otherwise a direct-send rejection
-  // would leave an unreferenced committed cache entry behind.
   await fs.rm(absPath, { force: true });
-  // A folder attachment's extracted tree has exactly the archive's lifetime.
   await fs.rm(`${absPath}.contents`, { recursive: true, force: true });
   await fs.rm(metaPathFor(absPath), { force: true });
 }

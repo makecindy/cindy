@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 「远程与分享」页的供应商组一块：建组(本机默认在组里)、组内电脑状态、参与分配开关、组策略与自动换电脑；
- * 再次打开时先显示已知的组，不从「读取中」重来。
- */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import type { ReactNode } from 'react';
@@ -32,8 +28,6 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info:
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => providerState }));
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: confirmSpy }) }));
-// Radix 的浮层要 ResizeObserver,jsdom 里没有;行内「更多操作」菜单只需要验证菜单项的行为,
-// 所以把菜单摊平成普通按钮,不去驱动真实的 Radix 开合。
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -52,7 +46,6 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
     </button>
   ),
 }));
-// 展开后的额度块单独测(GroupMemberQuota.test.tsx)；这里只看展开与读哪台。
 vi.mock('../GroupMemberQuota', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../GroupMemberQuota')>()),
   GroupMemberQuota: ({ id, target, offline }: { id: string; target: unknown; offline: boolean }) => (
@@ -61,11 +54,6 @@ vi.mock('../GroupMemberQuota', async (importOriginal) => ({
     </div>
   ),
 }));
-// Display-only leaves for this settings-page test: the icons are SVG drawing only and
-// have no assertions here; Tip keeps its children (and therefore the real button props,
-// labels and events) while dropping the Radix hover machinery. AuthContext is not mounted
-// by this test; the real useOptionalAuthDeviceId returns null outside AuthProvider, so the
-// same null boundary is supplied explicitly without loading the auth application graph.
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
@@ -96,7 +84,6 @@ const MINI = {
 };
 
 let stored: ProviderGroupConfig | null = null;
-/** 按 member key 覆盖「正在运行」的台数；不设时本机 1、其余 0。 */
 let running: Record<string, number> | null = null;
 const command = vi.fn();
 const changed = vi.hoisted(() => ({ listener: null as null | ((event: { providerId?: string }) => void) }));
@@ -180,7 +167,6 @@ describe('ProviderGroupSection', () => {
     const dialog = await screen.findByTestId('provider-group-add-dialog');
     const candidates = await within(dialog).findAllByTestId('provider-group-candidate');
     expect(candidates).toHaveLength(2);
-    // 已在组里的不能再勾选。
     expect((within(candidates[1]).getByRole('checkbox') as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(candidates[0]);
     fireEvent.click(within(dialog).getByRole('button', { name: 'providerGroup.add.confirm' }));
@@ -189,7 +175,6 @@ describe('ProviderGroupSection', () => {
     expect(saved.members.map((m) => m.key)).toEqual(['local', MINI.key]);
     expect(saved).toMatchObject({ strategy: 'expiring', autoSwitch: true });
     expect(await screen.findAllByTestId('provider-group-member')).toHaveLength(2);
-    // 一台组里原来没有的电脑：照旧说「N 台电脑」。
     expect(toast.success).toHaveBeenCalledWith('providerGroup.toast.added:{"count":1,"provider":"Anthropic"}');
   });
 
@@ -199,7 +184,6 @@ describe('ProviderGroupSection', () => {
     render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
     await screen.findByTestId('provider-group-member');
     await waitFor(() => expect((screen.getByRole('button', { name: 'providerGroup.section.delete' }) as HTMLButtonElement).disabled).toBe(false));
-    // 另一台电脑已经添加成员并改了上限，本页尚未轮询到。
     const updated = { ...initial, members: [{ ...LOCAL, limit: 8 }, MINI] };
     stored = updated;
     if (operation === 'save') {
@@ -215,7 +199,6 @@ describe('ProviderGroupSection', () => {
     expect(writes[0][0]).toMatchObject({ action: `${operation}-if-current`, expectedConfig: initial });
   });
 
-  // 转分享(provider-sharing.md §4.3)：分享来的电脑的主人是否同意本机分享出去的人经组使用它。
   it('shows whether the owner of a shared-in computer agreed to the people this computer shares with', async () => {
     realLocale = createInstance();
     await realLocale.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } }, interpolation: { escapeValue: false } });
@@ -239,7 +222,6 @@ describe('ProviderGroupSection', () => {
     const rows = await screen.findAllByTestId('provider-group-member');
     await waitFor(() => expect(within(rows[1]).getByTestId('provider-group-member-reshare-summary').textContent)
       .toBe('1 位分享的人等待 Kai 同意'));
-    // 本机这一行不显示。
     expect(within(rows[0]).queryByTestId('provider-group-member-reshare-summary')).toBeNull();
     expect(screen.queryByTestId('provider-group-member-reshare')).toBeNull();
     fireEvent.click(rows[1].querySelector<HTMLButtonElement>('button[aria-expanded]')!);
@@ -278,21 +260,17 @@ describe('ProviderGroupSection', () => {
     render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
     const rows = await screen.findAllByTestId('provider-group-member');
     expect(rows[0].getAttribute('data-member-state')).toBe('available');
-    // 运行数在状态行，上限只在下拉里：同一个数字不出现两次。
     expect(within(rows[0]).getByText('providerGroup.member.runningCount:{"count":1}')).toBeTruthy();
-    // 2026-11-11：没设置过上限(含旧版默认 4)显示「不限制」；设置过的显示数字。
     expect(within(rows[0]).getByText('providerGroup.member.limitUnlimited')).toBeTruthy();
     expect(within(rows[1]).getByText('providerGroup.member.limitOption:{"count":4}')).toBeTruthy();
     expect(within(rows[1]).queryByText(/providerGroup\.member\.runningCount/)).toBeNull();
     expect(rows[1].getAttribute('data-member-state')).toBe('cooling');
     expect(within(rows[1]).getByText(/providerGroup\.member\.status\.coolingUntil/)).toBeTruthy();
-    // 本机与远程共用同一个开关；本机不能移出组。
     const localSwitch = within(rows[0]).getByRole('switch', {
       name: 'providerGroup.member.assignLocalAria:{"name":"providerGroup.member.local"}',
     });
     expect(localSwitch).toBeTruthy();
     expect(within(rows[0]).queryByRole('button', { name: 'providerGroup.member.remove' })).toBeNull();
-    // 「⋯」每行都在、都排在开关后面，行尾对齐；本机那个置灰不能点。
     const moreName = (name: string) => `providerGroup.member.moreAria:{"name":"${name}"}`;
     const localMore = within(rows[0]).getByRole('button', { name: moreName('providerGroup.member.local') });
     const remoteMore = within(rows[1]).getByRole('button', { name: moreName('Mac mini') });
@@ -321,13 +299,10 @@ describe('ProviderGroupSection', () => {
     stored = { strategy: 'expiring', autoSwitch: true, members: [LOCAL] };
     render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
     const rows = await screen.findAllByTestId('provider-group-member');
-    // 每行都要报负载：跑 0 个时说「空闲」，不是什么都不显示。
     expect(within(rows[0]).getByText('providerGroup.member.status.idle')).toBeTruthy();
     expect(within(rows[0]).queryByText(/providerGroup\.member\.runningCount/)).toBeNull();
   });
 
-  // Unit regression: the collapsed row must explain a confirmed exhausted quota
-  // and its reset while retaining ongoing work; quota details used to be the only explanation.
   it('shows quota exhaustion and its reset in the collapsed row alongside running tasks', async () => {
     realLocale = createInstance();
     await realLocale.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } }, interpolation: { escapeValue: false } });
@@ -346,9 +321,6 @@ describe('ProviderGroupSection', () => {
     expect(screen.queryByTestId('member-quota')).toBeNull();
   });
 
-  // 2026-11-28 用户裁决(取代 11-24 的「选法只在智能路由里改，这里只说明现状」)：组里的几台电脑怎么分就在供应商页里设置，
-  // 智能路由里只写现状。只提供「自动」「按顺序」；已选的旧选法照实显示，直到用户改掉。
-  // 失效后果：这一页又只剩一句说明、没有地方改；或旧选法一打开就被悄悄改掉。最小输入：一个选法为「轮流」的两台电脑的组。
   it('sets how the group assigns tasks on this page, and turns automatic switching off', async () => {
     stored = { strategy: 'rotate', autoSwitch: true, members: [LOCAL, MINI] };
     Element.prototype.scrollIntoView ??= () => undefined;
@@ -367,9 +339,6 @@ describe('ProviderGroupSection', () => {
     await waitFor(() => expect(stored?.strategy).toBe('order'));
   });
 
-  // 2026-11-28 用户裁决：电脑的先后放在供应商页里直接排(每行最左边一个手柄，键盘聚焦后按方向键挪一格)，智能路由里不再排。
-  // 本机与别的电脑各占各的位置：本机那一行没有手柄。
-  // 失效后果：电脑的先后没有地方能调，「按顺序」形同虚设；或本机被挪到别的电脑后面。最小输入：本机加两台别的电脑。
   it('reorders the other computers from their rows, keeping this computer in place', async () => {
     const STUDIO = { ...MINI, key: 'device:studio:anthropic-9z', agentDeviceId: 'studio', providerId: 'anthropic-9z', label: 'Mac Studio' };
     stored = { strategy: 'order', autoSwitch: true, members: [LOCAL, MINI, STUDIO] };
@@ -399,7 +368,6 @@ describe('ProviderGroupSection', () => {
     stored = { strategy: 'expiring', autoSwitch: true, members: [LOCAL, { ...MINI, providerName: 'Claude A' }, MINI_B] };
     render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
     const device = await screen.findByTestId('provider-group-device');
-    // 台数按电脑算：本机 + Mac mini = 2 台(组里 3 个账号)。
     expect(screen.getByRole('heading', { name: 'providerGroup.section.title' }).nextElementSibling?.textContent).toBe('2');
     const header = within(device).getByTestId('provider-group-device-header');
     expect(header.textContent).toContain('Mac mini');
@@ -409,11 +377,9 @@ describe('ProviderGroupSection', () => {
     expect(accounts.map((row) => row.textContent?.includes('Mac mini'))).toEqual([false, false]);
     expect(accounts[0].textContent).toContain('Claude A');
     expect(accounts[1].textContent).toContain('Claude B');
-    // 只有一个账号的本机不分两层。
     const rows = screen.getAllByTestId('provider-group-member');
     expect(rows).toHaveLength(3);
     expect(rows[0].closest('[data-testid="provider-group-device"]')).toBeNull();
-    // 开关与移出仍按账号：名字带上电脑，同一台的两个账号不重名。
     fireEvent.click(within(accounts[1]).getByRole('switch', {
       name: 'providerGroup.member.assignAria:{"name":"Mac mini · Claude B"}',
     }));
@@ -423,7 +389,6 @@ describe('ProviderGroupSection', () => {
     expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({
       title: 'providerGroup.member.removeConfirm.title:{"name":"Mac mini · Claude A"}',
     }));
-    // 剩一个账号就回到一行。
     await waitFor(() => expect(screen.queryByTestId('provider-group-device')).toBeNull());
   });
 
@@ -444,7 +409,6 @@ describe('ProviderGroupSection', () => {
     expect(device.textContent).toContain('providerGroup.member.accountCount:{"count":2}');
     const accounts = within(device).getAllByTestId('provider-group-candidate');
     expect(accounts.map((row) => row.textContent)).toEqual(['Claude A', 'Claude B']);
-    // 只有一个账号的电脑一行写完，不分两层。
     const all = within(dialog).getAllByTestId('provider-group-candidate');
     expect(all).toHaveLength(3);
     expect(all[2].closest('[data-testid="provider-group-candidate-device"]')).toBeNull();
@@ -455,7 +419,6 @@ describe('ProviderGroupSection', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'providerGroup.add.confirm' }));
     await waitFor(() => expect(stored?.members.map((m) => m.key)).toEqual(['local', MINI.key, 'device:mini:anthropic-b']));
     expect(stored?.members.map((m) => m.providerName)).toEqual(['Anthropic', 'Claude A', 'Claude B']);
-    // 同一台电脑的两个账号：说加了几个账号，不说「2 台电脑」。
     expect(toast.success).toHaveBeenCalledWith('providerGroup.toast.addedAccounts:{"count":2,"provider":"Anthropic"}');
   });
 
@@ -484,7 +447,6 @@ describe('ProviderGroupSection', () => {
     const accounts = within(device).getAllByTestId('provider-group-member');
     expect(accounts[0].textContent).toContain('Claude Pro');
     expect(accounts[1].textContent).toContain('Claude Max');
-    // 本机 + Kai 的那台 = 2 台。
     expect(screen.getByRole('heading', { name: '电脑组' }).nextElementSibling?.textContent).toBe('2');
     fireEvent.click(screen.getByRole('button', { name: '添加电脑' }));
     const dialog = await screen.findByTestId('provider-group-add-dialog');
@@ -534,8 +496,6 @@ describe('ProviderGroupSection', () => {
     }));
   });
 
-  // unit：用户要求订阅通用说明；旧测试只覆盖 Anthropic，遗漏了 OpenAI 页面显示 Claude 专属提示。
-  // 最小输入是 OpenAI 单成员组，经真实组件验证本机和远程管理都显示通用说明。
   it.each([
     { kind: 'local', deviceId: undefined },
     { kind: 'remote', deviceId: 'owner-computer' },
@@ -551,7 +511,6 @@ describe('ProviderGroupSection', () => {
       initialConfig={stored}
     />);
     await screen.findAllByTestId('provider-group-member');
-    // 2026-11-26：账号与电脑按智能路由同一套选法，说明写这个选法本身(通用，不写 Claude 专属的话)。
     expect(screen.getByText('剩得多又快重置的订阅配额先用，不浪费；读不到配额的来源排在后面。')).toBeTruthy();
   });
 });
@@ -581,7 +540,6 @@ describe('ProviderGroupAddDialog share links', () => {
 });
 
 describe('ProviderGroupSection reopened', () => {
-  /** 让下一次「读组」(要逐台问状态，可能很慢)一直不回来。 */
   function holdNextGet() {
     command.mockImplementationOnce(() => new Promise(() => undefined));
   }
@@ -609,7 +567,6 @@ describe('ProviderGroupSection reopened', () => {
     render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
     const rows = screen.getAllByTestId('provider-group-member');
     expect(rows).toHaveLength(2);
-    // 状态还没读回来：先写「检查中」，不是「读取中」或「未设置」。
     expect(rows[1].getAttribute('data-member-state')).toBe('loading');
     expect(within(rows[1]).getByText('providerGroup.member.status.checking')).toBeTruthy();
     expect(screen.queryByText(/providerGroup\.section\.empty/)).toBeNull();
@@ -638,7 +595,6 @@ describe('memberStatusText', () => {
     const now = new Date(2026, 9, 11, 9, 30).getTime();
     expect(memberStatusText(t, cooling(new Date(2026, 9, 11, 16, 0).getTime()), 'en-US', now))
       .toBe('providerGroup.member.status.coolingUntil:{"time":"16:00"}');
-    // 周上限：10 月 15 日才恢复，不能只写 16:00。
     expect(memberStatusText(t, cooling(new Date(2026, 9, 15, 16, 0).getTime()), 'en-US', now))
       .toBe('providerGroup.member.status.coolingUntil:{"time":"Oct 15 16:00"}');
   });
@@ -656,7 +612,6 @@ describe('ProviderGroupSection status source', () => {
   it('does not present a stale source as live member status', async () => {
     stored = { strategy: 'expiring', autoSwitch: true, members: [LOCAL, MINI] };
     const stale = viewOf(stored);
-    // Unit: a stale quota verdict must not leak through the shared status helper (#8647).
     stale.members[1] = { ...stale.members[1], usageLimit: { resetAtMs: null } };
     stale.providerContinuity = { stale: true, remainingMs: 60_000 };
     command.mockImplementation(async (cmd: { action: string }) => cmd.action === 'get' ? stale : { anthropic: stored });
@@ -681,15 +636,6 @@ describe('ProviderGroupSection status source', () => {
     expect(screen.getAllByTestId('provider-group-member').every((row) => row.getAttribute('data-member-state') === 'loading')).toBe(true);
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：useProviderGroup 的转发预算 + ProviderGroupSection 成员行；
-   *   到期后 running/state 不得继续作为实时状态显示。
-   * - Bug/规则依据：provider-groups.md「短暂失联时的目录与已有任务」最多 30 分钟，任一墙钟或单调时钟到期即结束。
-   * - 现有覆盖缺口：既有 stale-source / failed-reload 用例只覆盖服务端 stale 标记与失败，不覆盖时间到期和重开缓存。
-   * - 最小失败输入：providerContinuity {stale:false, remainingMs:1000}，且下一轮 15s 刷新尚未发生。
-   * - tier：unit（jsdom + fake timers）。
-   */
   it('retires the live member status when the forwarded view budget ends', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {
@@ -708,18 +654,12 @@ describe('ProviderGroupSection status source', () => {
       expect(result.current.view?.providerContinuity).toMatchObject({ stale: false, remainingMs: 1_000 });
       expect(result.current.expired).toBe(false);
       const wallBase = Date.now();
-      // Timer is deliberately not advanced: a parent re-render observes the wall
-      // deadline first, and must latch it without setState/notify.
       vi.setSystemTime(wallBase + 2_000);
       await act(async () => { rerender(); });
       expect(result.current.expired).toBe(true);
-      // A later wall rollback cannot revive the observed source.
       vi.setSystemTime(wallBase - 1_000);
       await act(async () => { rerender(); });
       expect(result.current.expired).toBe(true);
-      // The rollback happens after the observation and before the reopen; only
-      // the shared cached entry can keep this source retired. The reopening get
-      // stays pending so no new authoritative result can mask the latch.
       unmount();
       command.mockImplementation((cmd: { action: string }) => {
         if (cmd.action === 'list') return Promise.resolve({ anthropic: stored });
@@ -730,7 +670,6 @@ describe('ProviderGroupSection status source', () => {
       await act(async () => { await Promise.resolve(); });
       expect(reopened.result.current.view?.providerContinuity?.stale).toBe(true);
       expect(reopened.result.current.expired).toBe(true);
-      // Only a new authoritative result resets the expiry latch.
       await act(async () => {
         resolveReopen({ ...view, providerContinuity: { stale: false, remainingMs: 1_000 } });
         await Promise.resolve();

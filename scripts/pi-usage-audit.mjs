@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Read-only reconciliation. A model/day difference is not authorization to backfill.
 import { createReadStream } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,8 +6,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 
-// Match Desktop normalizeModelIdForPricing after removing the ledger-only
-// billing marker. Keep raw model IDs in the source identity fingerprint below.
 function auditModelKey(raw) {
   const model = typeof raw === 'string' ? raw.trim().replace(/#billing=subscription$/, '') : '';
   return model.replace(/\[[^\]]*\]\s*$/, '').trim() || 'unknown';
@@ -80,7 +77,6 @@ async function* readEntries(directory) {
 }
 
 export async function runPiUsageAudit(directory, database, since = '') {
-  // Explicit paths only; never discover or mutate the user's active profile.
   const entries = [];
   for await (const entry of readEntries(directory)) {
     if (entry?.message?.role === 'assistant' && entry.message.usage) {

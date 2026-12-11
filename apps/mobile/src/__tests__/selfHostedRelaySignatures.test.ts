@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：手机加入流程用的 `mobileRelayAuthCrypto`(@noble)经 `createRelayJoinIdentity` /
- *   `acceptRelayDeviceCert` 加入,DeviceLinkClient 的 `currentSelfHostedRelayFrameAuth()` 给对端帧签名;
- *   电脑端(node:crypto)核对配对证明、签发证书,并用 `RelayFrameAuthenticator` 判定手机签名的帧为 'ok'、
- *   篡改内容的帧为 'bad-signature';不是链接里主人签发的证书在手机上被拒(OWNER_MISMATCH);官方中转不签名。
- * - Bug／规则依据：docs/self-hosted-relay-plan.md §16 设备签名。手机与电脑是两套 Ed25519 / SHA-256 / HMAC /
- *   UTF-8 实现,任何一处字节差异都会让电脑丢弃手机发出的全部消息(自建中转下手机整体不可用)或让手机加入失败。
- * - 现有覆盖缺口：packages/device-link 的签名测试两端都用 node:crypto,不覆盖 @noble 实现与跨实现兼容。
- * - 最小失败输入：一条内容含中文与 emoji 的 invoke 帧(纯 JS UTF-8 编码 vs node Buffer 编码)。
- * - tier：unit(纯计算,node 环境;expo-crypto 的随机数换成 node:crypto)。
- * - 实测耗时：单独运行 1.8 秒,用例本身 38ms(apps/mobile 下 npx vitest run src/__tests__/selfHostedRelaySignatures.test.ts)。
- */
 import { randomBytes } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519';
 import { hexToBytes } from '@noble/hashes/utils';
@@ -48,7 +35,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// RFC 8032 §7.1 TEST 1。像连续中转帧一样复用同一个公钥对象。
 it('accepts the RFC 8032 signature and rejects altered messages and noncanonical scalars', () => {
   const publicKey = hexToBytes('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a');
   const r = 'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155';
@@ -59,12 +45,10 @@ it('accepts the RFC 8032 signature and rejects altered messages and noncanonical
   expect(verify(publicKey, message, signature)).toBe(true);
   expect(verify(publicKey, Uint8Array.of(1), signature)).toBe(false);
 
-  // S + L 与 S 模群阶同余，但严格验签必须拒绝这种编码。
   const noncanonical = hexToBytes(r + '4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b');
   expect(verify(publicKey, message, noncanonical)).toBe(false);
 });
 
-// 单位元公钥会让验签等式中的公钥项消失，noble 严格验签会拒绝它。
 it('rejects small-order signer keys and noncanonical point encodings', () => {
   const message = new Uint8Array();
   const identity = new Uint8Array(32);
@@ -74,7 +58,6 @@ it('rejects small-order signer keys and noncanonical point encodings', () => {
   const verify = mobileRelayAuthCrypto.ed25519VerifyFrame;
   expect(verify(identity, message, signature)).toBe(false);
 
-  // 公钥和 S 相同，只把规范的单位元 R 换成 y = p + 1。
   const publicKey = hexToBytes('2a6e8f7bb0f9ac7f25816b8c1759ad8d9d29aa24f40f572fd89090ba270228b3');
   const s = '98e5d559a7dcb5c889db8bcf371b3de8b025184b2d896cfdeca952e83234cc06';
   expect(verify(publicKey, message, hexToBytes('01' + '00'.repeat(31) + s))).toBe(true);
@@ -93,7 +76,6 @@ it('phone (@noble) and computer (node:crypto) accept each other’s pairing proo
     pairSecret: createRelayPairSecret(nodeRelayAuthCrypto),
   };
 
-  // 加入:手机生成密钥与配对证明,主人电脑核对后签发证书,手机用链接里的主人公钥核对。
   const identity = createRelayJoinIdentity(mobileRelayAuthCrypto, link, relayId, phoneId);
   expect(verifyRelayPairProof(nodeRelayAuthCrypto, link.pairSecret, {
     relayId, deviceId: phoneId, publicKey: identity.publicKey, proof: identity.proof,
@@ -102,15 +84,12 @@ it('phone (@noble) and computer (node:crypto) accept each other’s pairing proo
   const cert = issueRelayDeviceCert(nodeRelayAuthCrypto, owner.seed, certFields);
   const accept = { relayId, deviceId: phoneId, publicKey: identity.publicKey };
   expect(acceptRelayDeviceCert(mobileRelayAuthCrypto, link, { ...accept, cert })).toEqual(cert);
-  // 被替换的中转自己签的证书:手机不加入。
   const forged = issueRelayDeviceCert(nodeRelayAuthCrypto, createRelaySigningKey(nodeRelayAuthCrypto).seed, certFields);
   expect(() => acceptRelayDeviceCert(mobileRelayAuthCrypto, link, { ...accept, cert: forged }))
     .toThrow(expect.objectContaining({ code: 'OWNER_MISMATCH' }));
 
-  // 官方中转:不签名。
   expect(currentSelfHostedRelayFrameAuth()).toBeNull();
 
-  // 自建中转:手机签名,电脑(node:crypto)核对。
   setActiveSelfHostedRelay({
     relayId,
     name: 'Home',
@@ -139,7 +118,6 @@ it('phone (@noble) and computer (node:crypto) accept each other’s pairing proo
     payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } } };
   await vi.waitFor(() => expect(phone.verify({ ...response, auth: computer.sign(response) })).toBe(true));
 
-  // 手机发出时没有 src,中转转发时填上。
   const invoke = (args: unknown[]): Envelope => ({
     v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-1', dst: computerId, payload: { channel: 'maker:send', args },
   });
@@ -192,8 +170,6 @@ function incomingFixture() {
   return { route, peer, cert, sender, signed };
 }
 
-// #7722 discussion_r4402815051:中转保留真实请求 ID 却替换审批文案，手机不得把它分发给 UI。
-// 真实 DeviceLinkClient + 手机 frameAuth；现有跨实现用例仅验证出站。最小输入为一条篡改权限 push，tier: unit。
 it('dispatches only owner-certified, untampered permission frames and rejects replays', async () => {
   const f = incomingFixture();
   const attacker = createRelaySigningKey(nodeRelayAuthCrypto);
@@ -236,7 +212,6 @@ it('dispatches only owner-certified, untampered permission frames and rejects re
   }
 });
 
-// 生产证书刷新入口：重复核对原样证书后，下一帧应复用已有预计算。tier: unit。
 it('reuses signer precomputations after refreshing unchanged certificates', async () => {
   const f = incomingFixture();
   const certs = [f.cert(f.peer.publicKey)];
@@ -262,7 +237,6 @@ it('reuses signer precomputations after refreshing unchanged certificates', asyn
   }
 });
 
-// 同一设备重新加入换密钥时刷新证书；无证书/刷新失败都保持拒绝，不重启共享连接。
 it('refreshes rotated signer certificates with throttling and fails closed on fetch errors', async () => {
   const f = incomingFixture();
   vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ certs: [f.cert(f.peer.publicKey)] }), { status: 200 }));
@@ -284,7 +258,6 @@ it('refreshes rotated signer certificates with throttling and fails closed on fe
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
-// 切账号/中转后，旧请求的证书不能写入新路由，也不能恢复已失效的验签实例。
 it('discards late certificate replies after credentials or the selected relay change', async () => {
   const f = incomingFixture();
   let reply!: (response: Response) => void;

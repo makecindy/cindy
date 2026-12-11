@@ -67,7 +67,6 @@ class FirstReplyTest(unittest.TestCase):
                 if mode in ("final-ok", "tail-ok", "no-result-final", "commentary-only"):
                     final = "OK" if mode in ("final-ok", "no-result-final") else "different"
                     if mode == "commentary-only":
-                        # A new attempt discards text accumulated before the retry.
                         emit("error", **own, autoResumePending=True, data={"isTerminal": True})
                         emit("text", **own, data={"isFinal": True, "phase": "commentary", "text": "OK"})
                         emit("done", **own)

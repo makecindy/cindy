@@ -1,14 +1,7 @@
 import { RPC_BODY_MAX_BYTES } from "./filePeerRuntime.js";
 
-/**
- * File bytes travel on WebRTC; this channel carries only authorized signaling. Between peers that both advertise
- * `streamTransport` and share a newer-transport session, the bytes travel on this channel instead: `stream-open`
- * opens a connection without WebRTC, `stream-rpc` carries what the data channel's RPC carried (same handler, same
- * checks), `stream-read` pulls the next block of a ticket in order. Older peers never receive these actions.
- */
 export const FILE_PEER_CHANNEL = "device-link:file-peer";
 export const FILE_PEER_VERSION = 1;
-/** Negotiated seek reads reuse the existing files-v2 data channel. */
 export const FILE_PEER_RANGE_BYTES = 1024 * 1024;
 export interface FilePeerRange { start: number; end: number; version: string; }
 export function parseFilePeerRange(value: unknown): FilePeerRange {
@@ -22,40 +15,61 @@ export const FILE_PEER_CHUNK_BYTES = 16 * 1024;
 export const FILE_PEER_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 export const FILE_PEER_MAX_CONNECTIONS = 4;
 export const FILE_PEER_IDLE_MS = 5 * 60_000;
-/** Local bridge batch only; wire frames remain 16 KiB for older peers. */
 export const FILE_PEER_WRITE_BATCH_BYTES = 256 * 1024;
+
+export const FILE_PEER_PREVIEW_MIN_WIDTH = 128;
+export const FILE_PEER_PREVIEW_MAX_WIDTH = 1600;
+export const FILE_PEER_PREVIEW_DEFAULT_WIDTH = 1024;
+export type FilePeerPreviewFormat = "webp";
+export interface FilePeerPreview {
+  maxWidth?: number;
+  format?: FilePeerPreviewFormat;
+}
+export interface NormalizedFilePeerPreview {
+  maxWidth: number;
+  format: FilePeerPreviewFormat;
+}
+export function parseFilePeerPreview(value: unknown): NormalizedFilePeerPreview | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  let format: FilePeerPreviewFormat = "webp";
+  if (v.format !== undefined) {
+    if (v.format !== "webp") return undefined;
+    format = v.format;
+  }
+  let maxWidth = FILE_PEER_PREVIEW_DEFAULT_WIDTH;
+  if (v.maxWidth !== undefined) {
+    if (typeof v.maxWidth !== "number" || !Number.isFinite(v.maxWidth) || v.maxWidth <= 0) {
+      return undefined;
+    }
+    maxWidth = Math.min(
+      FILE_PEER_PREVIEW_MAX_WIDTH,
+      Math.max(FILE_PEER_PREVIEW_MIN_WIDTH, Math.round(v.maxWidth)),
+    );
+  }
+  return { maxWidth, format };
+}
 
 export type FilePeerRequest =
   | { action: "caps" }
   | { action: "offer"; sdp: string; sessionBound?: boolean; purpose?: "plugin-package" }
-  | { action: "open"; connection: string; url: string; range?: FilePeerRange }
+  | { action: "open"; connection: string; url: string; range?: FilePeerRange; preview?: NormalizedFilePeerPreview }
   | { action: "attachment"; connection: string; request: Record<string, unknown> }
   | { action: "close"; connection: string }
   | { action: "stream-open"; sessionBound?: boolean }
-  /** `payload`/`body` exactly as the data channel RPC: JSON `{channel, args}` and an optional base64 binary body. */
   | { action: "stream-rpc"; connection: string; payload: string; body?: string; timeoutMs?: number }
   | { action: "stream-read"; connection: string; ticket: string; offset: number; maxBytes: number };
 
-/**
- * A `stream-read` result is one block of file bytes (base64): never kept in the result cache or delta-encoded, which would
- * hash every block and push the cached lists out.
- */
 export function isFilePeerStreamRead(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { action?: unknown } | undefined : undefined;
   return payload.channel === FILE_PEER_CHANNEL && request?.action === "stream-read";
 }
 
-/**
- * A file block on the Agent-Net session (`stream-read` or `stream-rpc`): bytes, not a business call. They only travel on the
- * session, which does not retransmit, so the host keeps them out of its duplicate-request memory (each would evict other
- * controllers' records of non-idempotent calls).
- */
 export function isFilePeerStreamTransfer(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { action?: unknown } | undefined : undefined;
   return payload.channel === FILE_PEER_CHANNEL && (request?.action === "stream-read" || request?.action === "stream-rpc");
 }
 
-/** Upper bound a `stream-rpc` may ask its caller to wait (a large attachment's finish re-reads it to verify the digest). */
 export const FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS = 60 * 60_000;
 const STREAM_RPC_MAX_PAYLOAD = 4 * 1024 * 1024;
 const STREAM_RPC_MAX_BODY_BASE64 = Math.ceil(RPC_BODY_MAX_BYTES / 3) * 4;
@@ -65,6 +79,7 @@ export interface FilePeerFile {
   size: number;
   mimeType: string;
   version?: string;
+  preview?: boolean;
 }
 
 export function parseFilePeerRequest(value: unknown): FilePeerRequest {
@@ -104,9 +119,17 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
     typeof v.url === "string" &&
     v.url.length > 0 &&
     v.url.length <= 16 * 1024
-  )
-    return { action: "open", connection: v.connection, url: v.url,
-      ...(v.range !== undefined ? { range: parseFilePeerRange(v.range) } : {}) };
+  ) {
+    const range = v.range !== undefined ? parseFilePeerRange(v.range) : undefined;
+    const preview = range === undefined ? parseFilePeerPreview(v.preview) : undefined;
+    return {
+      action: "open",
+      connection: v.connection,
+      url: v.url,
+      ...(range !== undefined ? { range } : {}),
+      ...(preview !== undefined ? { preview } : {}),
+    };
+  }
   throw new Error("INVALID_FILE_PEER_REQUEST");
 }
 
@@ -124,6 +147,11 @@ export function parseFilePeerFile(value: unknown): FilePeerFile {
     !/^[\w.+-]+\/[\w.+-]+$/.test(v.mimeType)
   )
     throw new Error("INVALID_FILE_PEER_FILE");
-  return { ticket: v.ticket, size: v.size, mimeType: v.mimeType,
-    ...(typeof v.version === 'string' && /^[a-f0-9]{64}$/.test(v.version) ? { version: v.version } : {}) };
+  return {
+    ticket: v.ticket,
+    size: v.size,
+    mimeType: v.mimeType,
+    ...(typeof v.version === 'string' && /^[a-f0-9]{64}$/.test(v.version) ? { version: v.version } : {}),
+    ...(v.preview === true ? { preview: true } : {}),
+  };
 }

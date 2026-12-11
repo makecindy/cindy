@@ -11,15 +11,20 @@ import { prepareFeishuCardReply, createCardReplySender, createOfficialCardReques
 import { applyCardKit } from '../cardKit';
 import { bindFeishuCardInput, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, type CardCaller, type CardInput } from '../taskCards';
 
-// feishu-cards-v1: legacy question tests have no durable routing or native entity mutations.
-// Unit, isolated owner directory. One uncertain close or one duplicated click must never
-// create another IM message or send the same input twice.
 let dir: string;
 let sessionActive = true;
 const events = new EventEmitter();
 const liveSession = { getTurnGeneration: () => 1, onStatusChange: () => () => {},
   onEvent: (fn: () => void) => { events.on('event', fn); return () => { events.off('event', fn); }; },
   id: 'card-sender', instanceId: 'card-sender-instance', setInteractionListener() {} };
+const cardWarning = vi.hoisted(() => vi.fn());
+vi.mock('../../../logger.js', async importOriginal => {
+  const logger = await importOriginal<typeof import('../../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => {
+    const scoped = logger.createLogger(scope);
+    return scope === 'feishu-card-reply' ? { ...scoped, warn: cardWarning } : scoped;
+  } };
+});
 vi.mock('../../shared/runtimePorts.js', () => ({
   readImRuntimePorts: () => ({ maker: () => ({ getSession: () => liveSession }) }),
 }));
@@ -103,7 +108,21 @@ it('retains a received input until its task accepts it and reuses its durable id
   } finally { sessionActive = true; finish(); }
 });
 
-// Unit: recovery must visit both durable submissions even if the first target is offline.
+it('waits out a task that is moving, and closes the card for good once it moved to another computer', async () => {
+  const { cardId } = await operateTaskCard('moving-task', caller, { op: 'create', operationId: 'moved', card });
+  const receipt = { cardId, revision: 1, actorOpenId: 'alice', action: 'refresh', fields: {}, submissionId: 'm1' };
+  const movedAway = vi.fn(async () => {});
+  const moving = bindFeishuCardInput(async () => { throw new Error('TASK_MOVING: this task is moving'); });
+  await expect(receiveTaskCard(receipt, () => true, undefined, movedAway)).rejects.toThrow('TASK_MOVING');
+  moving();
+  const moved = bindFeishuCardInput(async () => { throw new Error('TASK_MOVED: this task now continues on "Studio"'); });
+  try {
+    expect(await receiveTaskCard(receipt, () => true, undefined, movedAway)).toEqual({ status: 'rejected', reason: 'revoked' });
+    expect(movedAway).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cardId, sessionId: 'moving-task' }));
+    expect((await receiveTaskCard({ ...receipt, submissionId: 'm2' }, () => true)).reason).toBe('expired');
+  } finally { moved(); }
+});
+
 it('recovers independent cards after a delivery failure in the same scan', async () => {
   const ids = new Set<string>();
   const offline = bindFeishuCardInput(async () => { throw new Error('offline'); });
@@ -137,8 +156,6 @@ function personalTransport(connected = false) {
   return { im, send };
 }
 
-// Unit (#14439): two people can share a personal group task. Checking submissions alone
-// missed edits from the second person's turn. Exercise the actual tool and its CardKit writes.
 it('allows only the creator, the owner or the original task to edit a personal group card', async () => {
   const { im, send } = personalTransport();
   const ctx = { sessionId: liveSession.id, sessionInstanceId: liveSession.instanceId };
@@ -182,8 +199,6 @@ it('allows only the creator, the owner or the original task to edit a personal g
   } finally { detach(); }
 });
 
-// Unit, IM turn-flow. Earlier tests start after recipient selection. A personal channel
-// without a tool scope or an adopted task without vendorOptions must never notify the owner.
 it.each(['wecom', 'adopted-telegram', 'desktop', 'feishu'] as const)(
   'checks the actual destination before creating a card from %s', async origin => {
     const { im, send } = personalTransport();
@@ -213,18 +228,23 @@ it.each(['wecom', 'adopted-telegram', 'desktop', 'feishu'] as const)(
   },
 );
 
-// Unit: a matched negative official receipt previously discarded the actionable permission code.
 it('preserves only official permission failures from a matching card result', async () => {
   const requests = createOfficialCardRequests();
   const req = { requestId: 'turn', operationId: 'operation', cardId: 'card', revision: 1, op: 'update' as const, card: {} };
-  for (const error of ['CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_STORE_APP', 'FEISHU_99991672', 'OTHER']) {
+  for (const error of ['CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_STORE_APP', 'FEISHU_99991672', 'FEISHU_300301', 'CARD_UNAVAILABLE', 'OUTCOME_UNKNOWN', 'CARD_SEND_UNKNOWN', 'private error text']) {
     const pending = requests.send(req, () => true);
     requests.result({ ...req, ok: false, error });
-    await expect(pending).rejects.toThrow(error === 'OTHER' ? 'CARD_OPERATION_REJECTED' : error);
+    await expect(pending).rejects.toThrow(['CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_STORE_APP', 'FEISHU_99991672'].includes(error) ? error : 'CARD_OPERATION_REJECTED');
+    if (['OUTCOME_UNKNOWN', 'CARD_SEND_UNKNOWN', 'CARD_UNAVAILABLE'].includes(error)) {
+      await expect(pending).rejects.toMatchObject({ message: 'CARD_OPERATION_REJECTED', cause: 'CARD_DELIVERY_UNKNOWN' });
+    }
+    expect(cardWarning).toHaveBeenLastCalledWith('Official Feishu card request failed', {
+      op: 'update', operationSuffix: req.operationId.slice(-8),
+      errorCode: error === 'private error text' ? 'UNRECOGNIZED_CODE' : error,
+    });
   }
 });
 
-// Unit: a missing CardKit scope is actionable on entity writes, but never on the subsequent IM send.
 it('reports a personal app permission hint only on a confirmed CardKit refusal', async () => {
   const req = { op: 'create' as const, operationId: 'op', requestId: 'turn', cardId: 'card', revision: 1, card: {}, expiresAt: 1 };
   for (const [state, missing, mapped] of [[{}, true, true], [{}, false, false], [{ entityId: 'entity' }, true, false]] as const) {
@@ -236,8 +256,6 @@ it('reports a personal app permission hint only on a confirmed CardKit refusal',
   }
 });
 
-// Official group main and topic lanes share the same prefix. Sending to the main chat
-// for a topic submit discloses the reply outside its thread (F3, unit, actual gateway frame).
 it.each([['oc_room', null], ['om_root', 'om_root']])('returns the final to its original group lane %s', async (root, threadId) => {
   const sender = createCardReplySender();
   const record = { route: { ...route, channel: 'official' as const, conversation: `feishu:topic:cli_test:oc_room:${root}:alice:g1` } };
@@ -251,8 +269,6 @@ it.each([['oc_room', null], ['om_root', 'om_root']])('returns the final to its o
   });
 });
 
-// Unit, PR #14439: after the originating topic turn ends, a durable submit must send the
-// follow-up to the original card exactly once, through the still-authorized personal bot.
 it('replies to a submitted personal topic card after the original scope ends', async () => {
   const { im, send } = personalTransport(true);
   const ctx = { sessionId: liveSession.id, sessionInstanceId: liveSession.instanceId };
@@ -282,8 +298,6 @@ it('replies to a submitted personal topic card after the original scope ends', a
   } finally { unbind(); release(); detach(); }
 });
 
-// Unit, PR #14439: an invalid CardKit body used to lock the previous revision against
-// both its buttons and a corrected update. A lost response still needs exact replay.
 it.each(['personal', 'official'] as const)('keeps the previous revision usable after a confirmed %s update refusal', async channel => {
   let rejectUpdate = true;
   const requests = createOfficialCardRequests();
@@ -306,8 +320,6 @@ it.each(['personal', 'official'] as const)('keeps the previous revision usable a
   } finally { unbind(); }
 });
 
-// Unit: a negative reply carrying an unknown outcome is not proof that the remote
-// card was unchanged, even if a second attempt subsequently gets a definite refusal.
 it('retains the exact update for replay after an ambiguous official response', async () => {
   const requests = createOfficialCardRequests();
   let reason: string | undefined = 'OUTCOME_UNKNOWN';

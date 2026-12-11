@@ -55,17 +55,14 @@ export default {
     const closeLabel = await ui.t('bots.close');
     const visibilityLabel = await ui.t('settings.appearance.wallpaper.visibilityLabel');
 
-    // Step 1: Entered Buddy A (Lin), default follow-app wallpaper
     await ui.capture('01-buddy-a-initial');
 
-    // Step 2: Open Buddy A settings drawer from header gear button
     await page.getByRole('button', { name: settingsLabel }).click();
     await page.getByRole('dialog').waitFor();
     await page.getByRole('button', { name: new RegExp(wallpaperTitle) }).waitFor();
     await settle(page);
     await ui.capture('02-settings-drawer-home');
 
-    // Step 3: Enter Buddy A's Wallpaper sub-page (default: Follow App selected, transparent scrim)
     await page.getByRole('button', { name: new RegExp(wallpaperTitle) }).click();
     const followRadio = page.getByRole('radio', { name: followAppLabel });
     await followRadio.waitFor();
@@ -73,7 +70,6 @@ export default {
     await settle(page);
     await ui.capture('03-wallpaper-page-follow-app');
 
-    // Step 4: Select Cindy · Neon Silhouette -> entire App updates live behind the drawer!
     const neonRadio = page.getByRole('radio', { name: neonLabel });
     await neonRadio.click();
     assert.equal(await neonRadio.getAttribute('aria-checked'), 'true');
@@ -81,7 +77,6 @@ export default {
     await settle(page);
     await ui.capture('04-wallpaper-tile-selected');
 
-    // Step 5: Scroll down inside drawer & adjust Visibility slider -> live preview updates smoothly
     const visThumb = page.getByRole('slider', { name: visibilityLabel });
     await visThumb.waitFor();
     await visThumb.scrollIntoViewIfNeeded();
@@ -90,7 +85,6 @@ export default {
     await settle(page);
     await ui.capture('05-wallpaper-controls-adjusted');
 
-    // Step 6: Go back to Buddy A Settings home -> Wallpaper row displays active wallpaper name
     const backBtn = page.getByRole('button', { name: backLabel });
     await backBtn.scrollIntoViewIfNeeded();
     await backBtn.click();
@@ -98,20 +92,17 @@ export default {
     await settle(page);
     await ui.capture('06-settings-home-with-summary');
 
-    // Step 7: Close drawer -> full App inside Buddy A shows Buddy A's wallpaper across sidebar, header & chat
     await page.getByRole('button', { name: closeLabel }).click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
     await settle(page);
     await ui.capture('07-buddy-a-full-wallpaper');
 
-    // Step 8: Switch to Buddy B (Aria) -> entire App switches to Buddy B's independent wallpaper (Ocean Clouds)
     await page.getByTestId('sidebar-buddy-bot-aria').click();
     await page.getByTestId('bot-session-content-header').getByText('星野').waitFor();
     await page.waitForFunction(() => document.documentElement.dataset.wallpaperActive === 'true');
     await settle(page);
     await ui.capture('08-buddy-b-independent-wallpaper');
 
-    // Step 9: Switch to ordinary task -> entire App restores global App wallpaper
     await page.getByTestId('sidebar-task-ordinary').click();
     await page.getByText('普通任务 · 跟随应用全局壁纸').waitFor();
     if (ui.case === 'default') {

@@ -390,7 +390,6 @@ async function ensureFixture(audioPath, text) {
     try {
       if (readWavPcm16Mono(audioPath).durationMs >= 250) return;
     } catch {
-      // Regenerate below.
     }
     await fsp.rm(audioPath, { force: true });
   }
@@ -426,7 +425,6 @@ function findLatestVoiceInputRecording() {
       const stat = fs.statSync(filePath);
       if (stat.size > 44) candidates.push({ filePath, mtimeMs: stat.mtimeMs });
     } catch {
-      // ignore broken recording folder
     }
   }
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -529,7 +527,6 @@ async function readAccessToken() {
       const token = auth?.tokens?.access_token;
       if (typeof token === 'string' && token.length > 0) return token;
     } catch {
-      // try next candidate
     }
   }
   throw new Error('No OpenAI/Codex token found. Set OPENAI_API_KEY or CODEX_HOME, or log in with Codex first.');
@@ -1104,8 +1101,6 @@ async function runVolcengineSaucAsrIteration(spec, audio, opts, apiKey, iteratio
     marks.sessionUpdated = marks.wsOpen;
 
     const pcm = pcmForSampleRate(audio, spec.pcmSampleRate);
-    // The initial full client request is auto-assigned sequence 1 by
-    // Volcengine SAUC, so audio-only requests begin at 2.
     let sequence = 1;
     const sendAudioChunk = (chunk) => {
       if (fatalError) return;
@@ -1120,9 +1115,6 @@ async function runVolcengineSaucAsrIteration(spec, audio, opts, apiKey, iteratio
     if (fatalError) throw fatalError;
     marks.tailSilenceFinished = performance.now();
     finalRequested = true;
-    // Match production VolcengineSaucAsrProvider: the last real audio chunk is
-    // sent normally, then a short silence packet carries the negative final
-    // sequence so the final marker does not cut off the spoken tail.
     sequence += 1;
     ws.send(encodeVolcengineBenchmarkAudioOnlyRequest(
       silencePcmForDuration(spec.pcmSampleRate, VOLCENGINE_SAUC_NONSTREAM_END_WINDOW_MS),
@@ -1864,7 +1856,6 @@ async function runReplayIteration(mode, audio, opts, iteration) {
   try {
     session.ws.close();
   } catch {
-    // ignore
   }
 
   const base = marks.press;
@@ -1904,8 +1895,6 @@ function round(value) {
   return value === undefined ? undefined : Math.round(value);
 }
 
-// helper 可以在最终结果之前先流式吐出进度行（capture-target 会先单独吐一行前台
-// 窗口 frame，好让浮窗尽早选屏），所以结果一律取最后一行非空 JSON。
 function parseHelperResult(stdout) {
   const lines = String(stdout).split('\n').map((line) => line.trim()).filter(Boolean);
   const lastLine = lines[lines.length - 1];
@@ -2154,9 +2143,6 @@ function parseVoiceInputReport(logPath, latest) {
       continue;
     }
 
-    // Packaged/default logging omits debug timeline rows. The main process
-    // therefore emits one redacted info summary per run; accept that compact
-    // shape so `report` remains useful against real user logs.
     if (line.includes('[voice-input] latency summary {')) {
       const { block, nextIndex } = readBraceBlock(lines, i);
       i = nextIndex;
@@ -2356,10 +2342,6 @@ async function waitForScenarioReport(logPath, scenarioStartedAt, timeoutMs) {
 }
 
 async function focusTextEditScratchpad() {
-  // Reuse the front document across iterations instead of opening a new one
-  // each time — the latter litters the desktop with 8+ empty docs after a
-  // benchmark run. Clear its content so each iteration starts from the same
-  // blank state.
   await execFile('/usr/bin/osascript', [
     '-e',
     [
@@ -2763,7 +2745,7 @@ async function runOpenAiRealtimeTranscriptionOnce(token, wavPath, model, languag
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { ws.close(); } catch { /* ignore */ }
+      try { ws.close(); } catch { }
       resolve(result);
     };
     const timer = setTimeout(() => done({ ok: false, text: transcript, elapsedMs: Math.round(performance.now() - started), error: 'timeout' }), timeoutMs);

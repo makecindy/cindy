@@ -20,7 +20,6 @@ export default {
     assert.equal(await targets.count(), 2);
     assert.equal(await targets.nth(0).isChecked(), true);
     assert.equal(await targets.nth(1).isChecked(), ui.case === 'same-key');
-    // Keyboard selection uses the shared Checkbox, just like a mouse click.
     await targets.nth(0).focus();
     await targets.nth(0).press('Space');
     assert.equal(await targets.nth(0).isChecked(), false);

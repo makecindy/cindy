@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { subscriptionQuotaOverview } from './subscriptionSelection';
 
-// Unit: chosen picker design C needs a common display rule on Desktop/Mobile.
-// Previous coverage had only independent quotas, no average or reset reminder.
 const now = 1_800_000_000_000;
 const reset = (hours: number) => now / 1000 + hours * 3600;
 describe('weekly account-pool overview', () => {
@@ -26,13 +24,10 @@ describe('weekly account-pool overview', () => {
   });
   it.each([
     [30,24,true], [29,6,true], [80,24+1/3600,false], [80,0,false], [0,6,false], [10,24,false],
-    // Under 10 points left at the reset at this pace is as good as used up (owner decision 2026-12-04).
     [10,6,false], [12,6,false], [15,6,true],
   ])('uses weekly consumption pace for reminders within 24h (%s%%, %sh)', (remaining,hours,expected) => {
     expect(subscriptionQuotaOverview([{remaining,resetsAt:reset(hours)}],now).resetSoonCount).toBe(expected?1:0);
   });
-  // The visible deadline and percentage must refer to the same earliest qualifying
-  // account, regardless of pool order; expired and empty members cannot win.
   it('selects the earliest substantial reset and advances after expiry', () => {
     const accounts = [
       {remaining:80,resetsAt:reset(6)}, {remaining:60,resetsAt:reset(2)},

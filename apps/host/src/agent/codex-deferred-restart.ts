@@ -20,6 +20,7 @@ export interface HostDeferredCodexRestartDeps {
   maker: Pick<Maker, 'listActiveSessions' | 'closeSession'>;
   codex: Pick<CodexAgent, 'beginLocalHostCredentialChange' | 'disposeLocalHostForCredentialChange'> | null;
   isCurrent: () => boolean;
+  assertWritable?: () => void;
   isSessionInTurn: (sessionId: string) => boolean;
   wakeSession: (sessionId: string, reason: string) => void;
   prepareCodexMcp?: () => Promise<unknown>;
@@ -31,16 +32,6 @@ export interface HostDeferredCodexRestartDeps {
   };
 }
 
-/**
- * Host counterpart to Desktop's `DeferredCodexRestartService` + `applyCodexSpawnConfigChangeWithRestart`
- * (`register.ts:3909-3964`, `25164-25188` and `maker-host/index.ts:3361-3503`).
- *
- * When a spawn-time Codex configuration change (e.g. `maker:subagent-model-settings:set/reset`)
- * runs while no local Codex session is in a turn, it soft-closes idle local Codex sessions,
- * retires the shared app-server, commits the change, and finalizes the restart. When any local
- * Codex session is busy, the setting is persisted immediately and the soft restart is deferred
- * until all local Codex sessions settle.
- */
 export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDeps) {
   let activeGuard: LocalCodexChangeGuard | null = null;
   let preparing = false;
@@ -50,7 +41,13 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       .listActiveSessions()
       .filter((session) => session.agentKind === 'codex' && !session.remoteHostId);
 
+  function assertRuntimeWritable() {
+    if (!deps.isCurrent()) throwIpcError('OWNER_CHANGED', 'Codex runtime belongs to an inactive account');
+    deps.assertWritable?.();
+  }
+
   const prepare = async (options: { allLocalHosts?: boolean } = {}): Promise<void> => {
+    assertRuntimeWritable();
     if (activeGuard || preparing) {
       throw new Error('Codex credential mode change is already in progress');
     }
@@ -64,10 +61,18 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
             busyError: () => new CodexCredentialModeSwitchBusyError([]),
           })
         : null;
+      assertRuntimeWritable();
       await prepareLocalCodexCredentialModeSwitch({
-        maker: deps.maker,
+        maker: {
+          listActiveSessions: () => deps.maker.listActiveSessions(),
+          closeSession: (...args) => {
+            assertRuntimeWritable();
+            return deps.maker.closeSession(...args);
+          },
+        },
         isSessionInTurn: deps.isSessionInTurn,
       });
+      assertRuntimeWritable();
       guard?.assertIdle();
       if (options.allLocalHosts) {
         await guard?.retireActiveHost();
@@ -79,6 +84,43 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       if (!prepared) {
         guard?.release();
       }
+    }
+  };
+
+  const prepareCustomProviderHostChange = async (assertAdmission: () => void) => {
+    const assertWritable = () => {
+      assertAdmission();
+      if (!deps.isCurrent()) throwIpcError('OWNER_CHANGED', 'Codex runtime belongs to an inactive account');
+    };
+    if (activeGuard || preparing) {
+      throw new Error('Codex credential mode change is already in progress');
+    }
+    preparing = true;
+    let guard: LocalCodexChangeGuard | null = null;
+    let prepared = false;
+    try {
+      guard = deps.codex
+        ? await deps.codex.beginLocalHostCredentialChange(
+            'Codex custom Provider route or credential changed',
+            { allLocalHosts: true, forceRetire: true },
+          )
+        : null;
+      assertWritable();
+      await guard?.retireActiveHost(assertWritable);
+      assertWritable();
+      activeGuard = guard;
+      prepared = true;
+      return {
+        finalize: async () => {
+          if (!guard || activeGuard !== guard) return;
+          assertWritable();
+          await finalize();
+        },
+        cancel: () => { if (guard && activeGuard === guard) cancel(); },
+      };
+    } finally {
+      preparing = false;
+      if (!prepared) guard?.release();
     }
   };
 
@@ -96,9 +138,11 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       return;
     }
     try {
+      assertRuntimeWritable();
       if (options.prepareMcpEnvironment && deps.prepareCodexMcp) {
         await deps.prepareCodexMcp();
       }
+      if (deps.isCurrent()) deps.assertWritable?.();
     } catch (error) {
       if (activeGuard === guard) activeGuard = null;
       guard?.release();
@@ -126,8 +170,10 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     await prepare({ allLocalHosts: true });
     const ownedGuard = activeGuard;
     try {
+      assertRuntimeWritable();
       if ((await applyRuntime()) === false) return;
       if (!deps.isCurrent()) return;
+      assertRuntimeWritable();
       await deps.shutdownCodexEnvironment?.();
       if (!deps.isCurrent() || activeGuard !== ownedGuard) return;
       await finalize({ prepareMcpEnvironment: true });
@@ -153,8 +199,6 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     persist: () => Promise<T>,
     stillValid?: () => boolean,
   ): Promise<T & { codexRestartDeferred: boolean }> => {
-    // Capture sessions already gated before prepare() closes idle local Codex sessions,
-    // then merge with any sessions that became gated during async persist() right before clear().
     const prePrepareGated = service.listGatedSessionIds();
     return runMemoryChangeWithCodexRestart(
       {
@@ -222,5 +266,11 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     service,
     applyCodexSpawnConfigChangeWithRestart,
     refreshMcpEnvironment,
+    customProviderHostChange: {
+      prepare: prepareCustomProviderHostChange,
+      listBusyLocalSessionIds: () => listLocalCodexSessions()
+        .filter((session) => isLocalSessionBusy(session, deps.isSessionInTurn))
+        .map((session) => session.id),
+    },
   };
 }

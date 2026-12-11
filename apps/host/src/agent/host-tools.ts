@@ -1,8 +1,12 @@
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
+import {
+  captureCindyGroupPlanOwner,
+  resolveActiveCompanionBotIdForSession,
+} from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks } from '@cindy/mcps';
+import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -37,7 +41,7 @@ import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
 
-const PROJECT_WRITE_TOOLS = new Set(['create_project', 'update_project_info', 'rename_project', 'remove_project']);
+const PROJECT_WRITE_TOOLS = new Set(['create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
 
 interface Options {
   profileDir: string;
@@ -52,12 +56,14 @@ interface Options {
   getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
+  learn?: ReturnType<typeof import('./learn-runtime.js').createHostLearnRuntime>['tools'];
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
   getPluginPendingCallLookup?: () => {
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
     pendingCallSessionIdsFor(ghostId: string): readonly string[];
   } | null;
   terminal?: HostTerminalService;
+  assertNewWork?: () => void;
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
@@ -66,15 +72,15 @@ interface Options {
   sessionControl?: ReturnType<typeof createHostSessionControl>;
   turnNotification?: TurnNotificationCallbacks;
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
+  hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
   t(key: string): string;
 }
 
-/** Pure Node assembly of the shared MCP providers, gateway and terminal service.
- * Agent tools and plugin calls receive the same provider objects and handlers. */
 export function createHostToolService(options: Options) {
-  const terminal = options.terminal ?? new HostTerminalService();
+  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork });
   let closed = false;
   const current = () => !closed && options.current();
   const authorizeTaskCall = createTaskToolCallAuthorizer({
@@ -98,7 +104,6 @@ export function createHostToolService(options: Options) {
     const database = getCurrentDbClientSnapshot();
     const decision = await authorizeTaskCall(call);
     if (!decision.ok) return decision;
-    // Task authorization can wait for a confirmation while the desktop takes the profile.
     held = profileHold();
     if (held) {
       const { code: errorCode, ...detail } = holdRefusal(held);
@@ -143,10 +148,6 @@ export function createHostToolService(options: Options) {
         assertCurrentSync();
       }
     };
-    // For plugin calls (`!sessionId`), `getPluginHostToolCaller()` above already
-    // ran a fresh `plugin.assertCurrent()` synchronously; avoiding an `await`
-    // before `operation()` prevents any microtask yield between that check and
-    // entering the account-data operation.
     if (sessionId) {
       await assertCurrent();
     } else {
@@ -209,8 +210,6 @@ export function createHostToolService(options: Options) {
       return { ok: false, errorCode: refusal.code, message: refusal.message };
     }
   };
-  // Node plugin installation and connection lifecycles are not connected yet.
-  // Agent providers remain unchanged; plugins fail before setup.
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
   const providers = createLiziMcpProviders({
     feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
@@ -221,6 +220,21 @@ export function createHostToolService(options: Options) {
     },
     ...(options.scheduler ? { scheduler: {
       captureFeishuDeliveryOwner: context => captureFeishuPlanOwner(context, () => current() && !options.profileHold?.()),
+      captureCindyGroupDeliveryOwner: context => {
+        const groupChat = options.groupChat;
+        const getService = () =>
+          !groupChat ? undefined : 'getService' in groupChat ? groupChat.getService() : groupChat;
+        const readLiveGroupSource =
+          groupChat && 'readLiveGroupSource' in groupChat ? groupChat.readLiveGroupSource : undefined;
+        return captureCindyGroupPlanOwner(context, {
+          getService,
+          readLiveGroupSource,
+          getInputState: options.taskActions ? sessionId => options.taskActions!.input(sessionId) : undefined,
+          getSessionInstanceId: sessionId => options.getSession(sessionId)?.instanceId,
+          isCurrent: () => current() && !options.profileHold?.(),
+        });
+      },
+      resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
         getPluginPendingCallSessionIds: (pluginId: string) => {
@@ -236,7 +250,8 @@ export function createHostToolService(options: Options) {
       getSessionProject: readCurrentSessionProject,
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
-    xdtHelper: { authorizeCall, ...projectTools,
+    xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
       ...(options.groupChat
         ? {
@@ -263,7 +278,6 @@ export function createHostToolService(options: Options) {
       ...(options.turnNotification ? { turnNotification: options.turnNotification } : {}),
       hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
       ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
-      // The product help the desktop gives get_capabilities({ scope: 'help' }) (mcp-providers.ts productHelpDocs).
       productHelpDocs: HELP_KNOWLEDGE,
       resolveSurface: async ({ sessionId }) => {
         const db = current() ? tryGetDbClient() : null;
@@ -282,17 +296,9 @@ export function createHostToolService(options: Options) {
   services.replace(providers);
   return {
     providers, terminal, services,
-    /** Project catalog entries for Tier 0 `cindy.host.capabilities()` with this runtime's plugin-server gating. */
     catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
     hasScheduler: Boolean(options.scheduler),
-    // Same liveness source as the model-prices dispatch below, so
-    // cindy.host.capabilities() 'models.publicPrices' matches actual calls.
     hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,
-    /**
-     * Whether a task's history reads may cover every task: the cindy_helper history decision
-     * (historyToolCallbacks.ts resolveSessionScope, through the same authorizer), which the desktop's
-     * session_search shares (mcp-providers.ts botReadsAccountHistory).
-     */
     async readsAccountHistory(sessionId: string | undefined): Promise<boolean> {
       if (!sessionId && getPluginHostToolCaller()) return true;
       return (await authorizeCall({ sessionId, server: 'cindy_helper', tool: 'history', args: {} })).ok;
@@ -300,8 +306,6 @@ export function createHostToolService(options: Options) {
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
-        // `model-prices` 读公开 registry 参考价层；Node Host 与桌面共用同一正本，
-        // 不接线会退化成“模型未收录”的空成功。
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',

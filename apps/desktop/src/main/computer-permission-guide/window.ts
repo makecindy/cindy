@@ -1,12 +1,3 @@
-/**
- * Electron Computer Use permission coach.
- *
- * System Settings covers the main Cindy window, so the macOS onboarding lives
- * in its own always-on-top BrowserWindow. A second mouse-transparent window is
- * kept behind it so renderer effects are never clipped while System Settings
- * remains fully interactive.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -52,11 +43,6 @@ import {
 } from './request.js';
 
 const log = createLogger('computer-permission-guide');
-// v1 was also used as evidence that the row existed. That is not safe: a
-// stale record survives when the user removes CuaDriver from System Settings,
-// and the old locator can then re-register the app while checking the page.
-// v2 is an interaction hint only and is written after a confirmed copy drag.
-// It is reset whenever a new guide lifecycle starts.
 const DRAG_STATE_FILE_NAME = 'cua-driver-drag-state-v2.json';
 const SWITCH_OBSERVER_INTERVAL_MS = 900;
 const PERMISSION_PROBE_BYPASS_MIN_INTERVAL_MS = 2_000;
@@ -98,7 +84,6 @@ let nativeAttachTimeout: ReturnType<typeof setTimeout> | null = null;
 let nativeGuideAttached = false;
 let lastOpenedPermissionPaneUrl: string | null = null;
 
-/** Per-pane lifecycle state that public macOS permission APIs do not expose. */
 export interface PermissionDragState {
   accessibility: boolean;
   screenRecording: boolean;
@@ -108,7 +93,6 @@ function getPermissionDragStatePath(): string {
   return path.join(app.getPath('userData'), 'computer-permission-guide', DRAG_STATE_FILE_NAME);
 }
 
-/** Read whether the user has already attempted the app drag for each pane. */
 export function readPermissionDragState(): PermissionDragState {
   if (permissionDragStateCache) return { ...permissionDragStateCache };
   try {
@@ -211,7 +195,6 @@ function hasPermissionGuide(): boolean {
   );
 }
 
-/** Whether the permission guide window, backdrop, native coach, or drag operation is active. */
 export function isComputerPermissionGuideActive(): boolean {
   return (
     hasPermissionGuide()
@@ -252,9 +235,6 @@ function beginGuideLifecycle(): void {
   guideStatus = null;
   lastSwitchObservation = '';
   lastSwitchLocation = null;
-  // A drag is evidence only for the guide lifecycle where it happened. A
-  // historical flag must never authorize a locator probe in a later run,
-  // because starting that locator can itself re-register the Accessibility row.
   writePermissionDragState({ accessibility: false, screenRecording: false });
 }
 
@@ -478,9 +458,6 @@ async function refreshElectronPermissionGuideStateSerialized(
   if (isComputerDriverPermissionProbePaused()) {
     const dragState = readPermissionDragState();
     const activePermission = missingPermission(statusSnapshot) ?? 'accessibility';
-    // Starting CuaDriver's MCP locator is not passive on macOS: the driver
-    // may appear in the Accessibility list as a side effect of the probe.
-    // Do not inspect the page until this flow has a confirmed drag result.
     if (!dragState[activePermission]) {
       nativeHost?.update(nativeStateFrom(
         statusSnapshot,
@@ -506,9 +483,6 @@ async function refreshElectronPermissionGuideStateSerialized(
     }
     if (observedLocation.status === 'not-found') {
       const permission = missingPermission(statusSnapshot) ?? 'accessibility';
-      // A persisted drag flag only records a past interaction. The live
-      // System Settings row is the source of truth; if the locator cannot
-      // find it, do not render the switch step from stale history.
       clearPermissionDragState(permission);
       nativeHost?.update(nativeStateFrom(
         statusSnapshot,
@@ -568,9 +542,6 @@ async function observePermissionSwitchSerialized(generation: number): Promise<vo
   const statusSnapshot = guideStatus;
   const dragState = readPermissionDragState();
   const activePermission = missingPermission(statusSnapshot) ?? 'accessibility';
-  // See refreshElectronPermissionGuideState: querying through CuaDriver
-  // before the drag is itself capable of creating the row. This ownership
-  // gate follows the active pane even after the global probe resumes.
   if (!dragState[activePermission]) {
     lastSwitchObservation = 'awaiting-drag';
     return;
@@ -602,9 +573,6 @@ async function observePermissionSwitchSerialized(generation: number): Promise<vo
         >= PERMISSION_PROBE_BYPASS_MIN_INTERVAL_MS;
     if (bypassIntervalElapsed) {
       await refreshElectronPermissionGuideStateSerialized({
-        // Restart daemon so it picks up newly granted permissions —
-        // macOS may kill it on Screen Recording changes, but the
-        // autostart throttle can block revival without fresh.
         freshPermissionProbe: true,
         bypassPermissionProbeCache: true,
         observedLocation: location,
@@ -704,13 +672,9 @@ function armDragRestore(): void {
   dragRestoreTimer = setTimeout(() => {
     log.debug('restoring Electron permission guide after drag fallback');
     restoreGuideAfterDrag();
-    // Chromium can omit dragend after startDrag returns. Without a positive
-    // copy dropEffect there is no safe evidence that System Settings accepted
-    // the app, so restore the coach without starting the locator.
   }, DRAG_RESTORE_TIMEOUT_MS);
 }
 
-/** Refresh the visible Electron coach after an explicit status check. */
 export function refreshComputerPermissionGuideWindow(status?: ComputerStatus): void {
   if (status) {
     if (!hasPermissionGuide()) {
@@ -720,10 +684,6 @@ export function refreshComputerPermissionGuideWindow(status?: ComputerStatus): v
     const preserveGuideSnapshot = isPausedPermissionProbePlaceholder(status);
     void serializePermissionGuideUpdate('explicit permission guide status refresh', async (generation) => {
       if (preserveGuideSnapshot) {
-        // A status read while the probe is paused contains a synthetic
-        // Accessibility-missing placeholder. Other Settings windows still
-        // need that runtime status, but the coach must keep its authoritative
-        // preflight snapshot and pass through the existing drag ownership gate.
         sendPermissionGuideStatus(status, guideStatus);
         await refreshElectronPermissionGuideStateSerialized({}, generation);
         return;
@@ -743,13 +703,7 @@ function closeElectronPermissionGuideWindow(): void {
   guideWindow = null;
   backdropWindow = null;
   guideOwner = null;
-  // Attaching the native AppKit coach closes only the hidden Electron
-  // fallback. Keep the preflight snapshot alive for its observer; clearing it
-  // here would make the native flow fall back to Accessibility after attach.
   if (!nativeHost) guideStatus = null;
-  // The native AppKit coach still relies on this read-only AX observer to
-  // notice each System Settings toggle. Stop it only when the whole guide is
-  // being closed, not when native takes over from the Electron fallback.
   if (!nativeHost) {
     stopSwitchObserver();
     resetPermissionProbeBypassThrottle();
@@ -760,7 +714,6 @@ function closeElectronPermissionGuideWindow(): void {
   scheduleMainAppPresenceRestore('computer-permission-guide-closed');
 }
 
-/** Close both the native AppKit coach and the Electron fallback. */
 export function closeComputerPermissionGuideWindow(): void {
   resetGuideLifecycleUpdates();
   clearNativeAttachTimeout();
@@ -774,7 +727,6 @@ export function closeComputerPermissionGuideWindow(): void {
   closeElectronPermissionGuideWindow();
 }
 
-/** Return true only for IPC emitted by the independent guide renderer. */
 export function isComputerPermissionGuideWebContents(sender: WebContents): boolean {
   return Boolean(
     guideWindow
@@ -783,7 +735,6 @@ export function isComputerPermissionGuideWebContents(sender: WebContents): boole
   );
 }
 
-/** Return the preflight snapshot only to the renderer owned by this guide. */
 export function getComputerPermissionGuideStatus(
   sender: WebContents,
 ): ComputerStatus | null {
@@ -805,7 +756,6 @@ function isValidComputerPermissionDragIconDataUrl(value: unknown): value is stri
   );
 }
 
-/** Start a native file drag for the real Computer Use.app bundle. */
 export function startComputerPermissionAppDrag(
   sender: WebContents,
   iconDataUrl: unknown,
@@ -848,7 +798,6 @@ export function startComputerPermissionAppDrag(
   }
 }
 
-/** Finish the current drag and only inspect the row after a confirmed copy drop. */
 export function finishComputerPermissionAppDrag(
   sender: WebContents,
   didCopy: unknown,
@@ -862,7 +811,6 @@ export function finishComputerPermissionAppDrag(
   return completeElectronPermissionAppDrag(permission);
 }
 
-/** Show (or bring back) the independent Electron permission coach. */
 export async function showComputerPermissionGuideWindow(
   owner: BrowserWindow | null,
   initialStatus?: ComputerStatus,
@@ -1078,18 +1026,12 @@ export async function showComputerPermissionGuideWindow(
     broadcastPermissionGuideCancelled();
   });
 
-  // Resolve a persisted drag hint against the live System Settings row before
-  // the native panel gets its first frame. Otherwise a removed CuaDriver can
-  // briefly render the switch coach and then fall back to the drag coach.
   await refreshElectronPermissionGuideState({
     bypassPermissionProbeCache: true,
     ...(initialStatus ? { knownStatus: initialStatus } : {}),
   });
   if (!isGuideLifecycleActive(generation)) return;
 
-  // Keep the Electron coach loaded but hidden while the native AppKit guide
-  // starts. It is a failure fallback only; showing it eagerly creates a
-  // visible old-dialog -> native-dialog swap whenever helper startup is slow.
   const appBundlePath = getComputerDriverAppBundlePath();
   if (appBundlePath) {
     nativeGuideAttached = false;
@@ -1165,9 +1107,6 @@ export async function showComputerPermissionGuideWindow(
               state[permission] = true;
               writePermissionDragState(state);
             }
-            // Restart the daemon to pick up newly granted permissions.
-            // macOS may kill it on Screen Recording changes, but the
-            // autostart throttle can block revival; fresh bypasses it.
             await refreshElectronPermissionGuideStateSerialized({
               freshPermissionProbe: true,
               bypassPermissionProbeCache: true,
@@ -1184,13 +1123,9 @@ export async function showComputerPermissionGuideWindow(
       nativeStateFrom(guideStatus, readPermissionDragState(), lastSwitchLocation),
       getResolvedMainLocale(),
     ).then((started) => {
-      // 关闭可能发生在 helper 启动完成之前;旧实例不能重新挂超时或唤起 fallback。
       if (!ownsNativeHost()) return;
       if (started) {
         armNativeAttachTimeout(generation, pendingNativeHost);
-        // Keep observing the real checkbox for the full two-step native flow.
-        // This is what advances Accessibility -> Screen Recording and closes
-        // the coach after the second toggle.
         startSwitchObserver();
         return;
       }

@@ -18,7 +18,6 @@ export interface GhostBackgroundRefresh {
   registry(): Promise<PluginInstanceRegistry>;
 }
 
-/** A single market refresh owns this view; no snapshot survives into the next refresh. */
 export function createGhostBackgroundRefresh(deps: {
   state(): GhostScanState;
   scan(): Promise<GhostBackgroundScan>;

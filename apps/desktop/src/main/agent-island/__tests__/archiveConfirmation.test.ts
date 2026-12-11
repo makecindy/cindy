@@ -18,8 +18,6 @@ vi.mock('../../scheduler-host/index.desktop.js', () => ({ getScheduleStorageIfIn
 vi.mock('../../device-link/index.js', () => ({ remoteInvoke: h.invoke, getSelfDeviceId: h.selfDeviceId }));
 vi.mock('../../localDb/orcaTeamStore.js', () => ({ listWorkersByLead: h.workers }));
 
-// Production archive preflight entry. Existing renderer preflight tests cannot
-// protect a native main-process entry from bypassing dirty/schedule confirmation.
 describe('island archive confirmation (unit)', () => {
   beforeEach(() => {
     h.preview.mockReset().mockResolvedValue({ hasWorktree: false, dirty: false });
