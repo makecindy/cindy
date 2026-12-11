@@ -24501,6 +24501,7 @@
         "name": "Nombre del favorito",
         "limit": "Puedes guardar hasta 50 favoritos. Quita uno para guardar otro.",
         "invalid": "Hay ajustes que requieren atención.",
+        "conflict": "Este equipo guardado se actualizó en otro lugar.",
         "writeFailed": "No se pudieron guardar los cambios en los favoritos.",
         "fix": {
           "executionDevice": "Revisa el equipo donde se ejecuta este miembro.",

@@ -24086,6 +24086,7 @@
         "name": "所藏之名",
         "limit": "至多藏 50 项。先撤一项，乃可新藏。",
         "invalid": "有规制须正。",
+        "conflict": "此常用团队已于他处更新。",
         "writeFailed": "未能存所改。",
         "fix": {
           "executionDevice": "请察此成员所用之机。",

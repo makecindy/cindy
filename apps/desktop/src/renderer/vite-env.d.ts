@@ -1286,6 +1286,15 @@ type ElectronLocalDbSessionListUsageOptions = Omit<
 
 interface ElectronAPI {
   workerPrefsOwnerScopeKey: (ownerId: string) => string;
+  orcaSavedTeams: {
+    get: (owner: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsOwner) =>
+      Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsReadResult>;
+    apply: (owner: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsOwner,
+      operation: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsMutation) =>
+      Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsApplyResult>;
+    onChanged: (listener: () => void) => () => void;
+  };
+
   hostClientMode?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;

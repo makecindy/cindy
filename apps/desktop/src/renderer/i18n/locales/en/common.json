@@ -24223,6 +24223,7 @@
         "name": "Favorite name",
         "limit": "You can save up to 50 favorites. Remove one to save another.",
         "invalid": "Some settings need attention.",
+        "conflict": "This saved team was updated elsewhere.",
         "writeFailed": "Could not save favorite changes.",
         "fix": {
           "executionDevice": "Check the computer that runs this member.",
