@@ -9,7 +9,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
 import { modelGroupWhyText } from '@/features/model-groups/modelGroupsClient';
-import { creditsBackupText, type CreditsBackup } from '@/features/model-groups/creditsBackup';
+import { creditsBackupText, creditsBalanceText, type CreditsBackup } from '@/features/model-groups/creditsBackup';
 import { sourceQuotaTone } from '@/features/model-groups/sourceQuotaTone';
 import {
   type ShareQuotaView,
@@ -149,13 +149,15 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const names = node.candidate ? providers(node.candidate) : null;
-  const backup = left != null && left <= 0 ? credits : null;
+  const remoteCredits = node.remoteCredits;
+  const backup = remoteCredits ?? (left != null && left <= 0 ? credits : null);
   const showCredits = !!backup && node.kind !== 'route';
-  const creditsDisabled = showCredits && creditsUnapproved && !creditsManagedByPool && !off;
+  const creditsDisabled = showCredits && !remoteCredits && creditsUnapproved && !creditsManagedByPool && !off;
   const creditsHint = creditsDisabled ? t('modelGroups.overview.balance.creditsDisabledHint')
-    : showCredits && creditsManagedByPool && !off ? t('modelGroups.settings.poolCreditsNote') : undefined;
-  const leftText = left == null ? '' : backup && showCredits
-    ? creditsBackupText(backup, left, t, locale, creditsDisabled) : `${left}%`;
+    : showCredits && !remoteCredits && creditsManagedByPool && !off ? t('modelGroups.settings.poolCreditsNote') : undefined;
+  const leftText = remoteCredits ? creditsBalanceText(remoteCredits, left ?? null, t, locale)
+    : left == null ? '' : backup && showCredits
+      ? creditsBackupText(backup, left, t, locale, creditsDisabled) : `${left}%`;
   const cell = useRef<HTMLElement | null>(null);
   const [tip, setTip] = useState<TipPlace>({ side: 'bottom', align: 'center' });
   const kind = node.kind;
@@ -204,10 +206,10 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn('flex min-w-0', showCredits ? 'flex-col items-start' : 'items-center gap-2')}>
           <span className={cn('min-w-0 truncate', showCredits ? 'max-w-full' : 'flex-1')}>{node.name}</span>
-          {left != null ? (
+          {left != null || remoteCredits ? (
             <span data-model-group-node-left data-model-group-node-credits={backup ? '' : undefined}
               className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]',
-                showCredits && 'max-w-full whitespace-normal [overflow-wrap:anywhere]', sourceQuotaTone(left, creditsDisabled ? null : credits))}>{leftText}</span>
+                showCredits && 'max-w-full whitespace-normal [overflow-wrap:anywhere]', sourceQuotaTone(left ?? null, creditsDisabled ? null : remoteCredits ?? credits))}>{leftText}</span>
           ) : node.payg && (
             <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
           )}

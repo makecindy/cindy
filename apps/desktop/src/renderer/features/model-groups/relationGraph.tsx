@@ -17,7 +17,8 @@ import {
 import { capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
-import { creditsBackupOf, mergeCreditsBackups, type CreditsBackup } from './creditsBackup';
+import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
+import { creditsBackupOf, mergeCreditsBackups, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
@@ -108,6 +109,7 @@ export interface MapNode {
   scopedResetSoon?: ResetSoonAccount[];
   sameAs?: string;
   credits?: CreditsBackup | null;
+  remoteCredits?: CreditsBackup | null;
 }
 export type ResetSoonAccount = UsageCardExpiring;
 export interface StandaloneProvider {
@@ -685,7 +687,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
 
     const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'> }>();
     const accountCell = (providerId: string, providerLabel: string, account: SubscriptionAccountView, index: number,
-      where?: { agentDeviceId: string; location?: string; iconDataUrl?: string }) => () => {
+      where?: { agentDeviceId: string; location?: string; iconDataUrl?: string; remoteCredits?: CreditsBackup | null }) => () => {
       const label = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
       const matchOptions = matchOptionsFor(isAntigravitySource({ providerId, ...(where ? { agentDeviceId: where.agentDeviceId } : {}) }, providerLabel));
       const left = accountLeftPercent(account, t, now, scopedModel, matchOptions);
@@ -699,7 +701,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel, matchOptions)],
         usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }, matchOptions),
         ...resetSoonOf(account, label, scopedModel, matchOptions),
-        ...(where ? {} : { credits: creditsBackupOf(account) }),
+        ...(where ? { remoteCredits: where.remoteCredits } : { credits: creditsBackupOf(account) }),
         icon: providerIcon(providerId, where?.iconDataUrl),
         ...(where ? openProvider({ providerId, agentDeviceId: where.agentDeviceId }, providerLabel) : openAccounts(providerId, providerLabel)),
       };
@@ -716,6 +718,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         .map((account, index) => ({ account, index }))
         .filter(({ account }) => !isUnusedDefaultAccount(account));
       if (listed.length === 0) return { drawn: false, read: false };
+      const provider = namesOf({ agentDeviceId, providerId, agentKind: 'codex', model: '' }).provider;
+      const showRemoteCredits = isSameAccountRemoteOpenAiSubscription(agentDeviceId, provider);
       let read = false;
       for (const { account, index } of listed) {
         const own = {
@@ -723,6 +727,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           make: accountCell(providerId, providerLabel, account, index, {
             agentDeviceId,
             location,
+            ...(showRemoteCredits ? { remoteCredits: creditsBackupOf(account) } : {}),
             ...(iconDataUrl ? { iconDataUrl } : {}),
           }),
         };
@@ -755,13 +760,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       });
       return { drawn: true, read };
     };
-    const addRemoteLanding = (from: string, candidate: CandidateRef): Landing => {
+    const addRemoteLanding = (node: MapNode, candidate: CandidateRef): Landing => {
       if (!candidate.agentDeviceId) return { drawn: false, read: false };
       const names = namesOf(candidate);
       const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
-      if (shareId) return addShareAccounts(from, candidate, shareId, names.sourceName, names.location);
+      if (shareId) return addShareAccounts(node.id, candidate, shareId, names.sourceName, names.location);
+      if (isSameAccountRemoteOpenAiSubscription(candidate.agentDeviceId, names.provider)) {
+        const pool = remotePools.get(remoteAccountPoolKey({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId }));
+        node.remoteCredits = creditsBackupOf(singleRemoteCreditsAccount(names.provider, pool));
+      }
       return addRemoteAccounts(
-        from,
+        node.id,
         candidate.agentDeviceId,
         candidate.providerId,
         names.sourceName,
@@ -882,7 +891,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const candidate = node.candidate!;
       Object.assign(node, openProvider(candidate, namesOf(candidate).sourceLabel));
       if (candidate.agentDeviceId) {
-        addRemoteLanding(node.id, candidate);
+        addRemoteLanding(node, candidate);
         continue;
       }
       const name = namesOf(candidate).sourceLabel;
@@ -995,7 +1004,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const candidate = node.candidate!;
       Object.assign(node, openProvider(candidate, namesOf(candidate).sourceLabel));
       if (candidate.agentDeviceId) {
-        addRemoteLanding(node.id, candidate);
+        addRemoteLanding(node, candidate);
         continue;
       }
       const picked = memberAccounts.get(node.id);

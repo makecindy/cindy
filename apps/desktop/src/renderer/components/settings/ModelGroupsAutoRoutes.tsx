@@ -1,4 +1,4 @@
-import { sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { remoteSourceCreditsStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
@@ -25,6 +25,8 @@ import { providerShareAgentDeviceId } from '@/features/provider-share/providerSh
 import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import type { StandaloneProvider } from '@/features/model-groups/relationGraph';
+import { remoteAccountPoolKey, useRemoteProviderAccountPools } from '@/features/model-groups/providerAccountPools';
+import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useDevicesPluginEngines, usePluginEngines } from '@/hooks/usePluginEngines';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
@@ -78,7 +80,7 @@ import {
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
 } from '../../../shared/subscriptionProviderName';
-import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -234,6 +236,7 @@ export interface SourceOption {
   usable: boolean;
   fallbackOnly?: boolean;
   pool?: SubscriptionPoolView;
+  remotePool?: SubscriptionPoolView;
   keyChecks?: LocalProviderKeyChecks['checks'];
   retained?: boolean;
   visibility?: Record<string, boolean>;
@@ -246,7 +249,10 @@ const usableLocalPluginEngine = (engine: PluginEngineView) =>
 const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
-export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []) {
+export function useSourceOptions(
+  rememberedDeviceIds: readonly (string | null | undefined)[] = [],
+  configuredSources: readonly Pick<ModelGroupSource, 'providerId' | 'agentDeviceId'>[] = [],
+) {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { providers, loading, loadFailed, error } = useProviders();
@@ -254,6 +260,14 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
   const deviceIds = useMemo(() => (devices ?? []).map((device) => device.deviceId), [devices]);
   const catalogs = useDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
+  const remotePoolTargets = useMemo(() => configuredSources.flatMap(({ agentDeviceId, providerId }) => {
+    if (!agentDeviceId) return [];
+    const provider = catalogs.get(agentDeviceId)?.providers.find(item => item.id === providerId);
+    return provider && !provider.removed && provider.remoteInvocationEnabled !== false
+      && isSameAccountRemoteOpenAiSubscription(agentDeviceId, provider)
+      ? [{ deviceId: agentDeviceId, providerId }] : [];
+  }), [configuredSources, catalogs]);
+  const remotePools = useRemoteProviderAccountPools(remotePoolTargets);
   const localPluginEngines = usePluginEngines(true);
   const { devices: selectableDevices } = useSelectableDevices();
   const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices(rememberedDeviceIds);
@@ -528,6 +542,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
           visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
           ...remoteDisplay,
           provider,
+          remotePool: remotePools.get(remoteAccountPoolKey({ deviceId: device.deviceId, providerId: provider.id })),
         };
       })),
     ...pluginDeviceList.flatMap((device) => {
@@ -553,7 +568,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
         label: device.name ? `${baseName} · ${device.name}` : baseName,
       }];
     }),
-  ], [providers, poolViews, keyChecks, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
+  ], [providers, poolViews, remotePools, keyChecks, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
   return { options, localProvidersLoaded: loading === false && !loadFailed && !error };
 }
 
@@ -974,6 +989,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 ].filter(Boolean).join(' · ') || null;
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
                 const credits = sourceCreditsStatus(options, source);
+                const remoteCredits = remoteSourceCreditsStatus(options, source);
                 const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 const offHint = !route.auto ? null
@@ -1013,7 +1029,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
                     hint={(() => {
                       const detail = [rowDetailHint, sameHint, summary].filter(Boolean).join(' · ');
-                      if (!credits && !poolUsesCredits) return sourceRowHint(detail, reason);
+                      if (!credits && !remoteCredits && !poolUsesCredits) return sourceRowHint(detail, reason);
                       return <>
                         {sourceRowHint(detail, reason)}
                         {credits && <>
@@ -1022,6 +1038,10 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                             onChange={(checked) => void patchSource(key, 'allowCredits', (item) => ({
                               ...item, allowCredits: checked ? true : undefined,
                             }))} />
+                        </>}
+                        {remoteCredits && <>
+                          {(detail || reason) && ' · '}
+                          <SourceCreditsBalance status={remoteCredits} />
                         </>}
                         {poolUsesCredits && <SourcePoolCreditsNote />}
                       </>;

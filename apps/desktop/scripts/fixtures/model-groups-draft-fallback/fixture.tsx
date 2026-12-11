@@ -22,15 +22,19 @@ const fallback = {
   persistedAgentKind: account.agentKind,
   model: 'fixture-chat',
 };
-const candidate = { ...account, model: ctx.data.explicitAccount ? fallback.model : 'other-chat' };
+const catalogDeviceId = ctx.data.remote ? 'fixture-computer' : null;
+const candidate = catalogDeviceId
+  ? { providerId: account.providerId, agentKind: account.agentKind, agentDeviceId: catalogDeviceId, model: fallback.model }
+  : { ...account, model: ctx.data.explicitAccount ? fallback.model : 'other-chat' };
 const route: ModelGroupRoute = {
   id: 'test', name: 'Test', strategy: 'order',
   candidates: [{ ...candidate, ...(ctx.data.optedIn ? { allowCredits: true } : {}), ...(ctx.data.explicitAccount ? { off: true } : {}) }],
 };
 const now = Date.now();
 const picked = pickModelGroupCandidate(route, [{
-  available: true, modelName: 'Example', sourceName: 'example@example.test', credits: true,
-  windows: [{ usedPercent: 100, resetAtMs: now + 3600000, windowMs: 604800000 }],
+  available: true, modelName: 'Example', sourceName: 'example@example.test',
+  ...(ctx.data.remote ? { excludeLimitedFallback: true } : { credits: true }),
+  windows: [{ usedPercent: ctx.data.quotaReady ? 40 : 100, resetAtMs: now + 3600000, windowMs: 604800000 }],
 }], { now });
 const chosen = picked.index === null ? null : picked.trace[picked.index];
 const modelGroupRoute: ModelGroupResolveResult = chosen
@@ -42,6 +46,7 @@ const modelGroupRoute: ModelGroupResolveResult = chosen
 type DraftGuard = (env: {
   providers: ProviderView[];
   sendBaseRoute: typeof fallback;
+  catalogDeviceId: string | null;
   modelGroupRoute: ModelGroupResolveResult;
   isExcludedDraftFallback: typeof isExcludedDraftFallback;
 }) => boolean;
@@ -55,7 +60,7 @@ function Fixture() {
     <ChatInput initialWorkingDir="/fixture" runtimeAgentKind="codex" vendorKey="codex" deviceLinkDeviceId={null}
       initialModel={fallback.model} initialProviderId={fallback.providerId} attachmentState={attachments}
       hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={async () => {
-        if (fixtureWindow.checkDraftFallback({ providers, sendBaseRoute: fallback, modelGroupRoute, isExcludedDraftFallback })) {
+        if (fixtureWindow.checkDraftFallback({ providers, sendBaseRoute: fallback, catalogDeviceId, modelGroupRoute, isExcludedDraftFallback })) {
           setOutcome(t('newChat.modelSelector.source.emptyTitle'));
           return false;
         }

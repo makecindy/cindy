@@ -49,6 +49,7 @@ export interface ModelGroupCandidateFacts {
   payAsYouGo?: boolean;
   credits?: true;
   soleSubscriptionAccount?: true;
+  excludeLimitedFallback?: true;
   running?: number;
   effort?: string;
   fastMode?: true | 'ultrafast';
@@ -463,13 +464,14 @@ export function pickModelGroupCandidate(
     ({ picked, weightStep } = pickAmong(credited));
     why = 'creditsFallback';
   } else {
-    const recovering = usable.filter((row) => !row.creditsExcluded);
+    const recovering = usable.filter((row) => !row.creditsExcluded && facts[row.index]?.excludeLimitedFallback !== true);
     if (recovering.length > 0) {
       picked = recovering.reduce((best, row) =>
         (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
       why = usable.length === 1 ? 'only' : 'soonest';
-    } else if (usable.length > 0) {
-      creditsExcludedIndices = usable.map((row) => row.index);
+    } else {
+      const excludedCredits = usable.filter((row) => row.creditsExcluded).map((row) => row.index);
+      if (excludedCredits.length > 0) creditsExcludedIndices = excludedCredits;
     }
   }
 

@@ -1,4 +1,4 @@
-import { candidateStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { candidateStatus, remoteSourceCreditsStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -72,7 +72,7 @@ import {
 import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -227,7 +227,11 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
     () => sourceRoutes.flatMap((item) => item.sources.flatMap((source) => (source.agentDeviceId ? [source.agentDeviceId] : []))),
     [sourceRoutes],
   );
-  const { options: sourceOptions, localProvidersLoaded } = useSourceOptions(rememberedSourceDeviceIds);
+  const configuredSources = useMemo(
+    () => [...sourceRoutes.flatMap(route => route.sources), ...userRoutes.flatMap(route => route.candidates)],
+    [sourceRoutes, userRoutes],
+  );
+  const { options: sourceOptions, localProvidersLoaded } = useSourceOptions(rememberedSourceDeviceIds, configuredSources);
   const probes = useMemo(() => quotaProbes(userRoutes, visibleProviderRoutes(config)), [userRoutes, config]);
   const live = useLiveSourceQuota(probes, null, false, true);
   const enabledMergedMembers = useMemo(() => new Map(userRoutes.map(route => {
@@ -791,6 +795,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                   const covered = coveredBy(candidate);
                   const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
                   const credits = !merged ? sourceCreditsStatus(sourceOptions, candidate, candidate.model) : null;
+                  const remoteCredits = !merged ? remoteSourceCreditsStatus(sourceOptions, candidate, candidate.model) : null;
                   const poolUsesCredits = !merged && sourceUsesPoolCredits(sourceOptions, candidate);
                   const reason = !candidate.off && availability.candidate(route, candidate);
                   const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
@@ -845,6 +850,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                           onChange={(checked) => void patchCandidate(key, (item) => ({
                             ...item, allowCredits: checked ? true : undefined,
                           }))} />}
+                        {remoteCredits && <> · <SourceCreditsBalance status={remoteCredits} /></>}
                         {poolUsesCredits && <SourcePoolCreditsNote />}
                       </>, hintReason)}
                       className={sourceRowClassName(candidate.off, !!reason || credits?.blocked === true)}

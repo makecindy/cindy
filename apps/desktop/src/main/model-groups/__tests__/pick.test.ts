@@ -733,6 +733,29 @@ describe('createModelGroupResolver with sources on other computers', () => {
   };
   const selection = { type: 'route', id: 'r1' } as const;
 
+  it.each([
+    { usedPercent: 100, outcome: 'unavailable', state: 'skipped', why: 'limited' },
+    { usedPercent: 42, outcome: 'routed', state: 'picked', why: 'only' },
+  ])('only routes to a same-account remote subscription with quota ($usedPercent%)', async ({ usedPercent, outcome, state, why }) => {
+    const subscription = { ...view('a', 'Remote subscription'), auth: { method: 'oauth' as const, native: 'codex' as const } };
+    const { resolver } = make(groups('order', [REMOTE]), {
+      remoteViews: async () => ({ views: [subscription], stale: false }),
+      quotaWindows: async () => new Map([[modelGroupQuotaKey(REMOTE.agentDeviceId, REMOTE.providerId), [week(usedPercent, 10)]]]),
+    });
+    const result = await resolver.resolve({ selection });
+    expect(result).toMatchObject({ outcome, trace: [expect.objectContaining({ state, why, agentDeviceId: REMOTE.agentDeviceId })] });
+  });
+
+  it('keeps the local recovery choice even when a remote subscription would reset first', async () => {
+    const local = { agentKind: 'codex', providerId: 'b', model: 'gpt' } as const;
+    const subscription = { ...view('a', 'Remote subscription'), auth: { method: 'oauth' as const, native: 'codex' as const } };
+    const { resolver } = make(groups('order', [REMOTE, local]), {
+      remoteViews: async () => ({ views: [subscription], stale: false }),
+      quotaWindows: async () => new Map([[modelGroupQuotaKey(REMOTE.agentDeviceId, REMOTE.providerId), [week(100, 10)]], ['b', [week(100, 30)]]]),
+    });
+    expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: local });
+  });
+
   it.each([true, false])('preserves the remotely granted saved alias (dryRun=%s)', async (dryRun) => {
     const alias = { ...view('a', 'Old connection'), subscriptionPoolAlias: true as const,
       subscriptionPoolTarget: 'pool', remoteInvocationEnabled: true };
