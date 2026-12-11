@@ -2809,6 +2809,7 @@ const CINDY_MCP_CALL_TOOL = 'cindy_mcp_call_tool';
 const CINDY_LIST_AGENTS_TOOL = 'list_agents';
 const CINDY_LIST_MACHINES_TOOL = 'list_machines';
 const CINDY_INPUT_HANDOFF_TOOL = 'request_input_handoff';
+const CINDY_GHOST_CALL_TOOL = 'mcp__cindy__ghost_call';
 const CINDY_CREATE_TEAMMATE_TOOL = 'create_teammate';
 const CINDY_BOT_MEMORY_TOOL = 'bot_memory';
 const CINDY_DIRECT_BOT_TOOLS = new Set([
@@ -3715,9 +3716,15 @@ class CindyMcpGateway {
     };
   }
 
+  resolveDirectGhostCall(input: unknown): ResolvedMcpGatewayCall | null {
+    const tool = this.tools.get(mcpGatewayKey('cindy', 'ghost_call'));
+    return tool ? { qualifiedName: CINDY_GHOST_CALL_TOOL, args: recordInput(input), tool } : null;
+  }
+
   /** The real MCP identity of a tool the model called by its short name, for the permission and capture hooks. */
   resolveHookedCall(toolName: string, input: unknown): ResolvedMcpGatewayCall | null {
     if (toolName === CINDY_MCP_CALL_TOOL) return this.resolveCall(input);
+    if (toolName === CINDY_GHOST_CALL_TOOL) return this.resolveDirectGhostCall(input);
     if (CINDY_DIRECT_BOT_TOOLS.has(toolName) || toolName === CINDY_LIST_MACHINES_TOOL || toolName === CINDY_ASYNC_QUESTION_TOOL || toolName === CINDY_INPUT_HANDOFF_TOOL || toolName === CINDY_MANAGE_QUESTIONS_TOOL) return this.resolveDirectHelperTool(toolName, input);
     return toolName === CINDY_BOT_MEMORY_TOOL ? this.resolveBotMemory(input) : null;
   }
@@ -4402,6 +4409,21 @@ class CindyMcpGateway {
         parameters: handoff.tool.inputSchema,
         execute: async (_toolCallId: string, params: unknown, signal?: AbortSignal) =>
           this.executeDirectHelperTool(CINDY_INPUT_HANDOFF_TOOL, params, signal),
+      });
+    }
+
+    const ghostCall = this.resolveDirectGhostCall({});
+    if (ghostCall) {
+      pi.registerTool({
+        name: CINDY_GHOST_CALL_TOOL,
+        label: 'Plugin call',
+        description: ghostCall.tool.description,
+        parameters: ghostCall.tool.inputSchema,
+        execute: async (_toolCallId: string, params: unknown, signal?: AbortSignal) => {
+          const resolved = this.resolveDirectGhostCall(params);
+          if (!resolved) throw new Error('Cindy tool ' + CINDY_GHOST_CALL_TOOL + ' is unavailable in this task.');
+          return this.executeResolvedCall(resolved, signal);
+        },
       });
     }
 

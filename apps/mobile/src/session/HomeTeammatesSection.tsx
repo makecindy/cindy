@@ -1,6 +1,7 @@
 import { HomeReadingRow } from './HomeReadingRow';
 import { HiddenChatGroups } from './HiddenChatGroups';
 import { TEAMMATE_AVATAR, mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
@@ -171,9 +172,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   );
   const [stripTasksState, setStripTasksState] = useState<{ owner: string; expanded: boolean }>({
     owner: '',
-    expanded: true,
+    expanded: false,
   });
-  const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : true;
+  const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : false;
   const [collapsedTasksState, setCollapsedTasksState] = useState<{ owner: string; expanded: boolean }>({
     owner: '',
     expanded: false,
@@ -486,7 +487,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         });
       }
     }
-    next.sort((a, b) => b.item.activityAtMs - a.item.activityAtMs);
+    next.sort((a, b) => comparePartnerActiveTasks(a.item, b.item));
     return next;
   }, [activeTasksByGroup, activeTasksByTeammate, entries, groups, i18n.language, onOpenTask, roster, teammateKeyForRow]);
   const renderStripActiveTasks = (isCollapsedSection: boolean) =>
@@ -502,7 +503,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
               }))
             : setStripTasksState((prev) => ({
                 owner,
-                expanded: !(prev.owner === owner ? prev.expanded : true),
+                expanded: !(prev.owner === owner ? prev.expanded : false),
               }))
         ))}
         onOpenTask={onOpenTask}

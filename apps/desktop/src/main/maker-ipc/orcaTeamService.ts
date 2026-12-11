@@ -529,7 +529,7 @@ export interface OrcaTeamService {
     workerId: string;
     expectedStatus?: 'done';
   }, opts?: { deferredRetry?: boolean; assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void> }): Promise<OrcaOkResult>;
-  archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void> }): Promise<OrcaOkResult>;
+  archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void>; preserveErrorStatus?: boolean }): Promise<OrcaOkResult>;
   updateWorker(params: {
     callerLeadSessionId: string;
     workerId: string;
@@ -1680,6 +1680,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     workerId: string;
     onlyIfIdle?: boolean;
     beforeArchive?: () => Promise<void>;
+    preserveErrorStatus?: boolean;
   }): Promise<OrcaOkResult> {
     const perform = async (): Promise<OrcaOkResult> => {
     const found = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
@@ -1715,7 +1716,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     }
     await params.beforeArchive?.();
     if (remote) clearArchiveState();
-    await deps.updateWorkerStatus(worker.id, 'done');
+    if (!(params.preserveErrorStatus && worker.status === 'error')) {
+      await deps.updateWorkerStatus(worker.id, 'done');
+    }
     deps.broadcastOrcaWorkerChanged(link.leadSessionId);
     const withdrawn = await withdrawQueuedFailureNotices(link.leadSessionId, worker.sessionId);
     return {

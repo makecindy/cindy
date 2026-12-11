@@ -21,6 +21,7 @@ export const readAgentSwitchSessionRow: SwitchDeps['getSessionRow'] = async (ses
         agentKind: sessions.agentKind,
         model: sessions.model,
         providerId: sessions.providerId,
+        effort: sessions.effort,
         status: sessions.status,
         remoteHostId: sessions.remoteHostId,
         orcaRole: sessions.orcaRole,

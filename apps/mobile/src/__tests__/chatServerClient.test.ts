@@ -4,7 +4,7 @@ import { i18n } from '@/i18n';
 import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { createChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
-import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, chatRoomRow, chatReadAt, createChatServerClient, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
+import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, chatRoomRow, chatReadAt, createChatServerClient, resolveChatRowPreview, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
 import { buildBotGroupCapabilityNotice, botGroupQuoteFromMessage, resolveBotGroupQuote, buildBotGroupQuoteCard, buildBotGroupTaskCard, botGroupProcessCard } from '@cindy/maker-shared/botGroupChat';
 import { orderedBotGroups } from '@/session/botGroupRemote';
@@ -431,10 +431,10 @@ describe('group list activity', () => {
     const deleted = { ...message(22), deleted: true, createdAt: '2026-10-12T12:00:00Z' };
     const row = chatRoomRow(room(), { ...snapshot(), messages: [topic, deleted, main] }, id(11));
     expect(row.item.display.timestamp).toBe(Date.parse(main.createdAt));
-    expect(resolveRemoteText(row.item.display.preview!, 'en')).toBe('Other member: 20');
-    expect(resolveRemoteText(row.item.display.preview!, 'zh-CN')).toBe('Other member：20');
+    expect(resolveChatRowPreview(row, 'en')).toBe('Other member: 20');
+    expect(resolveChatRowPreview(row, 'zh-CN')).toBe('Other member：20');
     const own = chatRoomRow(room(), { ...snapshot(), messages: [{ ...main, authorId: id(11) }] }, id(11));
-    expect(resolveRemoteText(own.item.display.preview!, 'zh-CN')).toBe('你：20');
+    expect(resolveChatRowPreview(own, 'zh-CN')).toBe('你：20');
   });
 
   it('finds the last main-chat message behind a page of joins and caches the result', async () => {

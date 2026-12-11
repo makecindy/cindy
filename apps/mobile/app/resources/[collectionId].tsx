@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import {
   resolveRemoteText,
 } from '@cindy/device-link';
+import { resolveChatRowPreview } from '@/chat/chatServerClient';
 
 import { Text } from '@/components/AppText';
 import { useTeammateNavigation } from '@/session/useTeammateNavigation';
@@ -149,8 +150,8 @@ function RemoteCollectionScreenContent() {
           renderItem={({ item: hosted }) => {
             const display = hosted.item.display;
             const titleText = resolveRemoteText(display.title, i18n.language);
-            const subtitle = display.preview
-              ? resolveRemoteText(display.preview, i18n.language)
+            const subtitle = display.preview || hosted.chatPreview
+              ? resolveChatRowPreview(hosted, i18n.language)
               : display.subtitle
                 ? resolveRemoteText(display.subtitle, i18n.language)
                 : '';

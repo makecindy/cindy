@@ -2095,7 +2095,9 @@ export async function patchSessionMetaInDb(
         const { status: _status, archivedAt: _archivedAt, ...nonStatusPatch } = setObj;
         await writeSessionPatch(db, sessionId, nonStatusPatch, undefined, assertRestoreCurrent);
         assertRestoreCurrent();
-        await dbClient.tx('sessions.setStatus', { sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }) });
+        await dbClient.tx('sessions.setStatus', {
+          sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }),
+        }, undefined, assertRestoreCurrent);
       } else {
         if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
         await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent, patch.inboxHandled);

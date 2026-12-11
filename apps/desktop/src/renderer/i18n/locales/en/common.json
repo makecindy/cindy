@@ -4217,6 +4217,9 @@
     "providers": {
       "imagesOnly": "Images only",
       "tasksInUse": {
+        "modelFilter": "Filter by model",
+        "modelFilterAll": "All models",
+        "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Next turn → {{target}}",
         "count": {
           "running_one": "{{count}} running",
@@ -10396,6 +10399,8 @@
         "libraryPersist": "Can use a durable library (large files and databases)",
         "libraryPersistDetail": "It gets a Cindy-managed storage area for your work (canvases, images, databases) with no normal plugin data quota. All file and database operations are executed by the host; the plugin only uses relative paths inside its own library and cannot touch your other files. It can also ask Cindy to show a library file in Finder or Explorer, or open the system Save As dialog so you choose where a copy goes; cancelling Save As copies nothing. It can also write a PNG bitmap to the system clipboard with no confirmation dialog; this overwrites the current clipboard. Uninstalling the plugin does not delete this data; deletion requires separate confirmation in Cindy settings.",
         "networkHost": "Accesses the network target {{host}}",
+        "downloadHost": "Download from {{host}}",
+        "downloadHostApproval": "Cindy will ask before downloading.",
         "networkHosts": "Network targets",
         "networkSecret": "Needs a credential from you: “{{name}}”",
         "networkSecretGhostInputDetail": "Collected by this plugin's own settings UI — the plugin page sees the value at entry time. It is then handed to the host in one step for encrypted storage; once stored, the plugin can never read it back, and the host injects it only for the domains it declares.",
@@ -10864,6 +10869,16 @@
         "incomplete": "Some required fields are empty",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "Plugin “{{name}}” asks you to fill in this form"
+      },
+      "downloadConsent": {
+        "unavailable": "Download confirmation is unavailable. Open a Cindy window and try again.",
+        "title": "Allow this download?",
+        "host": "Source: {{host}}",
+        "filename": "File: {{filename}}",
+        "size": "Size: {{size}}",
+        "unknown": "Unknown",
+        "pluginNote": "Plugin note: {{note}}",
+        "download": "Download"
       },
       "confirm": {
         "dialogTitle": "Plugin “{{name}}” needs your confirmation"
@@ -13266,6 +13281,7 @@
       "hintWork": "{{appName}} resumes the session automatically when this finishes",
       "hintService": "Services keep running and don’t end on their own",
       "hintEnded": "{{appName}} has received this result",
+      "outputMissingRecord": "The command record needed to read this output is unavailable.",
       "outputUnavailableTitle": "Output unavailable"
     },
     "resourceUsage": {
@@ -18023,6 +18039,18 @@
       "switchToQueue": "Queue by default"
     },
     "pluginEngines": {
+      "byokManaged": "Managed by BYOK provider {{name}}",
+      "byokManagedInstallation": "Installed by your organization",
+      "byokPermissionsBlocked": "Unavailable: this plugin requests additional permissions.",
+      "byokEnterpriseManaged": "Enterprise managed",
+      "byokBindingRequired": "This account has no available BYOK binding. Ask your enterprise administrator to check the provider binding and your model access.",
+      "byokInstalling": "Installing",
+      "byokInstallFailed": "Installation failed",
+      "byokUnsupported": "Unsupported on this device",
+      "byokBindingUnconfirmed": "Could not confirm the provider binding. Try again later.",
+      "byokConfirmationRequired": "Installation needs approval",
+      "byokReviewInstall": "Review and install",
+      "byokRetryInstall": "Retry installation",
       "group": "Plugin engines",
       "genericName": "Plugin engine",
       "defaultModel": "Default model",
@@ -18651,6 +18679,8 @@
       "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
+      "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
+      "chooseAnotherModel": "Choose another model",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",
@@ -18728,7 +18758,9 @@
       "gatewayProxyTokenInvalid": "Cindy AI credentials are no longer valid. Click Retry. If it happens again, sign out and sign back in.",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI credentials are no longer valid. If it happens again, sign out and sign back in.",
       "modelAccessDenied": "Your current model provider account does not have access to this model. Switch models or verify access with the provider.",
-      "providerSafetyRefusal": "The model provider's safety policy blocked this response. Adjust your request before sending again.",
+      "providerSafetyRefusal": "The model provider's safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
+      "switchModelAndRetry": "Switch model & retry",
+      "switchModelAndRetryTitle": "Choose another model and retry this turn",
       "silentStopContinue": "Continue",
       "silentStopContinueTitle": "Continue the current session",
       "piTransportClosed": "Remote Pi connection interrupted (SSH channel closed). The remote session is still running — reconnect to continue.",
@@ -18738,7 +18770,7 @@
       "contextOverflow": "This request exceeds the model’s context limit. Start a new session with your goal and the details you need to continue. If your input or attachments are large, split them into smaller parts.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",
-      "providerSafetyRefusalWithProvider": "{{provider}}'s safety policy blocked this reply. Adjust your request and try sending again.",
+      "providerSafetyRefusalWithProvider": "{{provider}}'s safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "overloadRetryingWithProvider": "{{provider}} is temporarily busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
       "overloadRetryingNoCountWithProvider": "{{provider}} is temporarily busy. Retrying automatically…",
       "overloadRetryingNoCount": "The model service is busy. Retrying automatically…",
@@ -19632,6 +19664,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "This computer cannot resume the session’s previous runtime state. Select a model from another computer or provider to continue with a context handoff. Existing messages are kept.",
       "REMOTE_AGENT_INVALID": "Something went wrong talking to the computer running the Agent. Try again; if it keeps happening, update Cindy on both computers.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "The plugin engine could not restore the previous conversation. Your messages are kept. Choose another engine or start a new session.",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "The plugin engine did not respond in time. Check your network or proxy settings and retry in this session.",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "This plugin engine can’t use the tools of the computer the session is on, so it can’t run this session from another computer yet. Choose another engine or model.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "This plugin engine can only run sessions on this computer. Other computers can’t use it yet.",
       "REMOTE_AGENT_RESUME_REJECTED": "The computer running the model cannot resume this session. Create a new session from the session list and copy over the content you need to continue. The original session and queued messages are kept.",
@@ -19944,8 +19977,8 @@
         "summaryWithProvider": "Cindy sent your request as-is, and {{provider}}'s built-in safety or content policy blocked the response. This is not Cindy moderation or a local plugin block.",
         "cause1": "The prompt, an attachment, or earlier conversation context triggered the provider’s safety classifier.",
         "cause2": "An output safety filter stopped the model mid-generation.",
-        "action1": "Retrying the exact same prompt usually hits the same block; rephrase or remove the triggering section before sending again.",
-        "action2": "If earlier context caused the block, start a new session or switch to another model."
+        "action1": "Use Switch model & retry to continue with another model (the same model usually hits the same block), or rephrase before sending again.",
+        "action2": "With Smart routing auto-switch enabled, safety refusals automatically switch to another model while keeping earlier conversation history."
       },
       "overload": {
         "title": "Why the provider is busy",
@@ -24198,6 +24231,7 @@
         "name": "Favorite name",
         "limit": "You can save up to 50 favorites. Remove one to save another.",
         "invalid": "Some settings need attention.",
+        "conflict": "This saved team was updated elsewhere.",
         "writeFailed": "Could not save favorite changes.",
         "fix": {
           "executionDevice": "Check the computer that runs this member.",
