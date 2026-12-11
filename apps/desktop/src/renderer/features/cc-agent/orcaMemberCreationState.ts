@@ -47,6 +47,24 @@ async function readEmptyRosterTeam(
   return { teamId: null };
 }
 
+export async function isOrcaCreationTeamEnded(
+  leadSessionId: string,
+  workerSessionId: string,
+  teamId: string,
+  expectedDeviceId: string | null,
+): Promise<boolean> {
+  const route = readRoute(leadSessionId, expectedDeviceId);
+  if (!route) return false;
+  try {
+    const workflows = route.deviceId ? orcaWorkflowsForDevice(route.deviceId) : window.electronAPI.localDb.orcaWorkflows;
+    const team = await workflows.getByWorkerSession(workerSessionId);
+    return route.isCurrent() && team?.leadSessionId === leadSessionId && team.id === teamId
+      && (team.status === 'completed' || team.status === 'cancelled' || team.status === 'failed');
+  } catch {
+    return false;
+  }
+}
+
 export async function readOrcaCreationRoster(
   leadSessionId: string,
   expectedDeviceId?: string | null,

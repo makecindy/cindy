@@ -11,8 +11,8 @@ import { readAllRoomMessages } from './room.js';
 import type { BotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import { companionSkillFileFetch, parseCompanionSkillFiles } from './skillFiles.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
-import { readCompanionRows, storedValueHash, type CompanionStore } from './store.js';
-import { errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreResult, type CompanionLog } from './types.js';
+import { readCompanionRowsWithVersions, storedValueHash, type CompanionCloudKeyVersion, type CompanionStore } from './store.js';
+import { errorCode, isOversizedMemoryRestoreError, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreResult, type CompanionLog } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_CAPABILITIES_KEY, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_TODO_PREFIX,
@@ -20,6 +20,13 @@ import {
 } from './uploader.js';
 
 export interface CompanionLocalProfile { status: string; displayName: string; description: string }
+
+export class CompanionRestoreBlockedError extends Error {
+  override readonly name = 'CompanionRestoreBlockedError';
+  constructor(readonly versions: ReadonlyMap<string, CompanionCloudKeyVersion>) {
+    super('RESTORE_BLOCKED_OVERSIZED_MEMORY');
+  }
+}
 
 export interface CompanionWriteFence {
   assertCurrent: () => void;
@@ -133,7 +140,7 @@ export async function materializeCompanion(input: {
     return value;
   };
   const botId = actor.externalId;
-  const rows = await step(() => readCompanionRows(api, input.store, actor.id));
+  const { rows, versions: snapshotVersions } = await step(() => readCompanionRowsWithVersions(api, input.store, actor.id));
   const prefs = new Map(rows.map(row => [row.key, row]));
   const profileValue = prefs.get(COMPANION_PROFILE_KEY)?.value;
   const profileRowForRepair = prefs.get(COMPANION_PROFILE_KEY);
@@ -204,11 +211,17 @@ export async function materializeCompanion(input: {
   const profileRow = prefs.get(COMPANION_PROFILE_KEY);
   if (profileRow && profile) applied.set(COMPANION_PROFILE_KEY, { hash: valueHash(profileRow.value), revision: profileRow.revision });
   const failedKeys = new Set<string>();
+  const permanentBlockedKeys = new Set<string>();
   const skippedAutomationKeys = new Map<string, CompanionAutomationRestoreResult>();
   const apply = async (kind: string, keys: readonly string[], run: () => Promise<void>) => {
     try { await run(); } catch (error) {
       if (errorCode(error) === 'OWNER_CHANGED') throw error;
-      for (const key of keys) failedKeys.add(key);
+      for (const key of keys) {
+        failedKeys.add(key);
+        if (kind === 'memory' && isOversizedMemoryRestoreError(error)) {
+          permanentBlockedKeys.add(key);
+        }
+      }
       log?.warn('Companion content could not be restored', { actorId: actor.id, kind, code: errorCode(error) });
     }
   };
@@ -345,8 +358,21 @@ export async function materializeCompanion(input: {
     if (!input.resilient) {
       state.update(botId, actor.id, entry => {
         for (const [key, value] of applied) remember(entry, key, value);
+        if (permanentBlockedKeys.size > 0) {
+          const blocked = new Set(entry.restoreBlockedKeys);
+          for (const key of applied.keys()) blocked.delete(key);
+          for (const key of permanentBlockedKeys) blocked.add(key);
+          entry.restoreBlockedKeys = [...blocked];
+        }
         if (notices.length) entry.arrivalNotices = notices;
       });
+      if (permanentBlockedKeys.size === failedKeys.size) {
+        const versions = new Map<string, CompanionCloudKeyVersion>();
+        for (const key of permanentBlockedKeys) {
+          versions.set(key, snapshotVersions.get(key) ?? { prefRevision: 0, storeRevision: 0 });
+        }
+        throw new CompanionRestoreBlockedError(versions);
+      }
       throw new Error('RESTORE_INCOMPLETE');
     }
     if (!notices.includes('partial_content')) notices.push('partial_content');

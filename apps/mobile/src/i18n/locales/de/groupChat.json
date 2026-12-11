@@ -803,10 +803,7 @@
     "title": "Fehlgeschlagene Antworten",
     "one": "{{name}} konnte nicht antworten",
     "oneAnonymous": "1 fehlgeschlagene Antwort",
-    "many_one": "{{count}} fehlgeschlagene Antwort",
-    "many_other": "{{count}} fehlgeschlagene Antworten",
-    "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten",
-    "dismissAll": "Alle löschen"
+    "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten"
   },
   "topicCard": {
     "replyTopic": "Auf Thema antworten",

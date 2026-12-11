@@ -27,6 +27,14 @@ on:
       - 'apps/desktop/scripts/desktop-package-ci.mts'
       - 'apps/desktop/scripts/package-desktop.mjs'
       - 'apps/desktop/scripts/ci/package-lib.mjs'
+      - 'apps/host/scripts/host-package-*.ts'
+      - 'apps/host/scripts/lifecycle.e2e.mjs'
+      - 'apps/host/src/control.mjs'
+      - 'apps/host/src/background.mjs'
+      - 'apps/host/src/server.mjs'
+      - 'apps/host/src/main.ts'
+      - 'apps/host/src/finish-host-shutdown.ts'
+      - 'apps/host/src/managed-stop.test.ts'
       - 'apps/desktop/scripts/package-native-abi.mts'
       - 'apps/desktop/scripts/native-abi-host-probe.mts'
       - 'apps/desktop/scripts/smoke-packaged.mjs'
@@ -142,6 +150,8 @@ jobs:
           path: ${{ runner.temp }}/desktop-package
           merge-multiple: true
       - id: probe
+        env:
+          LIFECYCLE_RECEIPT: ${{ runner.os == 'Windows' && format('{0}/verified-host.json', runner.temp) || '' }}
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}pnpm --filter desktop package:native-abi
       - if: ${{ !cancelled() && steps.probe.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -150,6 +160,28 @@ jobs:
           path: ${{ runner.temp }}/native-abi/
           if-no-files-found: warn
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 90 || 7 }}
+      - name: Verify Windows managed stop, process exit and restart
+        if: runner.os == 'Windows' && steps.probe.outcome == 'success'
+        timeout-minutes: 25
+        working-directory: apps/host
+        env:
+          LIFECYCLE_RECEIPT: ${{ runner.temp }}/verified-host.json
+        shell: pwsh
+        run: |
+          $env:HOME = $env:USERPROFILE = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'lifecycle home')).FullName
+          $env:LANG = 'zh_CN.UTF-8'
+          $env:TSX_DISABLE_CACHE = '1'
+          Remove-Item Env:LC_ALL, Env:LC_CTYPE -ErrorAction SilentlyContinue
+          node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test src/managed-stop.test.ts scripts/host-package-process-tree.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs scripts/host-package-windows-lifecycle.ts
+      - if: ${{ !cancelled() && runner.os == 'Windows' && steps.probe.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-managed-stop-${{ env.DESKTOP_REGION }}
+          path: ${{ runner.temp }}/windows-lifecycle.json
+          if-no-files-found: error
+          retention-days: 7
       - id: attach
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.host-build.outcome == 'success' }}
         env:

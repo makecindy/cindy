@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveRemoteText } from '@cindy/device-link';
-import { projectChatActivity } from '@cindy/maker-shared/teammate-status';
 import { i18n } from '@/i18n';
 import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
@@ -247,42 +246,31 @@ describe('direct group plans', () => {
 });
 
 describe('group list activity', () => {
-  it('only fetches missing plans for failures that can still produce an alert', async () => {
+  it('never fetches missing plans for failed executions in rosterActivity', async () => {
     const value = { ...snapshot(), messages: [{ ...message(1), createdAt: '2026-10-10T00:00:00Z' }] };
     const executions = [
       { status: 'failed', plan_id: id(40), mask_owner_id: id(12), updated_at: '2026-10-09T00:00:00Z' },
       { status: 'failed', plan_id: id(41), updated_at: 'invalid' },
+      { status: 'failed', plan_id: id(42), updated_at: value.messages[0]!.createdAt },
     ];
-    const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions
-      : path.includes('/plans?ids=') ? [{ id: id(42), status: 'stopped' }] : []);
+    const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions : []);
     const client = createChatServerClient(request);
-    for (let refresh = 0; refresh < 2; refresh++) {
-      request.mockClear();
-      expect(await client.rosterActivity(id(1), value)).toEqual({ phase: 'idle' });
-      expect(request.mock.calls.map(([path]) => path)).toEqual([
-        `/conversations/${id(1)}/executions`, `/conversations/${id(1)}/plans`,
-      ]);
-    }
-    executions.push({ status: 'failed', plan_id: id(42), updated_at: value.messages[0]!.createdAt });
-    request.mockClear();
     expect(await client.rosterActivity(id(1), value)).toEqual({ phase: 'idle' });
     expect(request.mock.calls.map(([path]) => path)).toEqual([
       `/conversations/${id(1)}/executions`, `/conversations/${id(1)}/plans`,
-      `/conversations/${id(1)}/plans?ids=${id(42)}`,
     ]);
   });
 
-  it('settles a stopped plan from server records even when there is no local Session', async () => {
+  it('keeps failed executions idle in roster activity while surfacing waiting plans', async () => {
     const failed = { id: id(50), epoch: 1, status: 'failed', requester_id: id(11), plan_id: id(40), updated_at: '2026-10-10T00:00:00Z' };
     let planStatus = 'stopped';
     let executions = [failed];
     const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions
-      : path.includes(`/plans?ids=${id(40)}`) || planStatus === 'waiting' ? [{ id: id(40), status: planStatus }] : []);
+      : planStatus === 'waiting' ? [{ id: id(40), status: planStatus }] : []);
     const client = createChatServerClient(request, undefined, undefined, undefined, { known: { id: id(11), at: 0, capabilities: {} } });
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'idle' });
-    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/plans?ids=${id(40)}`);
     executions = [failed, { ...failed, plan_id: id(41) }];
-    expect(await client.rosterActivity(id(1), snapshot())).toMatchObject({ phase: 'error' });
+    expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'idle' });
     planStatus = 'waiting';
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'needs-interaction' });
   });
@@ -341,60 +329,19 @@ describe('group list activity', () => {
       .rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
   });
 
-  it.each([false, true])('projects a paged-out standalone failure after reading its source (deleted: %s)', async deleted => {
-    const source = { ...message(41), deleted };
+  it('never fetches historical failure sources or emits error phase in rosterActivity', async () => {
+    const source = message(41);
     const request = vi.fn().mockImplementation(async (path: string) => {
       if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
-      if (path.endsWith('/executions')) return [{ id: id(51), epoch: 1, requester_id: id(11), source_message_id: source.id,
-        status: 'failed', updated_at: '2026-10-10T00:05:00Z' }];
-      if (path.endsWith('/messages/' + source.id)) return source;
+      if (path.endsWith('/executions')) return [
+        { id: id(51), epoch: 1, requester_id: id(11), bot_id: id(21), source_message_id: source.id, status: 'failed', updated_at: '2026-10-10T00:05:00Z' },
+      ];
       return [];
     });
     const client = createChatServerClient(request);
     await client.me();
-    expect((await client.rosterActivity(id(1), snapshot()))?.phase).toBe(deleted ? 'idle' : 'error');
-  });
-
-  it('scopes group failure alerts to relevant executions and clears them once acknowledged', async () => {
-    const failedAt = '2026-10-10T00:05:00Z';
-    let executions: Record<string, unknown>[] = [];
-    const request = vi.fn().mockImplementation(async (path: string) => {
-      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
-      if (path.endsWith('/executions')) return executions;
-      return [];
-    });
-    const client = createChatServerClient(request);
-    await client.me();
-    const value: ChatSnapshot = {
-      ...snapshot(),
-      messages: [{ ...message(1), createdAt: '2026-10-10T00:00:00Z' }],
-      members: [
-        { id: id(11), kind: 'human', name: 'Self', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'owner' },
-        { id: id(12), kind: 'human', name: 'Peer', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
-        { id: id(20), kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', avatar: null, role: 'member' },
-        { id: id(21), kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'member' },
-        { id: id(22), kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
-      ],
-    };
-    executions = [{ status: 'failed', bot_id: id(22), requester_id: id(12), updated_at: failedAt }];
-    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
-
-    executions = [{ status: 'failed', bot_id: id(20), requester_id: id(12), updated_at: failedAt }];
-    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
-
-    executions = [
-      { id: id(51), epoch: 1, status: 'failed', bot_id: id(21), requester_id: id(12), updated_at: failedAt },
-      { id: id(52), epoch: 1, status: 'failed', bot_id: id(22), requester_id: id(11), updated_at: '2026-10-10T00:06:00Z' },
-    ];
-    const evidence = (await client.rosterActivity(value.room.id, value))!;
-    expect(projectChatActivity(evidence)).toEqual({ phase: 'error' });
-    request.mockClear();
-    const acknowledged = new Set([id(52)]);
-    const isAcknowledged = (row: { id?: string; epoch?: number }) => row.epoch === 1 && acknowledged.has(row.id ?? '');
-    expect(projectChatActivity(evidence, isAcknowledged)).toEqual({ phase: 'error' });
-    acknowledged.add(id(51));
-    expect(projectChatActivity(evidence, isAcknowledged)).toEqual({ phase: 'idle' });
-    expect(request).not.toHaveBeenCalled();
+    expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'idle' });
+    expect(request.mock.calls.some(([path]) => path.includes('/messages/'))).toBe(false);
   });
 
   it.each([
@@ -797,66 +744,28 @@ describe('direct Chat Server client', () => {
     expect(view.lastMessage?.preview).toBe('21');
     expect(JSON.stringify(view.messages)).not.toContain('private diagnostic');
   });
-  it('populates failureAlerts only for active own failures, skips deleted sources, and preserves threadRootId', () => {
-    const mainSource = message(20);
-    const threadSource = { ...message(21), threadRootId: mainSource.id };
-    const deletedSource = { ...message(22), deleted: true };
-    const snap = snapshot();
-    const view = chatGroupView({
-      snapshot: { ...snap, messages: [mainSource, threadSource, deletedSource] },
-      messages: [mainSource, threadSource, deletedSource],
-      before: null,
-      executions: [
-        { id: id(30), source_message_id: mainSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'AUTH_REQUIRED', updated_at: '2026-04-01T00:01:00Z' },
-        { id: id(31), source_message_id: mainSource.id, bot_id: id(10), requester_id: id(11), epoch: 2, status: 'succeeded', updated_at: '2026-04-01T00:02:00Z' },
-        { id: id(32), source_message_id: threadSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
-        { id: id(33), source_message_id: deletedSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RUNTIME_ERROR', updated_at: '2026-04-01T00:04:00Z' },
-        { id: id(34), source_message_id: mainSource.id, bot_id: id(99), requester_id: id(98), epoch: 1, status: 'failed', failure_code: 'RUNTIME_ERROR', updated_at: '2026-04-01T00:05:00Z' },
-      ],
-      failures: [
-        { id: id(32), source_message_id: threadSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
-      ],
-    }, id(11));
-    expect(view.executionFailures).toHaveLength(1);
-    expect(view.failureAlerts).toEqual([
-      expect.objectContaining({
-        key: `${id(32)}:1`,
-        sourceMessageId: threadSource.id,
-        threadRootId: mainSource.id,
-        botId: id(10),
-        code: 'RATE_LIMITED',
-        planId: null,
-        updatedAt: Date.parse('2026-04-01T00:03:00Z'),
-      }),
-    ]);
-  });
-  it('resolves off-window failed source threadRootId in load() and leaves unknown targets undefined instead of null', async () => {
+  it('keeps inline executionFailures without fetching off-window failure sources in load()', async () => {
     const mainMsg = message(20);
-    const offWindowThreadMsg = { ...message(25), threadRootId: mainMsg.id };
-    const missingMsgId = id(26);
-    const transientMsgId = id(27);
+    const offWindowId = id(25);
     const snap = { ...snapshot(), messages: [mainMsg] };
     const request = vi.fn(async (path: string) => {
       if (path.endsWith('/snapshot')) return snap;
       if (path.includes('/messages?')) return [mainMsg];
       if (path.endsWith('/executions')) return [
-        { id: id(40), source_message_id: offWindowThreadMsg.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-04-01T00:02:00Z' },
-        { id: id(41), source_message_id: missingMsgId, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
-        { id: id(42), source_message_id: transientMsgId, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'NETWORK_ERROR', updated_at: '2026-04-01T00:04:00Z' },
+        { id: id(40), source_message_id: offWindowId, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-04-01T00:02:00Z' },
       ];
-      if (path.includes('/execution-failures?') || path.endsWith('/plans')) return [];
-      if (path.endsWith(`/messages/${offWindowThreadMsg.id}`)) return offWindowThreadMsg;
-      if (path.endsWith(`/messages/${missingMsgId}`)) throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
-      if (path.endsWith(`/messages/${transientMsgId}`)) throw Object.assign(new Error('BUSY'), { status: 503 });
+      if (path.includes('/execution-failures?')) return [
+        { id: id(32), source_message_id: mainMsg.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
+      ];
+      if (path.endsWith('/plans')) return [];
       throw new Error(`unexpected route: ${path}`);
     });
     const page = await createChatServerClient(request as never).load(id(1));
     const view = chatGroupView(page, id(11));
-    expect(view.failureAlerts).toEqual([
-      expect.objectContaining({ sourceMessageId: transientMsgId, code: 'NETWORK_ERROR' }),
-      expect.objectContaining({ sourceMessageId: offWindowThreadMsg.id, threadRootId: mainMsg.id, code: 'RUNTIME_TIMEOUT' }),
+    expect(view.executionFailures).toEqual([
+      expect.objectContaining({ executionId: id(32), sourceMessageId: mainMsg.id, code: 'RATE_LIMITED' }),
     ]);
-    expect(view.failureAlerts?.[0]?.threadRootId).toBeUndefined();
+    expect(request.mock.calls.some(([path]) => path.includes(`/messages/${offWindowId}`))).toBe(false);
   });
   it('falls back only for a missing endpoint on an older server', async () => {
     const source = message(20);
