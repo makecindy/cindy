@@ -798,6 +798,7 @@ public static class CindyRelativeFiles {
   private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
   private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
   private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+  private const uint OBJ_CASE_INSENSITIVE = 0x00000040;
   private const int STATUS_OBJECT_NAME_COLLISION = unchecked((int)0xC0000035);
 
   [StructLayout(LayoutKind.Sequential)]
@@ -858,7 +859,7 @@ public static class CindyRelativeFiles {
     public RelativeStatus Status;
   }
 
-  private static RelativeOpen CreateRelative(IntPtr root, string name, bool directory, uint disposition, uint access) {
+  private static RelativeOpen CreateRelative(IntPtr root, string name, bool directory, uint disposition, uint access, bool caseInsensitive = false) {
     var failed = new RelativeOpen { Handle = null, Status = RelativeStatus.Failed };
     if (!ValidSegment(name)) return failed;
     IntPtr nameBuffer = IntPtr.Zero;
@@ -877,7 +878,7 @@ public static class CindyRelativeFiles {
         Length = Marshal.SizeOf(typeof(OBJECT_ATTRIBUTES)),
         RootDirectory = root,
         ObjectName = unicodePointer,
-        Attributes = 0,
+        Attributes = caseInsensitive ? OBJ_CASE_INSENSITIVE : 0u,
         SecurityDescriptor = IntPtr.Zero,
         SecurityQualityOfService = IntPtr.Zero
       };

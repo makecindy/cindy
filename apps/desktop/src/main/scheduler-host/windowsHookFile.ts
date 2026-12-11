@@ -16,7 +16,7 @@ const script = windowsRelativeFileScript(String.raw`
         uint access = FILE_READ_ATTRIBUTES | SYNCHRONIZE |
           (dir ? FILE_TRAVERSE : mode=="read" ? 1u : FILE_WRITE_DATA);
         uint disposition = mode=="create" && i>=depth ? (dir ? FILE_OPEN_IF : FILE_CREATE) : FILE_OPEN;
-        RelativeOpen opened = CreateRelative(parent, parts[i], dir, disposition, access);
+        RelativeOpen opened = CreateRelative(parent, parts[i], dir, disposition, access, caseInsensitive: true);
         if (mode=="read" && opened.Status==RelativeStatus.Missing) return 20;
         if (!dir && mode=="create" && opened.Status==RelativeStatus.Collision) return 21;
         if (opened.Status!=RelativeStatus.Ok) return 1;
