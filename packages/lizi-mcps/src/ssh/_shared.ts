@@ -34,6 +34,8 @@ export type SshErrorCode =
   | 'SSH_KEY_FILE_NOT_FOUND'
   | 'SSH_AGENT_UNAVAILABLE'
   | 'SSH_CONFIG_AUTH_UNSUPPORTED'
+  | 'SSH_CONNECT_TIMEOUT'
+  | 'SSH_HANDSHAKE_TIMEOUT'
   | 'SSH_CONNECT_FAILED'
   | 'EXEC_TIMEOUT'
   | 'PLUGIN_DISABLED'
@@ -199,6 +201,16 @@ export function classifySshError(
       return {
         errorCode: 'SSH_CONFIG_AUTH_UNSUPPORTED',
         hint: `此主机的部分 SSH 配置规则超出 Cindy 当前支持的子集（重复连接无效，终端 SSH 仍可能成功）：${detail}。请检查 Match、条件 Include、IdentityAgent、IdentitiesOnly 和公钥设置。`,
+      };
+    case 'SSH_CONNECT_TIMEOUT':
+      return {
+        errorCode: 'SSH_CONNECT_TIMEOUT',
+        hint: `没在超时内建立到目标端口的 TCP 连接（卡在网络层，不是认证失败）：${detail}。请确认主机名/端口、安全组或防火墙是否放行，以及本机出口地址是否被服务器封禁（如 fail2ban）。TCP 没通时重试不会变好。`,
+      };
+    case 'SSH_HANDSHAKE_TIMEOUT':
+      return {
+        errorCode: 'SSH_HANDSHAKE_TIMEOUT',
+        hint: `TCP 已经连上，但目标端口没有完成 SSH 握手（服务端未发版本行或握手停住）：${detail}。请确认该端口上确实是 sshd、服务未过载；排查方向与 TCP 连不上不同。`,
       };
     default:
       return {

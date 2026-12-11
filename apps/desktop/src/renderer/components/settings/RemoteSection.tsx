@@ -66,6 +66,8 @@ export function toastSshConnectError(
     ipc?.code === 'SSH_HOST_KEY_MISMATCH'
     || ipc?.code === 'SSH_AUTH_FAILED'
     || ipc?.code === 'SSH_CONNECT_FAILED'
+    || ipc?.code === 'SSH_CONNECT_TIMEOUT'
+    || ipc?.code === 'SSH_HANDSHAKE_TIMEOUT'
     || ipc?.code === 'SSH_AGENT_UNAVAILABLE'
   ) {
     toast.error(ipc.message);
