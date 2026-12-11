@@ -48,14 +48,14 @@ function sha256File(filePath) {
   });
 }
 
-async function tryGetManifestAsset(manifestField, platformKey, version) {
+async function tryGetManifestAsset(manifestField, platformKey, version, acceptAsset = () => true) {
   const cdnBase = getCdnBase();
   for (const suffix of ['-canary', '']) {
     const url = `${cdnBase}/manifest-${platformKey}${suffix}.json?t=${encodeURIComponent(version)}`;
     try {
       const manifest = await fetchJsonWithTimeout(url, {}, { totalTimeoutMs: 10_000 });
       const asset = manifest?.[manifestField];
-      if (asset && asset.version === version) return asset;
+      if (asset && asset.version === version && acceptAsset(asset)) return asset;
     } catch {
     }
   }
@@ -121,11 +121,13 @@ export async function downloadDirDistFromCdn({ kind, version, platformKey, destD
   if (!cfg) throw new Error(`Directory CDN fallback not supported for kind: ${kind} (only codex / pi)`);
   if (typeof validate !== 'function') throw new Error(`Directory CDN fallback for ${kind} requires a validate(dir) check`);
 
-  const asset = await tryGetManifestAsset(cfg.manifestField, platformKey, version);
-  const expectedSha = normalizeExpectedSha256(asset?.sha256);
-  if (typeof asset?.file !== 'string' || !expectedSha) {
+  const asset = await tryGetManifestAsset(cfg.manifestField, platformKey, version, (candidate) =>
+    typeof candidate.file === 'string' && candidate.file.trim().length > 0 && normalizeExpectedSha256(candidate.sha256),
+  );
+  if (!asset) {
     throw new Error(`CDN manifest has no verifiable ${cfg.manifestField}@${version} for ${platformKey}`);
   }
+  const expectedSha = normalizeExpectedSha256(asset.sha256);
   const url = `${getCdnBase()}/${asset.file.replace(/^\/+/, '')}`;
 
   fs.mkdirSync(path.dirname(destDir), { recursive: true });
