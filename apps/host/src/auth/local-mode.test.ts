@@ -86,6 +86,7 @@ async function fixture(t: TestContext) {
   return { core: make(), login, retired, lease, session, intent, profile, rows, prepared, capturedWrite, boundary,
     setDrain: (next: typeof drain) => { drain = next; }, revoke: () => { authorized = false; },
     setFault: (next: string) => { fault = next; }, frozen: () => frozen,
+    closeDatabase() { connection?.close(); connection = null; },
     restart() {
       connection?.close(); connection = null; frozen = false; fault = '';
       active = { mode: 'signed-out', owner: null, generation: 0, dbEpoch: 0 };
@@ -211,6 +212,7 @@ test('a recovery that fails before reading the journal keeps account and local s
 
 test('rejects redirected metadata, local DB and a changed physical profile at drain', async t => {
   const f = await fixture(t);
+  f.closeDatabase();
   const localDb = ownerDatabasePath(f.profile, 'local-v1');
   const otherDb = ownerDatabasePath(f.profile, 'A');
   for (const file of [localDb, f.session]) {
