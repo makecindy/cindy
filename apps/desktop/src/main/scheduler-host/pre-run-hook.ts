@@ -7,6 +7,7 @@ import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
+import { createSleepTimeoutGate } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -20,6 +21,7 @@ export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript
 }
 
 const OUTPUT_CAP = 8 * 1024;
+const preRunHookTimeoutGate = createSleepTimeoutGate('scheduler-pre-run-hook');
 
 export interface PreRunHookStdinPayload {
   event: 'schedule-pre-run';
@@ -369,6 +371,11 @@ export function resolvePreRunHookTimeoutMs(timeoutMs: number | undefined): numbe
 export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunHookResult> {
   const timeoutMs = resolvePreRunHookTimeoutMs(input.timeoutMs);
   const startedAt = Date.now();
+  const enforceSleepTimeout = preRunHookTimeoutGate.isEnforcing();
+  const timeoutNow = enforceSleepTimeout ? preRunHookTimeoutGate.now : Date.now;
+  const timeoutStartedAt = enforceSleepTimeout ? timeoutNow() : startedAt;
+  const currentRemainingMs = (): number | undefined =>
+    timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (timeoutNow() - timeoutStartedAt));
   const abortedResult = (): PreRunHookResult => ({
     status: 'aborted',
     decision: 'block',
@@ -394,8 +401,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         timeoutMs,
       });
   if (input.signal?.aborted) return abortedResult();
-  const remainingTimeoutMs =
-    timeoutMs === undefined ? undefined : timeoutMs - (Date.now() - startedAt);
+  const remainingTimeoutMs = currentRemainingMs();
   if (remainingTimeoutMs !== undefined && remainingTimeoutMs <= 0) {
     return {
       status: 'timed_out',
@@ -436,11 +442,19 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let stderrTruncated = false;
     let settled = false;
     let child: ReturnType<typeof spawn>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribeAwake: (() => void) | undefined;
+    const cancelTimeout = (): void => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      unsubscribeAwake?.();
+      unsubscribeAwake = undefined;
+    };
 
     const settle = (partial: { exitCode: number | null; spawnError?: string }): void => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      cancelTimeout();
       input.signal?.removeEventListener('abort', onAbort);
       const exitCode = partial.exitCode;
       const status = aborted
@@ -487,18 +501,31 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       setTimeout(() => settle({ exitCode: null }), 1_000).unref?.();
     };
 
-    const timer =
-      remainingTimeoutMs === undefined
-        ? undefined
-        : setTimeout(() => {
-            timedOut = true;
-            if (child) killProcessTree(child.pid, child, armForceSettle);
-            else settle({ exitCode: null });
-          }, remainingTimeoutMs);
-    timer?.unref?.();
+    const armTimeout = (delayMs: number): void => {
+      timer = setTimeout(onTimeout, delayMs);
+      timer.unref?.();
+    };
+    const onTimeout = (): void => {
+      cancelTimeout();
+      if (settled || aborted) return;
+      if (preRunHookTimeoutGate.hold()) {
+        unsubscribeAwake = preRunHookTimeoutGate.subscribeAwake(onTimeout);
+        return;
+      }
+      const remaining = currentRemainingMs();
+      if (enforceSleepTimeout && remaining !== undefined && remaining > 0) {
+        armTimeout(remaining);
+        return;
+      }
+      timedOut = true;
+      if (child) killProcessTree(child.pid, child, armForceSettle);
+      else settle({ exitCode: null });
+    };
+    if (remainingTimeoutMs !== undefined) armTimeout(remainingTimeoutMs);
 
     const onAbort = (): void => {
       aborted = true;
+      cancelTimeout();
       if (child) killProcessTree(child.pid, child, armForceSettle);
       else settle({ exitCode: null });
     };
@@ -507,8 +534,6 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     const webhookHealthy = input.stdinPayload.webhookHealthy === true;
     const explicitCwd = input.cwd?.trim() ? input.cwd : undefined;
     const effectiveCwd = explicitCwd ?? os.homedir();
-    const currentRemainingMs = (): number | undefined =>
-      timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (Date.now() - startedAt));
     let spawnErrorPending = false;
     const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
@@ -553,9 +578,9 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
           signal: input.signal,
         }).then((spawnError) => settle({ exitCode: null, spawnError }));
       });
-      if (nodeScript && process.versions.electron && timer) {
+      if (nodeScript && process.versions.electron && remainingTimeoutMs !== undefined) {
         child.once('exit', (code) => {
-          if (code !== null) clearTimeout(timer);
+          if (code !== null) cancelTimeout();
         });
       }
       child.on('close', (code) => {

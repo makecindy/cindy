@@ -83,6 +83,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(REMOTE_VIEWER.REQUEST, generation, request, attempt),
     ice: (generation, attempt, direct) =>
       ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt, direct),
+    linkDirect: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.LINK, generation),
     clipboard: (generation, action) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action),
     close: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLOSE, generation),

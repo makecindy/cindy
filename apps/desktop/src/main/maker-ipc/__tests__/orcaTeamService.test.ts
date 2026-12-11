@@ -357,12 +357,13 @@ describe('OrcaTeamService updateWorker', () => {
     });
     expect(result).toEqual({ ok: true, workerId: 'worker-1', role: 'Reviewer', label: 'backend-2' });
     expect(deps.updateWorkerIdentity).toHaveBeenCalledWith({
+      leadSessionId: 'lead-1',
       workerId: 'worker-1',
       role: 'Reviewer',
       label: 'backend-2',
       previousRole: 'Researcher',
       previousLabel: 'research',
-    });
+    }, undefined);
     expect(deps.broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
     expect(getWorker()).toMatchObject({ role: 'Reviewer', label: 'backend-2' });
   });

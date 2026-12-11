@@ -1,3 +1,4 @@
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
   parseOutputLimitDetails,
@@ -101,6 +102,7 @@ const CODEX_BURST_REPEAT_GAP_MS = 2_000;
 const GRACEFUL_STOP_CONFIRMATION_TIMEOUT_MS = 5_000;
 
 export const SESSION_CLOSED_MID_TURN_MESSAGE = 'Session closed before the current turn delivered a terminal event';
+type SessionCloseOptions = AgentSessionTeardownOptions & { origin?: 'orca-archive' };
 
 export const SESSION_UNAVAILABLE_CODES = [
   'SESSION_CLOSED',
@@ -1419,11 +1421,11 @@ export class Session {
     return this.beginClose({ reason: 'navigation' }, crashMessage);
   }
 
-  close(opts?: AgentSessionTeardownOptions): Promise<void> {
+  close(opts?: SessionCloseOptions): Promise<void> {
     return this.beginClose(opts ?? { reason: 'navigation' });
   }
 
-  private beginClose(teardown: AgentSessionTeardownOptions, crashMessage?: string): Promise<void> {
+  private beginClose(teardown: SessionCloseOptions, crashMessage?: string): Promise<void> {
     if (this.closePromise) return this.closePromise;
     if (this.status === 'closed') return Promise.resolve();
 
@@ -1514,7 +1516,7 @@ export class Session {
     return true;
   }
 
-  private async performClose(teardown: AgentSessionTeardownOptions, crashMessage?: string): Promise<void> {
+  private async performClose({ origin, ...teardown }: SessionCloseOptions, crashMessage?: string): Promise<void> {
     let closeSucceeded = false;
     try {
       const interruptedCompaction = teardown.reason === 'navigation' && this.handle.isCompactingDeliveredReply?.();
@@ -1522,6 +1524,9 @@ export class Session {
         if (this.terminalEventObservedGeneration !== this.turnGeneration) {
           this.emitUnfinishedTurn(crashMessage, 'session_event_loop_crashed', interruptedCompaction);
         }
+      } else if (origin === 'orca-archive') {
+        this.settleUnfinishedTurn(`${SESSION_CLOSED_MID_TURN_MESSAGE} (Orca Lead requested Worker archive)`,
+          'orca_worker_archived_mid_turn', interruptedCompaction);
       } else {
         this.settleUnfinishedTurn(SESSION_CLOSED_MID_TURN_MESSAGE, 'session_closed_mid_turn', interruptedCompaction);
       }
@@ -3356,7 +3361,10 @@ export class Session {
     this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();
-    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event', 'session_event_loop_crashed');
+    const remoteRecoveryReason = handleDiag?.remoteRecoveryReason;
+    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event',
+      remoteRecoveryReason === REMOTE_RUN_ENDED_REASON || remoteRecoveryReason === REMOTE_RUN_MANUAL_RECOVERY_REASON
+        ? remoteRecoveryReason : 'session_event_loop_crashed');
     this.clearTurnStallWatchdog();
     this.cancelSendReservation(this.sendReservation);
     this.sendReservation = null;

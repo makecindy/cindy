@@ -139,6 +139,9 @@ export function createHostIpcRoute(deps) {
     const ctx = Object.freeze({
       caller: audience,
       ...(callerDocument !== undefined ? { callerDocument } : {}),
+      ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
+        && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
+        ? { pickedProject: body.pickedProject } : {}),
       ...(focus ? { focus } : {}),
       ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),

@@ -581,7 +581,7 @@ export function broadcastSessionPatched(
     scheduleNativeHistoryBackupCleanup(sessionId, patch.status === 'deleted');
   }
   if (patch.status === 'deleted' && !isProvisionalSession(sessionId)) {
-    void clearDesktopComposerDraftForLifecycle(sessionId, 'deleted');
+    void clearDesktopComposerDraftForLifecycle(sessionId, 'deleted').catch(() => log.warn('Failed to clear deleted session draft'));
   }
   pagePermissionSessionChanged(sessionId, patch);
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;

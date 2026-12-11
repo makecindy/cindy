@@ -86,6 +86,7 @@ import {
   applyRemoteDraftModelGroupPreference,
   applyRemoteDraftPluginEnginePreference,
   subscribeDraft,
+  setDraftPermissionMode,
   setEffortForModel,
   setFastModeForModel,
   setWorktreePreference,
@@ -332,6 +333,7 @@ export function App() {
         taskProviderId,
         appDefaultSelection,
         modelGroup,
+        permissionMode,
         deviceId,
         agentDeviceId,
         agentDeviceName,
@@ -345,6 +347,9 @@ export function App() {
         if (!agent) {
           if (active && modelGroup !== undefined) {
             applyRemoteDraftModelGroupPreference(modelGroup);
+          }
+          if (active && permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
           }
           return;
         }
@@ -366,6 +371,9 @@ export function App() {
                 effort,
               });
             }
+            if (permissionMode !== undefined) {
+              setDraftPermissionMode(permissionMode);
+            }
           }
           return;
         }
@@ -381,6 +389,9 @@ export function App() {
             fast,
             markModelChoice: active && markModelChoice !== false,
           });
+          if (active && permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
+          }
           return;
         }
         const vendor = agentKindToVendor(agent);
@@ -416,6 +427,9 @@ export function App() {
           }
           if (modelGroup !== undefined) {
             applyRemoteDraftModelGroupPreference(modelGroup);
+          }
+          if (permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
           }
         }
         if (effort !== undefined) {

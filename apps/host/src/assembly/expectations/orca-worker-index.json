@@ -1,5 +1,6 @@
 {
   "replyChannels": [
+    "local-db:orca-workflows:get-by-lead",
     "local-db:orca-workflows:get-by-worker-session",
     "local-db:orca-workflows:list-workers-by-lead",
     "local-db:orca-workflows:list-workers-by-leads"

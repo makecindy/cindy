@@ -37,6 +37,7 @@ import {
   readCachedMessages,
   readCachedSessionList,
   scheduleSessionListPersist,
+  sessionListOwnerTokensReady,
   persistListMessage,
 } from '@/features/device-link/mirrorCacheClient';
 import {
@@ -1507,6 +1508,22 @@ describe('在途受保护读的等待纪律', () => {
 });
 
 describe('列表读在账号切换后整份作废', () => {
+  it('does not restore session-list tokens after the reading lifecycle is retired', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof getSessionList>>>();
+    getSessionList.mockReturnValueOnce(pending.promise);
+    let active = true;
+    const read = readCachedSessionList(() => active);
+    active = false;
+    clearMirrorCacheAccountState();
+    pending.resolve({ devices: [], ownerToken: 'fixture-token', accountCounter: 1 });
+
+    await read;
+    expect(sessionListOwnerTokensReady()).toBe(false);
+    await readCachedSessionList();
+    expect(sessionListOwnerTokensReady()).toBe(true);
+  });
+
   it('在途 getSessionList 在切账号后完成:不返回旧账号设备、不缓存旧令牌', async () => {
     let resolveRead!: (v: {
       devices: unknown[];
