@@ -157,7 +157,7 @@ import { pluginTaskMatchesImProject } from './pluginTaskService.js';
 import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import { resolvePluginWorkerDirectory } from './pluginWorkerDirectory.js';
 import { PluginWriteAccessGate } from './pluginWriteAccessGate.js';
-import { pluginWorkerCompletedAt } from './pluginWorkerCompletion.js';
+import { pluginWorkerCompletedAt, pluginWorkerFailedAt } from './pluginWorkerCompletion.js';
 import {
   clearArchivedPluginPageActivity,
   clearPluginPageActivity,
@@ -18162,7 +18162,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const readPluginWorkerCompletion = async (epoch: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>, sessionId: string, status: string) => {
     const [row] = await epoch.client.drizzle.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     const safeMeta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
-    const [anchor] = await epoch.client.drizzle.select({role:messages.role, createdAt:messages.createdAt, agentMeta:messages.agentMeta, rowid:sql<number>`rowid`}).from(messages)
+    const [anchor] = await epoch.client.drizzle.select({role:messages.role, createdAt:messages.createdAt, agentMeta:messages.agentMeta, content:messages.content, rowid:sql<number>`rowid`}).from(messages)
       .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), inArray(messages.role, ['user', 'assistant']), sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`))
       .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(1);
     const [taskInput] = anchor ? await epoch.client.drizzle.select({createdAt:messages.createdAt, content:messages.content}).from(messages)
@@ -18172,10 +18172,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sql`${messages.createdAt} > ${row?.clearedAt ?? 0}`,
         sql`(${messages.createdAt} < ${anchor.createdAt} OR (${messages.createdAt} = ${anchor.createdAt} AND rowid < ${anchor.rowid}))`))
       .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(1) : [];
+    const [errorAnchor] = ['error', 'done', 'idle'].includes(status) || row?.status === 'archived'
+      ? await epoch.client.drizzle.select({createdAt:messages.createdAt, agentMeta:messages.agentMeta, content:messages.content, rowid:sql<number>`rowid`}).from(messages)
+        .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), eq(messages.role, 'error'), sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`))
+        .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(1)
+      : [];
     const flow = await createOrcaDiagnosticsDeps().getWorkerFlowStatus(sessionId);
     if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-    const completedAt = pluginWorkerCompletedAt({status, working:flow.isWorking, queued:flow.queuedCount, paused:flow.queuePaused, startedAt:row?.activeTurnStartedAt ?? null, endedAt:row?.lastTurnEndedAt ?? null, clearedAt:row?.clearedAt, anchor, taskInput});
-    return {row, completedAt, status: completedAt !== null ? 'done' : status === 'done' ? 'idle' : status};
+    const evidence = {status, working:flow.isWorking, queued:flow.queuedCount, paused:flow.queuePaused, startedAt:row?.activeTurnStartedAt ?? null, endedAt:row?.lastTurnEndedAt ?? null, clearedAt:row?.clearedAt, anchor, errorAnchor, taskInput};
+    const completedAt = pluginWorkerCompletedAt(evidence);
+    const failedAt = completedAt === null ? pluginWorkerFailedAt(evidence) : null;
+    return {row, completedAt, failedAt, status: completedAt !== null ? 'done' : failedAt !== null ? 'error' : status === 'done' ? 'idle' : status};
   };
   const handlePluginTask = async (pluginId: string, request: PluginTaskRequest, explicitWriteAccess = false, assertCallerCurrent = () => {}): Promise<unknown> => {
     const service = pluginTaskServiceForCurrentOwner!();
@@ -18348,14 +18355,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED','Account changed');
             await service.get(pluginId,request.taskId);
             const [worker] = await epoch.client.drizzle.select({status:orcaWorkers.status}).from(orcaWorkers).where(eq(orcaWorkers.id,record.id)).limit(1);
-            const {row: fresh, completedAt} = await readPluginWorkerCompletion(epoch, record.sessionId, worker?.status ?? 'unknown');
-            if (!fresh || fresh.status === 'deleted' || completedAt === null || completedAt !== request.completedAt) throw new PluginTaskError('STALE_REVISION','Worker has no matching successful completion');
+            const {row: fresh, completedAt, failedAt} = await readPluginWorkerCompletion(epoch, record.sessionId, worker?.status ?? 'unknown');
+            const terminalAt = completedAt ?? failedAt ?? null;
+            if (!fresh || fresh.status === 'deleted' || terminalAt === null || terminalAt !== request.completedAt) throw new PluginTaskError('STALE_REVISION','Worker has no matching terminal completion');
           };
           if (row.status === 'archived') {
             await validate();
             return {ok:true,workerId:record.id};
           }
-          const result = await orcaTeamService.archiveWorker({callerLeadSessionId:request.taskId,workerId:record.id,onlyIfIdle:true,beforeArchive:validate});
+          const result = await orcaTeamService.archiveWorker({callerLeadSessionId:request.taskId,workerId:record.id,onlyIfIdle:true,beforeArchive:validate,preserveErrorStatus:true});
           assertPluginTaskResult(result, 'Worker could not be released');
           return result;
         });
