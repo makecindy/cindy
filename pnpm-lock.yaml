@@ -81,6 +81,9 @@ importers:
       js-yaml:
         specifier: ^4.3.3
         version: 4.3.3
+      node-gyp:
+        specifier: 12.4.0
+        version: 12.4.0
       react:
         specifier: 19.2.3
         version: 19.2.3

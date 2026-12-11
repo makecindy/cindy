@@ -3076,14 +3076,9 @@ interface ElectronAPI {
   ) => void;
 
   /** 被控端 renderer → 自身 main:会话「非选中模型」effort/fast 变化镜像(转发给控制端)。 */
-  syncSessionModelPref: (pref: {
-    sessionId: string;
-    agent: 'claude-code' | 'codex' | 'pi';
-    providerId: string;
-    model: string;
-    effort?: string;
-    fast?: boolean | 'ultrafast';
-  }) => void;
+  setSessionModelPref: (pref: import('../shared/sessionModelPreference').SessionModelPreference) => Promise<void>;
+  syncSessionModelPref: (receipt: import('../shared/sessionModelPreference').SessionPreferenceReceipt,
+    result: import('../shared/sessionModelPreference').SessionPreferenceAck) => void;
 
   /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast/自定义路由」pref(调本地 setter)。 */
   onMakerDraftPrefApply: (
@@ -3148,16 +3143,7 @@ interface ElectronAPI {
   ) => () => void;
 
   /** 被控端本地 main → 自身 renderer:控制端写穿的会话「模型 effort/fast」pref(调本地 setter)。 */
-  onMakerSessionPrefApply: (
-    cb: (payload: {
-      sessionId: string;
-      agent: 'claude-code' | 'codex' | 'pi';
-      providerId: string;
-      model: string;
-      effort?: string;
-      fast?: boolean | 'ultrafast';
-    }) => void,
-  ) => () => void;
+  onMakerSessionPrefApply: (cb: (payload: import('../shared/sessionModelPreference').SessionPreferencePush) => void) => () => void;
 
   // ── IM Binding (feishu /ctr 接管 → desktop session 路由) ──
   binding: {
@@ -4573,6 +4559,7 @@ interface ElectronAPI {
     list: () => Promise<import('@cindy/device-link').ComposerDraftListResult>;
     mutate: (
       mutation: import('@cindy/device-link').ComposerDraftMutation,
+      owner?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
     ) => Promise<import('@cindy/device-link').ComposerDraftMutateResult>;
     onChanged: (
       callback: (

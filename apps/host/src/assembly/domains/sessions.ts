@@ -13,6 +13,7 @@ import { orcaMembersAssembly } from '../orca-members.js';
 import { orcaSavedTeamsAssembly } from '../orca-saved-teams.js';
 import { orcaWorkerIndexAssembly } from '../orca-worker-index.js';
 import { sessionActionsFamily } from '../session-actions.js';
+import { sessionModelPreferenceAssembly } from '../session-model-preference.js';
 import { sessionReadsAssembly } from '../session-reads.js';
 import { sessionTaskSummaryFamily } from '../session-task-summary.js';
 
@@ -32,6 +33,7 @@ export const families = [
   orcaSavedTeamsAssembly,
   orcaWorkerIndexAssembly,
   sessionActionsFamily,
+  sessionModelPreferenceAssembly,
   sessionReadsAssembly,
   sessionTaskSummaryFamily,
 ] as const;

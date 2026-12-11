@@ -306,6 +306,7 @@ export interface HostDeviceLinkPorts {
   withInputAttempt?<T>(action: () => Promise<T>): Promise<T>;
   captureNewInput?: () => () => void;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
+  applySessionModelPreference?: ReturnType<typeof import('../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js').createSessionPreferenceWriter>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
   publish?(event: any): void;
   isSessionClaimed(sessionId: string): Promise<boolean>;
@@ -826,10 +827,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refuseWhileHeld();
     assertCurrent();
     const caller = assertSameAccountDraftCaller();
+    const authorize = caller ? captureControllerAccess(caller.controllerDeviceId, true) : assertCurrent;
     const result = await mutateHostComposerDraft(mutation, {
       caller: caller ? 'remote' : 'local',
       sourceDeviceId: caller?.controllerDeviceId,
-    });
+    }, authorize);
     assertCurrent();
     return result;
   });
@@ -1347,6 +1349,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const publishDefaults = async () => {
     deps.publish?.({ type: 'new_maker_defaults_changed', defaults: await getHostNewMakerDefaultsByVendor() });
   };
+  registry.register(MAKER_INVOKE.SET_SESSION_MODEL_PREF, async ([pref]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    const caller = assertSameAccountDraftCaller();
+    if (!caller) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    if (!deps.applySessionModelPreference) throwIpcError('UNSUPPORTED_CAPABILITY', 'Preference writer unavailable');
+    const assertAccess = captureControllerAccess(caller.controllerDeviceId, false);
+    await deps.applySessionModelPreference(pref, {
+      owner: getActiveDataOwnerPushStamp(), signal: AbortSignal.timeout(10_000), assertAccess,
+    });
+  });
   registry.register(MAKER_INVOKE.APPLY_NEW_MAKER_DRAFT_PREF, async ([pref]) => {
     refuseWhileHeld();
     const result = await applyHostNewMakerDraftPref(pref);
@@ -2458,6 +2471,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (event[MESSAGE_METADATA_REFRESH] !== true) {
           emit('local-db:messages:created', { sessionId: id, message: event.message });
         }
+        break;
+      case 'session_model_pref_changed':
+        if (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp))
+          emit(MAKER_PUSH.SESSION_MODEL_PREF_CHANGED, event.pref);
         break;
       case 'new_maker_defaults_changed':
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
