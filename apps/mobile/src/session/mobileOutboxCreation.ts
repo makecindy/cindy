@@ -556,15 +556,17 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
   const unsupportedAtomicCreateEpochs = new Map<string, number>();
 
-  const isAtomicCreateUnsupportedError = (error: unknown): boolean => {
+  const isAtomicCreateChannelUnsupportedError = (error: unknown): boolean => {
     const text = formatRemoteError(error);
     return (
       text.includes('CHANNEL_NOT_ALLOWED') ||
       text.includes('UNKNOWN_CHANNEL') ||
-      text.includes('UNSUPPORTED_CAPABILITY') ||
       text.includes('no local IPC handler')
     );
   };
+
+  const isAtomicCreateCapabilityUnsupportedError = (error: unknown): boolean =>
+    formatRemoteError(error).includes('UNSUPPORTED_CAPABILITY');
 
   const createSessionAndEnqueue = async (
     record: DurableOutboxRecord,
@@ -658,8 +660,11 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     try {
       response = await host.createSessionAndEnqueue(request);
     } catch (error) {
-      if (isAtomicCreateUnsupportedError(error)) {
+      if (isAtomicCreateChannelUnsupportedError(error)) {
         unsupportedAtomicCreateEpochs.set(record.deviceId, epoch);
+        return { kind: 'unsupported' };
+      }
+      if (isAtomicCreateCapabilityUnsupportedError(error)) {
         return { kind: 'unsupported' };
       }
       const message = formatRemoteError(error);

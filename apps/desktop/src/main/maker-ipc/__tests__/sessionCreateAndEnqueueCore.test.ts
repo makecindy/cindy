@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createAsyncAutoTitleCommitter,
+  createDispatchBackedSessionCreateAndEnqueuePorts,
   runSessionCreateAndEnqueue,
   type SessionCreateAndEnqueuePorts,
 } from '../sessionCreateAndEnqueueCore.js';
@@ -240,6 +241,92 @@ describe('runSessionCreateAndEnqueue', () => {
     });
     await expect(runSessionCreateAndEnqueue(baseRequest(), existingPorts)).rejects.toThrow('attachment rejected');
     expect(deleteExisting).not.toHaveBeenCalled();
+  });
+
+  it('rejects worktree requests with UNSUPPORTED_CAPABILITY when host lacks worktree provisioning ports', async () => {
+    const createSession = vi.fn();
+    const enqueueInput = vi.fn();
+    const hostPorts = makePorts({
+      prepareDeferredSession: undefined,
+      beginWorktreeProvisioning: undefined,
+      createSession,
+      enqueueInput,
+    });
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          worktree: { workingDir: '/workspace/repo', recoveryKey: 'rk-host' },
+        }),
+        hostPorts,
+      ),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(enqueueInput).not.toHaveBeenCalled();
+  });
+
+  it('invokes worktree:detect-cwd with { cwd }, reads repoRoot, and rejects probe errors without base-dir fallback', async () => {
+    const dispatchLocal = vi.fn(async (channel: string, args: unknown[]) => {
+      if (channel === 'worktree:detect-cwd') {
+        expect(args).toEqual([{ cwd: '/workspace/repo' }]);
+        return { isGitRepo: true, repoRoot: '/workspace/repo', currentBranch: 'main' };
+      }
+      if (channel === 'maker:input:enqueue') {
+        return { queue: [], active: null, revision: 1 };
+      }
+      return null;
+    });
+    const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      dispatchLocal,
+      prepareDeferredSession: vi.fn(async (opts) => ({
+        sessionId: String(opts.id),
+        agentKind: String(opts.agentKind),
+        workDir: String(opts.workingDir),
+        session: { id: opts.id, workingDir: opts.workingDir, projectDir: opts.projectDir },
+      })),
+      beginWorktreeProvisioning,
+    });
+
+    const result = await runSessionCreateAndEnqueue(
+      baseRequest({
+        worktree: { workingDir: '/workspace/repo', recoveryKey: 'rk-detect' },
+      }),
+      ports,
+    );
+    expect(result.status).toBe('accepted');
+    expect(result.worktreeProvisioning).toBe(true);
+    expect(beginWorktreeProvisioning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'session-atomic-1',
+        baseRepo: '/workspace/repo',
+        workingDir: '/workspace/repo',
+        sourceRef: 'main',
+      }),
+    );
+
+    const failingDispatch = vi.fn(async (channel: string) => {
+      if (channel === 'worktree:detect-cwd') throw new Error('Worktree directory probe failed');
+      return null;
+    });
+    const failingPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      dispatchLocal: failingDispatch,
+      prepareDeferredSession: vi.fn(async () => {
+        throw new Error('should not create session on probe error');
+      }),
+      beginWorktreeProvisioning: vi.fn(async () => ({ state: 'provisioning' as const })),
+    });
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          worktree: { workingDir: '/workspace/repo', recoveryKey: 'rk-fail' },
+        }),
+        failingPorts,
+      ),
+    ).rejects.toThrow('[WORKTREE_UNAVAILABLE]');
   });
 });
 

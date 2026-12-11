@@ -18,6 +18,7 @@ export interface SessionCreateAndEnqueueExistingRow {
 
 export interface WorktreeDetectResult {
   isGitRepo?: boolean;
+  repoRoot?: string | null;
   baseRepo?: string | null;
   defaultBranch?: string | null;
   currentBranch?: string | null;
@@ -375,16 +376,39 @@ export async function runSessionCreateAndEnqueue(
       request.agentKind !== 'acp' &&
       typeof ports.prepareDeferredSession === 'function';
 
-    if (request.worktree && ports.detectWorktreeCwd && ports.beginWorktreeProvisioning && canDeferRuntime) {
-      const detected = await ports.detectWorktreeCwd(request.worktree.workingDir);
+    if (request.worktree) {
+      if (!ports.detectWorktreeCwd || !ports.beginWorktreeProvisioning || !canDeferRuntime) {
+        throwIpcError(
+          'UNSUPPORTED_CAPABILITY',
+          '[UNSUPPORTED_CAPABILITY] Atomic worktree session creation is not supported on this host',
+        );
+      }
+      let detected: WorktreeDetectResult | null;
+      try {
+        detected = await ports.detectWorktreeCwd(request.worktree.workingDir);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throwIpcError(
+          'PRECONDITION_FAILED',
+          `[WORKTREE_UNAVAILABLE] ${message || 'Worktree directory probe failed'}`,
+        );
+      }
       ports.assertOwnerCurrent();
-      const baseRepo =
-        asNonEmptyString(request.worktree.baseRepo) ?? asNonEmptyString(detected?.baseRepo);
-      if (!detected?.isGitRepo || !baseRepo) {
+      if (!detected || typeof detected.isGitRepo !== 'boolean') {
+        throwIpcError('PRECONDITION_FAILED', '[WORKTREE_UNAVAILABLE] Worktree directory probe failed');
+      }
+      if (!detected.isGitRepo) {
         worktreeFallbackToBaseDir = true;
         finalWorkDir = request.worktree.workingDir;
         finalProjectDir = undefined;
       } else {
+        const baseRepo =
+          asNonEmptyString(request.worktree.baseRepo) ??
+          asNonEmptyString(detected.repoRoot) ??
+          asNonEmptyString(detected.baseRepo);
+        if (!baseRepo) {
+          throwIpcError('PRECONDITION_FAILED', '[WORKTREE_UNAVAILABLE] Repository root unavailable');
+        }
         const branchPref =
           !asNonEmptyString(request.worktree.sourceBranch) && ports.getWorktreeBranchPref
             ? await ports.getWorktreeBranchPref(baseRepo).catch(() => null)
@@ -654,7 +678,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       };
     },
     async detectWorktreeCwd(workingDir) {
-      const raw = await deps.dispatchLocal('worktree:detect-cwd', [workingDir]).catch(() => null);
+      const raw = await deps.dispatchLocal('worktree:detect-cwd', [{ cwd: workingDir }]);
       return asRecord(raw) as WorktreeDetectResult | null;
     },
     async createSession(opts) {
