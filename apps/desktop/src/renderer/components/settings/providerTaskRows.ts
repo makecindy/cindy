@@ -23,16 +23,37 @@ export type ProviderTaskNextTurn = { modelName: string } & (
   | { kind: 'sourceDisabled'; routeId: string }
 );
 
+export interface ProviderTaskModel {
+  modelName: string;
+  routing?: { routeId?: string };
+}
+
 export interface ProviderTaskRow {
   session: Session;
   status: ProviderTaskStatus;
   activityAt: string;
   agentKind: ModelGroupAgentKind;
-  modelName?: string;
+  currentModel: ProviderTaskModel;
+  filterModel: ProviderTaskModel;
   pluginEngine?: PluginEngineIdentity;
-  nextTurn?: ProviderTaskNextTurn;
+  nextTurn?: ProviderTaskNextTurn & ProviderTaskModel;
 }
 export interface ProviderTaskUsage { rows: readonly ProviderTaskRow[]; summary: ReturnType<typeof providerTaskSummary> }
+
+export function providerTaskModels(
+  session: Session, modelName: string, nextTurn: ProviderTaskNextTurn | undefined,
+): Pick<ProviderTaskRow, 'currentModel' | 'nextTurn' | 'filterModel'> {
+  const binding = session.modelGroupBinding;
+  const selection = binding?.pendingSwitch ? undefined : binding?.selection;
+  const currentModel: ProviderTaskModel = {
+    modelName,
+    ...(selection ? { routing: { routeId: selection.deviceId ? undefined : selection.id } } : {}),
+  };
+  const next = nextTurn && (nextTurn.kind === 'pendingSwitch' ? nextTurn : {
+    ...nextTurn, routing: { routeId: nextTurn.routeId },
+  });
+  return { currentModel, nextTurn: next, filterModel: next ?? currentModel };
+}
 
 const priority: Record<ProviderTaskStatus, number> = { running: 0, awaiting: 1, error: 1, idle: 2 };
 
@@ -65,7 +86,7 @@ export interface ProviderTaskRouteIndex {
   groupMembers: ReadonlyMap<string, ListedSourceRef>;
 }
 
-export interface ProviderTaskAttribution { key: string; modelName?: string; pluginEngine?: PluginEngineIdentity }
+export interface ProviderTaskAttribution { key: string; modelName: string; pluginEngine?: PluginEngineIdentity }
 
 function taskEngine(index: ProviderTaskRouteIndex, providerId: string | null, deviceId: string | null) {
   const engineKey = pluginEngineKeyFromProviderId(providerId);
@@ -262,7 +283,7 @@ export function rankProviderTasks(
   attention: ReadonlyMap<string, AttentionKind>,
   schedules: ReadonlyMap<string, { hasUnreadRun: boolean; hasUnreadFailedRun: boolean }>,
   localStatus?: ReadonlyMap<string, { pendingIssueConfirm: boolean; worktreeStatus?: 'creating' | 'failed' | 'done' }>,
-): ProviderTaskRow[] {
+): Pick<ProviderTaskRow, 'session' | 'status' | 'activityAt' | 'agentKind'>[] {
   return sessions.map(session => {
     const schedule = schedules.get(session.id);
     const local = localStatus?.get(session.id);
@@ -284,7 +305,7 @@ export function rankProviderTasks(
   }).sort((a, b) => priority[a.status] - priority[b.status] || Date.parse(b.activityAt) - Date.parse(a.activityAt));
 }
 
-export function providerTaskSummary(rows: readonly ProviderTaskRow[], truncated = false) {
+export function providerTaskSummary(rows: readonly Pick<ProviderTaskRow, 'status'>[], truncated = false) {
   const counts = { running: 0, awaiting: 0, error: 0, idle: 0 };
   for (const row of rows) counts[row.status]++;
   const status: ProviderTaskStatus = counts.running ? 'running' : counts.awaiting ? 'awaiting' : counts.error ? 'error' : 'idle';

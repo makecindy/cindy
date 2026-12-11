@@ -14,6 +14,7 @@ import { toast } from '@/lib/toast';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { beginLocalCapabilitiesRefresh, commitLocalCapabilitiesSnapshot } from '@/hooks/useAgentCapabilities';
+import { createMemoryOrcaSavedTeamsIpc } from '../../../../test/orcaSavedTeamsMemory';
 import { listOrcaTeamFavorites, saveOrcaTeamFavorite } from '@/state/orcaTeamFavorites';
 import { setRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import {
@@ -660,6 +661,7 @@ describe('CreateWorkerPopover', () => {
     const inherited = { directory: '/lead', baseRepo: null, branch: null, exists: true };
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       workerPrefsOwnerScopeKey,
+      orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
       maker: { listAvailableAgents: async () => ['codex'] },
       localDb: { orcaWorkflows: {
         getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
@@ -745,6 +747,7 @@ describe('CreateWorkerPopover', () => {
     const getCapabilities = vi.fn();
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       workerPrefsOwnerScopeKey,
+      orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
       maker: { listAvailableAgents: async () => ['codex'], getCapabilities },
       localDb: { orcaWorkflows: {
         getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
@@ -808,6 +811,7 @@ describe('CreateWorkerPopover', () => {
       const onFirstCreated = vi.fn();
       (window as unknown as { electronAPI: unknown }).electronAPI = {
         workerPrefsOwnerScopeKey,
+        orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
         maker: { enableOrca, listAvailableAgents: async () => ['codex'] },
         localDb: { orcaWorkflows: {
           getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),

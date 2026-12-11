@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createMemoryOrcaSavedTeamsIpc } from '../../../../test/orcaSavedTeamsMemory';
 import { listOrcaTeamFavorites, removeOrcaTeamFavorite, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput';
@@ -251,6 +252,7 @@ function setUpFavoriteStorage() {
   vi.stubGlobal('navigator', { locks });
   vi.stubGlobal('electronAPI', {
     workerPrefsOwnerScopeKey: dataOwnerStorageKey,
+    orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
     localDb: { orcaWorkflows: { projectContext } },
     worktreeListBranches: vi.fn(async () => ({ branches: ['main', 'release'] })),
     getNewMakerWorktreeBranchPreference: vi.fn(async () => null),
@@ -823,6 +825,130 @@ describe('team favorites', () => {
     expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
   });
 
+  it.each(['active', 'parked'])('rejects a save based on a stale %s draft after the notification refresh', async (state) => {
+    setUpFavoriteStorage();
+    const original = await saveOrcaTeamFavorite(ownerId, {
+      name: 'Release review', members: [
+        { role: 'reviewer', agent: 'codex', model: 'original-model', providerId: 'saved-provider' },
+        { role: 'tester', agent: 'codex', model: 'test-model', providerId: 'saved-provider' },
+      ],
+    });
+    if (!original.ok) throw new Error(original.reason);
+    openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    const row = () => nav.getByRole('button', { name: original.value.name });
+    await act(async () => fireEvent.click(row()));
+    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[1]);
+    expect(screen.getByRole('button', { name: 'orca.teamView.start 1' })).toBeTruthy();
+    if (state === 'parked') fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    const ipc = window.electronAPI.orcaSavedTeams;
+    const apply = vi.spyOn(ipc, 'apply');
+    const stamp = { scope: dataOwnerStorageKey(ownerId), generation: getDataOwnerGeneration().generation };
+    const updatedMembers = original.value.members.map((member, index) => index === 0 ? { ...member, model: 'new-model' } : member);
+    await act(async () => {
+      expect(await ipc.apply(stamp, { kind: 'overwrite', id: original.value.id,
+        expectedRevision: original.value.revision, members: updatedMembers })).toMatchObject({ ok: true });
+    });
+    expect(listOrcaTeamFavorites(ownerId)[0].revision).toBe(2);
+    if (state === 'parked') await act(async () => fireEvent.click(row()));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.saveChanges' })));
+    expect(apply).toHaveBeenLastCalledWith(stamp, expect.objectContaining({ kind: 'overwrite', expectedRevision: 1 }));
+    expect(screen.getByText('orca.teamView.favorites.conflict')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'orca.teamView.start 1' })).toBeTruthy();
+    expect(listOrcaTeamFavorites(ownerId)[0]).toMatchObject({ revision: 2, members: updatedMembers });
+
+    fireEvent.click(within(row().parentElement!).getByRole('button', { name: 'orca.teamView.favorites.renameNamed' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.restore' })));
+    expect(screen.queryByText('orca.teamView.favorites.conflict')).toBeNull();
+    expect(screen.getByRole('button', { name: 'orca.teamView.start 2' })).toBeTruthy();
+  });
+
+  it.each([
+    { state: 'active', stale: false }, { state: 'parked', stale: false },
+    { state: 'active', stale: true }, { state: 'parked', stale: true },
+  ])('keeps a $state draft saveable after a local rename only if its revision matched (stale=$stale)', async ({ state, stale }) => {
+    setUpFavoriteStorage();
+    const favorite = await makeFavorite('Release review');
+    openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    const choose = (name: string) => fireEvent.click(nav.getByRole('button', { name }));
+    const developer = () => canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+    await act(async () => choose(favorite.name));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.click(developer());
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this unsent task.' } });
+    if (state === 'parked') choose('orca.teamView.developmentReview');
+
+    const ipc = window.electronAPI.orcaSavedTeams;
+    const apply = vi.spyOn(ipc, 'apply');
+    const stamp = { scope: dataOwnerStorageKey(ownerId), generation: getDataOwnerGeneration().generation };
+    const remoteMembers = favorite.members.map(member => ({ ...member, model: 'model-from-the-other-window' }));
+    if (stale) {
+      await act(async () => {
+        expect(await ipc.apply(stamp, { kind: 'overwrite', id: favorite.id,
+          expectedRevision: favorite.revision, members: remoteMembers })).toMatchObject({ ok: true });
+      });
+    }
+
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.renameNamed' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'orca.teamView.favorites.name' }), { target: { value: 'Renamed here' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.rename' })));
+    const renamed = listOrcaTeamFavorites(ownerId)[0];
+    expect(renamed).toMatchObject({ id: favorite.id, name: 'Renamed here', revision: stale ? 3 : 2 });
+    if (state === 'parked') await act(async () => choose(renamed.name));
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.saveChanges' })));
+    expect(apply).toHaveBeenLastCalledWith(stamp, expect.objectContaining({
+      kind: 'overwrite', id: favorite.id, expectedRevision: stale ? favorite.revision : renamed.revision,
+    }));
+    if (stale) {
+      expect(screen.getByText('orca.teamView.favorites.conflict')).toBeTruthy();
+      expect(listOrcaTeamFavorites(ownerId)).toEqual([{ ...renamed, members: remoteMembers }]);
+    } else {
+      expect(screen.queryByText('orca.teamView.favorites.conflict')).toBeNull();
+      expect(listOrcaTeamFavorites(ownerId)).toEqual([expect.objectContaining({
+        id: favorite.id, name: 'Renamed here', revision: 3,
+        members: [expect.objectContaining({ role: 'reviewer', model: 'saved-model' }), expect.objectContaining({ role: 'developer' })],
+      })]);
+    }
+    fireEvent.click(developer());
+    expect(screen.getByDisplayValue('Keep this unsent task.')).toBeTruthy();
+  });
+
+  it.each(['rename', 'delete'])('uses the revision shown when the %s prompt opened', async (action) => {
+    setUpFavoriteStorage();
+    const favorite = await makeFavorite('Release review');
+    openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
+    if (action === 'rename') {
+      fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.renameNamed' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'orca.teamView.favorites.name' }), { target: { value: 'Local name' } });
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this unsent task.' } });
+      fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
+      expect(screen.getByRole('alertdialog')).toBeTruthy();
+    }
+    const ipc = window.electronAPI.orcaSavedTeams;
+    const apply = vi.spyOn(ipc, 'apply');
+    const stamp = { scope: dataOwnerStorageKey(ownerId), generation: getDataOwnerGeneration().generation };
+    await act(async () => {
+      expect(await ipc.apply(stamp, { kind: 'rename', id: favorite.id,
+        expectedRevision: favorite.revision, name: 'Other window' })).toMatchObject({ ok: true });
+    });
+    expect(listOrcaTeamFavorites(ownerId)[0]).toMatchObject({ name: 'Other window', revision: 2 });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.' +
+      (action === 'rename' ? 'rename' : 'remove') })));
+    expect(apply).toHaveBeenLastCalledWith(stamp, expect.objectContaining({ kind: action, expectedRevision: favorite.revision }));
+    expect(screen.getByText('orca.teamView.favorites.conflict')).toBeTruthy();
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([{ ...favorite, name: 'Other window', revision: 2 }]);
+    expect(screen.getByDisplayValue(action === 'rename' ? 'Local name' : 'Keep this unsent task.')).toBeTruthy();
+  });
+
   it.each(['Check the patch.', ''])('promotes the unsaved setup into a favorite while retaining task text (%j)', async (task) => {
     setUpFavoriteStorage();
     const { submit } = openFavorites();
@@ -957,7 +1083,7 @@ describe('team favorites', () => {
     expect(screen.getByDisplayValue('Check the patch.')).toBeTruthy();
   });
 
-  it('holds the removal confirmation while another window holds the favorites lock', async () => {
+  it('holds the removal confirmation while the Host is committing the change', async () => {
     setUpFavoriteStorage();
     await makeFavorite('Release review', undefined, { role: 'tester' });
     openFavorites();
@@ -966,12 +1092,11 @@ describe('team favorites', () => {
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Check the test log.' } });
     const releaseLock = Promise.withResolvers<void>();
-    vi.stubGlobal('navigator', { locks: {
-      request: async <T,>(_key: string, callback: () => T) => {
-        await releaseLock.promise;
-        return callback();
-      },
-    } });
+    const apply = window.electronAPI.orcaSavedTeams.apply;
+    vi.spyOn(window.electronAPI.orcaSavedTeams, 'apply').mockImplementationOnce(async (...args) => {
+      await releaseLock.promise;
+      return apply(...args);
+    });
     fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
     const confirm = within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.remove' });
     try {
@@ -1020,7 +1145,7 @@ describe('team favorites', () => {
     expect(start().disabled).toBe(true);
     await act(async () => {
       if (source === 'this window') fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
-      else expect((await removeOrcaTeamFavorite(ownerId, favorite.id)).ok).toBe(true);
+      else expect((await removeOrcaTeamFavorite(ownerId, favorite.id, favorite.revision)).ok).toBe(true);
     });
     expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(start().disabled).toBe(true);
@@ -1054,7 +1179,7 @@ describe('team favorites', () => {
     });
 
     await act(async () => {
-      expect((await removeOrcaTeamFavorite(ownerId, favorite.id)).ok).toBe(true);
+      expect((await removeOrcaTeamFavorite(ownerId, favorite.id, favorite.revision)).ok).toBe(true);
     });
     expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
     await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Next setup' })));
@@ -1199,7 +1324,7 @@ describe('team favorites', () => {
   it.each(['save', 'apply'])('does not %s a favorite or change the draft after the account changes during voice stop', async (action) => {
     const projectContext = setUpFavoriteStorage();
     const favorite = await makeFavorite('Previous account', '/repo');
-    const storage = vi.spyOn(Storage.prototype, 'setItem');
+    const storage = vi.spyOn(window.electronAPI.orcaSavedTeams, 'apply');
     const { submit } = openFavorites();
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
     fireEvent.click(screen.getByTestId('collab-task-voice'));
@@ -1210,11 +1335,13 @@ describe('team favorites', () => {
     await act(async () => recognition.get('first')!.resolve('Private task from the earlier account'));
     expect(storage).not.toHaveBeenCalled();
     expect(projectContext).not.toHaveBeenCalled();
-    expect(listOrcaTeamFavorites(ownerId)).toEqual([favorite]);
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(listOrcaTeamFavorites('other-owner')).toEqual([]);
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Draft: ');
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 2' }));
     expect(tasksSubmitted(submit)).toEqual([['first', 'Draft: '], ['second', 'Check the patch.']]);
+    const snapshot = await window.electronAPI.orcaSavedTeams.get({ scope: dataOwnerStorageKey(ownerId), generation: 0 });
+    expect(snapshot).toMatchObject({ ok: true, snapshot: { favorites: [favorite] } });
   });
 
   it.each(['save', 'apply'])('preserves voice text without trying to %s a favorite when capabilities are unavailable', async (action) => {
@@ -1296,7 +1423,7 @@ describe('team favorites', () => {
   it('keeps the setup editable when favorite storage fails', async () => {
     setUpFavoriteStorage();
     const { submit } = openFavorites();
-    const store = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('disk full'); });
+    const store = vi.spyOn(window.electronAPI.orcaSavedTeams, 'apply').mockRejectedValue(new Error('disk full'));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
     expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
     expect(screen.queryByText('orca.teamView.favorites.saved')).toBeNull();

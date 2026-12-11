@@ -5846,9 +5846,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           }
           applyGuard(guardResult);
         }
-        if (useDurableCreation && effectiveDraft.workspaceKind === 'dialogue'
-          && !effectiveDraft.agentDeviceId && !effectiveDraft.pluginEngine
-          && !collabDraft && !resolveModelRoute && sendAttachments.length === 0) {
+        if (useDurableCreation) {
           endBackgroundDelivery = beginNewSessionBackgroundDelivery(
             authOwnerAtCreate, deviceIdSnapshot, sessionId, firstMessageClientId, holdBackgroundConnection,
           );
