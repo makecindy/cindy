@@ -71,7 +71,6 @@ vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => {
   }
   return {
     ...actual,
-    mcpAppFailureKey: () => 'mcpApps.loadFailed',
     McpAppController: function (...args: ConstructorParameters<typeof actual.McpAppController>) {
       return state.realController ? new actual.McpAppController(...args) : Reflect.construct(StubController, args);
     },
@@ -1514,7 +1513,11 @@ it.each(['rising', 'oscillating'])('follows %s sizes without echoing height-only
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-it.each(['light', 'dark'])('shows the remote local-files placeholder in %s mode', async mode => {
+it.each([
+  ['light', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['dark', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['light', 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+])('shows the remote placeholder in %s mode for %s', async (mode, reason, key) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -1525,13 +1528,13 @@ it.each(['light', 'dark'])('shows the remote local-files placeholder in %s mode'
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   document.documentElement.classList.toggle('dark', mode === 'dark');
   state.deviceId = 'execution-computer';
-  state.openError = new Error("Error invoking remote method 'maker:mcp-apps:v1': Error: [PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY");
+  state.openError = new Error(`Error invoking remote method 'maker:mcp-apps:v1': Error: [PRECONDITION_FAILED] ${reason}`);
   const container = document.createElement('div'); document.body.appendChild(container);
   const root = createRoot(container);
   try {
     await act(async () => root.render(<McpAppCard sessionId="task" clientId="files" title="Report" fallbackText="Saved report" />));
     await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
-    expect(container.textContent).toContain('mcpApps.filesOnExecutionComputer');
+    expect(container.textContent).toContain(key);
     expect(container.textContent).toContain('Saved report');
     expect(container.textContent).not.toContain('mcpApps.loadFailed');
     expect(container.querySelector('iframe')).toBeNull();

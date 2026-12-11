@@ -617,6 +617,39 @@ describe('hashApprovedSkillContent · item.dir 路径段校验', () => {
 });
 
 describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => {
+  it('preserves an old page receipt when narrowing to local-only and asks before removing the restriction', async () => {
+    const makePage = (version: string, localOnly?: true) => makeCindy('local-view-' + version + '.cindy', {
+      schemaVersion: 3, minCindyVersion: '0.1.122', id: 'local-view', name: 'Local View', version, entry: 'main.js',
+      mcpApps: { ui: { resources: [{ uri: 'ui://report', file: 'page.html', ...(localOnly && { localOnly }) }], tools: {} } },
+    }, { 'main.js': '', 'page.html': '<p>Report</p>' });
+    const first = await manager.install(await makePage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
+    if (!('ghost' in first)) throw new Error(first.rejection.reason);
+    const current = first.ghost;
+    const id = installedGhostStoragePart(current);
+    const oldReceipt = manager.readApprovedInstallReceipt(id);
+    expect(oldReceipt?.uiCapabilityApproved).toBe(true);
+    expect(getPluginToolUi(oldReceipt!.manifest)?.resources[0]).toEqual({ uri: 'ui://report', file: 'page.html' });
+
+    const file = await makePage('1.1.0', true);
+    const inspected = await manager.inspect(file);
+    if (!('manifest' in inspected)) throw new Error(inspected.rejection.reason);
+    const { manifest, packageSha256 } = inspected;
+    const decision = await obtainGhostInstallConsent({ mode: 'automatic' }, current, manifest, packageSha256);
+    expect(decision).toEqual({ mode: 'unprompted' });
+    const updated = await manager.update(file, { namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(current.approval),
+      ...verifyGhostPackageApproval(decision, current, manifest, packageSha256) });
+    if (!('ghost' in updated)) throw new Error(updated.rejection.reason);
+    expect(updated.ghost).toMatchObject({ enabled: true, approval: { state: 'approved' }, uiCapabilityApproved: true });
+    const receipt = manager.readApprovedInstallReceipt(id);
+    expect(receipt?.uiCapabilityApproved).toBe(true);
+    expect(getPluginToolUi(receipt!.manifest)?.resources[0]?.localOnly).toBe(true);
+
+    const unrestricted = await manager.inspect(await makePage('1.2.0'));
+    if (!('manifest' in unrestricted)) throw new Error(unrestricted.rejection.reason);
+    await expect(obtainGhostInstallConsent({ mode: 'automatic' }, updated.ghost, unrestricted.manifest, unrestricted.packageSha256))
+      .rejects.toMatchObject({ name: 'GhostInstallConsentRequiredError', facts: { added: [{ key: 'ui:pages' }] } });
+  });
+
   it('retains page approval and shows per-page compute declarations across automatic updates', async () => {
     const makePage = async (version: string, features?: ('worker' | 'wasm')[]) => {
       const resource = { uri: 'ui://report', file: 'page.html', ...(features && { browserFeatures: features }) };
