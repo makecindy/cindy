@@ -190,12 +190,17 @@ describe('failed Worker terminal release evidence', () => {
   {status: 'unknown'},
   {status: 'idle', errorAnchor: undefined},
   {status: 'done', errorAnchor: undefined},
+  {status: 'idle', startedAt: 300, endedAt: 400},
+  {status: 'done', startedAt: 300, endedAt: 400},
+  {status: 'done', errorAnchor: {createdAt: 91, agentMeta: '{}', rowid: 2}},
+  {status: 'idle', errorAnchor: {createdAt: 91, agentMeta: '{}', rowid: 2}},
   {startedAt: 210},
   {endedAt: null},
   {clearedAt: 200},
   {clearedAt: 95},
   {errorAnchor: {createdAt: 201, agentMeta: '{}', content: JSON.stringify({message: 'late', occurredAtMs: 201}), rowid: 2}, status: 'done'},
   {errorAnchor: {createdAt: 201, agentMeta: '{}', content: JSON.stringify({message: 'missing occurredAtMs'}), rowid: 2}, status: 'done'},
+  {anchor: {role: 'user', createdAt: 90, agentMeta: '{"parentUuid":"child"}', content: JSON.stringify('Child'), rowid: 1}},
   {anchor: {role: 'user', createdAt: 90, agentMeta: '{}', content: JSON.stringify(ORCA_WORKER_READY_MESSAGE), rowid: 1}},
   {anchor: {role: 'user', createdAt: 205, agentMeta: '{}', content: JSON.stringify('Follow-up'), rowid: 3}},
   {anchor: {role: 'user', createdAt: 91, agentMeta: '{}', content: JSON.stringify('Same-ms follow-up'), rowid: 3}},
@@ -213,6 +218,8 @@ it.each([
  {scenario: 'archived-error-retry', workerStatus: 'done', sessionStatus: 'archived', expected: 200},
  {scenario: 'synthetic-plus-one-after-assistant', workerStatus: 'done', sessionStatus: 'active', expected: 200},
  {scenario: 'earlier-error-later-unverified-turn', workerStatus: 'error', sessionStatus: 'active', expected: 350},
+ {scenario: 'stale-error-later-turn-idle', workerStatus: 'idle', sessionStatus: 'active', expected: null},
+ {scenario: 'stale-error-later-turn-done', workerStatus: 'done', sessionStatus: 'active', expected: null},
  {scenario: 'real-auto-error', workerStatus: 'error', sessionStatus: 'active', expected: 200},
  {scenario: 'ready-error', workerStatus: 'error', sessionStatus: 'active', expected: null},
  {scenario: 'error-then-user', workerStatus: 'error', sessionStatus: 'active', expected: null},
@@ -223,8 +230,8 @@ it.each([
   sqlite.exec('CREATE TABLE sessions(id TEXT, status TEXT, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, cleared_at INTEGER, total_token_usage INTEGER DEFAULT 0, total_cost_currency TEXT, total_cost_amount INTEGER DEFAULT 0, total_cost_is_approximate INTEGER DEFAULT 0); CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, agent_meta TEXT, rewind_at INTEGER, content TEXT); CREATE TABLE daily_session_usage(session_id TEXT, tokens INTEGER);');
   const sessions = sqliteTable('sessions', {id:text('id'),status:text('status'),activeTurnStartedAt:integer('active_turn_started_at'),lastTurnEndedAt:integer('last_turn_ended_at'),clearedAt:integer('cleared_at'),totalTokenUsage:integer('total_token_usage'),totalCostCurrency:text('total_cost_currency'),totalCostAmount:integer('total_cost_amount'),totalCostIsApproximate:integer('total_cost_is_approximate')});
   const messages = sqliteTable('messages', {id:text('id'),sessionId:text('session_id'),role:text('role'),createdAt:integer('created_at'),agentMeta:text('agent_meta'),rewindAt:integer('rewind_at'),content:text('content')});
-  const startedAt = scenario === 'earlier-error-later-unverified-turn' ? 310 : 100;
-  const endedAt = scenario === 'earlier-error-later-unverified-turn' ? 350 : 200;
+  const startedAt = scenario === 'earlier-error-later-unverified-turn' ? 310 : scenario.startsWith('stale-error-later-turn') ? 300 : 100;
+  const endedAt = scenario === 'earlier-error-later-unverified-turn' ? 350 : scenario.startsWith('stale-error-later-turn') ? 400 : 200;
   sqlite.prepare('INSERT INTO sessions (id, status, active_turn_started_at, last_turn_ended_at, cleared_at) VALUES (?, ?, ?, ?, NULL)').run('worker', sessionStatus, startedAt, endedAt);
   sqlite.prepare('INSERT INTO sessions (id, status) VALUES (?, ?)').run('lead', 'active');
   const insert = sqlite.prepare('INSERT INTO messages(id, session_id, role, created_at, agent_meta, rewind_at, content) VALUES (?, ?, ?, ?, ?, NULL, ?)');

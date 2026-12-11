@@ -77,13 +77,14 @@ function parseErrorOccurredAtMs(content: string | null | undefined): number | nu
 function resolveValidErrorAnchorTime(
   errorAnchor: PluginWorkerErrorAnchor | undefined,
   clearedAt: number | null | undefined,
+  startedAt: number,
   endedAt: number,
 ): number | null {
   if (!errorAnchor || errorAnchor.createdAt <= (clearedAt ?? 0)) return null;
   const errorMeta = parseAnchorMeta(errorAnchor.agentMeta);
   if (errorMeta?.parentUuid) return null;
   const errorTime = parseErrorOccurredAtMs(errorAnchor.content) ?? errorAnchor.createdAt;
-  if (errorTime <= (clearedAt ?? 0) || errorTime > endedAt) return null;
+  if (errorTime <= (clearedAt ?? 0) || errorTime < startedAt || errorTime > endedAt) return null;
   return errorTime;
 }
 
@@ -91,7 +92,7 @@ export function pluginWorkerCompletedAt(input: PluginWorkerCompletionInput): num
   if (input.working || input.queued !== 0 || input.paused || !['idle', 'done'].includes(input.status)) return null;
   const {startedAt, endedAt, anchor, errorAnchor} = input;
   if (!startedAt || !endedAt || endedAt < startedAt || !anchor || anchor.role !== 'assistant' || anchor.createdAt < startedAt || anchor.createdAt > endedAt || anchor.createdAt <= (input.clearedAt ?? 0)) return null;
-  if (errorAnchor && resolveValidErrorAnchorTime(errorAnchor, input.clearedAt, endedAt) !== null && isAfterMessage(errorAnchor, anchor)) return null;
+  if (errorAnchor && resolveValidErrorAnchorTime(errorAnchor, input.clearedAt, startedAt, endedAt) !== null && isAfterMessage(errorAnchor, anchor)) return null;
   if (!isValidPluginWorkerTaskInput(input.taskInput, input.clearedAt, anchor.createdAt)) return null;
   const meta = parseAnchorMeta(anchor.agentMeta);
   return meta?.turnCompleted === true && !meta.parentUuid ? endedAt : null;
@@ -101,11 +102,12 @@ export function pluginWorkerFailedAt(input: PluginWorkerCompletionInput): number
   if (input.working || input.queued !== 0 || input.paused) return null;
   const {status, startedAt, endedAt, clearedAt, anchor, errorAnchor, taskInput} = input;
   if (!startedAt || !endedAt || endedAt < startedAt || endedAt <= (clearedAt ?? 0)) return null;
-  const errorTime = resolveValidErrorAnchorTime(errorAnchor, clearedAt, endedAt);
+  const errorTime = resolveValidErrorAnchorTime(errorAnchor, clearedAt, startedAt, endedAt);
   if (errorTime !== null && errorAnchor && (!anchor || isAfterMessage(errorAnchor, anchor))) {
     if (!['error', 'done', 'idle'].includes(status)) return null;
-    if (!anchor || anchor.createdAt > endedAt) return null;
+    if (!anchor || anchor.createdAt <= (clearedAt ?? 0) || anchor.createdAt > endedAt) return null;
     const anchorMeta = parseAnchorMeta(anchor.agentMeta);
+    if (anchorMeta?.parentUuid) return null;
     const inputForError = anchor.role === 'user' && !isAutoResumeMeta(anchorMeta) && typeof anchor.content === 'string'
       ? {createdAt: anchor.createdAt, content: anchor.content}
       : taskInput;
@@ -119,7 +121,7 @@ export function pluginWorkerFailedAt(input: PluginWorkerCompletionInput): number
     return isValidPluginWorkerTaskInput(taskInput, clearedAt, anchor.createdAt) ? endedAt : null;
   }
   if (anchor.role === 'user') {
-    if (errorTime !== null && errorAnchor && errorTime >= startedAt && isAfterMessage(anchor, errorAnchor)) return null;
+    if (errorTime !== null && errorAnchor && isAfterMessage(anchor, errorAnchor)) return null;
     if (anchor.createdAt > startedAt) return null;
     if (isAutoResumeMeta(anchorMeta)) {
       return isValidPluginWorkerTaskInput(taskInput, clearedAt, anchor.createdAt) ? endedAt : null;
