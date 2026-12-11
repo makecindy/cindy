@@ -89,6 +89,10 @@ async function hookRelay(t, options = {}) {
         if (options.retireOwnerOnBindStart) currentOwner = false;
         if (options.revokeAdmissionOnBindStart) lease.current = false;
         if (options.revokeAdmissionOnReplacement) lease.current = false;
+        if (options.standbyOnBindStart) {
+          socket.close(4000, 'device already connected');
+          return;
+        }
         send(socket, makeProviderBindUpdate({
           ...CURRENT,
           replyTo: frame.payload.requestId,
@@ -254,6 +258,15 @@ test('a reconnect welcomed after the writer admission was lost stays disconnecte
   assert.equal(frames.length, framesAtLateWelcome);
   assert.equal(connectedSends.length, 1);
   assert.notEqual(host.status().status, 'connected');
+});
+
+test('a disconnect wakes an official binding wait after writer admission is lost', { timeout: 5_000 }, async t => {
+  const { host, frames } = await hookRelay(t, {
+    admission: true, revokeAdmissionOnBindStart: true, standbyOnBindStart: true,
+  });
+  await assert.rejects(host.control('official-connect'), /Writer admission lost/);
+  assert.equal(host.status().status, 'standby');
+  assert.ok(!frames.some(frame => frame.type === 'provider.bind.cancel'));
 });
 
 test('a replacement confirmation seen after the writer admission was lost sends no cancel', { timeout: 5_000 }, async t => {

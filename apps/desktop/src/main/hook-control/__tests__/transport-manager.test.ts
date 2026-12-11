@@ -331,6 +331,27 @@ describe('hook-control runtime capability gate', () => {
     manager.dispose();
   });
 
+  it('publishes Slack socket transitions when only startup availability changes', () => {
+    let available = true;
+    const notifyStatus = vi.fn();
+    const createTransport = vi.fn((_opts: HookTransportOpts) => ({ send: () => true, dispose: vi.fn() }));
+    const manager = makeManager(memoryStore({ url: 'wss://hook.example', enabled: true }), {
+      isAvailable: () => available, createTransport, notifyStatus,
+    });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    const opts = createTransport.mock.calls[0]![0];
+    opts.onStatus('connected', null);
+    notifyStatus.mockClear();
+
+    available = false;
+    opts.onStatus('error', 'relay disconnected');
+    expect(notifyStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    opts.onStatus('connected', null);
+    expect(notifyStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'connected' }));
+    expect(createTransport).toHaveBeenCalledOnce();
+  });
+
   it('cold-start activation connects an enabled Hook after the owner DB becomes ready', () => {
     const dispose = vi.fn();
     const createTransport = vi.fn((_opts: HookTransportOpts) => ({
@@ -3931,7 +3952,7 @@ describe('官方 Discord provider lane', () => {
     const dispatcher = stubDispatcher();
     const notifyStatus = vi.fn();
     const { manager, transports, sent } = discordLaneHarness({
-      dispatcher, notifyStatus, explicitDiscordBinding: true, isAvailable: () => admitted,
+      dispatcher, notifyStatus, explicitDiscordBinding: true, hasRuntimeAdmission: () => admitted,
     }, { discordEnabled: true });
     manager.sync();
     const opts = transports[0]!;
@@ -3950,30 +3971,38 @@ describe('官方 Discord provider lane', () => {
 
     expect(manager.snapshot().discord.status).not.toBe('connected');
     expect(manager.snapshot().discord.binding).toEqual(before);
-    expect(notifyStatus).not.toHaveBeenCalled();
+    expect(notifyStatus).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      discord: expect.objectContaining({ status, binding: before }),
+    }));
     expect(dispatcher.onDisconnected).toHaveBeenCalledOnce();
     expect(dispatcher.onConnected).toHaveBeenCalledOnce();
     expect(sent).toHaveLength(sentBefore);
   });
 
-  it('官方 Discord 绑定计时器在失租后不改变绑定状态', () => {
+  it.each(['pending', 'awaiting_confirmation'] as const)('官方 Discord 绑定 %s 在租约恢复后继续处理过期', (state) => {
     vi.useFakeTimers();
     try {
       let admitted = true;
       const { manager, transports } = discordLaneHarness({
-        explicitDiscordBinding: true, isAvailable: () => admitted,
+        explicitDiscordBinding: true, hasRuntimeAdmission: () => admitted,
       }, { discordEnabled: true });
       manager.sync();
       const opts = transports[0]!;
       opts.onWelcome?.({ serverName: 'discord-hook', features: DISCORD_FEATURES });
       opts.onStatus('connected', null);
-      opts.onMessage(makeProviderBindState({ ...DISCORD_PENDING, expiresAt: Date.now() + 100 }), () => true);
-      expect(manager.snapshot().discord.binding?.state).toBe('pending');
+      opts.onMessage(makeProviderBindState({ ...DISCORD_PENDING, state, expiresAt: Date.now() + 100 }), () => true);
+      expect(manager.snapshot().discord.binding?.state).toBe(state);
 
       admitted = false;
       vi.advanceTimersByTime(100);
 
-      expect(manager.snapshot().discord.binding?.state).toBe('pending');
+      expect(manager.snapshot().discord.binding).toMatchObject({ state, connectUrl: DISCORD_CONNECT_URL });
+
+      admitted = true;
+      vi.runOnlyPendingTimers();
+      expect(manager.snapshot().discord.binding).toMatchObject({
+        state: 'expired', connectUrl: null, bindCode: null, expiresAt: null,
+      });
     } finally {
       vi.useRealTimers();
     }

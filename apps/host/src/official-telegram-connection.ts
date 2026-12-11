@@ -88,16 +88,22 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const notifyObservers = () => {
     for (const notify of observers) notify();
   };
-  const acceptsSharedFrame = () => {
-    if (!sharedSettings) return true;
+  const hasRuntimeAdmission = () => {
     if (!listening) return false;
+    if (!sharedSettings) return ports.isCurrent();
     try {
       assertAdmitted();
       return true;
     } catch {
-      notifyObservers();
       return false;
     }
+  };
+  const acceptsSharedFrame = () => {
+    if (!sharedSettings) return true;
+    if (!listening) return false;
+    if (hasRuntimeAdmission()) return true;
+    notifyObservers();
+    return false;
   };
   let feishu: ReturnType<typeof createHostOfficialFeishuControl> | undefined;
   let discord: ReturnType<typeof createHostOfficialDiscordControl> | undefined;
@@ -120,7 +126,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       getDiscordUrl: ports.getDiscordUrl ?? unavailable,
       explicitDiscordBinding: true,
       accountInitiallyActive: false,
-      isAvailable: () => listening && ports.isCurrent() && acceptsSharedFrame(),
+      isAvailable: hasRuntimeAdmission,
+      hasRuntimeAdmission,
       createTransport: options => createHookTransport({
         ...options,
         onMessage(message, send) {
@@ -160,6 +167,10 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       notifyStatus({ telegram: view, discord: discordView }) {
         feishu?.notify();
         discord?.notify(discordView);
+        if (!hasRuntimeAdmission()) {
+          notifyObservers();
+          return;
+        }
         if (view.status === 'connected') identityRejection = null;
         const current = attempt;
         if (current && view.binding?.state === 'pending' && view.binding.attemptId === null) {

@@ -154,6 +154,7 @@ export interface HookControlManagerDeps {
   onSlackBindUpdate?(payload: BindUpdatePayload): void;
   store: SlackHookStore;
   isAvailable?: () => boolean;
+  hasRuntimeAdmission?: () => boolean;
   createTransport: (opts: HookTransportOpts) => HookTransport;
   onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   getTelegramUrl: () => string;
@@ -345,6 +346,7 @@ const DEFAULT_BIND_PENDING_TIMEOUT_MS = 180_000;
 const DEFAULT_INSTALL_WAIT_TIMEOUT_MS = 600_000;
 
 const DEFAULT_PROVIDER_BIND_TIMEOUT_MS = 600_000;
+const PROVIDER_BIND_EXPIRY_RETRY_MS = 1_000;
 
 const AUTO_BIND_DEFER_MS = 300;
 
@@ -461,6 +463,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   const {
     store,
     isAvailable = () => true,
+    hasRuntimeAdmission = () => true,
     createTransport,
     onProviderIdentityRejected,
     getTelegramUrl,
@@ -1355,10 +1358,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   function armLaneBindWatchdog(lane: NeutralProviderLane, expiresAt: number): void {
     clearLaneBindWatchdog(lane);
     const delay = Math.min(DEFAULT_PROVIDER_BIND_TIMEOUT_MS, Math.max(0, expiresAt - Date.now()));
-    lane.bindWatchdog = setTimeout(() => {
+    function expire() {
       lane.bindWatchdog = null;
-      if (!isAvailable()) return;
       if (lane.binding?.state !== 'pending' && lane.binding?.state !== 'awaiting_confirmation') {
+        return;
+      }
+      if (!hasRuntimeAdmission()) {
+        lane.bindWatchdog = setTimeout(expire, PROVIDER_BIND_EXPIRY_RETRY_MS);
+        lane.bindWatchdog.unref?.();
         return;
       }
       lane.localFeishuAttemptId = null;
@@ -1372,7 +1379,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         actions: ['retry'],
       };
       notifyStatus(toView());
-    }, delay);
+    }
+    lane.bindWatchdog = setTimeout(expire, delay);
     lane.bindWatchdog.unref?.();
   }
 
@@ -2879,8 +2887,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || transport !== created) return;
-        const admitted = isAvailable();
-        if (!admitted && s === 'connected') return;
+        if (s === 'connected' && !hasRuntimeAdmission()) return;
         status = s;
         lastError = err;
         if (s !== 'connected') {
@@ -2893,7 +2900,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           const t = created;
           dispatcher?.onConnected(dispatchId('slack'), (m) => t.send(m), serverFeatures);
         }
-        if (admitted) notifyStatus(toView());
+        notifyStatus(toView());
       },
       log,
     });
@@ -2975,7 +2982,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || lane.transport !== created) return;
-        const admitted = isAvailable();
+        const admitted = hasRuntimeAdmission();
         if (!admitted && s === 'connected') return;
         const explicitDiscord = provider === 'discord' && explicitDiscordBinding;
         if (admitted && s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord || (provider === 'feishu' && explicitFeishuBinding))) {
@@ -2993,7 +3000,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures);
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
-        if (admitted) notifyStatus(toView());
+        notifyStatus(toView());
       },
       log,
     });
