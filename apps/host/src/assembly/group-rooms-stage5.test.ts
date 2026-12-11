@@ -16,13 +16,17 @@ import { assembleCloudGroupRounds, assembleCloudGroupRooms, assembleGroupThreads
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'cindy-room-writer-'));
-  t.after(() => rm(root, { force: true, recursive: true }));
+  let closeDatabase: (() => void) | undefined;
+  t.after(async () => {
+    closeDatabase?.();
+    await rm(root, { force: true, recursive: true });
+  });
   const layout = hostRuntimeLayout();
   const ownerId = 'room-owner';
   const opened = await openOwnerDatabase({ userDataDir: root, ownerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  closeDatabase = () => opened.db.close();
   const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
-  t.after(() => opened.db.close());
   let active = true;
   let held = false;
   const lease = { profile: root, assertCurrent() { if (!active) throw new Error('lease retired'); } };
