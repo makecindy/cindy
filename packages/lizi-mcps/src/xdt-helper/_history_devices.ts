@@ -176,6 +176,7 @@ export async function queryHistoryDevices(
   deps: HistoryDeviceToolDeps,
   tool: HistoryQueryTool,
   args: Record<string, unknown> & { device: string },
+  projectGroup?: (group: Record<string, unknown>) => Record<string, unknown>,
 ): Promise<XdtHelperToolResult> {
   const assertCurrent = deps.history.remote?.captureAccess() ?? (() => {});
   const scope = await resolveHistoryScope(
@@ -273,7 +274,8 @@ export async function queryHistoryDevices(
                   deps.history.sessionUrl,
                 );
             assertCurrent();
-            return { ...result, ...device };
+            const group = { ...result, ...device };
+            return projectGroup ? projectGroup(group) : group;
           } catch {
             return { ...device, ok: false, errorCode: "REMOTE_UNAVAILABLE" };
           }

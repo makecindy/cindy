@@ -96,6 +96,50 @@ describe('list_tasks tool', () => {
     return { registry, history, listTasks, remoteQuery };
   }
 
+  it('budgets the full local result and qualified device pages without skipping tasks', async () => {
+    const s = setup();
+    const tasks = Array.from({ length: 100 }, (_, i) => ({
+      id: `t-${i}`,
+      title: '任务'.repeat(50),
+      kind: 'task' as const,
+      section: 'inbox' as const,
+      phase: 'idle',
+      attention: false,
+    }));
+    const result = makeTaskListResult({ tasks, totalMatching: tasks.length });
+    s.listTasks.mockResolvedValueOnce({ ok: true, result });
+    s.remoteQuery.mockResolvedValueOnce({ ok: true, ...result });
+    const local = parse(await s.registry.call('list_tasks', { limit: 100 }));
+    const remote = parse(await s.registry.call('list_tasks', { device: 'studio', limit: 100 }));
+    for (const page of [local, remote.groups[0]]) {
+      expect(Buffer.byteLength(JSON.stringify(page), 'utf8')).toBeLessThanOrEqual(LIST_TASKS_MAX_BYTES);
+      expect(page.tasks.length).toBeGreaterThan(0);
+      expect(page).toMatchObject({ totalMatching: 100, hasMore: true, truncated: true });
+      expect(JSON.parse(Buffer.from(page.nextCursor, 'base64url').toString('utf8'))).toEqual({ o: page.tasks.length });
+    }
+  });
+
+  it('includes search suggestions in the byte budget without adding a pagination cursor', async () => {
+    const s = setup();
+    const recentInView = Array.from({ length: 5 }, (_, i) => ({
+      id: `recent-${i}`,
+      title: 'Recent task',
+      project: '项目'.repeat(1000),
+      kind: 'task' as const,
+      section: 'inbox' as const,
+      phase: 'idle',
+      attention: false,
+    }));
+    s.listTasks.mockResolvedValueOnce({ ok: true, result: makeTaskListResult({
+      tasks: [], totalMatching: 0, queryMatched: false, recentInView,
+    }) });
+    const page = parse(await s.registry.call('list_tasks', { query: 'missing' }));
+    expect(Buffer.byteLength(JSON.stringify(page), 'utf8')).toBeLessThanOrEqual(LIST_TASKS_MAX_BYTES);
+    expect(page).toMatchObject({ tasks: [], queryMatched: false, truncated: true });
+    expect(page.recentInView).toHaveLength(2);
+    expect(page.nextCursor).toBeUndefined();
+  });
+
   it('forwards view, teammate_id, query, limit and attaches sessionUrl locally', async () => {
     const s = setup();
     s.listTasks.mockResolvedValueOnce({

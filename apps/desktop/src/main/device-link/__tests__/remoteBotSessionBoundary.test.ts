@@ -354,10 +354,34 @@ it('rejects list_tasks history results when teammate_id targets a hidden bot', a
     counts: { inbox: 1, working: 0, needsAttention: 0, snoozed: 0 },
     tasks: [{ id: 'visible-task', title: 'Visible' }],
   };
+  const args = [{ tool: 'list_tasks', args: { teammate_id: 'bot-private' } }];
+  await expect(assertRemoteBotInvocationAllowed(args, 'local-db:history:query')).resolves.toBeUndefined();
   expect(await projectRemoteSessionResult('local-db:history:query', payload)).toEqual(payload);
 
   hiddenBot = true;
+  await expect(assertRemoteBotInvocationAllowed(args, 'local-db:history:query')).rejects.toThrow('[NOT_FOUND]');
   await expect(projectRemoteSessionResult('local-db:history:query', payload)).rejects.toThrow(
     '[NOT_FOUND] History page is no longer available',
   );
+});
+
+it('removes hidden task owners and companions from both remote history lists', async () => {
+  setRemoteBotSessionLookup(async (id, kind) => {
+    if (kind === 'bot') return id === 'bot-visible' ? 'visible' : 'hidden';
+    return 'ordinary';
+  });
+  const tasks = [
+    { id: 'ordinary-task', ownerBotId: 'bot-private', companion: { id: 'bot-private', name: 'Private', role: 'collab' } },
+    { id: 'visible-task', ownerBotId: 'bot-visible' },
+  ];
+  const recentInView = [{ id: 'recent-task', ownerBotId: 'bot-private' }];
+  expect(await projectRemoteSessionResult('local-db:history:query', { ok: true, tasks, recentInView })).toEqual({
+    ok: true,
+    tasks: [{ id: 'ordinary-task' }, tasks[1]],
+    recentInView: [{ id: 'recent-task' }],
+  });
+  await expect(projectRemoteSessionResult('local-db:history:query', {
+    ok: true,
+    tasks: [{ ...tasks[0], title: 'Private' }],
+  })).rejects.toThrow('[NOT_FOUND]');
 });

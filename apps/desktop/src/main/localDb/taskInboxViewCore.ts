@@ -31,7 +31,7 @@ import {
 } from './schema.js';
 import type { PersistedSessionActivityFacts } from './sessionActivityFacts.js';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
-import { readBotResponsibilityScope } from '../maker-ipc/botTaskResponsibility.js';
+import { createdSessionIds, readTaskResponsibilities } from '../maker-ipc/botTaskResponsibility.js';
 import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js';
 import { matchesVoiceTaskQuery } from '../voice-conversation/taskQuery.js';
 
@@ -263,12 +263,14 @@ export async function resolveCallerTaskOwnerFromDb(
       .select({
         source: sessions.source,
         botId: botSessionLinks.botId,
+        role: botSessionLinks.role,
+        linkArchivedAt: botSessionLinks.archivedAt,
       })
       .from(sessions)
       .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
       .where(eq(sessions.id, args.callerSessionId))
       .limit(1);
-    if (row?.source === 'bot' && row.botId) {
+    if (row?.botId && (row.source === 'bot' || (row.role === 'collab' && row.linkArchivedAt === null))) {
       botId = row.botId;
       isCindy = await isBotCindyInDb(db, row.botId);
     }
@@ -286,6 +288,7 @@ export async function resolveCallerTaskOwnerFromDb(
 interface BotOwnershipIndex {
   sessionOwners: Map<string, Set<string>>;
   folderOwners: Map<string, string>;
+  visibleBotIds: ReadonlySet<string>;
 }
 
 async function loadBotOwnershipIndex(
@@ -305,10 +308,10 @@ async function loadBotOwnershipIndex(
     .select({ id: botProfiles.id, status: botProfiles.status, hiddenAt: botProfiles.hiddenAt })
     .from(botProfiles)
     .where(ne(botProfiles.status, 'deleting'));
-  const visibleBotIds: string[] = [];
+  const visibleBotIds = new Set<string>();
   for (const row of botRows) {
     if (remoteVisibleOnly && (row.hiddenAt || row.status === 'archived')) continue;
-    visibleBotIds.push(row.id);
+    visibleBotIds.add(row.id);
     folderOwners.set(teammateFolderName(row.id), row.id);
   }
 
@@ -323,19 +326,17 @@ async function loadBotOwnershipIndex(
     if (row.childSessionId) addOwner(row.childSessionId, row.requestingBotId);
   }
 
-  if (userDataDir && visibleBotIds.length > 0) {
-    const fakeClient = { drizzle: db } as unknown as DbClient;
-    await Promise.all(visibleBotIds.map(async (botId) => {
+  if (userDataDir && visibleBotIds.size > 0) {
+    await Promise.all([...visibleBotIds].map(async (botId) => {
       try {
-        const scope = await readBotResponsibilityScope(userDataDir, botId, fakeClient);
-        for (const id of scope.delegatedSessionIds) addOwner(id, botId);
-        for (const id of scope.sessionIds) addOwner(id, botId);
+        const records = await readTaskResponsibilities(userDataDir, botId);
+        for (const id of createdSessionIds(records)) addOwner(id, botId);
       } catch {
       }
     }));
   }
 
-  return { sessionOwners, folderOwners };
+  return { sessionOwners, folderOwners, visibleBotIds };
 }
 
 function resolveRowOwnerBotIds(
@@ -942,23 +943,25 @@ export async function readTaskInboxViewFromDb(
     } else {
       preferredOwner = [...owners][0] ?? null;
     }
-    if (preferredOwner) ownerBotBySessionId.set(row.id, preferredOwner);
+    if (preferredOwner && (!remoteVisibleOnly || ownership.visibleBotIds.has(preferredOwner))) {
+      ownerBotBySessionId.set(row.id, preferredOwner);
+    }
 
-    if (matchedBotIds.size > 0) {
-      if (row.companionRole === 'canonical' || row.companionRole === 'history') return false;
-      for (const id of owners) {
-        if (matchedBotIds.has(id)) return true;
-      }
+    if (args.originSessionId && (createdBy?.kind !== 'session' || createdBy.sessionId !== args.originSessionId)) {
       return false;
     }
-    if (args.originSessionId) {
-      return createdBy?.kind === 'session' && createdBy.sessionId === args.originSessionId;
-    }
-    return true;
+    if (matchedBotIds.size === 0) return true;
+    if (row.companionRole === 'canonical' || row.companionRole === 'history') return false;
+    return [...owners].some(id => matchedBotIds.has(id));
   };
 
-  const filteredActive = activeRows.filter(matchesOwnerScope);
-  const filteredArchived = archivedRows.filter(matchesOwnerScope);
+  const projectVisibleCompanion = (row: TaskInboxRow): TaskInboxRow => (
+    remoteVisibleOnly && row.companionBotId && !ownership.visibleBotIds.has(row.companionBotId)
+      ? { ...row, companionBotId: null, companionRole: null, companionName: null }
+      : row
+  );
+  const filteredActive = activeRows.filter(matchesOwnerScope).map(projectVisibleCompanion);
+  const filteredArchived = archivedRows.filter(matchesOwnerScope).map(projectVisibleCompanion);
   const allRows = args.view === 'archived'
     ? [...filteredActive, ...filteredArchived]
     : filteredActive;

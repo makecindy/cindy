@@ -310,6 +310,7 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
         version: 1,
         tasks: {
           'resp-1': { responsible: true, created: true, updatedAt: new Date(NOW).toISOString() },
+          'user-other': { responsible: true, updatedAt: new Date(NOW).toISOString() },
         },
       }),
       'utf8',
@@ -359,7 +360,9 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     insertSession.run('delegated-1', 'Delegated child task', 'active', 'desktop', 'project', '/repo/api', '/repo/api', null, H1, H1, H2, H1, null);
     insertSession.run('channel-1', 'Feishu channel', 'active', 'bot', 'dialogue', null, null, null, H1, H1, H2, H1, null);
     insertSession.run('archived-1', 'Done task', 'archived', 'desktop', 'project', '/repo/app', '/repo/app', NOW - 5_000, H2, H2, H2, H2, originLocal);
-    insertSession.run('user-other', 'User own task', 'active', 'desktop', 'project', '/repo/other', '/repo/other', null, H1, H1, H2, H1, null);
+    insertSession.run('user-other', 'User own task', 'active', 'desktop', 'project', '/repo/other', '/repo/other', null, H1, H1, H2, H1,
+      JSON.stringify({ kind: 'session', sessionId: 'cindy-main' }));
+    insertSession.run('collab-1', 'Collaboration', 'active', 'desktop', 'dialogue', null, null, null, H1, H1, H2, H1, null);
 
     raw
       .prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, archived_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -368,11 +371,18 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
       .prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, archived_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
       .run('l2', 'bot-cindy', 'channel-1', 'channel', 'im:feishu:1', null, NOW);
     raw
+      .prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, archived_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run('l3', 'bot-cindy', 'collab-1', 'collab', null, null, NOW);
+    raw
       .prepare(`INSERT INTO bot_delegations (id, requesting_bot_id, target_bot_id, child_session_id, created_at) VALUES (?, ?, ?, ?, ?)`)
       .run('d1', 'bot-cindy', null, 'delegated-1', NOW);
 
     const db = drizzle(raw, { schema });
     expect(await resolveCallerTaskOwnerFromDb(db, { callerSessionId: 'cindy-main' })).toEqual({
+      botId: 'bot-cindy',
+      isCindy: true,
+    });
+    expect(await resolveCallerTaskOwnerFromDb(db, { callerSessionId: 'collab-1' })).toEqual({
       botId: 'bot-cindy',
       isCindy: true,
     });
@@ -388,12 +398,24 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     );
     expect(mine.tasks.map((t) => t.id).sort()).toEqual([
       'channel-1',
+      'collab-1',
       'cross-device-1',
       'delegated-1',
       'dispatched-1',
       'resp-1',
     ]);
     expect(mine.counts.archived).toBe(1);
+
+    const fromOrigin = await readTaskInboxViewFromDb(
+      db,
+      { view: 'all', teammateId: 'bot-cindy', originSessionId: 'cindy-main' },
+      {
+        now: () => NOW,
+        createActivityReader: () => async (id) => idleActivity(id),
+      },
+    );
+    expect(fromOrigin.tasks.map(task => task.id)).toEqual(['dispatched-1']);
+    expect(fromOrigin.counts.archived).toBe(1);
 
     const mineArchived = await readTaskInboxViewFromDb(
       db,
@@ -423,5 +445,17 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(byId.get('resp-1')?.ownerBotId).toBe('bot-cindy');
     expect(byId.get('delegated-1')?.ownerBotId).toBe('bot-cindy');
     expect(globalAll.counts.archived).toBe(1);
+
+    raw.prepare('UPDATE bot_profiles SET hidden_at = ? WHERE id = ?').run(NOW, 'bot-cindy');
+    raw.prepare('UPDATE sessions SET title = NULL WHERE id = ?').run('collab-1');
+    const remote = await readTaskInboxViewFromDb(db, { view: 'all', remoteVisibleOnly: true }, {
+      now: () => NOW,
+      getUserDataDir: () => tempDir,
+      createActivityReader: () => async id => idleActivity(id),
+    });
+    const remoteById = new Map(remote.tasks.map(task => [task.id, task]));
+    expect(remoteById.get('collab-1')).toMatchObject({ title: 'Untitled task' });
+    expect(remoteById.get('collab-1')).not.toHaveProperty('companion');
+    expect(remoteById.get('dispatched-1')).not.toHaveProperty('ownerBotId');
   });
 });

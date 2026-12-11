@@ -146,6 +146,34 @@ export function boundTaskListItems(
   return { items: rows, truncated };
 }
 
+function boundTaskListPage(page: Record<string, unknown>, offset: number): Record<string, unknown> {
+  if (!Array.isArray(page.tasks) || payloadBytes(page) <= LIST_TASKS_MAX_BYTES) return page;
+  const { tasks, recentInView, ...metadata } = page;
+  const recent: Record<string, unknown>[] | null = Array.isArray(recentInView) ? recentInView : null;
+  const reserved = {
+    ...metadata,
+    tasks: [],
+    ...(recent ? { recentInView: [] } : {}),
+    truncated: true,
+    hasMore: true,
+    nextCursor: encodeOffsetCursor(offset + tasks.length),
+  };
+  let budget = LIST_TASKS_MAX_BYTES - payloadBytes(reserved) + 2;
+  const boundedTasks = boundTaskListItems(tasks, budget);
+  budget -= payloadBytes(boundedTasks.items) - 2;
+  const boundedRecent = recent ? boundTaskListItems(recent, budget) : null;
+  return {
+    ...metadata,
+    tasks: boundedTasks.items,
+    ...(boundedRecent ? { recentInView: boundedRecent.items } : {}),
+    ...(boundedTasks.truncated ? {
+      hasMore: true,
+      nextCursor: boundedTasks.items.length ? encodeOffsetCursor(offset + boundedTasks.items.length) : undefined,
+    } : {}),
+    ...(boundedTasks.truncated || boundedRecent?.truncated ? { truncated: true } : {}),
+  };
+}
+
 const DESCRIPTION = [
   HISTORY_DEVICE_DESCRIPTION,
   '查看收件箱「待处理 / 进行中 / 需关注 / 稍后处理 / 已归档」及各任务的实时运行状态（与侧边栏收件箱、伙伴任务栏和语音通话 list_tasks 同源同口径）。',
@@ -308,7 +336,8 @@ export function registerListTasksTool(
         } else if (args.teammate_id && owner?.targetIsCindy && forwarded.include_cindy_peers === undefined) {
           forwarded.include_cindy_peers = true;
         }
-        return queryHistoryDevices(registry, deps, 'list_tasks', forwarded);
+        return queryHistoryDevices(registry, deps, 'list_tasks', forwarded,
+          group => boundTaskListPage(group, parsedCursorOffset ?? 0));
       }
 
       const scope = await resolveHistoryScope(deps.history, deps.getSessionContext, null);
@@ -355,29 +384,22 @@ export function registerListTasksTool(
         ...item,
         ...(deps.history.sessionUrl ? { sessionUrl: deps.history.sessionUrl(item.id) } : {}),
       });
-      const mapped = result.result.tasks.map(withUrl);
-      const bounded = boundTaskListItems(mapped);
-      const baseOffset = parsedCursorOffset ?? 0;
-      const hasMore = Boolean(result.result.hasMore) || bounded.truncated;
-      const nextCursor = bounded.truncated
-        ? (bounded.items.length > 0 ? encodeOffsetCursor(baseOffset + bounded.items.length) : null)
-        : (result.result.nextCursor ?? null);
-
-      return okPayload({
+      const { hasMore, nextCursor } = result.result;
+      return okPayload(boundTaskListPage({
+        ok: true,
         view: result.result.view,
         ...(args.scope ? { scope: args.scope } : {}),
         ...(resolvedTeammateId && args.scope === 'mine' ? { teammate_id: resolvedTeammateId } : {}),
         totalMatching: result.result.totalMatching,
         counts: result.result.counts,
-        tasks: bounded.items,
+        tasks: result.result.tasks.map(withUrl),
         ...(hasMore ? { hasMore: true, ...(nextCursor ? { nextCursor } : {}) } : {}),
-        ...(bounded.truncated ? { truncated: true } : {}),
         ...(result.result.queryMatched === false ? { queryMatched: false } : {}),
         ...(result.result.recentInView
           ? { recentInView: result.result.recentInView.map(withUrl) }
           : {}),
         ...(scope.sessionIds !== null && args.scope === 'all' ? { ownershipScoped: true } : {}),
-      });
+      }, parsedCursorOffset ?? 0));
     },
   });
 }
