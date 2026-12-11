@@ -7521,6 +7521,7 @@
         "description": "Verbinde Slack, Telegram, Feishu / Lark und weitere Kanäle mit derselben Cindy. Nachrichten werden an dieses Gerät weitergeleitet und nutzen dessen Projektliste und Aufgabenausführung; Modell und Berechtigungen eines Projekts gelten für alle Kanäle gemeinsam, nur die Kontoverknüpfung bleibt je Kanal getrennt.",
         "slackDescription": "Verknüpfe Slack-Workspaces und übergib Cindy Aufgaben aus Slack.",
         "slackDisabledHint": "Aktiviere den Schalter, um die Slack-Autorisierung zu starten. Nach der Verknüpfung kannst du Aufgaben aus Slack übermitteln.",
+        "slackPluginHint": "Um Slack-Nachrichten auf mehreren Computern zu durchsuchen, zu lesen oder zu senden, ohne den Bot zu übernehmen, installiere das eigenständige Slack-Plugin unter „Plugins“.",
         "slackBoundHint": "Verknüpfung abgeschlossen. Durch Ausschalten des Schalters wird die Verknüpfung dieses Geräts aufgehoben. Zum Wiedereinschalten ist eine erneute Autorisierung erforderlich.",
         "lifecycleAnnouncement": {
           "label": "Online-/Offline-Benachrichtigungen",

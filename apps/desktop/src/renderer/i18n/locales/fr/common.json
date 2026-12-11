@@ -7605,6 +7605,7 @@
         "description": "Connectez Slack, Telegram, Feishu / Lark et d'autres canaux au même Cindy. Les messages sont transmis à cet appareil et partagent sa liste de projets et son exécuteur de tâches ; le modèle et les autorisations de chaque projet sont partagés par tous les canaux, et chaque canal conserve sa propre liaison de compte.",
         "slackDescription": "Associez des espaces de travail Slack et confiez des tâches à Cindy depuis Slack.",
         "slackDisabledHint": "Activez l'interrupteur pour lancer l'autorisation Slack ; une fois l'association faite, vous pourrez envoyer des tâches depuis Slack.",
+        "slackPluginHint": "Pour rechercher, lire ou envoyer des messages Slack sur plusieurs ordinateurs sans reprendre le bot, installez le plugin Slack autonome dans « Plugins ».",
         "slackBoundHint": "Association terminée. Désactiver l'interrupteur dissocie cet appareil ; le réactiver nécessite une nouvelle autorisation.",
         "lifecycleAnnouncement": {
           "label": "Notifications en ligne/hors ligne",

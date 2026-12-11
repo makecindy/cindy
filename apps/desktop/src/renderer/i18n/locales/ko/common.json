@@ -7459,6 +7459,7 @@
         "description": "Slack, Telegram, Feishu / Lark 등을 하나의 Cindy에 연결합니다. 메시지는 이 기기로 전달되며 프로젝트 목록과 작업 실행기를 공유합니다. 각 프로젝트의 모델과 권한은 모든 채널이 함께 쓰고, 계정 연동만 채널별로 분리됩니다.",
         "slackDescription": "Slack 워크스페이스를 연결하고 Slack에서 Cindy에게 작업을 맡기세요.",
         "slackDisabledHint": "스위치를 켜면 Slack 인증이 시작됩니다. 연결이 완료되면 Slack에서 작업을 맡길 수 있습니다.",
+        "slackPluginHint": "Bot 수신을 넘겨받지 않고 여러 기기에서 Slack 메시지를 검색·조회·전송하려면 「플러그인」에서 독립 Slack 플러그인을 설치하세요.",
         "slackBoundHint": "연결이 완료되었습니다. 스위치를 끄면 연결이 해제되며 다시 켜려면 재인증이 필요합니다.",
         "lifecycleAnnouncement": {
           "label": "온라인/오프라인 알림",

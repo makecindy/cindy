@@ -7459,6 +7459,7 @@
         "description": "將 Slack、Telegram、飛書 / Lark 諸渠道接入同一 Cindy：訊皆派至此臺裝置，共用此間案之清單與差事；每案之模型與權限，諸渠道共用一份，名籍繫結依渠道各自隔離。",
         "slackDescription": "繫結 Slack workspace，於 Slack 中 @Cindy 派差事。",
         "slackDisabledHint": "開此開關即發起 Slack 授權，繫結畢即可於 Slack 中派活。",
+        "slackPluginHint": "若但欲於多機查閱、檢索或傳書 Slack 而不代掌 Bot 言談，可於「法器」裝獨立 Slack 法器。",
         "slackBoundHint": "繫結已畢。關此開關將解除繫結，重開須再授權。",
         "lifecycleAnnouncement": {
           "label": "上下線之告",

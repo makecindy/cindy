@@ -7506,6 +7506,7 @@
         "description": "Hubungkan Slack, Telegram, Feishu / Lark, dan kanal lain ke Cindy yang sama: semua pesan dikirim ke perangkat ini dan memakai daftar proyek serta penjalan tugas di sini; model dan izin tiap proyek dipakai bersama semua kanal, sedangkan tautan akun disimpan terpisah per kanal.",
         "slackDescription": "Hubungkan Slack workspace dan kirim tugas ke Cindy dari Slack.",
         "slackDisabledHint": "Nyalakan sakelar untuk memulai otorisasi Slack; setelah terhubung, tugas bisa dikirim dari Slack.",
+        "slackPluginHint": "Untuk mencari, membaca, atau mengirim pesan Slack di beberapa komputer tanpa mengambil alih Bot, pasang plugin Slack mandiri di bagian Plugin.",
         "slackBoundHint": "Penghubungan selesai. Mematikan sakelar akan memutus perangkat ini; menyalakannya lagi perlu otorisasi ulang.",
         "lifecycleAnnouncement": {
           "label": "Pemberitahuan online/offline",
