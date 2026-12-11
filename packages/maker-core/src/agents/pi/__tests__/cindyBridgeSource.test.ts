@@ -2825,7 +2825,7 @@ it('strips empty-string enum values from Gemini-bound tool payloads at the provi
   expect(probe.parametersJsonSchema.properties.flag.const).toBeUndefined();
   expect(probe.parametersJsonSchema.required).toEqual(['mode']);
   // The input payload is not mutated: the probe still carries ''.
-  const inputProbe = payload.config.tools[0].functionDeclarations.find((d: any) => d.name === 'probe_required_empty');
+  const inputProbe = payload.config.tools[0].functionDeclarations.find((d: any) => d.name === 'probe_required_empty')!;
   expect(inputProbe.parametersJsonSchema.properties.mode.enum).toEqual(['']);
   expect(inputProbe.parametersJsonSchema.properties.flag.const).toBe('');
   // A non-Gemini model passes through untouched, '' intact.
