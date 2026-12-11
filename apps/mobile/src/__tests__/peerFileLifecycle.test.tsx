@@ -1044,3 +1044,125 @@ it("shares the 4-RPC per-connection budget across cancelled streamed uploads, qu
     for (const release of pendingReads.splice(0)) release();
   }
 });
+
+it("requireDirectStream uploads over Agent-Net direct stream and never downgrades to WebRTC or sets cooldown on legacy host or path change", async () => {
+  let path: "direct" | "relay" | null = "direct";
+  let streamSupported = false;
+  let switchPathDuring: "none" | "caps" | "stream-open" = "none";
+  const off = installPeerStreamTransport(
+    (device) => device === "device",
+    () => path,
+  );
+  const payload = new Uint8Array([1, 2, 3, 4]);
+  state.uploadBytes = payload;
+  const ticket = "55555555-5555-4555-8555-555555555555";
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") {
+      if (switchPathDuring === "caps") path = "relay";
+      return {
+        version: 1,
+        streaming: true,
+        attachments: true,
+        streamAttachments: true,
+        ...(streamSupported ? { streamTransport: true } : {}),
+        idleMs: 300_000,
+        sessionBound: true,
+      };
+    }
+    if (request.action === "stream-open") {
+      if (switchPathDuring === "stream-open") path = "relay";
+      return { connection: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee" };
+    }
+    if (request.action === "stream-rpc") {
+      const parsed = JSON.parse(request.payload);
+      const req = parsed.args?.[0]?.request;
+      if (req?.op === "begin") return JSON.stringify({ ok: true, result: { ticket } });
+      return JSON.stringify({ ok: true, result: { ok: true } });
+    }
+    if (request.action === "close") return { ok: true };
+    return { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" };
+  });
+
+  try {
+    const metadata = { size: payload.length, sha256: "a".repeat(64), mimeType: "application/octet-stream" };
+
+    expect(
+      await state.upload("device", "file:///cache/legacy.bin", metadata, undefined, undefined, { requireDirectStream: true }),
+    ).toBeNull();
+    expect(offers()).toHaveLength(0);
+
+    streamSupported = true;
+    switchPathDuring = "caps";
+    expect(
+      await state.upload("device", "file:///cache/caps-relay.bin", metadata, undefined, undefined, { requireDirectStream: true }),
+    ).toBeNull();
+    expect(offers()).toHaveLength(0);
+
+    path = "direct";
+    switchPathDuring = "stream-open";
+    expect(
+      await state.upload("device", "file:///cache/open-relay.bin", metadata, undefined, undefined, { requireDirectStream: true }),
+    ).toBeNull();
+    expect(offers()).toHaveLength(0);
+    expect(closes()).toHaveLength(1);
+
+    path = "direct";
+    switchPathDuring = "none";
+    const ref = await state.upload("device", "file:///cache/direct.bin", metadata, undefined, undefined, { requireDirectStream: true });
+    expect(ref).toMatch(/^cindy-peer-attach:\/\//);
+    expect(offers()).toHaveLength(0);
+  } finally {
+    off();
+  }
+});
+
+it("requireDirectStream never reuses an existing WebRTC connection when direct stream is unavailable", async () => {
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") {
+      return {
+        version: 1,
+        streaming: true,
+        attachments: true,
+        idleMs: 300_000,
+        sessionBound: true,
+      };
+    }
+    if (request.action === "close") return { ok: true };
+    return { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" };
+  });
+  state.uploadBytes = new Uint8Array([1, 2, 3, 4]);
+  state.invokeHandler = (rpc) => {
+    const req = rpc.args?.[0]?.request;
+    if (req?.op === "begin") return { ticket: "66666666-6666-4666-8666-666666666666" };
+    return { ok: true };
+  };
+  await connect();
+  expect(offers()).toHaveLength(1);
+  const webRtcInvoke = vi.fn((rpc) => {
+    const req = rpc.args?.[0]?.request;
+    if (req?.op === "begin") return { ticket: "77777777-7777-4777-8777-777777777777" };
+    return { ok: true };
+  });
+  state.invokeHandler = webRtcInvoke;
+
+  const off = installPeerStreamTransport(
+    (device) => device === "device",
+    () => "direct",
+  );
+
+  try {
+    const result = await state.upload(
+      "device",
+      "file:///cache/no-webrtc-reuse.bin",
+      { size: 4, sha256: "b".repeat(64), mimeType: "application/octet-stream" },
+      undefined,
+      undefined,
+      { requireDirectStream: true },
+    );
+    expect(result).toBeNull();
+    expect(offers()).toHaveLength(1);
+    expect(webRtcInvoke).not.toHaveBeenCalled();
+  } finally {
+    off();
+  }
+});

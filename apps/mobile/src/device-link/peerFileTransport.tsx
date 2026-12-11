@@ -56,6 +56,7 @@ import {
   releasePeerMedia,
   clearPeerMedia,
   type LocalPeerMedia as LocalMedia,
+  type PeerUploadOptions,
 } from "./peerFileRegistry";
 
 let swept = false;
@@ -475,6 +476,8 @@ export function PeerFileTransport() {
       partialResume.current.clearForDevice(device);
       if (connection?.device === device) close(false);
     });
+    const hasDirectStream = (device: string) =>
+      peerStreamTransport(device) && peerStreamPath(device) === "direct";
     const transfer = async (
       device: string,
       url: string | null,
@@ -483,6 +486,7 @@ export function PeerFileTransport() {
       onProgress?: (loaded: number, total: number) => void,
       range?: FilePeerRange,
       preview?: NormalizedFilePeerPreview,
+      requireDirectStream = false,
     ): Promise<LocalMedia | null> => {
       const current = captureDevice(device);
       if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
@@ -493,6 +497,13 @@ export function PeerFileTransport() {
           trace,
           reason: "cooldown",
           remainingMs: remaining,
+        });
+        return null;
+      }
+      if (requireDirectStream && !hasDirectStream(device)) {
+        mobileDebugLog("debug", "files", "direct transfer skipped", {
+          trace,
+          reason: "direct-stream-required",
         });
         return null;
       }
@@ -522,7 +533,12 @@ export function PeerFileTransport() {
               : !available.current
                 ? "background"
                 : null;
-      if (connection && connection.device !== device) close();
+      if (
+        connection &&
+        (connection.device !== device ||
+          (requireDirectStream && !streams.current.has(connection.id)))
+      )
+        close();
       clearTimeout(idle);
       const id = connection?.id ?? randomUUID();
       let remote = connection?.remote,
@@ -544,6 +560,12 @@ export function PeerFileTransport() {
       };
       try {
         await link.openLink(device);
+        if (!current() || signal?.aborted)
+          throw new Error("FILE_PEER_CANCELLED");
+        if (requireDirectStream && !hasDirectStream(device)) {
+          if (remote && connection?.id === id) complete = true;
+          return null;
+        }
         if (!remote) {
           step = "caps";
           const caps = (await invoke({ action: "caps" })) as {
@@ -559,7 +581,7 @@ export function PeerFileTransport() {
           if (!current() || signal?.aborted)
             throw new Error("FILE_PEER_CANCELLED");
           if (caps?.version !== 1) {
-            cooldown.current.fail(device);
+            if (!requireDirectStream) cooldown.current.fail(device);
             mobileDebugLog("debug", "files", "direct transfer skipped", {
               trace,
               reason: "host-version",
@@ -568,7 +590,12 @@ export function PeerFileTransport() {
             return null;
           }
           if (range && caps.rangeReads !== true) return null;
-          if ((caps as { streamTransport?: unknown }).streamTransport === true && peerStreamTransport(device)) {
+          const canStream =
+            (caps as { streamTransport?: unknown }).streamTransport === true &&
+            (requireDirectStream
+              ? hasDirectStream(device)
+              : peerStreamTransport(device));
+          if (canStream) {
             step = "stream-open";
             const opened = (await invoke({ action: "stream-open",
               ...(caps.sessionBound === true ? { sessionBound: true } : {}) })) as { connection?: unknown } | null;
@@ -577,6 +604,13 @@ export function PeerFileTransport() {
             remote = opened.connection;
             streams.current.set(id, { device, remote });
             if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
+            if (requireDirectStream && !hasDirectStream(device)) return null;
+          } else if (requireDirectStream) {
+            mobileDebugLog("debug", "files", "direct transfer skipped", {
+              trace,
+              reason: "direct-stream-required",
+            });
+            return null;
           } else {
           step = "ice-config";
           const servers = await resolveDesktopIceServers(
@@ -910,7 +944,8 @@ export function PeerFileTransport() {
         });
         if (!current() || signal?.aborted)
           throw new Error("FILE_PEER_CANCELLED");
-        if (step !== "open") cooldown.current.fail(device);
+        if (step !== "open" && !(requireDirectStream && !hasDirectStream(device)))
+          cooldown.current.fail(device);
         return null;
       } finally {
         busy = false;
@@ -1016,7 +1051,8 @@ export function PeerFileTransport() {
       );
     });
     const unregisterUpload = installPeerUpload(
-      (device, uri, metadata, signal, onProgress) => {
+      (device, uri, metadata, signal, onProgress, options?: PeerUploadOptions) => {
+        const requireDirectStream = options?.requireDirectStream === true;
         const current = captureDevice(device);
         return queueRead(
           "connection",
@@ -1045,14 +1081,26 @@ export function PeerFileTransport() {
             };
             check();
             if (cooldown.current.remaining(device)) return null;
+            if (requireDirectStream && !hasDirectStream(device)) return null;
             let handle: ReturnType<File["open"]> | undefined;
             try {
-              await transfer(device, null, signal);
+              await transfer(
+                device,
+                null,
+                signal,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                requireDirectStream,
+              );
               check();
               const active = connection;
               if (
                 !active ||
                 active.device !== device ||
+                (requireDirectStream &&
+                  (!streams.current.has(active.id) || !hasDirectStream(device))) ||
                 !canSendPeerAttachment(active, metadata.size)
               )
                 return null;
@@ -1066,6 +1114,12 @@ export function PeerFileTransport() {
                 body?: string,
                 rpcSignal?: AbortSignal,
               ) => {
+                if (
+                  requireDirectStream &&
+                  (!streams.current.has(active.id) || !peerStreamTransport(device))
+                ) {
+                  throw new Error("FILE_PEER_UNAVAILABLE");
+                }
                 const payload = JSON.stringify({
                   channel: FILE_PEER_CHANNEL,
                   args: [
@@ -1138,7 +1192,9 @@ export function PeerFileTransport() {
               return result;
             } catch {
               check();
-              cooldown.current.fail(device);
+              if (!(requireDirectStream && !hasDirectStream(device))) {
+                cooldown.current.fail(device);
+              }
               if (connection?.device === device) close();
               return null;
             } finally {
