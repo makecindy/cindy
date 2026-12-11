@@ -338,6 +338,24 @@
     "you": "Du",
     "recentActivity": "Letzte Aktivität"
   },
+  "svg": {
+    "viewSource": "Quelltext anzeigen",
+    "viewImage": "Bild anzeigen",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "copyFailed": "Kopieren fehlgeschlagen",
+    "viewOriginal": "Original anzeigen",
+    "lossyHint": "Einige Effekte werden nicht angezeigt. Original anzeigen.",
+    "unsupported": "Kann nicht als Bild angezeigt werden",
+    "background": "Hintergrund",
+    "backgroundLight": "Hell",
+    "backgroundDark": "Dunkel",
+    "backgroundChecker": "Schachbrett",
+    "fit": "An Fenster anpassen",
+    "actualSize": "1:1",
+    "download": "Herunterladen",
+    "downloadFailed": "Herunterladen fehlgeschlagen"
+  },
   "actions": {
     "attachmentsPrefix": "Anhänge: {{names}}",
     "justNow": "Gerade eben",
@@ -389,6 +407,7 @@
     "noRetryContent": "Es gibt keinen Inhalt zum erneuten Senden. Setze den Fehler zurück und gib deine Eingabe erneut ein.",
     "piRestoreTimeoutQueued": "Pi konnte die Aufgabe nicht rechtzeitig fortsetzen. Deine Nachricht wurde noch nicht gesendet und steht weiterhin in der Warteschlange.",
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
+    "modelImageInputUnsupported": "Bildeingaben sind für das aktuelle Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt, oder aktiviere „Unterstützt Bildeingaben“ in den Modelleinstellungen und versuche es erneut.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
     "credentialSwitchWait": "Wartet auf den Abschluss einer anderen Codex-Aufgabe; wird danach automatisch gesendet",
     "aborting": "Wird gestoppt; Nachrichten in der Warteschlange bleiben hier",

@@ -69,6 +69,34 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   expect(historical.rawError).toBe(message);
 });
 
+it.each(['openai', 'xd'])('shows confirmed request budget guidance in history and the live queue for %s', async providerId => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'This request exceeds the available budget.';
+  const reason = 'request_budget_exceeded';
+  const summary = '本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。';
+  const [historical, ordinary] = normalizeRemoteMessages([
+    { ...row(message), content: JSON.stringify({ message, reason, providerId }) },
+    { ...row('HTTP 429 Too Many Requests'), id: 'ordinary', clientId: 'ordinary' },
+  ]);
+  expect(historical.body).toBe(summary);
+  expect(ordinary.body).not.toBe(summary);
+
+  await act(async () => root.render(<InlineQueueSection providerId={providerId}
+    projection={{ error: message, errorReason: reason } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(summary);
+  const explain = host.querySelector<HTMLButtonElement>('[data-testid="agentError.explain"]');
+  if (providerId === 'openai') {
+    expect(explain).toBeTruthy();
+    await act(async () => explain!.click());
+    const details = host.querySelector('[data-testid="notice-explain-details"]');
+    expect(details?.textContent).toContain(i18n.t('message.errorExplain.providerQuotaExceeded.title'));
+    expect(details?.textContent).toContain(summary);
+  } else {
+    expect(explain).toBeNull();
+  }
+});
+
 it.each([
   { surface: 'live', startup: false }, { surface: 'tail', startup: false },
   { surface: 'live', startup: true }, { surface: 'tail', startup: true },
@@ -539,6 +567,18 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
     expect(host.textContent).toContain(localized);
     expect(host.querySelector('[data-testid="session.tailBanner.continue"]')).not.toBeNull();
   });
+});
+
+it('shows plugin cooldown and viewer-local retry time in the mobile queue', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const until = Date.now() + 120_000;
+  const error = `LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] cooling\nresetAtMs=${until}\nCause: Error: No subscription account is available`;
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('订阅账号正在冷却');
+  expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(host.textContent).not.toContain('PLUGIN_ENGINE_POOL_UNAVAILABLE');
 });
 
 it('explains a mixed subscription pool failure in the mobile queue', async () => {

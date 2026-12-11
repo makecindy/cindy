@@ -630,7 +630,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const cindy = await import('../cindyGroupDelivery.js');
     const match = vi.spyOn(feishu, 'scheduledFeishuTarget').mockReturnValue('official');
     const finishFeishu = vi.fn(async () => undefined);
-    const finishCindy = vi.fn(async () => undefined);
+    const finishCindy = vi.fn(async () => group && !stop ? { needsConfirmation: true } as const : undefined);
     const beginFeishu = vi.spyOn(feishu, 'beginScheduledFeishuDelivery').mockResolvedValue({ finish: finishFeishu, release: vi.fn() });
     const groupId = '20000000-0000-4000-8000-000000000100';
     const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
@@ -653,6 +653,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
       else expect(beginCindy).not.toHaveBeenCalled();
       if (stop) expect(notifier.notify).not.toHaveBeenCalled();
+      else if (group) expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success', resultText: result, groupNeedsConfirmation: true });
     } finally { beginCindy.mockRestore(); beginFeishu.mockRestore(); match.mockRestore(); }
   });
 
@@ -4239,11 +4240,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await enqueueLast(queue).onAcceptedRollback?.('cancelled-before-dispatch');
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, skipped: true });
     if (fresh) {
-      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt);
+      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, ctx.runId);
       expect(archiveIfUntouched).not.toHaveBeenCalled();
     } else {
       expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
-      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null);
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null, ctx.runId);
     }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();

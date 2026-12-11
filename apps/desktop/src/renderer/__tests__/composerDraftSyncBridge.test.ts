@@ -316,6 +316,30 @@ describe('composerDraftSyncBridge', () => {
       ]);
     });
 
+    it.each(['before-unmount', 'after-unmount'] as const)('drains a closing local draft behind an outstanding write %s', async (replyOrder) => {
+      const draftKey = 'local-ime-closing';
+      const token = {};
+      const bridge = createEditorBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      let acknowledgeWrite!: (value: unknown) => void;
+      localMutate.mockImplementationOnce(() => new Promise(resolve => { acknowledgeWrite = resolve; }));
+      const earlierWrite = bridge.pushText(draftKey, doc(typedText));
+      activeText.set(draftKey, doc(typedText));
+      editorText.set(draftKey, doc(typedText));
+      bridge.setImeComposing(true, draftKey, 'confirmed', undefined, token);
+      activeText.set(draftKey, doc(committedText));
+      editorText.set(draftKey, doc(committedText));
+      bridge.flushImeDeferredText();
+      expect(localMutate).toHaveBeenCalledTimes(1);
+
+      if (replyOrder === 'after-unmount') bridge.setImeComposing(false, draftKey, 'cancelled', undefined, token);
+      acknowledgeWrite({ applied: true, draft: null, revision: 2 });
+      await earlierWrite;
+
+      expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual([typedText, committedText]);
+      if (replyOrder === 'before-unmount') bridge.setImeComposing(false, draftKey, 'cancelled', undefined, token);
+    });
+
     it('keeps syncing committed words, never pinyin, while the user keeps typing through the IME', async () => {
       const bridge = await startComposing();
       type(committedText);
@@ -915,6 +939,41 @@ describe('composerDraftSyncBridge', () => {
     const mergedBurned = mergeIncomingAttachments(burnedLocal, incoming, 'mac-mini');
     expect(mergedBurned[0]?.annotated).toBe(true);
     expect(mergedBurned[0]?.url).toBe(burnedLocal[0]!.url);
+  });
+
+  const droppedImage: AttachedFile = {
+    id: 'dropped-image',
+    name: 'sample.png',
+    path: 'C:\\CindyQA\\sample.png',
+    ext: '.png',
+    size: 12,
+    category: 'image',
+    mimeType: 'image/png',
+  };
+  const inlineImage = { ...droppedImage, base64: 'iVBORw0KGgoAAAAN' };
+
+  it('keeps the local inline image sendable after the host echoes its path-only draft record', () => {
+    const files = mergeIncomingAttachments([inlineImage], [{ ...droppedImage, originalName: 'sample.png' }]);
+
+    expect(serializeAttachedFiles(files)).toEqual([
+      { ...droppedImage, originalName: 'sample.png', base64: inlineImage.base64 },
+    ]);
+  });
+
+  it.each([
+    { patch: { path: 'C:\\CindyQA\\other.png' }, target: undefined },
+    { patch: { size: 13 }, target: undefined },
+    { patch: { mimeType: 'image/webp' }, target: undefined },
+    { patch: { url: `cindy-media://blobs/${'7'.repeat(64)}.png` }, target: undefined },
+    { patch: {}, target: 'mac-mini' },
+  ])('does not reuse inline bytes for a different image source $patch ($target)', ({ patch, target }) => {
+    const incoming = { ...droppedImage, ...patch };
+
+    expect(mergeIncomingAttachments([inlineImage], [incoming], target)).toEqual([incoming]);
+  });
+
+  it('does not resurrect an inline path-backed image removed from the host draft', () => {
+    expect(mergeIncomingAttachments([inlineImage], [])).toEqual([]);
   });
 
   it('compensates with removeAttachment and suppresses resurrection when an attachment is removed while its addAttachment is in flight', async () => {
@@ -2185,6 +2244,180 @@ describe('composerDraftSyncBridge', () => {
     expect(remoteInvoke).toHaveBeenCalledTimes(2);
     expect(remoteInvoke).toHaveBeenLastCalledWith(deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [
       expect.objectContaining({ op: 'setText', text: 'keep syncing' }),
+    ]);
+  });
+
+  it('does not re-upload synced clipboard or unburned annotated images when host metadata matches', async () => {
+    const initialBlob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const burnedBlob = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const sessionKey = 'session-clipboard-image';
+    const clipboardImage: AttachedFile = {
+      id: 'clip-1',
+      name: 'paste.png',
+      path: 'clipboard://paste-1.png',
+      ext: '.png',
+      size: 128,
+      category: 'image',
+      mimeType: 'image/png',
+      url: initialBlob,
+    };
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: 1 };
+      const revision = localMutate.mock.calls.length;
+      return {
+        applied: true,
+        revision,
+        attachment: {
+          id: mutation.attachment.id,
+          name: mutation.attachment.name,
+          mimeType: mutation.attachment.mimeType,
+          size: mutation.attachment.size,
+          ext: mutation.attachment.ext,
+          category: mutation.attachment.category,
+          mediaUrl: mutation.attachment.mediaUrl,
+          addedAt: 1000 + revision,
+        },
+        draft: {
+          sessionKey,
+          text: '',
+          attachments: [
+            {
+              id: mutation.attachment.id,
+              name: mutation.attachment.name,
+              mimeType: mutation.attachment.mimeType,
+              size: mutation.attachment.size,
+              ext: mutation.attachment.ext,
+              category: mutation.attachment.category,
+              mediaUrl: mutation.attachment.mediaUrl,
+              addedAt: 1000 + revision,
+            },
+          ],
+          revision,
+          updatedAt: 1000 + revision,
+        },
+      };
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    await bridge.syncAttachmentDiff(sessionKey, [clipboardImage]);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+
+    const syncedEvent: ComposerDraftChangedEvent = {
+      sessionKey,
+      op: 'addAttachment',
+      revision: 1,
+      updatedAt: 1001,
+      draft: {
+        sessionKey,
+        text: '',
+        attachments: [
+          {
+            id: clipboardImage.id,
+            name: clipboardImage.name,
+            mimeType: clipboardImage.mimeType,
+            size: clipboardImage.size,
+            ext: clipboardImage.ext,
+            category: 'image',
+            mediaUrl: initialBlob,
+            addedAt: 1001,
+          },
+        ],
+        revision: 1,
+        updatedAt: 1001,
+      },
+    };
+    localPushCb?.(syncedEvent, { dataOwnerId: ownerId, ownerGeneration: 1 });
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] }],
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        url: burnedBlob,
+        annotated: true,
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(2);
+    expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        op: 'addAttachment',
+        sessionKey,
+        attachment: expect.objectContaining({ id: clipboardImage.id, mediaUrl: burnedBlob }),
+      }),
+    );
+  });
+
+  it('includes cindy-media stagedPath in remote attachment signatures so updated remote blob paths still upload', async () => {
+    const firstPath = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const secondPath = `cindy-media://blobs/${'2'.repeat(64)}.png`;
+    const remoteKey = remoteNewMakerDraftKey('mac-mini');
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: 1 };
+      const revision = remoteInvoke.mock.calls.length;
+      return {
+        applied: true,
+        revision,
+        attachment: {
+          id: mutation.attachment.id,
+          name: mutation.attachment.name,
+          mimeType: mutation.attachment.mimeType,
+          size: mutation.attachment.size,
+          ext: mutation.attachment.ext,
+          category: mutation.attachment.category,
+          mediaUrl: `cindy-media://blobs/${String(revision).repeat(64)}.png`,
+          addedAt: 1000 + revision,
+        },
+        draft: null,
+      };
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    const baseAttachment: AttachedFile = {
+      id: 'remote-blob-1',
+      name: 'shot.png',
+      path: firstPath,
+      ext: '.png',
+      size: 128,
+      category: 'image',
+      mimeType: 'image/png',
+    };
+
+    await bridge.syncAttachmentDiff(remoteKey, [baseAttachment]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(remoteKey, [
+      {
+        ...baseAttachment,
+        annotationStrokes: [{ points: [{ x: 0.2, y: 0.2 }, { x: 0.5, y: 0.5 }] }],
+      },
+    ]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(remoteKey, [
+      {
+        ...baseAttachment,
+        path: secondPath,
+      },
+    ]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({
+        op: 'addAttachment',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        attachment: expect.objectContaining({ id: baseAttachment.id, stagedPath: secondPath }),
+      }),
     ]);
   });
 });

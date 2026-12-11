@@ -1,6 +1,7 @@
 import {
   XdtHelperToolRegistry,
   registerListSessionsTool,
+  registerListTasksTool,
   registerListTeammatesTool,
   registerSearchChatHistoryTool,
   historyPayload,
@@ -12,9 +13,12 @@ import { searchChatHistoryHybrid } from '../chatHistorySearch.js';
 import { capReferenceMessageRows } from './history.js';
 import { requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 
-export function createHistoryQueryHandler(
-  deps: Pick<XdtHelperHistoryDeps, 'listSessions' | 'searchChatHistory' | 'listTeammates'>,
-) {
+export type RemoteHistoryQueryDeps = Pick<
+  XdtHelperHistoryDeps,
+  'listSessions' | 'searchChatHistory' | 'listTeammates' | 'listTasks'
+>;
+
+export function createHistoryQueryHandler(deps: RemoteHistoryQueryDeps) {
   const registry = XdtHelperToolRegistry.forUnattributedRequests();
   const unsupported = async () => ({
     ok: false as const,
@@ -27,11 +31,20 @@ export function createHistoryQueryHandler(
     getMessages: unsupported,
   };
   registerListSessionsTool(registry, { history });
+  registerListTasksTool(registry, { history });
   registerListTeammatesTool(registry, { history });
   registerSearchChatHistoryTool(registry, { history });
   return async (value: unknown) => {
     const request = requireObject(value, 'request');
-    if (request.tool !== 'list_sessions' && request.tool !== 'search_chat_history' && request.tool !== 'list_teammates') {
+    if (
+      request.tool !== 'list_sessions'
+      && request.tool !== 'list_tasks'
+      && request.tool !== 'search_chat_history'
+      && request.tool !== 'list_teammates'
+    ) {
+      throwIpcError('INVALID_PARAMS', 'Unsupported history query');
+    }
+    if (request.tool === 'list_tasks' && !deps.listTasks) {
       throwIpcError('INVALID_PARAMS', 'Unsupported history query');
     }
     const args = requireObject(request.args, 'args');

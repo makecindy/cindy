@@ -1,9 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, ListTodo, MoreHorizontal, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { SidebarRightStatusIndicator } from '@/features/cc-agent/sidebar/SidebarRightStatusIndicator';
@@ -11,15 +12,21 @@ import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTi
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { localizedModelName } from '@/lib/modelDisplayNames';
 import { providerDisplayName } from '@/lib/providerDisplayName';
-import { displayNameOfStoredModelId, findCatalogModel, type ProviderView } from '@cindy/model-providers';
-import { dbToMakerAgentKind } from '../../../shared/agentKindConversion';
+import { displayNameOfStoredModelId } from '@cindy/model-providers';
+import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
-import { providerTaskSummary, type ProviderTaskRow, type ProviderTaskStatus } from './providerTaskRows';
+import { useWindowShown } from '@/hooks/useWindowVisible';
+import { makerApiFor } from '@/lib/makerTransport';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { getAgentSwitchWriteSeq, hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { isAgentSwitchResponseFresh } from '@/components/new-chat/agentSwitchConfirmation';
+import { providerTaskSummary, type ProviderTaskRow, type ProviderTaskStatus, type ProviderTaskUsage } from './providerTaskRows';
 import './provider-tasks-in-use.css';
 
 type Summary = ReturnType<typeof providerTaskSummary>;
-export interface ProviderTaskUsage { rows: readonly ProviderTaskRow[]; summary: Summary }
+export type { ProviderTaskUsage } from './providerTaskRows';
 const key = 'settings.providers.tasksInUse';
 
 export function ProviderTaskStatusDot({ status }: { status: ProviderTaskStatus }) {
@@ -46,7 +53,7 @@ export function ProviderTaskPill({ summary, onClick }: { summary: Summary; onCli
     ? t(`${key}.${tipKey}AtLeast`, { amount: summary.total, running: summary.counts.running })
     : t(`${key}.${tipKey}`, { count: summary.total, running: summary.counts.running });
   return <Tip text={label} delay={350}>
-    <Button data-settings-search-action="Opens the list of tasks using this provider; changes no setting" size="xxs" variant="primary" className="relative pl-2.5 pr-2 text-11 font-medium [--button-face-bg:var(--settings-btn-secondary-bg)] [--button-face-border:transparent] text-[var(--settings-section-desc)] after:absolute after:inset-x-0 after:-inset-y-[3px] after:content-['']" aria-haspopup="dialog" aria-label={label} onClick={onClick}>
+    <Button data-settings-search-action="Opens the list of tasks using this provider; changes no setting" size="sm" variant="primary" className="pl-2.5 pr-2 text-11 font-medium [--button-face-bg:var(--settings-btn-secondary-bg)] [--button-face-border:transparent] text-[var(--settings-section-desc)] before:my-[3px]" aria-haspopup="dialog" aria-label={label} onClick={onClick}>
       <TaskStatusLabel summary={summary} />
       <ChevronRight size={10} className="text-[var(--text-tertiary)]" />
     </Button>
@@ -67,8 +74,7 @@ export function ProviderTaskMenuItem({ summary, onClick, separator = true }: { s
 
 
 export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
-  provider?: ProviderView; providerName?: string; providerCatalog?: readonly ProviderView[];
-  pluginModels?: readonly { id: string; name: string }[];
+  providerName: string; routeScoped?: boolean;
 }) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -106,12 +112,34 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
 
 const BATCH_SIZE = 20;
 
-export function ProviderTasksDialog({ provider, providerName, providerCatalog = [], pluginModels, rows, summary, onClose, returnFocus }: {
-  provider?: ProviderView; providerName?: string; providerCatalog?: readonly ProviderView[]; pluginModels?: readonly { id: string; name: string }[]; rows: readonly ProviderTaskRow[]; summary: Summary;
-  onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
+function ProviderTaskRowFrame({ sessionId, readIntent, children }: { sessionId: string; readIntent: boolean; children: ReactNode }) {
+  useEffect(() => {
+    if (!readIntent || hasPendingAgentSwitchOperation(sessionId) || !window.electronAPI?.maker?.getSessionAgentSwitchIntent) return;
+    let cancelled = false;
+    const owner = getDataOwnerGeneration();
+    const writeSeqAtStart = getAgentSwitchWriteSeq(sessionId);
+    const intentRevAtStart = makerChatStore.getAgentSwitchIntentRev(sessionId);
+    void makerApiFor(sessionId).getSessionAgentSwitchIntent(sessionId).then(intent => {
+      if (isAgentSwitchResponseFresh({
+        cancelled: cancelled || !isDataOwnerGenerationCurrent(owner),
+        writeSeqAtStart,
+        writeSeqNow: getAgentSwitchWriteSeq(sessionId),
+        intentRevAtStart,
+        intentRevNow: makerChatStore.getAgentSwitchIntentRev(sessionId),
+      })) makerChatStore.mirrorAgentSwitchIntent(sessionId, intent);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [sessionId, readIntent]);
+  return <div className="provider-task-row relative rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">{children}</div>;
+}
+
+export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false }: {
+  providerName?: string; rows: readonly ProviderTaskRow[]; summary: Summary;
+  routeScoped?: boolean; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const shown = useWindowShown();
   const [searchParams, setSearchParams] = useSearchParams();
   const [limit, setLimit] = useState(BATCH_SIZE);
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
@@ -131,6 +159,19 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
   }, [limit, rows.length, scrollNode, sentinelNode]);
   const activeCount = summary.total - summary.counts.idle;
   const visible = rows.slice(0, limit);
+  const applyIntentPush = useEffectEvent((sessionId: string, patch: object) => {
+    const cancelled = 'agentSwitchIntentCanceled' in patch && patch.agentSwitchIntentCanceled === true;
+    if (!cancelled && !('agentSwitchIntent' in patch)) return;
+    if (!visible.some(row => row.session.id === sessionId && !row.session.remoteHostId)) return;
+    const intent = !cancelled && 'agentSwitchIntent' in patch ? patch.agentSwitchIntent : null;
+    makerChatStore.mirrorAgentSwitchIntent(sessionId, intent, { invalidatePendingRead: true });
+  });
+  useEffect(() => {
+    if (!shown) return;
+    return window.electronAPI?.localDb?.sessionsPush?.onPatched(({ sessionId, patch }, ownerStamp) => {
+      if (isDataOwnerPushCurrent(ownerStamp)) applyIntentPush(sessionId, patch);
+    });
+  }, [shown]);
 
   function openBoundRoute(routeId: string) {
     const next = new URLSearchParams(searchParams);
@@ -141,38 +182,58 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
     setSearchParams(next, { replace: true });
   }
 
+  function renderRoutingLabel(routeId?: string) {
+    const className = 'relative shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-px text-11 leading-[1.455] text-[var(--text-secondary)]';
+    const label = t(`${key}.smartRouting`);
+    return routeId
+      ? <button type="button" data-settings-search-action="Opens the smart route bound to this task" onClick={() => openBoundRoute(routeId)} className={`${className} hover:bg-[var(--surface-hover)]`}>{label}</button>
+      : <span className={className}>{label}</span>;
+  }
+
   function renderRow(row: ProviderTaskRow) {
-    const { session, status, activityAt } = row;
-    const selection = session.modelGroupBinding?.selection;
+    const { session, status, activityAt, agentKind, pluginEngine, nextTurn } = row;
+    const binding = session.modelGroupBinding;
+    const selection = binding?.pendingSwitch ? undefined : binding?.selection;
     const route = session.runtimeEffective ?? session;
-    const source = providerCatalog.find(candidate => candidate.id === route.providerId) ?? provider;
-    const agent = dbToMakerAgentKind(route.agentKind);
-    const modelName = row.modelName ?? pluginModels?.find(model => model.id === route.model)?.name ?? findCatalogModel(source, route.model, agent)?.name
-      ?? findCatalogModel(provider, route.model, agent)?.name
-      ?? displayNameOfStoredModelId(route.model);
-    const routingLabelClass = 'relative shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-px text-11 leading-[1.455] text-[var(--text-secondary)]';
+    const modelName = row.modelName ?? displayNameOfStoredModelId(route.model);
     const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
-    return <div key={session.id} className="provider-task-row relative flex min-h-14 items-center gap-2 rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
-      <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
-        <span className="flex size-4 shrink-0 items-center justify-center">
-          {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)}</span>
-          <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{t(`${key}.status.${status}`)}{project ? ` · ${project}` : ''}</span>
-        </span>
-      </button>
-      <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
-        <div className="flex max-w-full items-center gap-1.5">
-          <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
-          {selection && (selection.deviceId
-            ? <span className={routingLabelClass}>{t(`${key}.smartRouting`)}</span>
-            : <button type="button" data-settings-search-action="Opens the smart route bound to this task" onClick={() => openBoundRoute(selection.id)} className={`${routingLabelClass} hover:bg-[var(--surface-hover)]`}>{t(`${key}.smartRouting`)}</button>)}
+    const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
+    const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
+    const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
+    const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
+      target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
+    }) : undefined;
+    return <ProviderTaskRowFrame key={session.id} sessionId={session.id} readIntent={shown && !session.remoteHostId}>
+      <div className="flex min-h-14 items-center gap-2">
+        <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
+          <span className="flex size-4 shrink-0 items-center justify-center">
+            {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)}</span>
+            <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{t(`${key}.status.${status}`)}{project ? ` · ${project}` : ''}</span>
+          </span>
+        </button>
+        <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
+          <div className="flex max-w-full items-center gap-1.5">
+            <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
+            {selection && renderRoutingLabel(selection.deviceId ? undefined : selection.id)}
+          </div>
+          <div className="flex max-w-full items-center gap-2 text-[var(--text-tertiary)]">
+            <span className="inline-flex min-w-0 items-center gap-1" title={engineName} data-provider-task-engine={agentKind}>
+              <VendorIcon vendor={agentKind} iconDataUrl={pluginEngine?.iconDataUrl} colorClassName="text-[var(--text-tertiary)]" />
+              <span className="truncate">{engineName}</span>
+            </span>
+            <span className="shrink-0">{formatSidebarTime(activityAt, t)}</span>
+          </div>
         </div>
-        <span className="text-[var(--text-tertiary)]">{formatSidebarTime(activityAt, t)}</span>
       </div>
-    </div>;
+      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
+        <span className="min-w-0 break-words">{nextTurnText}</span>
+        {nextTurn && nextTurn.kind !== 'pendingSwitch' && renderRoutingLabel(nextTurn.routeId)}
+      </div>}
+    </ProviderTaskRowFrame>;
   }
   function group(title: string, count: number, items: readonly ProviderTaskRow[]) {
     if (!items.length) return null;
@@ -196,7 +257,7 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
       }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
         <div className="flex shrink-0 items-start gap-3 px-5 py-4">
           <div className="min-w-0 flex-1">
-            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(`${key}.title`, { provider: providerName ?? (provider ? providerDisplayName(provider, t) : '') })}</Dialog.Title>
+            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}</Dialog.Title>
             <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
               {summary.status !== 'idle' && <><TaskStatusLabel summary={summary} /><span aria-hidden>·</span></>}
               <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>

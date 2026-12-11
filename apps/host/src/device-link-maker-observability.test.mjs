@@ -80,6 +80,7 @@ async function createObservabilityFixture(t) {
   setSessionRouteLockImplementation(withSendToSessionLock);
 
   const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   for (const table of [
     sessions,
     messages,

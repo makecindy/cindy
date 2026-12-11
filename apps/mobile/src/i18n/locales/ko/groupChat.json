@@ -448,7 +448,7 @@
   },
   "lifecycle": {
     "dissolve": "그룹 해산",
-    "dissolveNote": "이 작업은 되돌릴 수 없습니다. 모든 멤버의 메시지 전송이 중단되고 진행 중인 작업이 멈추며 초대가 만료됩니다. 멤버는 기존에 열람할 수 있었던 기록을 계속 볼 수 있습니다.",
+    "dissolveNote": "해산 후에는 복구할 수 없습니다. 모든 멤버의 메시지 전송과 진행 중인 작업이 중단되고 초대가 만료되며 목록에서 자동으로 제거됩니다. 기록은 숨겨진 그룹 채팅이나 검색에서 다시 찾을 수 있습니다.",
     "hide": "내 목록에서 제거",
     "hideNote": "내 모든 기기의 목록에서 이 채팅을 제거합니다. 멤버 자격, 기록, 진행 중인 작업 및 다른 멤버에게 영향을 주지 않습니다.",
     "leave": "그룹 나가기",
@@ -456,7 +456,9 @@
     "unavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
     "dissolved": "이 그룹은 해산되었습니다. 열람 권한이 있는 기록은 계속 볼 수 있습니다.",
     "failed": "작업을 완료하지 못했습니다. 다시 시도하세요.",
-    "lastOwner": "나가기 전에 소유권을 이전하거나 그룹을 해산하세요."
+    "lastOwner": "나가기 전에 소유권을 이전하거나 그룹을 해산하세요.",
+    "leaveAndDissolve": "나가고 그룹 해산",
+    "leaveAndDissolveNote": "다른 멤버가 없으므로 나가면 그룹이 해산되고 목록에서 제거됩니다. 기록은 숨겨진 그룹 채팅이나 검색에서 다시 찾을 수 있습니다."
   },
   "thread": {
     "openFailed": "스레드를 열 수 없습니다. 다시 시도해 주세요.",
@@ -736,7 +738,14 @@
     "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요.",
     "authorizeTitle": "{{name}}의 도구와 정보 사용을 허용할까요?",
     "toolsHint": "멤버는 동반자의 기존 도구와 개인 정보를 사용할 수 있으며 결과는 모두에게 공개됩니다. 기존 승인 규칙은 유지됩니다. 권한 취소 시 진행 중인 요청은 중단되지만 완료된 작업은 되돌릴 수 없습니다.",
-    "yourTeammate": "내 동반자"
+    "yourTeammate": "내 동반자",
+    "leaveAndDissolveHint": "다른 멤버가 없어 해산 후 목록에서 제거됩니다",
+    "transferLeaveTitle": "소유권 이전 후 나가기",
+    "transferLeaveDescription": "새 그룹 관리자를 선택한 뒤 나갑니다. 내 동반자도 함께 나갑니다.",
+    "transferLeaveLabel": "새 그룹 관리자",
+    "transferLeaveConfirm": "이전 후 나가기",
+    "transferLeaveRowHint": "새 관리자를 선택해 한 번에 나가기",
+    "hideQuiet": "내 목록에서만 숨기기"
   },
   "invitation": {
     "join": "그룹 참여",
@@ -803,10 +812,7 @@
     "title": "답변 실패",
     "one": "{{name}} 답변 실패",
     "oneAnonymous": "답변 실패 1건",
-    "many_one": "답변 실패 {{count}}건",
-    "many_other": "답변 실패 {{count}}건",
-    "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
-    "dismissAll": "모두 지우기"
+    "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다"
   },
   "topicCard": {
     "replyTopic": "토픽에 답글",

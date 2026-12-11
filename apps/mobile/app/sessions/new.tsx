@@ -36,6 +36,7 @@ import {
 } from '@/session/useNewSessionVoiceDictation';
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
 import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
+import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { buildOutboxItem, createOutboxClientId, outboxItemAttachments, outboxItemRetrying, outboxItemWithUpload, outboxItemWithUploadFailure } from '@/session/sessionOutbox';
 import { persistNewSessionCreationDraft } from '@/session/persistNewSessionCreationDraft';
@@ -64,6 +65,7 @@ import {
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
+  useRefreshProjectsWhenPickerOpens,
   useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
 import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
@@ -106,6 +108,7 @@ import {
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
+import { ProjectListIncompleteNotice } from '@/session/ProjectListIncompleteNotice';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
@@ -1080,6 +1083,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const createProjectPending = useRef(false);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  useRefreshProjectsWhenPickerOpens(workspacePickerOpen, registeredProjects.refreshOnOpen);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
   const workspacePickerAnchorRef = useRef<ViewInstance>(null);
   const [workspacePickerFrame, setWorkspacePickerFrame] = useState<WorkspacePickerFrame | null>(null);
@@ -5043,6 +5047,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setMediaAssetAttachments({});
   }, [selectedDeviceId, newSessionDraftSyncPaused]);
   const syncedComposerDraft = useSyncedComposerDraft({
+    localDeviceId: auth.deviceId ?? undefined,
     deviceId: selectedDeviceId || undefined,
     sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
     invoke,
@@ -5539,6 +5544,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             releaseUploadedSources(latestReady.map((a) => a.id));
             return saved;
           },
+          undefined,
+          (saved) => saved ? (localId) => {
+            const slot = saved.item.slotByLocalId[localId];
+            if (slot === undefined) return null;
+            return {
+              key: outboxUploadAdoptionKey(saved, slot),
+              prefix: outboxUploadAdoptionPrefix(saved),
+            };
+          } : undefined,
         );
         if (!savedRecord || !isCurrentOwner() || !ensureDeviceAlive()) return;
         const optimisticSession = {
@@ -5999,7 +6013,23 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     const reserved = await reserveNewSessionCreation(input);
                     if (!reserved || !active() || !ensureDeviceAlive()) throw new Error(t('session.screen.createFailedDefault'));
                     return reserved;
-                  }, legacyPlan ? finishPickerUpload : undefined);
+                  }, legacyPlan ? finishPickerUpload : undefined, (reserved) => {
+                    if (legacyPlan || !reserved) return undefined;
+                    const saved = getCurrentMobileOutboxRecords().find(
+                      (r) => r.deviceId === reserved.deviceIdSnapshot
+                        && r.item.sessionId === reserved.sessionId
+                        && r.item.clientId === reserved.firstMessageClientId,
+                    );
+                    if (!saved) return undefined;
+                    return (localId) => {
+                      const slot = saved.item.slotByLocalId[localId];
+                      if (slot === undefined) return null;
+                      return {
+                        key: outboxUploadAdoptionKey(saved, slot),
+                        prefix: outboxUploadAdoptionPrefix(saved),
+                      };
+                    };
+                  });
                 } finally {
                   creationLeases.durable?.();
                 }
@@ -6964,7 +6994,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           ) : null}
 
           <View ref={workspacePickerHostRef} collapsable={false} onLayout={measureWorkspacePicker} style={{ flex: 1 }}>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.bottomCluster, composerDock.enabled && { paddingBottom: 0 }]}
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.bottomCluster}
             onScrollBeginDrag={() => setWorkspacePickerOpen(false)}
             keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={styles.selectorStack}>
@@ -7600,6 +7630,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               ) : (
                 <Text style={styles.workspaceEmptyText}>{t('session.new.noProjects')}</Text>
               )}
+              {registeredProjects.incomplete ? (
+                <ProjectListIncompleteNotice
+                  refreshing={registeredProjects.refreshing}
+                  onRetry={registeredProjects.retry}
+                />
+              ) : null}
               <View style={styles.workspaceDivider} />
               <Pressable
                 accessibilityLabel={t('settings.projectInfo.createTitle')}
@@ -7818,6 +7854,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         devices={deviceOptions}
         selectedDeviceId={selectedDeviceId}
         workspaces={recentWorkspaces}
+        workspaceListIncomplete={registeredProjects.incomplete}
+        workspaceListRefreshing={registeredProjects.refreshing}
+        onRetryWorkspaceList={registeredProjects.retry}
         workspaceKind={draft.workspaceKind}
         workingDir={draft.workingDir}
         path={browsePath}

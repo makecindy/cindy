@@ -75,7 +75,11 @@ import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
   CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON,
 } from '../../../shared/claudeGatewayError';
-import { isPiImageInputUnsupportedError } from '../../../shared/inputError';
+import {
+  isImageInputUnsupportedError,
+  isModelImageInputUnsupportedError,
+  isPiImageInputUnsupportedError,
+} from '../../../shared/inputError';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 
@@ -94,6 +98,7 @@ interface ErrorBannerProps {
   getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   inputNotDispatched?: boolean;
+  failedLocalCodexProviderId?: string;
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
@@ -158,6 +163,7 @@ export function ErrorBanner({
   getRecoveryClientId,
   queuedSendRecovery,
   inputNotDispatched = false,
+  failedLocalCodexProviderId,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
@@ -310,6 +316,11 @@ export function ErrorBanner({
     /\bcodex not authenticated: user_disconnected\b/.test(error);
   const canReloginLocalCodex =
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
+  const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
+    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+  const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
+    && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
+    ? normalizedProviderId : null;
   const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   const {
     state: openAiAuthState,
@@ -550,6 +561,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexResumeNotReady');
   } else if (isPiImageInputUnsupportedError(error)) {
     displayError = t('ipcError.PI_IMAGE_INPUT_UNSUPPORTED');
+  } else if (isModelImageInputUnsupportedError(error)) {
+    displayError = t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED');
   } else if (isCredentialSwitchBusy) {
     displayError = t('chat.errorBanner.credentialSwitchBusy');
   } else if (isAccountBoundaryPending) {
@@ -558,6 +571,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexAppServerRetired');
   } else if (isCodexThreadStale) {
     displayError = t('chat.errorBanner.codexThreadStale');
+  } else if (codexStartupAuthBlocked) {
+    displayError = t('chat.errorBanner.codexStartupAuthBlocked');
   } else if (isDefaultCodexDisconnected) {
     displayError = t('chat.errorBanner.codexTaskLoginDisconnected');
   } else if (isCodexSharedAuthLinkUnavailable) {
@@ -758,6 +773,7 @@ export function ErrorBanner({
     explain = undefined;
   }
   const canShowErrorDetails =
+    codexStartupAuthBlocked ||
     isReconnectStalled ||
     piCloudContextRecovery ||
     certificateFailure ||
@@ -772,7 +788,7 @@ export function ErrorBanner({
     isClaudeGatewayOpusPlanMismatch ||
     isClaudeSubscriptionOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
-    isPiImageInputUnsupportedError(error) ||
+    isImageInputUnsupportedError(error) ||
     isCodexAppServerForceRetired ||
     isCodexThreadStale ||
     isDefaultCodexDisconnected ||
@@ -969,6 +985,9 @@ export function ErrorBanner({
           )}
           {isCodexLocalOAuthAuthMissing && !isOpenAiConnectionExpired && !openAiConnectionRecoveredSinceError && (
             <OpenAiConnectionSettingsAction providerId={authProviderId ?? 'openai'} />
+          )}
+          {localStartupAuthProvider && (
+            <OpenAiConnectionSettingsAction providerId={localStartupAuthProvider} />
           )}
           {canReloginLocalCodex && (
             <Button

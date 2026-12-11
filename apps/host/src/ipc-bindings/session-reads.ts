@@ -1,6 +1,7 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { listInterruptedAwaitingAnswer } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.js';
+import { readMessagesAround } from '../../../desktop/src/main/localDb/messagesAroundRead.js';
 import { projectSessionBatch, readSessionBatch, resolveSessionReferences } from '../../../desktop/src/main/localDb/sessionBatchReads.js';
 import { readContextBreakdown, type ReadSessionContextBreakdownOptions } from '../../../desktop/src/main/maker-ipc/contextBreakdownReadCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -18,10 +19,10 @@ export interface HostSessionReadPorts {
 export const SESSION_READ_CHANNELS = [
   'maker:get-context-breakdown',
   'local-db:sessions:get-many', 'local-db:sessions:resolve-references', 'local-db:sessions:startup-auto-resume-summary',
-  'local-db:sessions:interrupted-awaiting-answer',
+  'local-db:sessions:interrupted-awaiting-answer', 'local-db:messages:around',
 ] as const;
 
-function ownerClient(ctx: HostIpcHandlerContext) {
+export function ownerClient(ctx: HostIpcHandlerContext) {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot || snapshot.userId !== ctx.owner.dataOwnerId) {
     throwIpcError('PRECONDITION_FAILED', 'The session database is not ready');
@@ -47,11 +48,16 @@ export function createSessionReadBindings(ports: HostSessionReadPorts) {
       return resolveSessionReferences(ownerClient(ctx).drizzle, ids);
     },
     'local-db:sessions:interrupted-awaiting-answer': (_, ctx) => listInterruptedAwaitingAnswer(ownerClient(ctx)),
+    'local-db:messages:around': ([sessionId, messageId, opts], ctx) => readMessagesAround(ownerClient(ctx), sessionId, messageId, opts),
     'local-db:sessions:startup-auto-resume-summary': () => ports.startupResumeSummary(),
   } satisfies Record<(typeof SESSION_READ_CHANNELS)[number], HostIpcBinding>;
 }
 
 export const SESSION_READS_RESULT_FIELDS = {
+  'local-db:messages:around': { 'result[]': {
+    id: 'required', clientId: 'required', sessionId: 'required', role: 'required', content: 'required', toolUseId: 'required',
+    agentMeta: 'required', agentKind: 'required', createdAt: 'required', rowid: 'required',
+  } },
   'maker:get-context-breakdown': {
     result: { sessionId: 'required', reportedContextTokens: 'required', reportedContextWindow: 'required',
       estimatedVisibleTokens: 'required', totalBasisTokens: 'required', messageCount: 'required', categories: 'required',

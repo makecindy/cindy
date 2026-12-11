@@ -149,6 +149,7 @@ import {
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissSessionAlerts } from '../sessionAlertActions.js';
+import { resolveInboxCompletionIntent } from '../completeSessionsCore.js';
 import { isDataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 import { broadcastMessageRow, rebroadcastAgentSwitchBoundary } from './messages';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
@@ -192,21 +193,25 @@ export function setSideChatArchiveCleanup(cleanup: typeof finishSideChatArchive)
 const initialSessionListLogged = new Set<string>();
 const SLOW_SESSION_LIST_MS = 250;
 
-export async function promoteSideChatLeadInDb(sessionId: string, teamId: string, workerId: string): Promise<void> {
+export async function promoteSideChatLeadInDb(
+  sessionId: string, teamId: string, workerId: string, assertCurrent?: () => Promise<void>, assertLease?: () => void,
+): Promise<void> {
   const dbClient = getDbClient();
   const ownerScope = captureOwnerScope();
+  const assertCommit = () => {
+    assertLease?.();
+    if (!isOwnerScopeCurrent(ownerScope) || getDbClient() !== dbClient) {
+      throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+    }
+  };
   return withSessionRouteLock(sessionId, async () => {
-    if (!isOwnerScopeCurrent(ownerScope) || getDbClient() !== dbClient) return;
-    const changed = await dbClient.drizzle.update(sessions)
-      .set({ sideChatPromoted: true })
-      .where(and(eq(sessions.id, sessionId), eq(sessions.source, 'side-chat'),
-        eq(sessions.sideChatPromoted, false), ne(sessions.status, 'deleted'), sql`EXISTS (
-          SELECT 1 FROM orca_teams team JOIN orca_workers worker ON worker.team_id = team.id
-          WHERE team.id = ${teamId} AND team.lead_session_id = ${sessionId} AND worker.id = ${workerId}
-        )`))
-      .returning({ parentSessionId: sessions.parentSessionId });
-    if (!changed.length || !isOwnerScopeCurrent(ownerScope)) return;
-    broadcastSessionPatched(sessionId, { source: 'desktop', sideChatPromoted: true, parentSessionId: changed[0].parentSessionId }, ownerScope);
+    await assertCurrent?.();
+    assertCommit();
+    const changed = await dbClient.tx('orca.promoteSideChatLead', { sessionId, teamId, workerId }, [], assertCommit);
+    if (!changed) return;
+    await assertCurrent?.();
+    assertCommit();
+    broadcastSessionPatched(sessionId, { source: 'desktop', sideChatPromoted: true, parentSessionId: changed.parentSessionId }, ownerScope);
   });
 }
 
@@ -249,6 +254,7 @@ export interface SessionRecycleScope {
 }
 
 export interface RegisterSessionIpcOpts {
+  completeInbox?(sessionId: string): Promise<unknown>;
   isBusyForArchive?: (sessionId: string) => boolean;
   isBusyForProjectArchive?: (sessionId: string) => boolean;
   readSessionStatuses?: (ids: string[]) => Promise<PluginSessionStatus[]>;
@@ -581,7 +587,7 @@ export function broadcastSessionPatched(
     scheduleNativeHistoryBackupCleanup(sessionId, patch.status === 'deleted');
   }
   if (patch.status === 'deleted' && !isProvisionalSession(sessionId)) {
-    void clearDesktopComposerDraftForLifecycle(sessionId, 'deleted');
+    void clearDesktopComposerDraftForLifecycle(sessionId, 'deleted').catch(() => log.warn('Failed to clear deleted session draft'));
   }
   pagePermissionSessionChanged(sessionId, patch);
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
@@ -1487,6 +1493,8 @@ export function registerSessionIpc(
   ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
+    const completion = resolveInboxCompletionIntent(p, getDeviceLinkInvokeContext(), opts.completeInbox);
+    if (completion) return completion.complete(sid);
     if ('archiveSideChatParentId' in p && !isDeviceLinkInvoke()) assertTrustedAppRendererEvent(_e);
     const updated = await patchSessionMetaInDb(
       sid,

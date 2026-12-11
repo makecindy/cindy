@@ -1076,6 +1076,30 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.httpConnection).not.toHaveBeenCalled();
     expect(mocks.resolvedGuide).not.toHaveBeenCalled();
   });
+  it.each([
+    ['image.generate', 'official', '/v1', '/v1/images/generations', '/v1/images/generations'],
+    ['image.edit', 'official', '/v1', '/v1/images/edits', '/v1/images/edits'],
+    ['image.generate', 'official', '/tenant/v1/', '/v1/images/generations?size=large', '/tenant/v1/images/generations?size=large'],
+    ['image.edit', 'official', '/v1/v1', '/v1/images/edits', '/v1/v1/images/edits'],
+    ['image.generate', 'official', '/tenant/v10', '/v1/images/generations', '/tenant/v10/v1/images/generations'],
+    ['image.generate', 'official', '/v1', '/v1/images/generations-preview', '/v1/v1/images/generations-preview'],
+    ['image.edit', 'custom', '/v1', '/v1/images/edits', '/v1/v1/images/edits'],
+  ] as const)('routes %s with a %s Guide at %s + %s to %s', async (capability, source, prefix, path, expected) => {
+    const op = operation({ mode: 'sync', media: [{ path: ['data', '*', 'b64_json'], encoding: 'base64', kind: 'image' }] }, path);
+    const { model, connection, value } = setupGuideDriven({ ...op, capability });
+    connection.baseUrl = `https://relay.example${prefix}`;
+    mocks.resolvedGuide.mockResolvedValueOnce({ source, protocol: 'gateway', value });
+    const prepared = await callCindyMedia({ action: 'prepare', modelId: model.id, providerId: model.providerId, capability });
+    expect(prepared).toMatchObject({ ok: true, status: 'prepared', guide_source: source });
+    mocks.outboundFetch.mockResolvedValueOnce(Response.json({ data: [{ b64_json: PNG.toString('base64') }] }));
+    const body = capability === 'image.edit' ? { prompt: 'edit', image: PNG.toString('base64') } : { prompt: 'generate' };
+    const result = await callCindyMedia({ action: 'request', invocationId: String(prepared.invocation_id), body });
+    expect(mocks.outboundFetch).toHaveBeenCalledExactlyOnceWith(`https://relay.example${expected}`,
+      expect.objectContaining({ method: 'POST', headers: expect.objectContaining(connection.headers) }));
+    expect(result).toMatchObject({ ok: true, status: 'complete' });
+    expect(mocks.ingestMedia.mock.calls[0]?.[0].buffer).toEqual(PNG);
+  });
+
   it('does not remove overlapping path segments from a public HTTP Guide', async () => {
     const { model, value } = setupGuideDriven(operation({ mode: 'sync', media: [{ path: ['image'], encoding: 'base64', kind: 'image' }] }, '/v2/render'));
     mocks.resolvedGuide.mockResolvedValueOnce({ source: 'official', protocol: 'gateway', value });
