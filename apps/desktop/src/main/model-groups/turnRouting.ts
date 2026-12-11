@@ -1,3 +1,4 @@
+import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
 import {
   DEFAULT_PROMPT_CACHE_TTL_MS,
   findModelGroupRoute,
@@ -24,7 +25,6 @@ import {
   type ModelGroupPick,
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
-import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
