@@ -867,6 +867,7 @@ describe('schedule sidebar index tunnel cap', () => {
       finishedAt: 1_050,
       failureKind: 'precheck',
       preRunBlocked: true,
+      preRunTransientQuiet: true,
       errorMsg: 'E'.repeat(512),
       prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
       missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
