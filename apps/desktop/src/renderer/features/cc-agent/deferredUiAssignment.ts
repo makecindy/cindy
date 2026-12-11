@@ -228,10 +228,11 @@ export function dispatchDeferredUiAssignment(
     );
     if (!isDataOwnerGenerationCurrent(owner)) return;
     if (receipt && typeof receipt === 'object' && 'ok' in receipt && receipt.ok === true) {
+      const queued = 'wakeKind' in receipt && receipt.wakeKind === 'queued';
       if (options.appended) {
-        orcaTeamEnableRuns.confirmAppendedAssignment(leadSessionId, target.workerSessionId, 'wakeKind' in receipt && receipt.wakeKind === 'queued');
+        orcaTeamEnableRuns.confirmAppendedAssignment(leadSessionId, target.workerSessionId, queued);
       } else {
-        orcaTeamEnableRuns.confirmFirstAssignment(leadSessionId, target.workerSessionId);
+        orcaTeamEnableRuns.confirmFirstAssignment(leadSessionId, target.workerSessionId, queued);
       }
     }
     const latest = readTable();

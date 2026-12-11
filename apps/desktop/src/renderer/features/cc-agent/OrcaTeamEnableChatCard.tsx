@@ -72,7 +72,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const viewId = useContext(OrcaTeamProgressViewContext);
   const { queue } = run;
   const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
-  const firstAssignmentConfirmed = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.hasConfirmedFirstAssignment(run));
+  const firstAssignmentReceipt = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getFirstAssignmentReceipt(run));
   const assignmentReceipts = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
   useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const running = snapshot.status !== 'finished';
@@ -100,7 +100,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
         {snapshot.members.map(({ id, progress }, index) => {
           const member = run.members[index];
           const { form, displayName, modelLabel, pluginEngineName } = member;
-          const assignmentReceipt = index === 0 && firstAssignmentConfirmed ? 'accepted'
+          const assignmentReceipt = index === 0 ? firstAssignmentReceipt
             : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
           const device = form.executionDeviceName ?? t('orca.createWorker.thisComputer');
           const model = modelLabel || form.model;

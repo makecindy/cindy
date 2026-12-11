@@ -236,9 +236,12 @@ it('distinguishes a queued first task, an unconfirmed delivery, and a member wit
   expect(within(third).getByText('就绪 · 待命')).toBeTruthy();
 });
 
-it('updates the new-task chat card when the Host confirms the first deferred assignment', async () => {
-  const lead = 'first-assignment-chat-card';
-  const dispatch = vi.fn(async () => ({ ok: true }));
+it.each([
+  { wakeKind: 'resumed', label: '就绪 · 已开始干活', otherLabel: '就绪 · 首条任务已排队' },
+  { wakeKind: 'queued', label: '就绪 · 首条任务已排队', otherLabel: '就绪 · 已开始干活' },
+])('shows the first deferred assignment as $wakeKind after the Host confirms it', async ({ wakeKind, label, otherLabel }) => {
+  const lead = `first-assignment-chat-card-${wakeKind}`;
+  const dispatch = vi.fn(async () => ({ ok: true, wakeKind }));
   vi.stubGlobal('electronAPI', { maker: { send, dispatchOrcaUiAssignment: dispatch }, localDb: { messages: { create: persist } } });
   const run = orcaTeamEnableRuns.start({
     leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, false),
@@ -249,7 +252,7 @@ it('updates the new-task chat card when the Host confirms the first deferred ass
   render(<LeadTimeline sessionId={lead} />);
   const first = within(screen.getByRole('listitem'));
   expect(first.getByText('首条任务是否派发尚未确认')).toBeTruthy();
-  expect(first.queryByText('就绪 · 已开始干活')).toBeNull();
+  expect(first.queryByText(label)).toBeNull();
 
   await act(async () => dispatchDeferredUiAssignment(lead, {
     workerSessionId: 'worker-session-1',
@@ -259,7 +262,8 @@ it('updates the new-task chat card when the Host confirms the first deferred ass
 
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(lead, 'worker-session-1', members[0].form.initialTask, 1_000, true);
   expect(first.queryByText('首条任务是否派发尚未确认')).toBeNull();
-  expect(first.getByText('就绪 · 已开始干活')).toBeTruthy();
+  expect(first.getByText(label)).toBeTruthy();
+  expect(first.queryByText(otherLabel)).toBeNull();
 });
 
 it.each([false, true])('binds the card to the confirmed companion Lead and ignores an old owner receipt (switch=%s)', async switchOwner => {

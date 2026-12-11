@@ -33,7 +33,8 @@ interface TeamEnableRun {
 
 type TeamChatCard = { leadSessionId: string; clientId: string; createdAt: string };
 type CreatedMember = Extract<OrcaMemberCreationResult, { status: 'created' }>;
-type AppendedAssignmentReceipts = ReadonlyMap<string, 'queued' | 'accepted'>;
+type AssignmentReceipt = 'queued' | 'accepted';
+type AppendedAssignmentReceipts = ReadonlyMap<string, AssignmentReceipt>;
 const emptyAssignmentReceipts: AppendedAssignmentReceipts = new Map();
 
 let snapshot: {
@@ -50,7 +51,7 @@ const runState = new Map<TeamEnableRun, {
   newTask: boolean;
   pendingNewTaskView: boolean;
   leadInputSent: boolean;
-  firstAssignmentConfirmed: boolean;
+  firstAssignmentReceipt: AssignmentReceipt | undefined;
   appendedAssignmentReceipts: AppendedAssignmentReceipts;
   onLeadInputSent?: () => void;
   onLeadInputRejected?: () => void;
@@ -166,7 +167,7 @@ export const orcaTeamEnableRuns = {
       newTask: viewId === undefined,
       pendingNewTaskView: viewId === undefined,
       leadInputSent: false,
-      firstAssignmentConfirmed: false,
+      firstAssignmentReceipt: undefined as AssignmentReceipt | undefined,
       appendedAssignmentReceipts: emptyAssignmentReceipts,
       onLeadInputSent,
       onLeadInputRejected,
@@ -265,19 +266,22 @@ export const orcaTeamEnableRuns = {
   hasSentLeadInput(run: TeamEnableRun) {
     return runState.get(run)?.leadInputSent === true;
   },
-  confirmFirstAssignment(leadSessionId: string, workerSessionId: string) {
+  confirmFirstAssignment(leadSessionId: string, workerSessionId: string, queued: boolean) {
     const run = snapshot.runs.find(item => {
       const first = item.queue.getSnapshot().members[0]?.progress;
       return item.sourceSessionId === leadSessionId && runState.get(item)?.newTask
         && first?.status === 'created' && first.workerSessionId === workerSessionId;
     });
     const state = run && runState.get(run);
-    if (!state || state.firstAssignmentConfirmed) return;
-    state.firstAssignmentConfirmed = true;
+    if (!state || state.firstAssignmentReceipt) return;
+    state.firstAssignmentReceipt = queued ? 'queued' : 'accepted';
     publish({ ...snapshot });
   },
   hasConfirmedFirstAssignment(run: TeamEnableRun) {
-    return runState.get(run)?.firstAssignmentConfirmed === true;
+    return runState.get(run)?.firstAssignmentReceipt !== undefined;
+  },
+  getFirstAssignmentReceipt(run: TeamEnableRun) {
+    return runState.get(run)?.firstAssignmentReceipt;
   },
   confirmAppendedAssignment(leadSessionId: string, workerSessionId: string, queued: boolean) {
     const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.newTask
