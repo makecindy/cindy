@@ -1484,6 +1484,7 @@ struct AgentIslandDisplayState: Codable {
   let strings: AgentIslandStrings?
   let soundSettings: AgentIslandSoundSettings?
   let mascotSkin: String?
+  var motionPreference: String? = nil
   let updatedAt: Double
 
   static let empty = AgentIslandDisplayState(
@@ -2388,6 +2389,7 @@ struct AgentIslandRootView: View {
       .opacity(model.state.visible ? 1 : 0)
       .agentIslandMascotAnimationsActive(model.mascotAnimationsActive)
       .agentIslandMascotAnimationEpoch(model.mascotAnimationEpoch)
+      .environment(\.cindyMotionPreference, model.state.motionPreference)
     }
   }
 
@@ -3636,6 +3638,25 @@ struct ExpandedSessionRow: View, Equatable {
   }
 }
 
+private func cindyEffectiveReduceMotion(system: Bool, preference: String?) -> Bool {
+  switch preference {
+  case "always": return false
+  case "reduce": return true
+  default: return system
+  }
+}
+
+private struct CindyMotionPreferenceKey: EnvironmentKey {
+  static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+  var cindyMotionPreference: String? {
+    get { self[CindyMotionPreferenceKey.self] }
+    set { self[CindyMotionPreferenceKey.self] = newValue }
+  }
+}
+
 struct CompletedSessionSwipeRow<Content: View>: View {
   let strings: AgentIslandStrings
   let canArchive: Bool
@@ -3646,7 +3667,9 @@ struct CompletedSessionSwipeRow<Content: View>: View {
   @State private var armed = false
   @State private var commitRequestId: String?
   @State private var collapsed = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   private let reveal: CGFloat = 80
   private var settleAnimation: Animation? { reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.86) }
 

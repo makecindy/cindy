@@ -244,7 +244,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
           if (typeof args.patch === 'object' && !Array.isArray(args.patch) &&
               Object.keys(args.patch).some(key => ['uiFont', 'codeFont', 'bodyFont', 'wallpaper', 'theme', 'reading', 'contentStyle'].includes(key)))
             return result(await editPluginAppearance(instance, { kind: 'set', patch: args.patch, ifRevision: args.ifRevision }, assertCurrent));
-          if (typeof args.patch !== 'object' || Array.isArray(args.patch) || 'appIcon' in args.patch) throw new Error('MCP_APP_INVALID_REQUEST');
+          if (typeof args.patch !== 'object' || Array.isArray(args.patch) || 'appIcon' in args.patch || 'motionPreference' in args.patch) throw new Error('MCP_APP_INVALID_REQUEST');
           if (entry.host.appearance) {
             const fields: Record<string, string> = { uiFamily: 'uiFont', uiSize: 'uiFont', codeFamily: 'codeFont', codeSize: 'codeFont',
               wallpaperId: 'wallpaper', wallpaperOverlay: 'wallpaper', wallpaperMotion: 'wallpaper', wallpaperVisibility: 'wallpaper',

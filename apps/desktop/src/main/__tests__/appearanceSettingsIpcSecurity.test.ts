@@ -314,6 +314,13 @@ describe('appearance settings IPC authorization', () => {
     });
     expect(() => __testing.parsePatch({ wallpaperMotion: 'auto' })).toThrow();
   });
+  it('validates motionPreference choices in appearance patches and rejects companion patches', () => {
+    expect(__testing.parsePatch({ motionPreference: 'system' })).toEqual({ motionPreference: 'system' });
+    expect(__testing.parsePatch({ motionPreference: 'always' })).toEqual({ motionPreference: 'always' });
+    expect(__testing.parsePatch({ motionPreference: 'reduce' })).toEqual({ motionPreference: 'reduce' });
+    expect(() => __testing.parsePatch({ motionPreference: 'off' })).toThrow();
+    expect(() => __testing.parseCompanionWallpaperPatch({ motionPreference: 'always' })).toThrow();
+  });
   beforeAll(() => {
     registerAppearanceSettingsIpc();
   });

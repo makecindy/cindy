@@ -21,12 +21,20 @@ export interface AppearanceOverrides extends PluginAppearanceSettingsFields {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion?: WallpaperMotion;
+  motionPreference?: MotionPreference;
   appIcon?: AppIcon;
 }
 
 export { APP_ICONS, isAppIcon, type AppIcon };
 
 export type WallpaperMotion = 'static' | 'dynamic';
+
+export const MOTION_PREFERENCES = ['system', 'always', 'reduce'] as const;
+export type MotionPreference = (typeof MOTION_PREFERENCES)[number];
+
+export function isMotionPreference(value: unknown): value is MotionPreference {
+  return value === 'system' || value === 'always' || value === 'reduce';
+}
 
 export const WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL =
   'appearance-settings:wallpaper-download-progress';
@@ -58,6 +66,7 @@ export interface AppearanceSettings extends PluginAppearanceSettingsFields {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion: WallpaperMotion;
+  motionPreference: MotionPreference;
   appIcon: AppIcon;
   customWallpaperUrl?: string;
   customWallpaperFallbackUrl?: string;
@@ -79,6 +88,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   wallpaperId: 'none',
   wallpaperOverlay: 0.2,
   wallpaperMotion: 'static',
+  motionPreference: 'system',
   appIcon: 'default',
   customWallpaperUrl: '',
 };
@@ -198,6 +208,7 @@ export function isValidAppearanceSetting(key: string, value: unknown): value is 
   }
   if (key === 'wallpaperId') return (WALLPAPER_IDS as readonly unknown[]).includes(value);
   if (key === 'wallpaperMotion') return value === 'static' || value === 'dynamic';
+  if (key === 'motionPreference') return isMotionPreference(value);
   if (key === 'wallpaperOverlay' || key === 'wallpaperVisibility' || key === 'wallpaperBlur') {
     const limits = APPEARANCE_LIMITS[key];
     return typeof value === 'number' && Number.isFinite(value) && value >= limits.min && value <= limits.max;
@@ -291,6 +302,9 @@ export function normalizeAppearanceSettings(raw: unknown): AppearanceSettings {
         ? clampAppearanceWallpaperOverlay(value.wallpaperOverlay)
         : DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay,
     wallpaperMotion: value.wallpaperMotion === 'dynamic' ? 'dynamic' : 'static',
+    motionPreference: isMotionPreference(value.motionPreference)
+      ? value.motionPreference
+      : DEFAULT_APPEARANCE_SETTINGS.motionPreference,
     appIcon: isAppIcon(value.appIcon) ? value.appIcon : DEFAULT_APPEARANCE_SETTINGS.appIcon,
     ...(typeof value.wallpaperBlur === 'number' && Number.isFinite(value.wallpaperBlur)
       ? { wallpaperBlur: clampAppearanceWallpaperBlur(value.wallpaperBlur) }

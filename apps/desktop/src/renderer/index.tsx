@@ -1,4 +1,7 @@
 import { i18nReady } from './i18n';
+import { installMotionPreferenceRuntime } from './lib/motionPreference';
+
+installMotionPreferenceRuntime();
 
 const urlParams = new URLSearchParams(window.location.search);
 const view = urlParams.get('view');

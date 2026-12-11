@@ -6386,11 +6386,11 @@
     "streamFade": {
       "title": "應答動效",
       "label": "字漸現",
-      "hint": "應答中之新文字漸次顯現。闔則徑顯；系統開啟減少動態效果時不啟。",
+      "hint": "應答中之新文字漸次顯現。闔則徑顯；減動之時不啟。",
       "toggleAria": "切換應答文字漸顯之效",
       "runningIndicator": {
         "label": "狀態動畫",
-        "hint": "應答之際，輸入框上方狀態旁之動畫，隨當前步驟易其動作；系統開啟減少動態效果時示靜態之畫。",
+        "hint": "應答之際，輸入框上方狀態旁之動畫，隨當前步驟易其動作；減動之時示靜態之畫。",
         "aria": "擇狀態動畫",
         "options": {
           "sparkle": "閃光",
@@ -6437,6 +6437,17 @@
         "hex": "色碼",
         "custom": "自定之色",
         "customSelected": "自定之色：{{color}}"
+      },
+      "motionPreference": {
+        "label": "介面動效",
+        "hint": "司 Cindy 順從系統減少動態效果與否。擇「恆啟」，雖系統減動，猶存載入與介面動效。",
+        "aria": "擇介面動效偏好",
+        "saveFailed": "未能存介面動效偏好",
+        "options": {
+          "system": "隨系統",
+          "always": "恆啟",
+          "reduce": "減動"
+        }
       }
     },
     "personalization": {

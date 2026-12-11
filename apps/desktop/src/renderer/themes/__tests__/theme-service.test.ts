@@ -65,11 +65,19 @@ describe('ThemeService package decorations', () => {
     expect(selected).toContain('background-color:var(--chat-input-border)');
     expect(selected).toMatch(/-webkit-mask-box-image:url\("data:image\/svg\+xml,[^"]+"\) 12 \/ 12px stretch/);
     const animated = css.split('\n').filter(line => line.includes('animation:'));
-    expect(animated).toHaveLength(2);
-    for (const line of animated) {
-      expect(line.startsWith('@media (prefers-reduced-motion:no-preference){:root:not([data-cindy-reduced-motion="true"]) ')).toBe(true);
+    expect(animated).toHaveLength(4);
+    const mediaAnimated = animated.filter(line => line.startsWith('@media (prefers-reduced-motion:no-preference)'));
+    const alwaysAnimated = animated.filter(line => line.startsWith(':root[data-motion-preference="always"]'));
+    expect(mediaAnimated).toHaveLength(2);
+    expect(alwaysAnimated).toHaveLength(2);
+    for (const line of mediaAnimated) {
+      expect(line.startsWith('@media (prefers-reduced-motion:no-preference){:root:not([data-cindy-reduced-motion="true"]):not([data-motion-preference="reduce"]) ')).toBe(true);
     }
-    expect(animated[1]).toContain('cindy-decor-row-selected-fade 70ms');
+    for (const line of alwaysAnimated) {
+      expect(line.startsWith(':root[data-motion-preference="always"]:not([data-cindy-reduced-motion="true"]) ')).toBe(true);
+    }
+    expect(mediaAnimated[1]).toContain('cindy-decor-row-selected-fade 70ms');
+    expect(alwaysAnimated[1]).toContain('cindy-decor-row-selected-fade 70ms');
     for (const composer of [rule('[data-theme-decor="composer"]'), rule('[data-theme-decor="composer"]:focus-within')]) {
       expect(composer).toContain(encodeURIComponent('stroke="#d7d7d4"'));
       expect(composer).toContain(' 12 / 12px / 0px stretch');

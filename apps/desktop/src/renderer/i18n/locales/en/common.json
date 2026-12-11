@@ -6482,11 +6482,11 @@
     "streamFade": {
       "title": "Reply Animation",
       "label": "Fade In Text",
-      "hint": "New reply text fades in when enabled and appears immediately when disabled. This effect stays off when your system reduces motion.",
+      "hint": "New reply text fades in when enabled and appears immediately when disabled. This effect stays off when motion is reduced.",
       "toggleAria": "Toggle fading in reply text",
       "runningIndicator": {
         "label": "Status Animation",
-        "hint": "The animation beside the status above the composer while Cindy replies. It changes with each step. A still image appears when your system reduces motion.",
+        "hint": "The animation beside the status above the composer while Cindy replies. It changes with each step. A still image appears when motion is reduced.",
         "aria": "Choose status animation",
         "options": {
           "sparkle": "Sparkle",
@@ -6533,6 +6533,17 @@
         "hex": "Hex color",
         "custom": "Custom color",
         "customSelected": "Custom color: {{color}}"
+      },
+      "motionPreference": {
+        "label": "Interface Motion",
+        "hint": "Choose whether Cindy follows your system reduced-motion setting. Choose Always on to keep loading and UI animations even when system Reduce Motion is enabled.",
+        "aria": "Choose interface motion preference",
+        "saveFailed": "Could not save interface motion preference",
+        "options": {
+          "system": "Follow system",
+          "always": "Always on",
+          "reduce": "Reduce motion"
+        }
       }
     },
     "chatEmbedding": {

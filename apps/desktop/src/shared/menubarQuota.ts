@@ -330,6 +330,7 @@ export interface MenubarStrings {
 
 export interface MenubarView {
   presentation?: import('./quotaPanelDesign.js').QuotaPanelDesign;
+  motionPreference?: import('./appearanceSettings.js').MotionPreference;
   locale: string;
   moneySymbol: string;
   taskMoneySymbol?: string;

@@ -6562,11 +6562,11 @@
     "streamFade": {
       "title": "Animation des réponses",
       "label": "Apparition progressive du texte",
-      "hint": "Activé, le texte des nouvelles réponses apparaît en fondu ; désactivé, il s'affiche immédiatement. Cet effet reste désactivé lorsque votre système réduit les animations.",
+      "hint": "Activé, le texte des nouvelles réponses apparaît en fondu ; désactivé, il s’affiche immédiatement. Cet effet reste désactivé lorsque les animations sont réduites.",
       "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses",
       "runningIndicator": {
         "label": "Animation d'état",
-        "hint": "L'animation à côté de l'état, au-dessus de la zone de saisie, pendant que Cindy répond. Elle change à chaque étape. Une image fixe s'affiche lorsque votre système réduit les animations.",
+        "hint": "L’animation à côté de l’état, au-dessus de la zone de saisie, pendant que Cindy répond. Elle change à chaque étape. Une image fixe s’affiche lorsque les animations sont réduites.",
         "aria": "Choisir l'animation d'état",
         "options": {
           "sparkle": "Étincelle",
@@ -6613,6 +6613,17 @@
         "hex": "Code couleur",
         "custom": "Couleur personnalisée",
         "customSelected": "Couleur personnalisée : {{color}}"
+      },
+      "motionPreference": {
+        "label": "Animations de l’interface",
+        "hint": "Choisissez si Cindy suit le réglage système de réduction des animations. Choisissez Toujours actives pour conserver les animations de chargement et d’interface même si le système réduit les animations.",
+        "aria": "Choisir la préférence d’animations de l’interface",
+        "saveFailed": "Impossible d’enregistrer la préférence d’animations",
+        "options": {
+          "system": "Suivre le système",
+          "always": "Toujours actives",
+          "reduce": "Réduire les animations"
+        }
       }
     },
     "chatEmbedding": {

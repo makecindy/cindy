@@ -9,7 +9,7 @@ import { runtimeSettingsSections } from './runtime.js';
 import { pluginSettingsSections } from './plugins.js';
 import { appPreferenceSchema } from '../../shared/appPreferenceControl.js';
 import { z } from 'zod';
-import { APP_ICONS, APPEARANCE_LIMITS, WALLPAPER_IDS } from '../../shared/appearanceSettings.js';
+import { APP_ICONS, APPEARANCE_LIMITS, MOTION_PREFERENCES, WALLPAPER_IDS } from '../../shared/appearanceSettings.js';
 import { createAppSettingsService, type AppSettingsSection } from './service.js';
 import { taskManagementStore } from '../task-management/store.js';
 import { taskArchiveEngine, updateTaskArchiveSettings } from '../task-management/service.js';
@@ -60,6 +60,7 @@ export const appSettingsSections: AppSettingsSection[] = [{
     wallpaperVisibility: numberIn(APPEARANCE_LIMITS.wallpaperVisibility).nullable().optional(),
     wallpaperBlur: numberIn(APPEARANCE_LIMITS.wallpaperBlur).nullable().optional(),
     wallpaperMotion: z.enum(['static', 'dynamic']).optional(),
+    motionPreference: z.enum(MOTION_PREFERENCES).optional(),
     appIcon: z.enum(APP_ICONS).optional(),
   }),
   read: async () => {
