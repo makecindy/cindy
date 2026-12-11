@@ -942,6 +942,7 @@ import { registerLocalThemesIpc } from './local-themes/register';
 import { registerCindyFileIpc } from './cindy-files/register';
 import {
   registerRemoteSshIpc,
+  registerRemoteSshInstallCommandIpc,
   probeRemoteWorkingDirectory,
   disposeRemoteSshPool,
   startAutoConnectHostsBackground,
@@ -1864,8 +1865,8 @@ function installHostClientMode(): boolean {
         if (!peer) throw new Error('[PRECONDITION_FAILED] Review window unavailable');
         return windowReviewStart(event, document, readMemberOwner, args[0], request => ipcProxy.invoke(entry, [{ ...request, peer }], document), () => platformClient?.id);
       }
-      if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:switch-focus'
-        || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
+      if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:project-label'
+        || entry.channel === 'maker:worker:switch-focus' || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
         const pick = entry.channel === 'maker:worker:project-context' ? memberProjectPicks.get(document.signal) : undefined;
         const pickedProject = pick && args[1] === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
           ? pick.root : undefined;
@@ -7648,6 +7649,7 @@ const registerIpcHandlers = () => {
       } catch (err) {
         console.error('[bootstrap-electron] failed to register file-browser IPC', err);
       }
+      registerRemoteSshInstallCommandIpc();
       return;
     }
     setBotConversationConnectionsReader(async (botId) => {
@@ -7761,6 +7763,7 @@ const registerIpcHandlers = () => {
       registerFileBrowserDeviceOp();
       configureProjectDirectoryProbe((...args) => probeRemoteWorkingDirectory(...args));
       registerRemoteSshIpc();
+      registerRemoteSshInstallCommandIpc();
       void startAutoConnectHostsBackground().catch((err) => {
         createLogger('remote-ssh:auto-connect').warn('startAutoConnectHostsBackground threw', {
           error: String(err),

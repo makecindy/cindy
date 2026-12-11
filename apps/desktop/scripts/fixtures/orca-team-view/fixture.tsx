@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 import { ctx, mountPage, forbid, subscription, type UiPageContext } from '../../ui-page/harness';
 import { Button } from '../../../src/renderer/components/ui/button';
-import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
@@ -36,6 +36,8 @@ import { taskAfterTemplateChange } from '../../../src/renderer/features/cc-agent
 import type { WorkerProjectContext, WorkerProjectInfo } from '../../../src/shared/orca-worker-project';
 
 const providerId = 'fixture-codex';
+const favoriteDirectory = '/projects/design-system/packages/ui';
+let favoriteRepository = '/projects/design-system';
 const models = [
   { id: 'fixture-model', name: 'Fixture Model', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' },
   { id: 'fixture-fast', name: 'Fixture Fast', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
@@ -91,7 +93,7 @@ const extraCompanions = Array.from({ length: 14 }, (_, index) => {
 const roleChoices = ['developer', 'reviewer', 'tester', 'researcher'];
 
 function fixtureDevices(scenario: string): readonly WorkerTeamDevice[] {
-  if (scenario === 'local-only' || scenario === 'many-companions') return [];
+  if (scenario === 'local-only' || scenario === 'many-companions' || scenario === 'favorites-local') return [];
   return scenario === 'many' || scenario === 'limit' ? [...remoteDevices, ...moreDevices] : remoteDevices;
 }
 
@@ -130,7 +132,11 @@ function restoreMember(seed: WorkerTeamMemberSeed): WorkerDraftValues {
 
 let submitted: readonly WorkerMemberDraft[] | null = null;
 let requests: readonly CreateWorkerForm[] | null = null;
-Object.assign(window, { orcaTeamView: { submitted: () => submitted, requests: () => requests } });
+Object.assign(window, { orcaTeamView: {
+  submitted: () => submitted,
+  requests: () => requests,
+  moveFavoriteProject: () => { favoriteRepository = favoriteDirectory; },
+} });
 
 function Fixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
@@ -195,6 +201,9 @@ function Fixture({ scenario }: { scenario: string }) {
         roles={roleChoices}
         companions={companions}
         limits={{ activeCount: scenario === 'invalid' ? 6 : 0, softLimit: 5, hardLimit: 8 }}
+        favoritesContext={scenario === 'favorites-local'
+          ? { leadSessionId: 'fixture-lead', leadIsOnCurrentComputer: true, capabilities }
+          : undefined}
         restoreMember={restoreMember}
         changeRole={applyRole}
         validateMember={(values) => {
@@ -340,6 +349,8 @@ const capabilities = {
   effortLevels: ['low', 'high'],
   hasFastMode: false,
   supportsOrcaWorkerPermissionMode: true,
+  supportsOrcaWorkerProject: true,
+  supportsOrcaWorkerDialogue: true,
   permissionModes: [
     { id: 'auto', displayName: 'Auto' },
     { id: 'bypassPermissions', displayName: 'Full access' },
@@ -361,15 +372,25 @@ void mountPage({
     localDb: {
       orcaWorkflows: {
         projectContext: async (_id: string, directory?: string): Promise<WorkerProjectContext | WorkerProjectInfo> =>
-          directory ? { ...leadProject, directory, baseRepo: directory }
+          directory ? { ...leadProject, directory, baseRepo: directory === favoriteDirectory ? favoriteRepository : directory }
             : { recordedDirectory: leadProject.directory, inherited: leadProject, selected: leadProject, dialogue: false, projects },
       },
     },
     getNewMakerWorktreeBranchPreference: async () => null,
     worktreeListBranches: async () => ({ branches: ['main', 'feature/team'] }),
-    showOpenDirectoryDialog: async () => ({ canceled: false, path: '/projects/design-system' }),
+    showOpenDirectoryDialog: async () => ({ canceled: false, path: _ctx.case === 'favorites-local' ? favoriteDirectory : '/projects/design-system' }),
   }),
   render: (ctx) => {
+    if (ctx.case === 'favorites-local') {
+      setDataOwnerGeneration('fixture-favorites');
+      if (!navigator.locks) Object.defineProperty(navigator, 'locks', {
+        value: { request: async <T,>(_name: string, callback: () => T) => callback() },
+      });
+      if (!crypto.randomUUID) {
+        let nextFavoriteId = 0;
+        Object.defineProperty(crypto, 'randomUUID', { value: () => `fixture-favorite-${++nextFavoriteId}` });
+      }
+    }
     const owner = getDataOwnerGeneration();
     commitProvidersSnapshot(beginProvidersRefresh(), {
       dataOwnerId: owner.dataOwnerId,
