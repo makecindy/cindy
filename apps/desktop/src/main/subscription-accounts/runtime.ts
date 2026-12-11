@@ -1604,10 +1604,7 @@ export function readCachedSubscriptionPoolUsage(
   return accountUsage(cached.usage).usage ?? null;
 }
 
-export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
-  const ref = resolveSubscriptionPoolProvider(providerId);
-  return ref ? readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId : undefined;
-}
+export { readSessionBoundSubscriptionAccount } from './taskAccount.js';
 
 export async function bindSessionSubscriptionAccount(
   sessionId: string,

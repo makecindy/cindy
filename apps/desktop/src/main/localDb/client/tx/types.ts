@@ -29,6 +29,7 @@ export type DbTxName =
   | 'orca.upsertWorker'
   | 'orca.updateWorkerIdentity'
   | 'orca.markMemberRole'
+  | 'orca.promoteSideChatLead'
   | 'orca.setWorkerFocus'
   | 'orca.removeWorker'
   | 'orca.cancelStaleTeams'
@@ -356,6 +357,7 @@ export interface SessionAgentSwitchFallbackArgs {
 }
 
 export interface ContextRebuildArgs {
+  manualAcp?: { sdkSessionId: string | null };
   sessionId: string;
   markerId: string;
   markerClientId: string;
@@ -774,6 +776,7 @@ export interface BotGroupsDeleteArgs {
 
 export interface BotGroupsArchiveLanesArgs {
   routeKey: string;
+  routeKeyPrefix?: string | null;
   botIds: string[] | null;
   now: number;
 }
@@ -1271,6 +1274,7 @@ export type DbTxArgsByName = {
   'orca.upsertWorker': OrcaUpsertWorkerArgs;
   'orca.updateWorkerIdentity': import('../../worker/opHandlers/orcaMemberTx.js').OrcaIdentityWrite;
   'orca.markMemberRole': { sessionId: string; role: 'lead' | 'worker' };
+  'orca.promoteSideChatLead': { sessionId: string; teamId: string; workerId: string };
   'orca.setWorkerFocus': OrcaSetWorkerFocusArgs;
   'orca.removeWorker': OrcaRemoveWorkerArgs;
   'orca.cancelStaleTeams': OrcaCancelStaleTeamsArgs;
@@ -1390,6 +1394,7 @@ export type DbTxResultByName = {
   'orca.upsertWorker': undefined;
   'orca.updateWorkerIdentity': ReturnType<typeof import('../../worker/opHandlers/orcaMemberTx.js').updateOrcaIdentity>;
   'orca.markMemberRole': { changed: boolean; lead: string };
+  'orca.promoteSideChatLead': { parentSessionId: string | null } | undefined;
   'orca.setWorkerFocus': undefined;
   'orca.removeWorker': string | null;
   'orca.cancelStaleTeams': undefined;
@@ -1411,7 +1416,7 @@ export type DbTxResultByName = {
   } | null;
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
-  'context.rebuild': undefined;
+  'context.rebuild': { updatedAt: number; reused?: true } | undefined;
   'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };

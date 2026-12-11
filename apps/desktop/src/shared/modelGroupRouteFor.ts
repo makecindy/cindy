@@ -6,7 +6,7 @@ import {
   type ModelGroupRoute,
   type ModelGroupSelection,
   type ModelGroupsConfig,
-} from '../../shared/modelGroups.js';
+} from './modelGroups.js';
 
 interface LocalTime { hour: number; day: number }
 

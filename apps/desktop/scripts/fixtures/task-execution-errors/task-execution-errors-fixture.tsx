@@ -24,6 +24,11 @@ function Fixture({ kind }: { kind: string }) {
         <ErrorBanner error="LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable"
           agentKind="pi" inputNotDispatched retryText="Continue the moved task"
           onRetry={() => setRetryCount(value => value + 1)} />
+      ) : kind === 'plugin-resume-timeout' ? (
+        <ErrorBanner error="LAZY_CREATE_FAILED: [PLUGIN_ENGINE_RESUME_TIMEOUT] ACP session/load did not answer within 60000 ms"
+          agentKind="acp" queuedSendRecovery inputNotDispatched retryText="Original queued message"
+          getRecoveryClientId={() => 'original-client'}
+          onRetry={(text, id) => { if (text === 'Original queued message' && id === 'original-client') setRetryCount(value => value + 1); }} />
       ) : kind === 'unsent-recovery' || kind === 'started-recovery' ? (
         <ErrorBanner error="[REHYDRATE_FAILED] Could not complete the project operation."
           agentKind="codex" inputNotDispatched={kind === 'unsent-recovery'} retryText="Original queued message"

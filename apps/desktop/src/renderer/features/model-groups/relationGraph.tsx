@@ -197,6 +197,7 @@ export interface MapEdge {
   off?: boolean;
   unavailable?: string;
   back?: boolean;
+  creditsManagedByPool?: true;
   scopedMembers?: readonly string[];
   scopedMemberAccounts?: Readonly<Record<string, readonly string[]>>;
 }
@@ -569,7 +570,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const soon = account && !account.paused ? accountResetSoon(account, now, model, options) : null;
       return soon ? { resetSoon: [{ key: '', name, ...soon }] } : {};
     };
-    const leaf = (from: string, key: string, make: () => Omit<MapNode, 'id' | 'kind'>, paused: boolean, unavailable?: string): MapNode => {
+    const leaf = (from: string, key: string, make: () => Omit<MapNode, 'id' | 'kind'>, paused: boolean, unavailable?: string, creditsManagedByPool?: true): MapNode => {
       let node = accounts.get(key);
       if (!node) {
         const made = make();
@@ -578,7 +579,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         node = { id, kind: 'account', ...made, ...(poolMembers ? { poolMembers } : {}), icon: made.icon ?? <UserRound size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> };
         accounts.set(key, node);
       }
-      list.push({ from, to: node.id, off: paused, unavailable });
+      list.push({ from, to: node.id, off: paused, unavailable, ...(creditsManagedByPool ? { creditsManagedByPool } : {}) });
       return node;
     };
     const addAccounts = (from: string, providerId: string, providerName: string, only?: ReadonlyMap<string, boolean>, allOff = false): Landing => {
@@ -592,7 +593,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ? input.availability.source({ providerId, accountId: account.id }) ?? (account.paused ? t('settings.remoteControl.v2.providers.status.paused') : undefined)
           : undefined;
         const node = leaf(from, `${providerId}\u0000${account.id}`, accountCell(providerId, providerName, account, index),
-          routeOff || account.paused, reason ?? undefined);
+          routeOff || account.paused, reason ?? undefined, !only ? true : undefined);
         if (node.left != null) read = true;
       });
       return { drawn: true, read };

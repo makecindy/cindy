@@ -855,7 +855,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const actFromSettings: typeof chat.act = async (action, input) => {
     const captured = currentHideScope;
     const receipt = await chat.act(action, input);
-    if (action === 'hide' || action === 'leave') leaveCurrentChat(captured);
+    if (action === 'hide' || action === 'leave' || action === 'dissolve') leaveCurrentChat(captured);
     return receipt;
   };
   const removeFromList = async () => {
@@ -1008,6 +1008,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         ...(threadRootId && !topicMode && input.alsoSendToMain ? { alsoSendToMain: true } : {}),
         ...(input.division ? { division: true } : {}),
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+        ...(input.pendingUploads?.length ? { pendingUploads: input.pendingUploads } : {}),
+        ...(input.attachmentOrder ? { attachmentOrder: input.attachmentOrder } : {}),
+        ...(input.onUploadsCommitted ? { onUploadsCommitted: input.onUploadsCommitted } : {}),
       });
       if (separate) showLatestWindow();
       else if (candidateStart !== null) {
@@ -1577,7 +1580,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
         canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
           : chat.state.kind === 'ready' && chat.state.group.round.speakers.some(speaker => canStopBotGroupSpeaker(group, speaker))))} running={!threadRootId && group.round.status === 'running'} planState={threadRootId || group.independentReplies || chat.server ? null : botGroupComposerPlanState(openBotGroupPlan(group), group.replyMode)}
-        attachmentsSupported={group.supportsAttachments === true} uploadAttachment={chat.uploadAttachment} onSend={send} onStop={stop} />
+        attachmentsSupported={group.supportsAttachments === true} supportsOutboxUploadHandoff={chat.server === true} uploadAttachment={chat.uploadAttachment} onSend={send} onStop={stop} />
       </View>) : <Text style={styles.offline} testID="botGroup.executionUnavailable">{t('groupChat.server.cloudReadOnly')}</Text>}
       {Platform.OS === 'ios' ? <DockKeyboardBottomSpacer restingBottom={insets.bottom}
         keyboardGap={0} /> : null}

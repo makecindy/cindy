@@ -149,6 +149,10 @@ const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ?
 
 export const HOST_IPC_ENTRIES: readonly HostIpcEntry[] = Object.values(HOST_IPC_FAMILIES).flat().sort(byChannel);
 
+export function isSavedSettingsRead(channel: string): boolean {
+  return HOST_IPC_FAMILIES['saved-settings'].some(entry => entry.channel === channel);
+}
+
 export function findHostIpcEntry(channel: string, entries = HOST_IPC_ENTRIES): HostIpcEntry | undefined {
   return entries.find((entry) => entry.channel === channel);
 }

@@ -37,6 +37,7 @@ export interface PreRunHookStdinPayload {
 }
 
 export interface PreRunHookInput {
+  assertCurrent?: () => void;
   command: string;
   timeoutMs?: number;
   cwd?: string;
@@ -390,6 +391,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   });
   if (input.signal?.aborted) return abortedResult();
 
+  input.assertCurrent?.();
   const resolved = resolveHookCommand(input.command);
   const env = input.env ?? process.env;
   const legacy = usesLegacyNode(input.command);
@@ -433,7 +435,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     };
   }
 
-  return new Promise<PreRunHookResult>((resolve) => {
+  return new Promise<PreRunHookResult>((resolve, reject) => {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -537,6 +539,15 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let spawnErrorPending = false;
     const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
+      try {
+        input.assertCurrent?.();
+      } catch (error) {
+        settled = true;
+        cancelTimeout();
+        input.signal?.removeEventListener('abort', onAbort);
+        reject(error);
+        return;
+      }
       try {
         if (legacy && !resolvedEnv.executable) throw new Error('xdt-node requires a Node executable on PATH');
         const nodeScriptEnv = webhookHealthy

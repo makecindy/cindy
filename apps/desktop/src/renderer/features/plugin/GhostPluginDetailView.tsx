@@ -99,6 +99,7 @@ interface GhostPluginDetailViewProps {
   remote?: boolean;
   remoteFileUpdate?: boolean;
   ghost: InstalledGhost | null;
+  onSettingsRevealed?: () => void;
   sharePluginId?: string;
   detail: GhostPluginDetail;
   marketItem?: PluginMarketItem | null;
@@ -144,6 +145,7 @@ export function GhostPluginDetailView({
   remoteFileUpdate = false,
   remoteConfiguration,
   ghost,
+  onSettingsRevealed,
   sharePluginId,
   detail,
   panelStatus,
@@ -177,14 +179,24 @@ export function GhostPluginDetailView({
   onIconLoadError,
 }: GhostPluginDetailViewProps) {
   const { t, i18n } = useTranslation();
+  const settingsSection = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const section = settingsSection.current;
+    if (!onSettingsRevealed || !section) return;
+    section.scrollIntoView({ block: 'start' });
+    section.focus({ preventScroll: true });
+    onSettingsRevealed();
+  }, [onSettingsRevealed]);
   const uiLanguage = i18n.resolvedLanguage ?? i18n.language;
   const presentationOrigin = marketItem ? pluginPresentationOrigin(marketItem) : detail.origin;
   const organizationAdopted = marketItem ? isOrganizationAdoptedPlugin(marketItem) : detail.organizationAdopted === true;
   const publisherKind = marketItem?.sourceType === 'server' && marketItem.scope === 'public'
     ? marketItem.publisherKind : detail.publisherKind;
-  const installationLabel = detail.installationLabelKey
+  const byokManagedLabel = detail.byokManagedBy ? t('newChat.pluginEngines.byokEnterpriseManaged') : undefined;
+  const byokProviderNames = detail.byokManagedBy?.join(' · ');
+  const installationLabel = byokManagedLabel ?? (detail.installationLabelKey
     ? t(`settings.ghosts.detail.${detail.installationLabelKey}`, { name: detail.installationNamespace })
-    : undefined;
+    : undefined);
   const updateProgress = usePluginInstallProgress(remote ? null : marketItem?.pluginId);
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateLabel =
@@ -224,7 +236,7 @@ export function GhostPluginDetailView({
     detail.hasTaskPreferences ||
     remoteUseEngines.length > 0;
   const summary = ghostPluginSummary(detail.description, detail.ghostId);
-  const localUpdateAvailable = (!remote || remoteFileUpdate) && ghost?.publishingSource?.kind !== 'public-market';
+  const localUpdateAvailable = !detail.byokManagedBy && (!remote || remoteFileUpdate) && ghost?.publishingSource?.kind !== 'public-market';
   const hasAdditionalActions = localUpdateAvailable || onExport !== undefined;
   const { readme } = usePluginReadme(
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
@@ -325,7 +337,7 @@ export function GhostPluginDetailView({
               {hasAdditionalActions ? (
                 <DropdownMenuSeparator />
               ) : null}
-              <DropdownMenuItem
+              {!detail.byokManagedBy && <DropdownMenuItem
                 onSelect={onUninstall}
                 disabled={updateBusy}
                 variant="danger"
@@ -333,7 +345,7 @@ export function GhostPluginDetailView({
               >
                 <Trash2 size={15} aria-hidden="true" />
                 {t('settings.ghosts.uninstall')}
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         </>}
@@ -347,7 +359,7 @@ export function GhostPluginDetailView({
           fallbackFacts={{
             permissionCount: permissionFacts.length,
             toolCount: detail.tools.length,
-            source: presentationOrigin ? t(`settings.ghosts.page.origin.${presentationOrigin}`) : undefined,
+            source: byokManagedLabel ?? (presentationOrigin ? t(`settings.ghosts.page.origin.${presentationOrigin}`) : undefined),
           }}
           author={detail.author}
           version={detail.version}
@@ -355,11 +367,20 @@ export function GhostPluginDetailView({
           origin={presentationOrigin}
           publisherKind={publisherKind}
           organizationAdopted={organizationAdopted}
+          byokManaged={Boolean(detail.byokManagedBy)}
           installationPending={installationPending}
           versionLabel={updateVersion ? 'installed' : 'current'}
           iconDataUrl={detail.iconDataUrl}
           onIconLoadError={onIconLoadError}
-          sourceNotice={marketItem && marketItem.sourceType !== 'server' ? (
+          sourceNotice={byokProviderNames ? (
+            <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+              <span>{t('newChat.pluginEngines.byokManagedInstallation')}</span> · <span>{t('newChat.pluginEngines.byokManaged', { name: byokProviderNames })}</span>
+            </p>
+          ) : !remote && !detail.byokManagedBy && detail.byokBindingRequired ? (
+            <p className="mt-3 text-13 leading-[1.54] text-[var(--text-secondary)]">
+              {t('newChat.pluginEngines.byokBindingRequired')}
+            </p>
+          ) : !detail.byokManagedBy && marketItem && marketItem.sourceType !== 'server' ? (
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               {t('settings.ghosts.installConsent.customMarketSourceNotice')}
             </p>
@@ -537,21 +558,23 @@ export function GhostPluginDetailView({
               ) : null}
               {detail.hasSettingsUi ? (
                 ghost ? (
-                  <GhostSettingsWebview
-                    reloadKey={githubConnectionVersion}
-                    account={
-                      hasGithubConnection ? (
-                        <GithubAccountCard
-                          pluginSettings
-                          includeEvents={ghost.manifest.id === 'cindy-github' && ghost.namespace === null}
-                          onConnected={() => setGithubConnectionVersion((version) => version + 1)}
-                        />
-                      ) : undefined
-                    }
-                    ghost={ghost}
-                    title={t('settings.ghosts.detail.settingsTitle', { name: detail.name })}
-                    appearance="plugin"
-                  />
+                  <div ref={settingsSection} tabIndex={-1}>
+                    <GhostSettingsWebview
+                      reloadKey={githubConnectionVersion}
+                      account={
+                        hasGithubConnection ? (
+                          <GithubAccountCard
+                            pluginSettings
+                            includeEvents={ghost.manifest.id === 'cindy-github' && ghost.namespace === null}
+                            onConnected={() => setGithubConnectionVersion((version) => version + 1)}
+                          />
+                        ) : undefined
+                      }
+                      ghost={ghost}
+                      title={t('settings.ghosts.detail.settingsTitle', { name: detail.name })}
+                      appearance="plugin"
+                    />
+                  </div>
                 ) : (
                   <div
                     className={cn(
@@ -692,7 +715,7 @@ export function GhostPluginDetailView({
             marketItem={marketItem}
             panelStatus={panelStatus}
             installationLabel={installationLabel}
-            publisherDescription={<PluginPublisherDescription origin={presentationOrigin} kind={publisherKind} organizationAdopted={organizationAdopted} />}
+            publisherDescription={!detail.byokManagedBy && <PluginPublisherDescription origin={presentationOrigin} kind={publisherKind} organizationAdopted={organizationAdopted} />}
           />
         </PluginDetailRecord>
         {!remote && !needsReapproval && !ghost?.retirement ? (

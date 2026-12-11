@@ -32,6 +32,10 @@ export function isUnverifiedWorktree(preflight: WorktreeRemovalPreflight): boole
   return preflight === 'timed-out' || preflight === 'unknown';
 }
 
+export function archivesWithoutWorktreeNotice(preflight: WorktreeRemovalPreflight): boolean {
+  return preflight === 'clean' || preflight === 'timed-out';
+}
+
 export type DeleteWorktreeWarningKey =
   | 'ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning'
   | 'ccAgent.sidebar.confirmDelete.gitOperationWorktreeWarning'
@@ -150,6 +154,7 @@ export interface WorktreeRemovalSummary {
 
 export async function summarizeWorktreesForRemoval(
   targets: readonly WorktreeRemovalTarget[],
+  action: 'archive' | 'delete',
 ): Promise<WorktreeRemovalSummary> {
   const results = await Promise.all(
     targets.map((target) =>
@@ -164,7 +169,7 @@ export async function summarizeWorktreesForRemoval(
       gitOperationCount += 1;
     } else if (isDirtyWorktree(preflight)) {
       dirtyCount += 1;
-    } else if (isUnverifiedWorktree(preflight)) {
+    } else if (action === 'archive' ? !archivesWithoutWorktreeNotice(preflight) : isUnverifiedWorktree(preflight)) {
       unverifiedCount += 1;
     }
   }
@@ -174,6 +179,6 @@ export async function summarizeWorktreesForRemoval(
 export async function countDirtyWorktreesForRemoval(
   targets: readonly WorktreeRemovalTarget[],
 ): Promise<number> {
-  const { dirtyCount, gitOperationCount } = await summarizeWorktreesForRemoval(targets);
+  const { dirtyCount, gitOperationCount } = await summarizeWorktreesForRemoval(targets, 'delete');
   return dirtyCount + gitOperationCount;
 }
