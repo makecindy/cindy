@@ -3999,6 +3999,7 @@
         "imported": "已納之差事",
         "sourceError": "{{name}} 之記錄讀之未成"
       },
+      "directoryUnconfirmed": "目錄存否未明",
       "missingDir": "原卷匣已不存",
       "groupTasks_other": "差事 {{count}}",
       "dialogue": "言談",
