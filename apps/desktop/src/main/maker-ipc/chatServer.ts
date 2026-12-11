@@ -1,3 +1,5 @@
+import { createCloudGroupRooms } from './cloudGroupRoomsCore.js';
+import { createGroupThreadWrites } from './groupThreadWritesCore.js';
 import { createChatMessageEdits } from './chatMessageEditCore.js';
 import { hiddenChatGroupsAction, runHiddenChatGroups } from './hiddenChatGroupsCore.js';
 import { createGroupAssistantSessionIdsLookup } from './groupAssistantSessionIdsCore.js';
@@ -5,7 +7,7 @@ import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
   attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupAvatarUrl, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatOperationId as operationId, chatMediaNames, createChatGroupProjection, displayText,
-  createChatGroupManagement, groupActionInput, groupCreateInput, groupMembersInput, groupUpdateInput,
+  createChatGroupManagement, groupActionInput,
   isGroupRoom, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
   readChatMessages, readChatRooms, readChatSnapshot, type Actor, type Member, type Message, type Room, type Snapshot,
 } from './chatServerGroupCore.js';
@@ -53,7 +55,7 @@ import {
 } from './chatThreadIndexCache.js';
 import { createChatGroupQuote } from './chatGroupQuote.js';
 import { projectChatServerPlan } from './chatGroupPlanView.js';
-import { CHAT_SEND_RATE_LIMIT_FALLBACK_MS, createChatGroupSend } from './chatGroupSend.js';
+import { createChatGroupSend } from './chatGroupSend.js';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { notificationPreview } from '../notificationPreview.js';
@@ -75,7 +77,7 @@ import {
   botGroupMessageSummaryText, readBotGroupCapabilityNotice, readBotGroupAssistantNotice,
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
-import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupPreparedAttachments, BotGroupStepSettledEvent } from './botGroupChatService.js';
+import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupStepSettledEvent } from './botGroupChatService.js';
 import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, readBotGroupListMessagePage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
@@ -87,7 +89,7 @@ import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-hi
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
 import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
-import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
+import { readGroupRepository } from '../../shared/botGroupChat.js';
 import { createChatExecutionCore, type Execution, type RoomExecution, type ServerPlan } from './chatExecutionCore.js';
 import { captureGroupTaskReturn } from './groupTaskReturn.js';
 import { isPermanentMediaDownloadFailure } from './chatServerMediaCore.js';
@@ -267,7 +269,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     return entry.page;
   };
-  const createWaits = new Set<() => void>();
   let actors: Actor[] = [];
   let selfId = '';
   const histories = new Map<string, ChatHistory>();
@@ -2239,14 +2240,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     return Number(before);
   }
-  async function threadFollowing(roomId: string, rootId: string, next?: boolean): Promise<boolean | undefined> {
+  async function threadFollowing(roomId: string, rootId: string): Promise<boolean | undefined> {
     const s = await recentSnapshot(roomId);
     if (!s.reads) return undefined;
     const read = s.reads.find(entry => entry.thread_key === rootId);
-    if (next === undefined) return read?.following === true;
-    const written = await writeReadState<{ following: boolean }>(roomId, {
-      operationId: randomUUID(), threadRootId: rootId, readSeq: read?.read_seq ?? '0', following: next });
-    return written.following;
+    return read?.following === true;
   }
   function hiddenNoticePageBoundary(page: readonly Message[], visibleCount: number) {
     if (page.length === visibleCount) return {};
@@ -2789,12 +2787,28 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!parsed.success) throw new Error('CHAT_RESPONSE_INVALID');
     return parsed.data;
   }
-  interface ThreadPost {
-    body: { operationId: string; threadRootId: string; content: ChatContentBlock[]; mentions: string[]; mentionAudience?: Message['mentionAudience'] };
-    prepared?: BotGroupPreparedAttachments;
-  }
-  const postedThreads = new Map<string, ThreadPost>();
-  const commitThreadPost = (post: ThreadPost) => { post.prepared?.commit(); post.prepared = undefined; };
+  const cloudRooms = createCloudGroupRooms({
+    register, beginUpgrade, keptLocal, groupManagement, current, subscribe, changed, resolveGroup, groupSnapshot,
+    workspaces, managementActor, api, autoContinuePlans,
+    supportsGroupProject: () => supportsGroupProject, supportsGroupProjectGit: () => supportsGroupProjectGit,
+    get validateProjectDir() { return deps.validateProjectDir; },
+    get repositoriesOfFolder() { return deps.repositoriesOfFolder; }, log: deps.log,
+    forget(room, alias) {
+      resolvedGroups.delete(alias);
+      displayHistory.forget(room); displayHistory.forget(alias);
+      forgetRoomThreadIndex(room); forgetRoomThreadIndex(alias);
+      groupSend.forgetRoom(room);
+    },
+  });
+  const threadWrites = createGroupThreadWrites({
+    self: () => selfId, groupRoom, resolveGroup, recentSnapshot,
+    replySnapshot: room => verifiedGroups.has(room) ? reusableSnapshot(room) : groupSnapshot(room),
+    cachedSnapshot: room => snapshots.get(room)?.value, history, readMessage, publishMessages, api, writeReadState,
+    publicMemberName, attachmentName, changed, mentionIds, namedBroadcastMentions,
+    caps: () => ({ supportsMemberMentionAll, supportsMentionAudiences, independentReplies }),
+    get prepareAttachments() { return deps.prepareAttachments; },
+    upload: (...args) => media.upload(...args),
+  });
   const chatServer: ChatServerApi = {
     hiddenGroups: input => result(async () => {
       const action = hiddenChatGroupsAction.parse(input);
@@ -3084,97 +3098,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         nextBefore: typeof page.nextBefore === 'string' && page.nextBefore.length > 0 ? page.nextBefore : null,
       };
     }),
-    followThread: input => result(async () => {
-      const i = z.object({ groupId: id, rootId: id, following: z.boolean() }).strict().parse(input);
-      const room = await groupRoom(i.groupId);
-      const following = await threadFollowing(room, i.rootId, i.following);
-      if (following === undefined) throw new Error('CHAT_UNAVAILABLE');
-      return { following };
-    }),
+    followThread: input => result(() => threadWrites.followThread(input)),
     editMessage: edits.editMessage,
-    shareToMain: input => result(async () => {
-      const i = z.object({ groupId: id, messageId: id }).strict().parse(input);
-      const room = await groupRoom(i.groupId);
-      const known = history()?.committedSnapshot<Snapshot>(room) ?? snapshots.get(room)?.value;
-      if (known?.room.chat_mode === 'topic') throw new Error('THREAD_SHARE_FORBIDDEN');
-      const membersRead = known ? Promise.resolve(known.members) : api<Member[]>(`/conversations/${room}/members`);
-      membersRead.catch(() => undefined);
-      const reusable = history()?.hasFreshMessages(room);
-      const liveSource = reusable ? known?.messages.find(message => message.id === i.messageId) : undefined;
-      const source = liveSource ?? await readMessage(room, i.messageId);
-      if (!source || !isShareableThreadReply(source)) throw new Error('SHARE_UNAVAILABLE');
-      const members = await membersRead;
-      const author = members.find(member => member.id === source.authorId);
-      const card = buildBotGroupThreadShareCard({ messageId: source.id, threadRootId: source.threadRootId!,
-        authorName: author ? publicMemberName(author, members) : source.author.name,
-        text: threadPreviewText(source) || threadPreviewAttachments(source, attachmentName).map(file => file.name).join(', ') });
-      try {
-        const posted = await api<{ id: string }>(`/conversations/${room}/messages`, 'POST', {
-          operationId: botGroupThreadShareOperationId(source.id), content: [card],
-          mentions: [selfId],
-        });
-        const generation = history()?.generation(room);
-        void readMessage(room, posted.id).then(message => {
-          if (message && generation && history()?.generation(room) === generation) return publishMessages(room, [message], [source]);
-        }).catch(() => undefined);
-        changed(room); return { messageId: posted.id, alreadyShared: false };
-      } catch (error) {
-        if (error instanceof ChatResponseError && error.message === 'OPERATION_CONFLICT') { changed(room); return { messageId: null, alreadyShared: true }; }
-        throw error;
-      }
-    }),
-    reply: input => result(async () => {
-      const i = z.object({ groupId: id, rootId: id, text: z.string().trim().max(8000), clientId: operationId,
-        mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
-        attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
-      }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
-      i.groupId = await resolveGroup(i.groupId);
-      const key = JSON.stringify(i);
-      let post = postedThreads.get(key);
-      const snapshot = verifiedGroups.has(i.groupId) ? reusableSnapshot(i.groupId) : await groupSnapshot(i.groupId);
-      if (!post && i.mentions.all && supportsMemberMentionAll) {
-        const snap = await recentSnapshot(i.groupId);
-        const selfMember = snap.members.find(m => m.id === selfId);
-        if (!snap.room.allow_member_mention_all && !['owner', 'admin'].includes(selfMember?.role ?? '')) throw new Error('ALL_HUMANS_MENTION_FORBIDDEN');
-      }
-      if (!post && i.mentions.allBots
-        && (!supportsMentionAudiences || !(await recentSnapshot(i.groupId)).room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
-      const recipients = post?.body.mentions ?? await mentionIds(i.groupId, i.mentions, i.rootId, snapshot?.room);
-      const prepared = !post && i.attachments?.length
-        ? await deps.prepareAttachments?.({ groupId: i.groupId, attachments: i.attachments }) : undefined;
-      if (!post && i.attachments?.length && (!prepared || !prepared.ok)) {
-        throw new Error(prepared && !prepared.ok && prepared.errorCode !== 'INVALID_PARAMS' ? prepared.errorCode : 'INVALID_ATTACHMENT');
-      }
-      let posted: { id: string };
-      try {
-        if (!post) {
-          const uploaded = prepared?.ok ? await media.upload(i.groupId, i.clientId, prepared.attachments, selfId) : [];
-          post = { body: { operationId: i.clientId, threadRootId: i.rootId,
-            ...(independentReplies ? { independentReplies: true } : {}),
-            content: [...(i.text ? [{ type: 'text', text: i.text }] : []), ...uploaded], mentions: recipients,
-            ...namedBroadcastMentions(i.mentions, recipients),
-            ...(supportsMentionAudiences && botGroupMentionAudience(i.mentions) ? { mentionAudience: botGroupMentionAudience(i.mentions) } : {}) },
-            prepared: prepared?.ok ? prepared : undefined };
-          postedThreads.set(key, post);
-          if (postedThreads.size > 128) {
-            const oldest = postedThreads.keys().next().value!;
-            commitThreadPost(postedThreads.get(oldest)!);
-            postedThreads.delete(oldest);
-          }
-        }
-        posted = await api<{ id: string }>(`/conversations/${i.groupId}/messages`, 'POST', post.body);
-      } catch (error) {
-        if (!post || (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
-          const rejected = post ? post.prepared : prepared?.ok ? prepared : undefined;
-          await rejected?.discard();
-          if (post) post.prepared = undefined;
-          postedThreads.delete(key);
-        }
-        throw error;
-      }
-      commitThreadPost(post);
-      changed(i.groupId); return { messageId: posted.id };
-    }),
+    shareToMain: input => result(() => threadWrites.shareToMain(input)),
+    reply: input => result(() => threadWrites.reply(input)),
     react: input => result(async () => {
       const i = z.object({ groupId: id, messageId: id, emoji: z.string().min(1).max(128), present: z.boolean() }).parse(input);
       i.groupId = await groupRoom(i.groupId);
@@ -3511,23 +3438,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const retryAt = error instanceof SnapshotReadDeferred ? error.retryAt : rateLimitDeadline(error, SNAPSHOT_RATE_LIMIT_FALLBACK_MS);
       return { ...chatGroupFailure(error), ...(retryAt ? { retryAt } : {}) };
     }),
-    createGroup: input => safe(async () => {
-      const i = groupCreateInput.parse(input); await register('foreground'); beginUpgrade();
-      if (i.botIds.some(keptLocal)) throw new Error('TEAMMATE_KEPT_LOCAL');
-      const create = groupManagement.prepareCreate(i);
-      const room = await create().catch(async error => {
-        const deadline = rateLimitDeadline(error, CHAT_SEND_RATE_LIMIT_FALLBACK_MS);
-        if (!deadline || deadline - Date.now() > 120_000 || !current()) throw error;
-        await new Promise<void>(resolve => {
-          const finish = () => { clearTimeout(timer); createWaits.delete(finish); resolve(); };
-          const timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
-          createWaits.add(finish);
-        });
-        if (!current()) throw new Error('OWNER_CHANGED');
-        return create();
-      });
-      subscribe(room.id); changed(room.id); return { ok: true as const, groupId: room.id };
-    }),
+    createGroup: input => safe(() => cloudRooms.createGroup(input)),
     sendMessage: (input, origin) => {
       if (!current()) return Promise.resolve(chatGroupFailure(new Error('OWNER_CHANGED')));
       const identity = z.object({ conversationKind: z.literal('direct').optional(), groupId: id, clientId: z.string().min(1).max(200), text: z.string(),
@@ -3549,50 +3460,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       pendingSends.set(key, attempt);
       return attempt;
     },
-    updateGroup: input => safe(async () => {
-      const i = groupUpdateInput.parse(input);
-      i.groupId = await resolveGroup(i.groupId);
-      if (i.autoContinue !== undefined) workspaces().save(i.groupId, { projectDir: null, plans: {}, ...workspaces().read(i.groupId), autoContinue: i.autoContinue });
-      if (i.organizerBotId) await register('foreground');
-      const s = await groupSnapshot(i.groupId);
-      let projectDir = i.projectDir;
-      if (projectDir) {
-        const checked = await deps.validateProjectDir?.(projectDir);
-        if (!checked?.ok) {
-          if (checked?.errorCode === 'PROJECT_NOT_REGISTERED')
-            return { ok: false as const, errorCode: 'PROJECT_NOT_REGISTERED' as const, message: checked.message };
-          throw new Error('INVALID_DIRECTORY');
-        }
-        projectDir = checked.dir;
-      }
-      const updateSettings = groupManagement.prepareUpdate(i);
-      if (i.repository !== undefined && !supportsGroupProject) throw new Error('CHAT_UNAVAILABLE');
-      const project = i.repository === undefined ? undefined : i.repository ? parseGroupRepository(i.repository) : null;
-      if (project === null && i.repository) throw new Error('INVALID_REPOSITORY');
-      if (project?.kind === 'git' && !supportsGroupProjectGit) throw new Error('REPOSITORY_HOST_UNSUPPORTED');
-      await updateSettings(s, project);
-      if (projectDir !== undefined) workspaces().save(i.groupId, { ...workspaces().read(i.groupId) ?? { plans: {} }, projectDir });
-      let folderRepository: { repo: string; filled: boolean } | undefined;
-      if (projectDir && project === undefined && supportsGroupProject) {
-        const repos = (await deps.repositoriesOfFolder?.(projectDir).catch(() => []) ?? [])
-          .filter(repo => repo.kind === 'github' || supportsGroupProjectGit);
-        const current = readGroupRepository(s.room.project);
-        const manager = managementActor(s);
-        if (repos[0] && !current && manager) {
-          const filled = await api(`/conversations/${i.groupId}`, 'PATCH', { operationId: randomUUID(), expectedRevision: s.room.revision,
-            project: repos[0] }, manager).then(() => true, error => {
-            deps.log?.warn('Group repository was not filled in from the chosen folder', { groupId: i.groupId, ...chatErrorDiagnostic(error) });
-            return false;
-          });
-          if (filled) folderRepository = { repo: groupRepositoryLabel(repos[0]), filled: true };
-        } else if (repos[0] && current && !repos.some(repo => groupRepositoryKey(repo) === groupRepositoryKey(current))) {
-          folderRepository = { repo: groupRepositoryLabel(repos[0]), filled: false };
-        }
-      }
-      changed(i.groupId);
-      if (i.autoContinue) autoContinuePlans(i.groupId);
-      return { ok: true as const, ...(folderRepository ? { folderRepository } : {}) };
-    }),
+    updateGroup: input => safe(() => cloudRooms.updateGroup(input)),
     stopRound: (roomId, scopeInput) => safe(async () => {
       await edits.beforeStop(roomId, scopeInput);
       return executionCore.stopRound(roomId, scopeInput);
@@ -3607,33 +3475,20 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       },
       members: roomId => api<Member[]>(`/conversations/${roomId}/members`),
     }, taskId, openerTaskId, botId),
-    setMembers: input => safe(async () => {
-      const parsed = groupMembersInput.parse(input);
-      const i = { ...parsed, botIds: parsed.botIds.filter(botId => !keptLocal(botId)) };
-      const room = await resolveGroup(i.groupId); await register('foreground'); const s = await groupSnapshot(room);
-      await groupManagement.setMembers(room, s, i);
-      changed(room); return { ok: true as const };
-    }),
-    deleteGroup: groupId => safe(async () => {
-      const room = await resolveGroup(id.parse(groupId)); const s = await groupSnapshot(room);
-      await groupManagement.delete(room, s);
-      resolvedGroups.delete(id.parse(groupId));
-      displayHistory.forget(room); displayHistory.forget(id.parse(groupId)); forgetRoomThreadIndex(room); forgetRoomThreadIndex(id.parse(groupId)); groupSend.forgetRoom(room);
-      changed(room); return { ok: true as const };
-    }),
+    setMembers: input => safe(() => cloudRooms.setMembers(input)),
+    deleteGroup: groupId => safe(() => cloudRooms.deleteGroup(groupId)),
     continueRound: groupId => safe(() => executionCore.continueRound(groupId)),
     startPlan: input => safe(() => actPlan(input, 'start')), dismissPlan: input => safe(() => actPlan(input, 'dismiss')),
     continuePlan: input => safe(() => actPlan(input, 'continue')), retryPlan: input => safe(() => actPlan(input, 'retry')),
     editPlanStep: input => safe(() => actPlan(input, 'reassign')),
     dispose: () => {
       chatNotifications?.dispose();
-      for (const post of postedThreads.values()) commitThreadPost(post);
-      postedThreads.clear();
+      threadWrites.dispose();
       for (const roomId of attentionGroups) clearGroupAttention(roomId);
       unsubscribeProfiles();
       unsubscribeProjects();
       disposed = true;
-      for (const finish of createWaits) finish();
+      cloudRooms.dispose();
       incompleteDetails.clear();
       inactiveSummaries.clear();
       attentionQueue.clear();
