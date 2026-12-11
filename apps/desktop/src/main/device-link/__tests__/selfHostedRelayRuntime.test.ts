@@ -39,6 +39,7 @@ const h = vi.hoisted(() => ({
   identityRefusalReason: null as string | null,
   identityRefusedListener: null as (() => void) | null,
   identityUnreadable: false,
+  unreadableFile: false,
   reenrollmentApprovalRequired: false,
   sharingVaultUnreadable: false,
   sharingVaultUnreadableListener: null as (() => void) | null,
@@ -87,6 +88,7 @@ vi.mock('../agentNetSharing.js', () => ({
   },
 }));
 vi.mock('../agentNetOfficial.js', () => ({
+  officialAgentNetIdentityFileUnreadable: () => h.unreadableFile,
   backupUnreadableOfficialAgentNetIdentity: h.backupOfficialIdentity,
 }));
 vi.mock('../settings-store.desktop.js', () => {
@@ -233,6 +235,7 @@ beforeEach(async () => {
   h.identityRefused = false;
   h.identityRefusalReason = null;
   h.identityRefusedListener = null;
+  h.unreadableFile = false;
   h.identityUnreadable = false;
   h.reenrollmentApprovalRequired = false;
   h.sharingVaultUnreadable = false;
@@ -961,6 +964,18 @@ it('exposes agentNetIdentityRefused and reason in getState() and reacts to refus
   h.identityRefusedListener?.();
   expect(getState().agentNetIdentityRefused).toBeUndefined();
   expect(getState().agentNetIdentityRefusedReason).toBeUndefined();
+});
+
+it('can reset a disk-only identity failure without enabling the transport', async () => {
+  h.agentNetEnabled = false;
+  h.unreadableFile = true;
+  expect(getState().agentNetLocalCredentialsUnreadable).toEqual({ identity: true, sharingVault: false });
+  h.backupOfficialIdentity.mockImplementationOnce(async () => { h.unreadableFile = false; return true; });
+  h.rejoinOfficialAgentNet.mockResolvedValueOnce('rejoined');
+  const result = await command({ type: 'reset-unreadable-agent-net-credentials' });
+  expect(result.credentialReset).toBe('rejoined');
+  expect(result.state.agentNetLocalCredentialsUnreadable).toBeUndefined();
+  expect(result.state.agentNetEnabled).toBe(false);
 });
 
 it('exposes agentNetLocalCredentialsUnreadable and backs up unreadable credentials on explicit reset command', async () => {

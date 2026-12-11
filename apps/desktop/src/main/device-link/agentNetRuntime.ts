@@ -51,11 +51,14 @@ const lastNoUdpInfoAt = new Map<string, number>();
 const scopedInfoInFlight = new Map<string, Promise<void>>();
 export interface DeviceLinkListedDevice { deviceId: string; platform?: string | null }
 let deviceLinkDeviceList: (() => Promise<readonly DeviceLinkListedDevice[] | null>) | null = null;
+let legacyRegistrationPending = () => false;
+export function useLegacyRegistrationPending(read: () => boolean): void { legacyRegistrationPending = read; }
 let listedPhones: { scope: string; ids: readonly string[] } | null = null;
 function noteListedPhones(scope: string, devices: readonly DeviceLinkListedDevice[]): void {
   listedPhones = { scope, ids: devices.filter((device) => isMobilePlatform(device.platform)).map((device) => device.deviceId) };
 }
 const membership = new AgentNetMembership({
+  registrationPending: () => legacyRegistrationPending(),
   readDeviceLinkDeviceIds: async () => {
     const scope = membershipScope;
     if (scope === null || scope !== officialMembershipScope()) return null;
@@ -69,7 +72,8 @@ const membership = new AgentNetMembership({
     current.restrictPeers?.(rule);
     const self = authManager.getDeviceId();
     if (self && rule.allowed && !rule.allowed.includes(self)) {
-      if (agentNetRequiresEncryption()) current.close(4410);
+      if (membership.listPredatesRegistration()) current.close();
+      else if (agentNetRequiresEncryption()) current.close(4410);
       else noteAgentNetRemoved();
     }
   },
@@ -88,15 +92,15 @@ function currentMembership(): AgentNetMembership | null {
   return scope ? membership : null;
 }
 export function useDeviceLinkDeviceList(read: () => Promise<readonly DeviceLinkListedDevice[] | null>): void { deviceLinkDeviceList = read; }
-export function agentNetStartDeviceLinkRead(): number {
+export function agentNetStartDeviceLinkRead() {
   currentMembership();
-  return Date.now();
+  return { startedAt: Date.now(), registrationPending: legacyRegistrationPending() };
 }
-export function agentNetNoteDeviceLinkDevices(devices: readonly DeviceLinkListedDevice[], startedAt: number): void {
+export function agentNetNoteDeviceLinkDevices(devices: readonly DeviceLinkListedDevice[], read: ReturnType<typeof agentNetStartDeviceLinkRead>): void {
   const members = currentMembership();
   if (!members || membershipScope === null) return;
   noteListedPhones(membershipScope, devices);
-  members.noteDeviceList(devices.map((device) => device.deviceId), startedAt);
+  members.noteDeviceList(devices.map((device) => device.deviceId), read.startedAt, read.registrationPending);
 }
 export function agentNetListedPhones(): readonly string[] {
   const scope = officialMembershipScope();
@@ -469,7 +473,7 @@ export function noteAgentNetIdentityRefused(reason: string): boolean {
 export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
   if (activeSelfHostedRelay() || !officialAgentNetBase()) { membership.reset(); return 'skipped'; }
   const settings = readDeviceLinkSettings();
-  if (options?.force !== true && !readRelaySecrets(officialAgentNetSlot())?.agentNet
+  if (options?.force !== true && !agentNetReenrollmentApprovalRequired() && !readRelaySecrets(officialAgentNetSlot())?.agentNet
     && settings.agentNetEnabled !== true && settings.agentNetRemoved !== true) {
     membership.reset();
     return 'skipped';
@@ -763,6 +767,9 @@ export function outgoingAgentNetClientForRelay(relayId: string, baseUrl: string)
     mediaRoute: desktopAgentNetMediaRoute(baseUrl),
   });
 }
+export function officialDeviceRemovalClient(): Promise<AgentNetClient> {
+  return ensureOfficialAgentNetClient(deviceName());
+}
 export function currentAgentNetClient(): AgentNetClient | null {
   const relay = activeSelfHostedRelay();
   if (!isAgentNetActive()) return null;
@@ -910,8 +917,9 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   const liveMembers = () => (members && membershipScope === membersScope && officialMembershipScope() === membersScope ? members : null);
   members?.noteDirectory(cachedDirectory.filter((view) => view?.certificate?.deviceId)
     .map((view) => ({ deviceId: view.certificate.deviceId, online: false })));
-  const listing = members && !members.hasDeviceList()
-    ? Promise.race([members.prime(), new Promise<void>((resolve) => { setTimeout(resolve, 3000).unref(); })]) : null;
+  const registrationRetry = members?.listPredatesRegistration() && members.lists(api.identity.deviceId) === false;
+  const listing = members && (!members.hasDeviceList() || registrationRetry)
+    ? Promise.race([registrationRetry ? members.refresh() : members.prime(), new Promise<void>((resolve) => { setTimeout(resolve, 3000).unref(); })]) : null;
   const peerOfficialBase = !relay ? getOfficialAgentNetPeerBase(api.base) : null;
   const peerStunLookup = peerOfficialBase ? readPeerOfficialStunServer(peerOfficialBase, outboundFetch) : null;
   const module = await loadCore(); assertOwner();
@@ -944,9 +952,12 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   const remembered = answered ? undefined : lastUdpServer.get(api.base);
   if (remembered) { primaryStun = remembered; relayUdpServer = remembered; }
   if (listing) { await listing; assertOwner(); }
-  if (members?.lists(api.identity.deviceId) === false) {
+  const assertSelfListed = () => {
+    if (members?.lists(api.identity.deviceId) !== false) return;
+    if (members.listPredatesRegistration()) throw new Error('AGENT_NET_DEVICE_REGISTRATION_PENDING');
     throw Object.assign(new Error('AGENT_NET_DEVICE_NOT_LISTED'), { code: 'DEVICE_REVOKED' });
-  }
+  };
+  assertSelfListed();
   const allowPeerStun = !relay && peerOfficialBase !== null && primaryMode !== 'self-hosted';
   const allowWebRtcOverlay = !relay && primaryMode !== 'self-hosted';
   const initialPeerStun = allowPeerStun ? getCachedPeerOfficialStunServer(peerOfficialBase) : null;
@@ -1016,6 +1027,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   try {
     assertOwner();
     if (attempt !== socketAttempt) throw new Error('AGENT_NET_CONNECTION_SUPERSEDED');
+    assertSelfListed();
   } catch (error) { socket.close(); throw error; }
   peerConnectedAt.set(socket, connectedAt);
   notifyCoverage.set(socket, notifyCovered);
