@@ -3056,6 +3056,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMeta: AgentMeta | null;
       agentKind: 'cc' | 'codex' | 'pi' | 'acp' | undefined;
       orderedAt: number;
+      occurredAt?: number;
       errorInstanceId?: string;
       turnStartedAt: number;
       blockCreatedAt?: number;
@@ -3087,7 +3088,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         {
           clientId: persistId,
           role: 'error',
-          content,
+          content: { ...content, occurredAtMs: row.occurredAt ?? orderedAt },
           agentMeta: meta,
           agentKind: dbAgentKindSnapshot,
           createdAt,
@@ -3127,6 +3128,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMeta: row.agentMeta,
       agentKind: row.agentKind,
       orderedAt: Math.min(row.occurredAt, Date.now()),
+      occurredAt: row.occurredAt,
       turnStartedAt: row.turnStartedAt,
     });
     return persistId;

@@ -1,3 +1,4 @@
+import { isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
@@ -1094,7 +1095,11 @@ async function prepareAndStartRemoteAgentSession(
       const token = startupSwitchToken;
       const startupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
         && error.info.name === 'AgentStartupStoppedError';
-      if (quotaProbe && startupStopped && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' && isCurrent()) {
+      const accountStartupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
+        && (kind === 'claude-code' ? isClaudeSubscriptionStartupRejection(error.info)
+          : startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+            || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'));
+      if (quotaProbe && accountStartupStopped && isCurrent()) {
         quotaProbe.rejected = token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token) } : {};
       }
       if (!quotaProbe && !remoteStarted && token && isCurrent()) {
@@ -1103,7 +1108,7 @@ async function prepareAndStartRemoteAgentSession(
           || error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
           || error.info.message === ACP_SIGN_IN_REQUIRED_MESSAGE
         );
-        if (startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || pluginAccountStopped)) {
+        if (accountStartupStopped || pluginAccountStopped) {
           stoppedReconnectOffers.set(error, () => {
             deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
             deps.groupSwitch?.offer(token);

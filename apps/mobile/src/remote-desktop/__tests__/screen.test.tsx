@@ -741,6 +741,42 @@ describe("remote desktop controls", () => {
     expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
   });
 
+  it("shows lockScreenServiceRequired immediately without PermissionGuide or auto-reconnect", async () => {
+    fixture.hostPlatform = "win32";
+    const baseInvoke = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (device, channel, args) => {
+      const [request] = (args as [Record<string, unknown>]) ?? [];
+      if (request?.op === "offer")
+        throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+      return baseInvoke(device, channel, args);
+    });
+    await act(async () => {
+      fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } });
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: {
+          data: '{"type":"iceConfig","epoch":"lease","attemptId":"attempt-1"}',
+        },
+      });
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: {
+          data: '{"type":"offer","epoch":"lease","attemptId":"attempt-1","sdp":"sdp"}',
+        },
+      });
+    });
+    expect(host.textContent).toContain("remoteDesktop.lockScreenServiceRequired");
+    expect(host.textContent).not.toContain("remoteDesktop.permissionHint");
+    expect(host.textContent).not.toContain("remoteDesktop.permissionsTitle");
+    expect(button("connect")).not.toBeNull();
+    const starts = requests().filter((r) => r.op === "start").length;
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(starts);
+    expect(requests().filter((r) => r.op === "frame")).toHaveLength(0);
+  });
+
   it("times out while waiting for the first frame and ignores late presentation", async () => {
     await act(async () => {
       fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } });

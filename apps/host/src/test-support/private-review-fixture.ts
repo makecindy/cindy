@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once, on } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +14,7 @@ export function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'private-review-'));
   const stopChildren: Array<() => Promise<void>> = [];
   const databases: Database.Database[] = [];
+  const exitedInstances = new Set<string>();
   t.after(async () => {
     for (const stop of stopChildren.reverse()) await stop();
     for (const db of databases.reverse()) {
@@ -22,8 +24,9 @@ export function fixture(t: TestContext) {
   });
 
   function actor(kind: string, run = kind, pause = '') {
-    const child = fork(worker, [dir, kind, 'source', run, pause], { execArgv: process.execArgv.filter(s => !s.startsWith('--test')) });
-    const exit = once(child, 'exit');
+    const instanceId = randomUUID();
+    const child = fork(worker, [dir, kind, 'source', run, pause, instanceId, ...exitedInstances], { execArgv: process.execArgv.filter(s => !s.startsWith('--test')) });
+    const exit = once(child, 'exit').then(() => { exitedInstances.add(instanceId); });
     stopChildren.push(async () => {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await exit;

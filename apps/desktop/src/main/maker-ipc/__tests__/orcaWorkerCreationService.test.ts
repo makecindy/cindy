@@ -2335,7 +2335,16 @@ describe('OrcaWorkerCreationService', () => {
           : [{ id: 'gpt-5.5', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', supportsFastMode: true }]
       )),
       getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
-        pi: [{ id: 'xd', name: 'XD Gateway', models: ['pi-fast-model'], fastModels: ['pi-fast-model'] }],
+        pi: [
+          { id: 'openai', name: 'ChatGPT', models: ['pi-fast-model'], fastModels: ['pi-fast-model'],
+            modelDetailsByModel: { 'pi-fast-model': {
+              contextWindow: 128_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'high', membershipSource: 'public-catalog',
+            } } },
+          { id: 'other-account', name: 'Other account', models: ['pi-fast-model'], fastModels: ['pi-fast-model'],
+            modelDetailsByModel: { 'pi-fast-model': {
+              contextWindow: 128_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'high', membershipSource: 'account-catalog',
+            } } },
+        ],
       })),
     });
 
@@ -2346,6 +2355,7 @@ describe('OrcaWorkerCreationService', () => {
         agent: 'pi',
         label: 'reviewer',
         model: 'pi-fast-model',
+        providerId: 'openai',
         fast: true,
       }),
     ).resolves.toMatchObject({
@@ -2359,6 +2369,7 @@ describe('OrcaWorkerCreationService', () => {
     expect(deps.buildCreateOptsWithStderr).toHaveBeenCalledWith(expect.objectContaining({
       agentKind: 'pi',
       model: 'pi-fast-model',
+      providerId: 'openai',
       fastMode: true,
     }));
   });

@@ -2,7 +2,7 @@ import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext
 import { drawerConversationTarget, taskListEntryParams } from './taskListNavigationPolicy';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import type { Href } from 'expo-router';
-import { deviceDisplayName } from '@/device-link/deviceName';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
@@ -67,7 +67,11 @@ export function SessionTaskLayout({ children }: {
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
   useEffect(() => {
     if (legacyHistory && deviceId) switchDrawerSessionInPlace(navigation, {
-      sessionId, deviceId, deviceName: deviceDisplayName(deviceId, readRouteParam(params.deviceName)),
+      sessionId, deviceId, deviceName: knownMobileDeviceName(
+        deviceId,
+        readRouteParam(params.deviceName),
+        remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
+      ) ?? '',
       focusClientId: readRouteParam(params.focusClientId) ?? undefined,
       ...taskListEntryParams(params),
     }, false);

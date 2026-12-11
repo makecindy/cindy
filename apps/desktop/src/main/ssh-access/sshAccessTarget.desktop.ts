@@ -14,7 +14,7 @@ import { createNodeSshAccessSystem } from './sshAccessSystem.js';
 export interface DesktopSshAccessLinkPorts {
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  revokeDevice(deviceId: string): Promise<void>;
+  revokeDevice(deviceId: string): Promise<void | string>;
   deviceName(deviceId: string): string | undefined;
   readDeviceDirectory(): Promise<readonly string[] | null>;
   notifyChanged(): void;

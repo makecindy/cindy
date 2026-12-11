@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import { FuseV1Options, getCurrentFuseWire } from '@electron/fuses';
 import { build } from 'esbuild';
 import { unpackVerifiedHostPackages } from '../../host/scripts/host-package-ci.ts';
 import { describeBinary, type NativeAbiProbeReport, type ProbeBinary } from '../src/main/localDb/nativeAbiProbe.ts';
+import { isolatedEnv } from '../../../scripts/shared/packaged-env.mts';
 import { appendNativeAbiSmokeTrace } from '../src/main/nativeAbiSmokeTrace.ts';
 import { verifyDesktopPackage } from './desktop-package-ci.mts';
 
@@ -216,14 +217,6 @@ export async function runHostProbe<T,>(node: string, entry: string, mode: 'probe
   return readJson<T>(output);
 }
 
-function isolatedEnv(home: string) {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, LANG: 'zh_CN.UTF-8',
-    HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost' };
-  for (const key of ['LC_ALL', 'LC_CTYPE', 'XDT_OFFICIAL_SHARED_PROFILE', 'SSH_AUTH_SOCK', 'NODE_OPTIONS', 'NODE_PATH',
-    'ELECTRON_RUN_AS_NODE', 'http_proxy', 'https_proxy', 'all_proxy', 'ALL_PROXY', 'no_proxy']) delete env[key];
-  return env;
-}
-
 export async function runDesktopProbe(root: string, appName: string, directory: string, env: NodeJS.ProcessEnv) {
   const output = path.join(directory, 'desktop-native-abi.json');
   const trace = path.join(directory, 'desktop-native-abi.trace');
@@ -268,12 +261,23 @@ export async function collectNativeAbi(hostOut: string, desktopOut: string, comm
       wrongAbi = { file, ...await runHostProbe<WrongAbiResult>(hostNode, entry, 'wrong-abi', copy, env) };
     }
     const hostRelease = await readJson<{ version: string }>(path.join(hostRoot, 'release.json'));
-    return await assembleNativeAbiReport({
+    const report = await assembleNativeAbiReport({
       commit, target, region: desktop.index.region,
       host: { root: hostRoot, version: hostRelease.version, probe: hostProbe, inventory },
       desktop: { root: desktop.root, version: desktop.index.version, executable, fuses: wire, probe: desktopProbe },
       wrongAbi,
     });
+    const receipt = process.env.LIFECYCLE_RECEIPT;
+    if (receipt && target === 'win32-x64') {
+      const root = path.join(await mkdtemp(path.join(os.tmpdir(), 'Cindy verified Host ')), 'release');
+      const index = await readJson<{ archives: { region: string; sha256: string }[] }>(path.join(hostOut, 'host-package-index.json'));
+      const archive = index.archives.find(row => row.region === report.region);
+      assert.ok(archive);
+      await rename(hostRoot, root);
+      await writeFile(receipt, JSON.stringify({ root, target, commit, region: report.region, sha256: archive.sha256,
+        runId: process.env.GITHUB_RUN_ID }), { flag: 'wx' });
+    }
+    return report;
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

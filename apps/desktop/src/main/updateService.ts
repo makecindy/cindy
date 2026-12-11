@@ -692,12 +692,7 @@ export function getUpdateStatus(): UpdateStatus {
 }
 
 export function isUpdateRelaunchImminent(): boolean {
-  if (isRelaunching || autoRelaunchInProgress) return true;
-  if (currentStatus !== 'downloading' && currentStatus !== 'ready') return false;
-  if (isDev()) return false;
-  if (hasUserActionInstallBlocker()) return false;
-  if (!canApplyUnattendedAppUpdateNow()) return false;
-  return readAutoUpdateSettings().autoRelaunchOnIdle;
+  return isRelaunching || autoRelaunchInProgress;
 }
 
 export function setUpdateAutoRelaunchBusyProbe(
