@@ -530,6 +530,7 @@
     "hintOne": "Balasan baru di sebuah thread",
     "hintMany_one": "Balasan baru di {{count}} thread",
     "hintMany_other": "Balasan baru di {{count}} thread",
+    "hintDismiss": "Nanti saja",
     "syncingHistory": "Memuat thread sebelumnya…",
     "loadMore": "Muat lebih banyak thread",
     "loadingMore": "Memuat lebih banyak thread…",
