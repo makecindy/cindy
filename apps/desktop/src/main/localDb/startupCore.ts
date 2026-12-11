@@ -4,6 +4,7 @@ import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type Database from 'better-sqlite3';
 
@@ -42,6 +43,7 @@ export interface OpenOwnerDatabaseOptions {
   drizzleDir: string;
   checkMaintenance?: WorkspaceMaintenanceCheck;
   sqliteVecExtPath?: string;
+  admission?: AdmissionLease;
 }
 
 export interface OpenedOwnerDatabase {
@@ -97,7 +99,11 @@ export async function openOwnerDatabase(
       sharedPassive: false,
       checkCompatibility: () => checkMigrationCompatibility(db!, drizzleDir, dbPath),
       prepareRuntimeManifest: () => {
-        prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!));
+        if (options.admission) {
+          options.admission.assertCurrent();
+          if (options.admission.profile !== fs.realpathSync(userDataDir)) throw new Error('HANDOVER_UNVERIFIED');
+        }
+        prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!), !!options.admission);
       },
       runMigrations: () => runMigrations(db!, dbPath),
       handleSchemaDrift: async () => undefined,
