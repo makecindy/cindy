@@ -172,7 +172,6 @@ export function workerCatalogReferencesShare(result: unknown): boolean {
     && result.locations.some(location => !!workerCatalogShareId(location)));
 }
 
-// The standalone daemon cannot run a Desktop authorization check at its wire write.
 export function projectDaemonWorkerCatalog(request: unknown, result?: unknown): unknown {
   if (workerCatalogShareId(request) || workerCatalogShareId(result)) {
     throw new Error('[UNSUPPORTED_CAPABILITY] Shared Worker model discovery requires a direct connection');

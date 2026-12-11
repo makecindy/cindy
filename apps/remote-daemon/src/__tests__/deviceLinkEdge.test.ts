@@ -267,7 +267,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     const accept = await acceptPromise;
     expect(accept.dst).toBe('viewer-iphone');
 
-    // A legacy Desktop can return share locations even for a plain catalog.
     for (const agentDeviceId of ['share:fixture', null]) {
       const id = agentDeviceId ?? 'ordinary-catalog';
       const frame = relay.nextFrame(e => e.kind === 'invoke-result' && e.id === id);
