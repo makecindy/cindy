@@ -24,7 +24,7 @@ interface MockWebview {
   send: ReturnType<typeof vi.fn>;
   addEventListener: ReturnType<typeof vi.fn>;
   removeEventListener: ReturnType<typeof vi.fn>;
-  dispatch: (type: string, event?: Record<string, unknown>) => void;
+  dispatch: (type: string, event?: Record<string, unknown>, commit?: boolean) => void;
   getURL: ReturnType<typeof vi.fn>;
   loadURL: ReturnType<typeof vi.fn>;
   setAttribute: ReturnType<typeof vi.fn>;
@@ -119,6 +119,7 @@ vi.mock('../../lib/rsbBrowserBridge', () => {
 
 function makeMockWebview(initialUrl: string): MockWebview {
   const listeners = new Map<string, Set<(event: Record<string, unknown>) => void>>();
+  let committedUrl = initialUrl;
   return {
     send: vi.fn(),
     addEventListener: vi.fn((type: string, listener: (event: Record<string, unknown>) => void) => {
@@ -129,12 +130,17 @@ function makeMockWebview(initialUrl: string): MockWebview {
     removeEventListener: vi.fn((type: string, listener: (event: Record<string, unknown>) => void) => {
       listeners.get(type)?.delete(listener);
     }),
-    dispatch: (type: string, event: Record<string, unknown> = {}) => {
+    dispatch: (type: string, event: Record<string, unknown> = {}, commit = true) => {
+      if (commit && typeof event.url === 'string' && (
+        type === 'did-navigate' || (type === 'did-navigate-in-page' && event.isMainFrame === true)
+      )) {
+        committedUrl = event.url;
+      }
       for (const listener of listeners.get(type) ?? []) {
         listener(event);
       }
     },
-    getURL: vi.fn(() => initialUrl),
+    getURL: vi.fn(() => committedUrl),
     loadURL: vi.fn(),
     setAttribute: vi.fn(),
     canGoBack: vi.fn(() => false),
@@ -465,6 +471,52 @@ describe('useBrowserWebview', () => {
     await act(async () => pending.reject(new Error('ERR_ABORTED (-3) loading superseded URL')));
     expect(result!.url).toBe(restoredUrl);
     expect(result!.isLoading).toBe(command === 'reload');
+    expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+  });
+
+  it.each(['stop', 'reload', 'goBack', 'goForward'] as const)(
+    '%s reconciles a failed request after a delayed commit event',
+    async (command) => {
+      const pending = Promise.withResolvers<void>();
+      mockWebview.loadURL.mockReturnValueOnce(pending.promise);
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+      const committedUrl = 'https://www.taptap.cn/';
+      const requestedUrl = 'https://example.com/unavailable';
+      act(() => result!.navigate(requestedUrl));
+      await act(async () => pending.reject(new Error('ERR_CONNECTION_REFUSED (-102)')));
+      act(() => {
+        mockWebview.dispatch('did-navigate', { url: committedUrl }, false);
+        mockWebview.dispatch('did-navigate', { url: committedUrl.slice(0, -1) }, false);
+        mockWebview.dispatch('did-navigate', { url: 'https://example.com/obsolete' }, false);
+      });
+      expect(result!.url).toBe(requestedUrl);
+
+      act(() => result![command]());
+      expect(mockWebview[command]).toHaveBeenCalledOnce();
+      expect(result!.url).toBe(committedUrl);
+      expect(mockWebview.setAttribute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the committed address fallback across two failed requests', async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    mockWebview.loadURL.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    let result: UseBrowserWebviewResult | null = null;
+    render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+    act(() => result!.navigate('https://example.com/first'));
+    mockWebview.getURL.mockImplementation(() => { throw new Error('detached'); });
+    act(() => result!.navigate('https://example.com/second'));
+    await act(async () => {
+      second.reject(new Error('ERR_ABORTED (-3) loading second URL'));
+      first.reject(new Error('Invalid guestInstanceId: 7'));
+    });
+
+    expect(result!.url).toBe('https://www.taptap.cn/');
+    expect(result!.isLoading).toBe(false);
     expect(mockWebview.setAttribute).not.toHaveBeenCalled();
   });
 
