@@ -3,6 +3,10 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { parentPort } from 'node:worker_threads';
 
 import {
+  formatWin32ProcessTableForAgentScan,
+  listWin32ProcessesNative,
+} from '../utils/win32NativeProbe.js';
+import {
   WINDOWS_PROCESS_SCAN_SCRIPT,
   type WindowsProcessScanWorkerMessage,
   type WindowsProcessScanWorkerResponse,
@@ -15,9 +19,42 @@ const MAX_STDERR_BYTES = 64 * 1024;
 if (!parentPort) throw new Error('Windows process scan must run in a worker thread');
 const workerPort = parentPort;
 
-runWindowsProcessTable();
+let activeCancel: (() => void) | null = null;
 
-function runWindowsProcessTable(): void {
+workerPort.on('message', (value: unknown) => {
+  const messageType = (value as { type?: unknown } | null)?.type;
+  if (messageType === 'cancel') {
+    activeCancel?.();
+    return;
+  }
+  if (messageType === 'shutdown') {
+    activeCancel?.();
+    workerPort.close();
+    return;
+  }
+  if (messageType === 'scan') {
+    handleScanRequest();
+  }
+});
+
+function handleScanRequest(): void {
+  activeCancel?.();
+  const nativeRows = listWin32ProcessesNative({
+    includeMemory: true,
+    includeCommandLine: true,
+    includeExecutablePath: false,
+  });
+  if (nativeRows !== null) {
+    workerPort.postMessage({
+      type: 'result',
+      response: { ok: true, stdout: formatWin32ProcessTableForAgentScan(nativeRows) },
+    } satisfies WindowsProcessScanWorkerMessage);
+    return;
+  }
+  runPowerShellProcessTable();
+}
+
+function runPowerShellProcessTable(): void {
   let child: ChildProcess;
   try {
     child = spawn(
@@ -33,7 +70,6 @@ function runWindowsProcessTable(): void {
       type: 'result',
       response: workerFailure(error),
     } satisfies WindowsProcessScanWorkerMessage);
-    workerPort.close();
     return;
   }
 
@@ -51,6 +87,11 @@ function runWindowsProcessTable(): void {
   child.unref();
   child.stdout?.setEncoding('utf8');
   child.stderr?.setEncoding('utf8');
+
+  const cancel = (): void => {
+    failChild(workerError('Windows process scan cancelled', 'ECANCELED'));
+  };
+  activeCancel = cancel;
 
   const pid = child.pid;
   if (typeof pid === 'number' && pid > 0) {
@@ -97,11 +138,6 @@ function runWindowsProcessTable(): void {
       ),
     );
   });
-  workerPort.once('message', (value: unknown) => {
-    if ((value as { type?: unknown } | null)?.type === 'cancel') {
-      failChild(workerError('Windows process scan cancelled', 'ECANCELED'));
-    }
-  });
 
   function failChild(error: unknown): void {
     if (finished || pendingFailure) return;
@@ -116,9 +152,8 @@ function runWindowsProcessTable(): void {
     if (finished) return;
     finished = true;
     clearTimeout(timeout);
-    workerPort.removeAllListeners('message');
+    if (activeCancel === cancel) activeCancel = null;
     workerPort.postMessage({ type: 'result', response } satisfies WindowsProcessScanWorkerMessage);
-    workerPort.close();
   }
 }
 
