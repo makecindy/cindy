@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { launchDesktop, createDesktopReadyInitializer } from '../desktopStartupLifecycle';
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/never-used-here' },
@@ -73,7 +75,7 @@ describe('registerSchemesAsPrivileged is called exactly once (static scan)', () 
 
   const CALL = 'protocol.registerSchemesAsPrivileged(';
 
-  it('single call site lives in bootstrap-electron.ts with all six schemes', () => {
+  it('only the early startup entry registers schemes', () => {
     const callSites: string[] = [];
     for (const file of collectTsFiles(MAIN_DIR)) {
       const src = readFileSync(file, 'utf8');
@@ -85,21 +87,52 @@ describe('registerSchemesAsPrivileged is called exactly once (static scan)', () 
     }
 
     expect(callSites).toHaveLength(1);
-    expect(path.basename(callSites[0])).toBe('bootstrap-electron.ts');
+    expect(path.basename(callSites[0])).toBe('desktopStartupLifecycle.ts');
+  });
+});
 
-    const bootstrapSrc = readFileSync(callSites[0], 'utf8');
-    const callStart = bootstrapSrc.indexOf(CALL);
-    const callBlock = bootstrapSrc.slice(callStart, callStart + 400);
-    for (const name of [
-      'imageSchemePrivilege',
-      'videoSchemePrivilege',
-      'localFileSchemePrivilege',
-      'audioFileSchemePrivilege',
-      'modelSchemePrivilege',
-      'remoteMediaSchemePrivilege',
-      'cindyMediaSchemePrivilege',
-    ]) {
-      expect(callBlock).toContain(name);
+describe('desktop startup during profile attachment', () => {
+  it.each([
+    { readyFirst: true, authenticated: true, locked: true, count: 1 },
+    { readyFirst: false, authenticated: true, locked: true, count: 1 },
+    { readyFirst: true, authenticated: false, locked: true, count: 0 },
+    { readyFirst: true, authenticated: true, locked: false, count: 0 },
+  ])('readyFirst=$readyFirst authenticated=$authenticated locked=$locked', async ({ readyFirst, authenticated, locked, count }) => {
+    const handshake = Promise.withResolvers<void>();
+    const lockChecked = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    let isReady = false;
+    const app = Object.assign(new EventEmitter(), { whenReady: () => ready.promise, isReady: () => isReady });
+    const fireReady = () => { isReady = true; ready.resolve(); app.emit('ready'); };
+    const initialize = vi.fn(async () => {});
+    const registerSchemesAsPrivileged = vi.fn();
+    const startup = launchDesktop({ registerSchemesAsPrivileged }, async () => {
+      expect(isReady).toBe(false);
+      expect(registerSchemesAsPrivileged).toHaveBeenCalledTimes(1);
+      const schemes = registerSchemesAsPrivileged.mock.calls[0][0];
+      expect(schemes).toHaveLength(10);
+      for (const { entry } of ALL) expect(schemes).toContainEqual(entry);
+      expect(schemes).toContainEqual({ scheme: 'cindy-mcp-app', privileges: {
+        standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
+      } });
+      await handshake.promise;
+      if (!authenticated) throw new Error('attachment denied');
+      const bootstrap = createDesktopReadyInitializer(app, () => locked, initialize);
+      const initialized = bootstrap();
+      expect(bootstrap()).toBe(initialized);
+      lockChecked.resolve();
+      await initialized;
+    });
+    if (readyFirst) fireReady();
+    expect(initialize).not.toHaveBeenCalled();
+    handshake.resolve();
+    if (!readyFirst) {
+      await lockChecked.promise;
+      expect(initialize).not.toHaveBeenCalled();
+      fireReady();
     }
+    if (authenticated) await startup;
+    else await expect(startup).rejects.toThrow('attachment denied');
+    expect(initialize).toHaveBeenCalledTimes(count);
   });
 });

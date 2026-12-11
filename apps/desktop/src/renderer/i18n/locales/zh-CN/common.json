@@ -1,4 +1,11 @@
 {
+  "profileHandover": {
+    "WRITER_RESTART_REQUIRED": "请完全退出旧版 Cindy。如果仍无法切换，请重启电脑后重试。",
+    "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
+    "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Host。请关闭旧版桌面，打开新版 Cindy 客户端。",
+    "WRITER_STILL_RUNNING": "其他 Cindy 进程正在使用这份资料。请完全退出后重试。",
+    "HANDOVER_UNVERIFIED": "无法核实资料交接。请关闭旧版 Cindy，核对资料目录后重试。"
+  },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
     "note": "请扫码或打开 Google 页面完成验证。Antigravity 确认账号恢复后，任务会自动继续。",
