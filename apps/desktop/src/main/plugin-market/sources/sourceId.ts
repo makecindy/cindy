@@ -48,7 +48,7 @@ async function latestGeneration(dir: string): Promise<number | 'unreadable'> {
   return latest;
 }
 
-async function publishGeneration(dir: string, generation: number): Promise<void> {
+async function publishGeneration(dir: string, generation: number, assertCurrent?: () => void): Promise<void> {
   const staging = path.join(dir, `.staging-${crypto.randomUUID()}`);
   try {
     await fs.promises.mkdir(staging, { recursive: true });
@@ -56,6 +56,7 @@ async function publishGeneration(dir: string, generation: number): Promise<void>
       mode: 0o600,
       flag: 'wx',
     });
+    assertCurrent?.();
     await fs.promises.rename(staging, path.join(dir, `v${generation}`));
   } catch {
   } finally {
@@ -63,7 +64,7 @@ async function publishGeneration(dir: string, generation: number): Promise<void>
   }
 }
 
-async function loadOrCreateKey(dir: string): Promise<Buffer | null> {
+async function loadOrCreateKey(dir: string, assertCurrent?: () => void): Promise<Buffer | null> {
   for (let attempt = 0; attempt < PUBLISH_ATTEMPTS; attempt += 1) {
     const latest = await latestGeneration(dir);
     if (latest === 'unreadable') return null;
@@ -72,7 +73,8 @@ async function loadOrCreateKey(dir: string): Promise<Buffer | null> {
       if (Buffer.isBuffer(key)) return key;
       if (key === 'unreadable') return null;
     }
-    await publishGeneration(dir, latest + 1);
+    assertCurrent?.();
+    await publishGeneration(dir, latest + 1, assertCurrent);
   }
   return null;
 }
@@ -81,7 +83,7 @@ function keyIdOf(key: Buffer): string {
   return crypto.createHmac('sha256', key).update(KEY_ID_DOMAIN).digest().subarray(0, 9).toString('base64url');
 }
 
-export function createMarketSourceIdOf(keyDir: string): MarketSourceIdOf {
+export function createMarketSourceIdOf(keyDir: string, assertCurrent?: () => void): MarketSourceIdOf {
   let key: Buffer | null = null;
   let keyId: string | null = null;
   let loading: Promise<void> | undefined;
@@ -99,7 +101,7 @@ export function createMarketSourceIdOf(keyDir: string): MarketSourceIdOf {
     return crypto.createHmac('sha256', key).update(JSON.stringify([CONTROLLER_DOMAIN, 1, controller]))
       .digest().subarray(0, 16).toString('base64url');
   };
-  sourceIdOf.prepare = () => (loading ??= loadOrCreateKey(keyDir).then((loaded) => {
+  sourceIdOf.prepare = () => (loading ??= loadOrCreateKey(keyDir, assertCurrent).then((loaded) => {
     key = loaded;
     keyId = loaded ? keyIdOf(loaded) : null;
   }));
