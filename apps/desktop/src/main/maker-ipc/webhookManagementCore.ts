@@ -52,11 +52,16 @@ export function createWebhookManagementCore(deps: {
         const schedule = await scheduler.get(scheduleId);
         deps.assertCurrent?.();
         await getScheduleWebhookHost()?.refreshStatus();
+        deps.assertCurrent?.();
         return schedule ? getScheduleWebhookHost()?.status(schedule) ?? null : null;
       });
     },
     receiver: async () => scheduleWebhookReceiver(),
-    account: () => manageWebhooks((host) => host.accountOverview()),
+    account: async () => {
+      const result = await manageWebhooks((host) => host.accountOverview());
+      deps.assertCurrent?.();
+      return result;
+    },
     release: (id: unknown) => {
       const endpointId = requireString(id, 'id');
       if (!/^whk_[A-Za-z0-9_-]{1,128}$/.test(endpointId)) throwIpcError('INVALID_PARAMS', 'Invalid endpoint id');

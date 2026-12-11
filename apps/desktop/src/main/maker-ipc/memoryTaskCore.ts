@@ -17,7 +17,13 @@ export function createMemoryTaskCore(deps: {
       deps.assertCurrent?.();
       return deps.getMaker().resetAgentMemory(agentKind, deps.assertCurrent);
     },
-    async status() { return (await deps.getCoordinator()).getStatus(); },
+    async status() {
+      const coordinator = await deps.getCoordinator();
+      deps.assertCurrent?.();
+      const result = await coordinator.getStatus();
+      deps.assertCurrent?.();
+      return result;
+    },
     async setCadence(cadence: unknown) {
       if (cadence !== null && !isMemoryTidyCadence(cadence)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy cadence');
       const coordinator = await deps.getCoordinator();

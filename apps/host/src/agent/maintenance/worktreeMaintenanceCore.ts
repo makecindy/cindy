@@ -26,16 +26,17 @@ export interface WorktreeMaintenanceResources {
 
 export function createWorktreeMaintenanceCore(admission: DomainAdmission | undefined, resources: WorktreeMaintenanceResources) {
   const ledger = createRemotePrecreatedLedger(resources.ownerId, () => {
-    const store = new ProfileJsonStore(path.join(resources.ownerRoot(), 'remote-precreated-worktree-ledger', 'remote-precreated-worktree-ledger.json'), false);
+    const store = new ProfileJsonStore(path.join(resources.ownerRoot(), 'remote-precreated-worktree-ledger', 'remote-precreated-worktree-ledger.json'), false, { repairReads: false });
     return { get: (key, fallback) => store.getValue(key, fallback), set: (key, value) => store.setValue(key, value) };
   });
-  const policyFile = new ProfileJsonStore(path.join(resources.profileDir, 'worktree-cleanup-policy.json'), true);
+  const policyFile = new ProfileJsonStore(path.join(resources.profileDir, 'worktree-cleanup-policy.json'), true, { repairReads: false });
   const policy = {
     get: () => policyFile.getValue('overrides', {}) as WorktreeAutoCleanupPolicyPatch,
     set: (key: string, value: WorktreeAutoCleanupPolicyPatch) => policyFile.setValue(key, value),
   };
   return {
-    'remote-precreated-worktree-ledger:list': admittedOperation(admission, 'remote-precreated-worktree-ledger:list', async () => ledger.listRemotePrecreatedWorktreeLedger()),
+    'remote-precreated-worktree-ledger:list': admittedOperation(admission, 'remote-precreated-worktree-ledger:list', async () =>
+      ledger.listRemotePrecreatedWorktreeLedger({ persist: false })),
     'remote-precreated-worktree-ledger:register': admittedOperation(admission, 'remote-precreated-worktree-ledger:register', async (_, value: unknown) => {
       if (!coercePendingRemotePrecreatedWorktree(value)) throwIpcError('INVALID_PARAMS', 'invalid remote pre-created worktree record');
       return { persisted: ledger.registerRemotePrecreatedWorktreeLedgerRecord(value) };
@@ -46,7 +47,11 @@ export function createWorktreeMaintenanceCore(admission: DomainAdmission | undef
     }),
     'worktree:provisioning:retry': admittedOperation(admission, 'worktree:provisioning:retry', (lease, id: unknown) =>
       retryWorktreeProvisioning(id, resources.getProvisioning, () => lease.assertCurrent())),
-    'worktree-recycle:list': admittedOperation(admission, 'worktree-recycle:list', () => listWorktreeRecycleStatus(resources.retrySuspended)),
+    'worktree-recycle:list': admittedOperation(admission, 'worktree-recycle:list', async lease => {
+      const statuses = await listWorktreeRecycleStatus(resources.retrySuspended, () => lease.assertCurrent());
+      lease.assertCurrent();
+      return statuses;
+    }),
     'worktree-recycle:control': admittedOperation(admission, 'worktree-recycle:control', async (lease, input: unknown) => {
       await controlWorktreeRecycle(input, () => lease.assertCurrent());
       resources.recycleChanged();

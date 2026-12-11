@@ -25,19 +25,27 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
   return 'failed';
 }
 
-async function listWorktreeRecycleStatusInner(isWorktreeRecycleRetrySuspended: (record: WorktreeRecycleRecord) => boolean): Promise<WorktreeRecycleStatus[]> {
-  const records = (await listRecycleRecords()).filter((record) => {
+async function listWorktreeRecycleStatusInner(isWorktreeRecycleRetrySuspended: (record: WorktreeRecycleRecord) => boolean, assertCurrent?: () => void): Promise<WorktreeRecycleStatus[]> {
+  const listed = await listRecycleRecords();
+  assertCurrent?.();
+  const records = listed.filter((record) => {
     if (['removed', 'restoring', 'restored'].includes(record.phase) || record.meta.ephemeral) return false;
     const current = store.get(record.meta.sessionId);
     return !current || worktreeGeneration(current) === record.generation;
   });
   const diagnostics = records.some((record) => isReferenceWaitReason(record.reason))
     ? await loadWorktreeReferenceDiagnostics() : null;
+  assertCurrent?.();
   const statuses: WorktreeRecycleStatus[] = [];
   for (const record of records) {
-    const reason = isReferenceWaitReason(record.reason) && diagnostics?.hasPiReferences
-      ? (await diagnostics.inspect(record.meta, true)).retentionReason ?? 'in-use'
-      : isWorktreeRecycleRetrySuspended(record) && !record.reason ? 'failed' : visibleReason(record.reason);
+    let reason: WorktreeRecycleStatus['reason'];
+    if (isReferenceWaitReason(record.reason) && diagnostics?.hasPiReferences) {
+      const inspection = await diagnostics.inspect(record.meta, true);
+      assertCurrent?.();
+      reason = inspection.retentionReason ?? 'in-use';
+    } else {
+      reason = isWorktreeRecycleRetrySuspended(record) && !record.reason ? 'failed' : visibleReason(record.reason);
+    }
     const policy = recyclePolicy(record);
     statuses.push({
       id: record.id, generation: record.generation, name: record.meta.name, path: record.meta.path,
@@ -72,16 +80,17 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
 }
 
 const log = createLogger('worktree-recycle-controls');
-async function ipcAction<T>(action: () => Promise<T>): Promise<T> {
+async function ipcAction<T>(action: () => Promise<T>, assertCurrent?: () => void): Promise<T> {
   try { return await action(); }
   catch (error) {
     if (isIpcError(error)) throw error;
+    assertCurrent?.();
     log.warn('worktree recycle control failed', { code: (error as NodeJS.ErrnoException)?.code ?? 'unavailable' });
     throwIpcError('INTERNAL', 'Worktree recycle control is unavailable');
   }
 }
-export function listWorktreeRecycleStatus(isSuspended: (record: WorktreeRecycleRecord) => boolean): Promise<WorktreeRecycleStatus[]> {
-  return ipcAction(() => listWorktreeRecycleStatusInner(isSuspended));
+export function listWorktreeRecycleStatus(isSuspended: (record: WorktreeRecycleRecord) => boolean, assertCurrent?: () => void): Promise<WorktreeRecycleStatus[]> {
+  return ipcAction(() => listWorktreeRecycleStatusInner(isSuspended, assertCurrent), assertCurrent);
 }
 export function controlWorktreeRecycle(value: unknown, assertCurrent?: () => void): Promise<void> {
   return ipcAction(() => controlWorktreeRecycleInner(value, assertCurrent));

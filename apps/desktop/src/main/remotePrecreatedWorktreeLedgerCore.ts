@@ -102,9 +102,9 @@ export function createRemotePrecreatedLedger(currentOwnerId: () => string | null
     }
   }
 
-  function listRemotePrecreatedWorktreeLedger(): RemotePrecreatedWorktreeLedgerSnapshot {
+  function listRemotePrecreatedWorktreeLedger({ persist = true }: { persist?: boolean } = {}): RemotePrecreatedWorktreeLedgerSnapshot {
     const snapshot = readMergedRecords();
-    if (snapshot.storageReadable) {
+    if (persist && snapshot.storageReadable) {
       const ownerId = currentOwnerId();
       if (ownerId) writeRecords(ownerId, snapshot.records);
     }

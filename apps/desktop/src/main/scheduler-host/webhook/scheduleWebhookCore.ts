@@ -362,7 +362,9 @@ export class ScheduleWebhookCore {
     const remote = this.remote;
     return runDetached(async () => {
       const schedules = await this.scheduler.list();
+      this.platform.assertCurrent?.();
       const overview = await remote.accountOverview();
+      this.platform.assertCurrent?.();
       return { ...overview, endpoints: overview.endpoints.map((endpoint) => ({
         ...endpoint,
         scheduleName: endpoint.currentDevice

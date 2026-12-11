@@ -19,7 +19,8 @@ import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbCli
 import { DrizzleScheduleStorage } from '../../../../desktop/src/main/scheduler-host/storage.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { createHandoffProvisioningService } from '../../../../desktop/src/main/worktree/handoffProvisioning.js';
-import { newRecycleRecord, writeRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import { newRecycleRecord, recycleJournalRoot, writeRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import { ScheduleWebhookCore } from '../../../../desktop/src/main/scheduler-host/webhook/scheduleWebhookCore.js';
 import { GLOBAL_MEMORY_TIDY_STATE_FILE } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
 import { countHumanMessagesSince } from '../../../../desktop/src/main/maker-ipc/memoryTidyQueriesCore.js';
 import { executeGlobalTidyPrompt } from '../../../../desktop/src/main/maker-ipc/memoryTidyTurnCore.js';
@@ -109,6 +110,74 @@ test('ledger, cleanup policy and recycle actions round trip through the on-disk 
   assert.equal(kept?.state, 'kept');
   assert.equal(kept?.reason, 'kept');
 });
+
+test('Host worktree ledger and policy read backup-only files without restoring them', async t => {
+  const { root, ops, options } = fixture(t);
+  const record = { dataOwnerId: 'A', deviceId: 'device', sessionId: 'session', createdAt: Date.now(), phase: 'reserved', recoveryKey: 'recovery-key-111111' };
+  const ledger = path.join(root, 'remote-precreated-worktree-ledger', 'remote-precreated-worktree-ledger.json');
+  const policy = path.join(root, 'worktree-cleanup-policy.json');
+  await ops['remote-precreated-worktree-ledger:register'](record);
+  await ops['worktree:set-auto-cleanup-policy']({ enabled: false, idleDays: 14 });
+  const files = [ledger, policy].map(file => {
+    const backup = file + '.bak';
+    const original = fs.readFileSync(file, 'utf8');
+    fs.renameSync(file, backup);
+    return { file, backup, original };
+  });
+  const fresh = assembleWorktreeAutomation(options).operations;
+  assert.deepEqual(await fresh['remote-precreated-worktree-ledger:list'](), { records: [record], storageReadable: true });
+  assert.deepEqual(await fresh['worktree:get-auto-cleanup-policy'](), { enabled: false, idleDays: 14, customized: true, deleteMergedBranches: true });
+  for (const { file, backup, original } of files) {
+    assert.equal(fs.existsSync(file), false, file);
+    assert.equal(fs.readFileSync(backup, 'utf8'), original);
+  }
+});
+
+for (const target of ['webhook-status', 'webhook-account', 'recycle-list', 'tidy-status'] as const) {
+  test('Host rejects a ' + target + ' read whose lease retires while waiting', async t => {
+    const { root, ops, service, controls } = fixture(t);
+    const reading = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    async function pause() {
+      reading.resolve();
+      await proceed.promise;
+    }
+    let query: () => Promise<unknown>;
+    if (target === 'webhook-status') {
+      await service.startWebhookReceiver();
+      t.mock.method(ScheduleWebhookCore.prototype, 'refreshStatus', pause);
+      query = () => ops['maker:schedule:webhook-status']('missing');
+    } else if (target === 'webhook-account') {
+      await service.startWebhookReceiver();
+      t.mock.method(ScheduleWebhookCore.prototype, 'accountOverview', async () => {
+        await pause();
+        return { used: 0, limit: 1, endpoints: [] };
+      });
+      query = ops['maker:schedule:webhook-account'];
+    } else if (target === 'recycle-list') {
+      const readdir = fs.promises.readdir;
+      t.mock.method(fs.promises, 'readdir', async (...args: Parameters<typeof readdir>) => {
+        if (args[0] === recycleJournalRoot()) await pause();
+        return readdir(...args);
+      });
+      query = ops['worktree-recycle:list'];
+    } else {
+      const readFile = fs.promises.readFile;
+      t.mock.method(fs.promises, 'readFile', async (...args: Parameters<typeof readFile>) => {
+        if (args[0] === path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE)) await pause();
+        return readFile(...args);
+      });
+      query = ops['maker:memory:tidy-status'];
+    }
+    const pending = query();
+    await Promise.race([reading.promise, pending.then(() => assert.fail('query finished before the read barrier'))]);
+    controls.current = false;
+    proceed.resolve();
+    await assert.rejects(pending, /retired lease/);
+    controls.current = true;
+    await query();
+  });
+}
 
 test('real scheduler reads SQLite, binds loopback and refuses a secret whose lease retires during encryption', async t => {
   const { root, sqlite, ops, service, controls } = fixture(t);
