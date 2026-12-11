@@ -21,7 +21,6 @@ function device(partial: Partial<Device> & { deviceId: string; name: string }): 
 
 const SELF = device({ deviceId: 'self', name: 'Studio Mac', selfName: 'Studio Mac', isSelf: true, deviceInfo: { modelLabel: 'Mac Studio' } });
 
-/** 一条已建链路;sent / received 是「多少毫秒前有业务消息」,不传就是闲着。 */
 function link(deviceId: string, path: Link['path'], rttMs: number | null, sent: number | null = null, received: number | null = null): Link {
   return { deviceId, path, rttMs, open: true, encrypted: true, sentAgoMs: sent, receivedAgoMs: received };
 }
@@ -57,7 +56,6 @@ function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs:
     };
   }
   if (name === 'fleet') {
-    // 与真实账号同一形状(3 直连、7 经中转、15 离线),名字是虚构的;两台正在收发。
     const devices: Device[] = [SELF];
     const links: Link[] = [];
     const direct = [
@@ -88,7 +86,6 @@ function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs:
     return { devices, links, relayRttMs: 25 };
   }
   if (name.startsWith('remote-switch')) {
-    // 原型:在拓扑卡片里远程切换连接方式。每台设备一种情况(见 ui-page.mjs 的 remote-switch)。
     const enc = (l: Link, encrypted: boolean): Link => ({ ...l, encrypted });
     return {
       devices: [
@@ -118,8 +115,6 @@ function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs:
     };
   }
   if (name === 'relay-below' || name === 'relay-below-long-name') {
-    // 七台直连拆成两组，左边直连在上、两台经中转在下，中转点远在这台电脑下方，
-    // 这台电脑到中转站那段线很陡;中转往返只有个位数。
     const devices: Device[] = [name === 'relay-below-long-name'
       ? { ...SELF, name: 'Conference Room Editing Workstation', selfName: 'Conference Room Editing Workstation' }
       : SELF];
@@ -140,7 +135,6 @@ function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs:
     return { devices, links, relayRttMs: 9 };
   }
   if (name === 'split-direct') {
-    // 直连多到拆成两组:第二组直连在左边上方,中转组排在它下面,中转站整个落在这台电脑的名字下面。
     const devices: Device[] = [SELF];
     const links: Link[] = [];
     for (let i = 0; i < 9; i++) {
@@ -187,7 +181,6 @@ function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs:
       device({ deviceId: 'old2', name: 'Spare PC', platform: 'win32', online: false, lastSeenAt: '2026-09-02T12:00:00Z' }),
     ],
     links: [
-      // 正在操作 Work PC:双向都有消息;Home server 只收到它发来的。
       link('win', 'direct', 3.252, 200, 400),
       link('mini', 'direct', 1),
       link('nas', 'relay', 96.752, null, 600),
@@ -210,10 +203,6 @@ const defaultRoutes: NonNullable<DeviceLinkPeerLinksSnapshot['agentNetRoutes']> 
   { deviceId: 'pixel', path: 'connecting', rttMs: null },
 ] : [];
 if (ctx.case === 'default') data.links = data.links.filter((link) => link.deviceId !== 'mini');
-/**
- * 经中转的 Agent-Net 设备自己到中转走 UDP 还是 WS(对方经控制流告诉本机，2026-11-27):拓扑在通往它的线上写这一段，
- * 这台电脑那一段写在它到中转站的线上。不在表里的走 UDP;值为 null 的当旧版，不说。
- */
 const PEER_RELAY_VIA: Record<string, 'udp' | 'websocket' | null> = {
   nas: 'websocket', 'relay-peer': 'websocket', rel2: 'websocket', rel5: null, future: null, 'friend-phone': null,
 };
@@ -227,20 +216,9 @@ function agentNetRoutes(): DeviceLinkPeerLinksSnapshot['agentNetRoutes'] {
   return routes.length ? routes : undefined;
 }
 if (ctx.case === 'remote-switch-controller-strict') data.links = data.links.filter((l) => l.encrypted);
-/**
- * 这台电脑实际用的连接方式(拓扑中间名字下面):打开 Agent-Net 后通常就是 Agent-Net;self-device-link 是开着开关、
- * 这次却跑在 Device Link 上(例如 Agent-Net 不认这台设备),主连接不是 Agent-Net 时所有对端也都是 Device Link。
- */
 const selfEncrypted = ctx.case !== 'self-device-link';
 if (!selfEncrypted) for (const l of data.links) l.encrypted = false;
-/** 这台电脑在官方网络上被移除了：本机卡片说明原因并给「重新加入」(deviceRejoin.ts)。 */
 const removed = ctx.case === 'removed-rejoin';
-/**
- * 远程切换连接方式的模拟对端(remote-switch):代替那台电脑回答 `peer-agent-net`,并像真实切换一样
- * 让与它的连接先断开、再以新方式连回来。MacBook Air 是旧版 Cindy(不认识这个请求)，Spare PC 在当前中转上
- * 没有 Agent-Net 身份；Agent-Net 不通的那台(单台场景 Home PC、批量场景 Lab Mac)连回来的仍是 Device Link，
- * 在它给出的期限后显示已退回。
- */
 const peerPlan: Record<string, { status?: 'unsupported' | 'NOT_SIGNED_IN' | 'SECURE_STORAGE_UNAVAILABLE' | 'RELAY_IDENTITY_MISSING'; agentNetFails?: boolean; onlyEncrypted?: boolean; relayOnly?: boolean }> =
   ctx.case.startsWith('remote-switch')
     ? {
@@ -248,7 +226,6 @@ const peerPlan: Record<string, { status?: 'unsupported' | 'NOT_SIGNED_IN' | 'SEC
         spare: { status: 'RELAY_IDENTITY_MISSING' },
         build: { onlyEncrypted: ctx.case !== 'remote-switch-controller-strict' },
         vault: { relayOnly: true },
-        // 单台：Home PC 退回；批量：第一台 Home PC 成功，Lab Mac 退回，Work PC 成功。
         [ctx.case === 'remote-switch' ? 'home' : 'lab']: { agentNetFails: true },
       }
     : {};
@@ -267,7 +244,6 @@ async function simulatePeer(command: Extract<SelfHostedRelayCommand, { type: 'pe
       onlyEncrypted: plan.onlyEncrypted === true, blocked: plan.status ?? null, pending: (pendingDeadline.get(command.deviceId) ?? 0) > Date.now() } };
   }
   if (request.action === 'confirm') {
-    // 像真实对方一样：重连期间联系不上；连回来但不是 Agent-Net 时不认；过了期限说明已经退回。
     if (pendingDeadline.has(command.deviceId) && Date.now() > pendingDeadline.get(command.deviceId)!) {
       return { ok: false, code: 'IPC_ERROR', message: '[AGENT_NET_SWITCH_STALE] agent-net switch failed' };
     }
@@ -289,7 +265,6 @@ async function simulatePeer(command: Extract<SelfHostedRelayCommand, { type: 'pe
   return { ok: true, result: { version: 1, switchId: request.switchId, enabled: request.enabled, confirmWithinMs } };
 }
 if (ctx.case === 'default' && data.links[0]) data.links[0].encrypted = false;
-// An organization member with a running cloud computer and room for another (the 云主机 row).
 const cloudComputer = ctx.case === 'cloud-computer';
 if (cloudComputer) (globalThis as { __uiPageAuthUser?: unknown }).__uiPageAuthUser = { id: 'member-1', orgId: 'org-1', membershipKind: 'org' };
 
@@ -301,7 +276,6 @@ void mountPage({
         enabled: true, membershipId: 'member-1', organizationId: 'org-1',
         url: 'https://console.example.test/console/orgs/org-1/personal/cloud', computer: { status: 'linked' }, canAdd: true,
       } : null),
-      // A removed computer is no longer on the account's device list; its own card stays, stopped on the removal.
       listDevices: async () => ({ devices: removed ? data.devices.filter((d) => !d.isSelf) : data.devices }),
       getState: async () => ({
         remoteControlEnabled: ctx.case !== 'empty',
@@ -323,7 +297,6 @@ void mountPage({
         },
         agentNetRoutes: agentNetRoutes(),
         relayProtocol: selfEncrypted ? 'agent-net' : 'device-link',
-        // Agent-Net 经中转的数据走 UDP;fleet 演示 UDP 不通退回 WebSocket。Device Link 只有 WebSocket。
         relayTransport: selfEncrypted && scene !== 'fleet' ? 'udp' : 'websocket',
         relayRttMs: data.relayRttMs,
       }),
@@ -356,7 +329,6 @@ void mountPage({
           available: true,
           agentNetEnabled: ctx.case !== 'legacy-off' && ctx.case !== 'app-nodes-list',
           agentNetOnlyEncrypted: ctx.case === 'empty' || ctx.case === 'remote-switch-controller-strict',
-          // 被切的那台电脑:开关下面写「由谁在几点远程打开」。
           agentNetChangedBy: ctx.case === 'switched-here'
             ? { deviceId: 'mbp', deviceName: 'MacBook Pro', at: new Date(2026, 10, 12, 10, 32).getTime(), enabled: true }
             : null,

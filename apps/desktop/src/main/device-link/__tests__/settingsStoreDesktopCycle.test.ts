@@ -1,9 +1,3 @@
-/**
- * The availability policy reaches back into Device Link settings, so the desktop settings
- * store can initialize before the policy's exports exist (the bundle order decides which
- * module of the cycle runs first). The store must not read the policy port while it
- * initializes, and must still reach the live policy once it is ready.
- */
 import { expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({

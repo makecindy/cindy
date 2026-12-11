@@ -1,9 +1,6 @@
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { consumeConversationSearchRequest } from '@/state/conversationSearchRequest';
 
-/** Window-local draft shared by the inline and collapsed sidebar search.
- * Keep it across view remounts, without storing search text on disk.
- */
 export type ProjectSelection = 'all' | 'pinned' | string[];
 
 type ProjectScope = ProjectSelection
@@ -20,6 +17,7 @@ type ProjectScope = ProjectSelection
 let query = '';
 let matchAll = false;
 let projectScope: ProjectScope = 'all';
+let catalogBackedLockKey: string | null = null;
 const listeners = new Set<() => void>();
 
 let draftOwner = getDataOwnerGeneration().dataOwnerId;
@@ -30,12 +28,17 @@ subscribeDataOwnerGeneration(() => {
   query = '';
   matchAll = false;
   projectScope = 'all';
+  catalogBackedLockKey = null;
   consumeConversationSearchRequest();
   for (const listener of listeners) listener();
 });
 
 export const getSearchDraft = () => query;
 export const getSearchProjectScope = () => projectScope;
+export const getCatalogBackedLockKey = () => catalogBackedLockKey;
+export function setCatalogBackedLockKey(next: string | null): void {
+  catalogBackedLockKey = next;
+}
 export function setSearchProjectScope(next: ProjectScope): void {
   if (projectScope === next) return;
   projectScope = next;

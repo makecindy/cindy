@@ -25,7 +25,6 @@ describe('expressive reaction pools', () => {
   it('pickExpressiveReaction 按注入 random 确定取值', () => {
     expect(pickExpressiveReaction(EXPRESSIVE_DONE_POOL, () => 0)).toBe('👍');
     expect(pickExpressiveReaction(EXPRESSIVE_ERROR_POOL, () => 0)).toBe('👎');
-    // random 接近 1 时取末位
     expect(pickExpressiveReaction(EXPRESSIVE_DONE_POOL, () => 0.999)).toBe(
       EXPRESSIVE_DONE_POOL[EXPRESSIVE_DONE_POOL.length - 1],
     );

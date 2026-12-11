@@ -57,8 +57,6 @@ describe('useDeleteMessage invoke fallback', () => {
     vi.clearAllMocks();
   });
 
-  // Unit: the response can start after the confirmation opens. Exercise the hook
-  // with an Electron-wrapped refusal; the earlier success tests only cover committed deletes.
   it.each([
     ['SESSION_RUNNING', 'ipcError.SESSION_RUNNING'],
     ['NOT_FOUND', 'chat.messageActionBar.deleteFailed'],

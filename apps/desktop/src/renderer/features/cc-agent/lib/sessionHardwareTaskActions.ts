@@ -8,11 +8,10 @@ import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
-import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
+import { archivesWithoutWorktreeNotice, resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 
 import { useSessionLifecycleActions } from '../hooks/useSessionLifecycleActions';
-import { markInboxDisposition, settleInboxDisposition } from '../sidebar/inboxClearCelebration';
-import { sessionRowKey } from '../sidebar/sessionRowKey';
+import { readBindingActionState } from './sessionBindingAction';
 
 const log = createLogger('sessionHardwareTaskActions');
 
@@ -70,36 +69,27 @@ export function useSessionHardwareTaskActions({
       toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
       return;
     }
-    const rowKey = sessionRowKey({ id: sessionId, deviceLinkDeviceId });
-    const attempt = markInboxDisposition(rowKey);
-    let archived = false;
-    try {
-      archived = Boolean(await runSessionAction(sessionId, 'archive', {
-        activeSessionId: sessionId,
-        prepareArchive: async (isCurrent) => {
-          const attached = await window.electronAPI.binding
-            .resolveSession(sessionId)
-            .then((binding) => binding.attached)
-            .catch(() => false);
-          if (attached) {
-            toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
-            return false;
-          }
-          const boundSchedules =
-            (await loadActiveBoundSchedules([
-              { id: sessionId, deviceLinkDeviceId, orcaRole },
-            ])).get(sessionId) ?? [];
-          // 远程列表先乐观换桶；确认前保留详情，取消后恢复行。
-          const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
-          if (!isCurrent()) return false;
-          return preflight === 'clean' && boundSchedules.length === 0
-            ? true
-            : confirmTaskArchive(preflight, boundSchedules);
-        },
-      }));
-    } finally {
-      settleInboxDisposition(rowKey, attempt, archived);
-    }
+    await runSessionAction(sessionId, 'archive', {
+      activeSessionId: sessionId,
+      prepareArchive: async (isCurrent) => {
+        const binding = await readBindingActionState(sessionId, session ?? undefined);
+        if (binding !== 'unbound') {
+          toast.warning(t(binding === 'attached'
+            ? 'ccAgent.sidebar.archiveBlocked.attached'
+            : 'newChat.takeoverMask.bindingUnavailable'));
+          return false;
+        }
+        const boundSchedules =
+          (await loadActiveBoundSchedules([
+            { id: sessionId, deviceLinkDeviceId, orcaRole },
+          ])).get(sessionId) ?? [];
+        const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
+        if (!isCurrent()) return false;
+        return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
+          ? true
+          : confirmTaskArchive(preflight, boundSchedules);
+      },
+    });
   }, [
     confirmTaskArchive,
     deviceLinkDeviceId,
@@ -108,6 +98,7 @@ export function useSessionHardwareTaskActions({
     remoteWritesBlocked,
     runSessionAction,
     runningSessionIds,
+    session,
     sessionId,
     t,
   ]);

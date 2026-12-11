@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useTheme 跨窗口主题同步(D2-3,计划 §2 D2-3):
- * - 其他窗口切 theme/familyId → localStorage storage 事件 → 本窗口 state + applyTheme 跟随
- * - 本窗口 setItem 不触发 storage(storage 事件语义),不会循环
- * - 非法值/无关 key 不触发
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
@@ -22,6 +15,7 @@ import {
   endLoginFirstLaunchLightGate,
   followLocalThemeChanges,
   getInitialThemeVariant,
+  needsSavedLocalThemes,
   ThemeProvider,
   useTheme,
 } from '../useTheme';
@@ -31,7 +25,6 @@ vi.mock('../../lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('../../i18n', () => ({ default: { t: (key: string) => key } }));
 let systemPrefersDark = false;
 
-// jsdom 无 matchMedia,ThemeProvider 初始化与 system 模式需要它。
 vi.stubGlobal('matchMedia', (q: string) => ({
   matches: systemPrefersDark,
   media: q,
@@ -47,9 +40,6 @@ function utilityWindowWrapper({ children }: { children: ReactNode }) {
   return createElement(ThemeProvider, { children, syncWindowVibrancy: false });
 }
 
-// 构造 storage 事件:用普通 Event + 显式 key/newValue,避免依赖 jsdom 对
-// StorageEvent 构造函数第二参数(init)的重载支持(CodeQL: superfluous trailing arguments)。
-// useTheme 的 storage 监听只读 event.key / event.newValue,语义完全等价。
 function dispatchStorage(key: string, newValue: string | null) {
   const event = new Event('storage');
   Object.defineProperty(event, 'key', { value: key });
@@ -72,11 +62,33 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
     applyVibrancyMock.mockClear();
   });
 
-  // Unit, real ThemeProvider/setters and browser storage: old users must not
-  // depend on the Host appearance file to start or switch builtin themes.
-  // Earlier migration tests asserted the replacement ownership, not this
-  // compatibility contract. A throwing Host plus an old dark/default choice
-  // reproduces both the startup regression and the lost synchronous setter.
+  it('retains an explicit local family while the catalogue is loading and restores it when available', () => {
+    localStorage.setItem('theme', 'dark');
+    localStorage.setItem('theme.familyId', 'pending-local');
+    localStorage.setItem('theme.darkId', 'github-dark');
+    let push: (payload: LocalThemesResult) => void = () => {};
+    Object.assign(window.electronAPI, { localThemes: {
+      listSync: () => ({ success: true, themes: [], diagnostics: [] }),
+      onChanged: (callback: typeof push) => { push = callback; return () => {}; },
+    } });
+    bootstrapLocalThemesSync();
+    expect(needsSavedLocalThemes()).toBe(true);
+    expect(getInitialThemeVariant().theme.id).toBe('github-dark');
+    const { result } = renderHook(() => useTheme(), { wrapper: utilityWindowWrapper });
+    expect(localStorage.getItem('theme.familyId')).toBe('pending-local');
+
+    act(() => push({
+      success: true,
+      themes: [{ id: 'pending-local', type: 'dark', name: 'Pending', colors: {} }],
+      diagnostics: [],
+    }));
+    expect(result.current.familyId).toBe('pending-local');
+    expect(getInitialThemeVariant().theme.id).toBe('pending-local');
+    expect(localStorage.getItem('theme.familyId')).toBe('pending-local');
+    localStorage.setItem('theme.familyId', 'cindy');
+    expect(needsSavedLocalThemes()).toBe(false);
+  });
+
   it('starts and switches builtin themes from legacy storage even when Host settings are unreadable', () => {
     const unavailable = vi.fn(() => { throw new Error('Appearance file unreadable'); });
     Object.assign(window.electronAPI, { appearanceSettings: {
@@ -100,9 +112,6 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
     expect(unavailable).not.toHaveBeenCalled();
   });
 
-  // Unit through the real cache and ThemeProvider: a package adds metadata and
-  // async preparation without changing old Theme objects or stored selection.
-  // Minimum: one local package then a builtin; legacy storage tests miss this exit.
   it('prepares an explicit package before saving its selection and clears defaults only when leaving a package', async () => {
     vi.mocked(themeService.applyTheme).mockRestore();
     localStorage.setItem('theme', 'light');
@@ -150,9 +159,6 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
     unmount();
   });
 
-  // Unit, real setters/storage/palette: an explicit bad package must never write
-  // the selection, even temporarily. The former rollback tests checked only the
-  // final state and missed writes propagated to other windows before rejection.
   it.each(['builtin', 'absent', 'package', 'mode', 'accepted'])(
     'keeps the original selection and palette throughout package rejection (%s)', async scenario => {
       vi.mocked(themeService.applyTheme).mockRestore();
@@ -214,9 +220,6 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
     },
   );
 
-  // Unit: two successful preparations complete out of order, or a synchronous
-  // builtin/loose selection cancels one. Existing rejection tests miss late
-  // success overwriting a newer choice. Deferred IPC keeps the test under 5s.
   it.each(['package', 'builtin', 'loose', 'same-mode', 'storage'] as const)(
     'discards a successful package preparation superseded by %s', async next => {
       vi.mocked(themeService.applyTheme).mockRestore();
@@ -305,7 +308,6 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
     expect(themeService.applyTheme).toHaveBeenCalled();
   });
 
-  // Protocol regression: wallpaper rendering used to leave the native material enabled.
   it('reports actual canvas coverage, deduplicates unchanged coverage and stops observing on unmount', async () => {
     localStorage.setItem('theme', 'dark');
     const { result, unmount } = renderHook(() => useTheme(), { wrapper });
@@ -405,8 +407,6 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
     expect(result.current.familyId).toBe(beforeFamily);
   });
 
-// Unit IPC contract: without this observation, toggling desktop blur leaves the
-// native material stale until a theme change. Existing tests only change artwork.
 it('reports every desktop blur radius and clears the override when returning to artwork', async () => {
   const { unmount } = renderHook(() => useTheme(), { wrapper });
   const root = document.documentElement;
@@ -426,8 +426,6 @@ it('reports every desktop blur radius and clears the override when returning to 
 });
 });
 
-// PR #9358：既有 Provider 测试没有覆盖无 Provider 的轻量窗口。
-// unit：从生产初始化入口接收同 ID 换色推送，验证实际 CSS、明暗及取消订阅。
 describe('辅助窗口 Omarchy 实时换色', () => {
   it('同 ID 同明暗换色、明暗切换均更新 DOM，停止订阅后不再更新', () => {
     vi.restoreAllMocks();

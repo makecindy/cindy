@@ -1,9 +1,3 @@
-/**
- * ghostLocalPathGrant 单测 —— 任意本地路径附件的两层策略分类:
- * workdir 内/外、非绝对路径、不存在、目录、非媒体扩展名。
- * 路径一律在 os.tmpdir() 下的临时目录(规则 23:凭证不入仓,测试不落工作区)。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,7 +88,7 @@ describe('classifyLocalAttachmentPath', () => {
     try {
       fs.symlinkSync(target, link);
     } catch {
-      return; // Windows 无 symlink 权限时跳过(不降级断言)
+      return;
     }
     const c = classifyLocalAttachmentPath(link, workdir, deps);
     expect(c.kind).toBe('outside-workdir');

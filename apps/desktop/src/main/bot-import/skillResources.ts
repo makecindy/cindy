@@ -8,7 +8,6 @@ import { writeImportFiles } from './files.js';
 import { redactEnvironmentValues } from './process.js';
 import { materializeSkillArchive } from './skillArchive.js';
 
-/** Keep executable originals private; never publish their known credentials to a harness. */
 export function projectImportedSkill(files: readonly ImportFile[], slug: string, secrets: Record<string, string>) {
   let changed = false;
   const projected = files.map(file => {
@@ -37,7 +36,6 @@ export function projectImportedSkill(files: readonly ImportFile[], slug: string,
   };
 }
 
-/** Only the already-authorized host command receives this ephemeral directory. */
 export async function withImportedSkillResources<T>(environment: CompanionEnvironment, assertOwner: () => void,
   run: (env: Record<string, string>) => Promise<T>): Promise<T> {
   const skills = Object.entries(environment.skillFiles ?? {});

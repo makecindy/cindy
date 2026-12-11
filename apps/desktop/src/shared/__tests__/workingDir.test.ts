@@ -9,8 +9,6 @@ import {
 } from '../workingDir';
 
 describe('workingDir normalization', () => {
-  // #7644 (unit): grouping and settings used to share strict container matching.
-  // Mixed-case Windows containers must become searchable without changing the settings scope.
   it.each([
     ['C:/Work/Repo/.CINDY-WORKTREES/topic', 'C:/Work/Repo'],
     ['//Server/Share/Repo/.XDT-WORKTREES/topic', '//Server/Share/Repo'],
@@ -75,7 +73,6 @@ describe('workingDirEquals', () => {
     expect(workingDirEquals('D:/repo/foo', 'd:/REPO/FOO', { windows: true })).toBe(true);
     expect(workingDirEquals('//server/share/foo', '//SERVER/SHARE/FOO', { windows: true })).toBe(true);
     expect(workingDirEquals('D:/repo/foo', 'd:/REPO/FOO', { windows: false })).toBe(false);
-    // POSIX 下大小写敏感:不能把两个真实存在的不同目录当成同一个。
     expect(workingDirEquals('/repo/foo', '/REPO/FOO', { windows: true })).toBe(false);
   });
 

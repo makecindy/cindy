@@ -8,8 +8,10 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { latestBotGroupMainReadMessage } from '@cindy/maker-shared/botGroupPresentation';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { getRemoteResource, invokeRemoteResourceAction, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { formatRemoteError } from '@/device-link/remoteStatus';
@@ -18,6 +20,8 @@ import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { BOT_GROUP_CLIENT_PRIMITIVES, botGroupChatDataFromResource, botGroupErrorCode, botGroupResourceRef } from './botGroupRemote';
 import type { DurableOutboxRecord } from './durableOutbox';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
+import { captureHostGroupReadScope, isHostGroupReadScopeCurrent, clearPendingHostGroupRead, queuePendingHostGroupRead, isRetryableHostGroupReadError, type PendingHostGroupRead } from './pendingHostGroupReads';
+export { resetPendingHostGroupReadsForTests } from './pendingHostGroupReads';
 
 export type BotGroupChatState =
   | { kind: 'loading' }
@@ -25,22 +29,15 @@ export type BotGroupChatState =
   | { kind: 'missing' }
   | { kind: 'error'; message: string };
 
-/** Pushes for one change arrive in bursts (messages, round, plan); read once per burst. */
 const PUSH_COALESCE_MS = 150;
 const READ_RECOVERY_MS = 30_000;
 const NO_PENDING: readonly DurableOutboxRecord[] = [];
 let cacheOwner = getMobileAuthOwner();
 const cachedGroups = new Map<string, BotGroupRemoteChatData>();
-
-/**
- * One group as the computer sees it (docs/product-rules/bot-group-chat.md §8). Every change
- * on the computer broadcasts `maker:remote-resources:changed` for the group; the screen
- * re-reads the whole projection on it, never patches the timeline locally. Actions go
- * through the same resource and are followed by a read.
- */
 export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string, threadRootId?: string, notificationResponse?: string) {
   const server = useChatServerGroup(groupId, !host.deviceId, threadRootId, notificationResponse);
   const { invoke, openLink, status, connectionEpoch, presenceVersion, getPresenceAvailability, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
+  const network = useLocalNetworkStatus();
   const { accountGeneration } = useAuth();
   const revoked = useRevokedDevices().has(host.deviceId);
   if (!isMobileAuthOwnerCurrent(cacheOwner)) { cacheOwner = getMobileAuthOwner(); cachedGroups.clear(); }
@@ -55,7 +52,6 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   else notificationRef.current.key = notificationKey;
   const [state, setState] = useState<{ identity: string; value: BotGroupChatState; verified?: boolean; verifiedNotification?: string }>(() => ({ identity,
     value: !revoked && cachedGroups.has(cacheKey) ? { kind: 'ready', group: cachedGroups.get(cacheKey)! } : { kind: 'loading' } }));
-  // A queued read may fail before React commits the previous successful snapshot.
   const recovery = useRef({ identity, hasGroup: false });
   if (recovery.current.identity !== identity) recovery.current = { identity, hasGroup: false };
   const recoveryControl = useRef<{ identity: string; clear: () => void; schedule: () => void } | null>(null);
@@ -63,13 +59,11 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   useEffect(() => {
     if (!host.deviceId || !groupId) return;
     if (revoked) {
-      fresh.current++; cachedGroups.delete(cacheKey); void clearHistoryDisk(namespace, groupId);
+      fresh.current++; cachedGroups.delete(cacheKey); clearPendingHostGroupRead(host.deviceId, groupId); void clearHistoryDisk(namespace, groupId);
       setState({ identity, value: { kind: 'missing' } }); return;
     }
     const known = cachedGroups.get(cacheKey);
     if (known) {
-      // Memory may already be ahead of an in-flight/failed disk write. Reopening
-      // should validate with the host, never roll the visible conversation back.
       recovery.current.hasGroup = true;
       setState(previous => previous.identity === identity && previous.value.kind === 'ready' && previous.value.group === known
         ? previous : { identity, value: { kind: 'ready', group: known } });
@@ -116,12 +110,11 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     } catch (error) {
       if (!valid()) return;
       if (['NOT_FOUND', 'PERMISSION_DENIED'].includes(botGroupErrorCode(error) ?? '')) {
-        fresh.current++; cachedGroups.delete(cacheKey); void clearHistoryDisk(namespace, groupId);
+        fresh.current++; cachedGroups.delete(cacheKey); clearPendingHostGroupRead(host.deviceId, groupId); void clearHistoryDisk(namespace, groupId);
         recovery.current.hasGroup = false;
         setState({ identity: owner, value: { kind: 'missing' } });
         return;
       }
-      // Keep a conversation that is already on screen; only a first read fails loudly.
       setState((previous) => previous.identity === owner && previous.value.kind === 'ready'
         ? previous
         : { identity: owner, value: { kind: 'error', message: formatRemoteError(error) } });
@@ -161,7 +154,6 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.id === groupId)) return;
       schedule();
     });
-    // The change push rides the account-level `sessions` topic.
     const offTopic = startFocusedTopicSubscription({ deviceId: host.deviceId, owner: `bot-group:${groupId}`, topic: 'sessions', subscribe, unsubscribe });
     let offView: (() => void) | undefined;
     const foreground = () => {
@@ -188,14 +180,18 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     reload();
   }, [host.deviceId, groupId, status, notificationKey, reload]));
 
-  /** Run a group action; rejects with the host's error (see `botGroupErrorCode`). */
   const act = useCallback(async (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>): Promise<RemoteActionInvokeResponse> => {
     if (actionId === 'mask' && input?.action && !BOT_GROUP_PERSONAL_REPLIES_ENABLED) throw new Error('UNSUPPORTED_OPERATION');
+    const owner = getMobileAuthOwner();
+    const readScope = actionId === 'read' ? captureHostGroupReadScope(host.deviceId) : undefined;
+    const mentionRead = actionId === 'mask-mentions' && Array.isArray(input?.readIds);
+    const current = () => isMobileAuthOwnerCurrent(owner) && (!readScope || isHostGroupReadScopeCurrent(readScope))
+      && (mentionRead || identityRef.current === identity);
     try {
       await openLink(host.deviceId);
-      if (identityRef.current !== identity) throw new Error('OWNER_CHANGED');
+      if (!current()) throw new Error('OWNER_CHANGED');
       const receipt = await invokeRemoteResourceAction(<T,>(deviceId: string, channel: string, args?: unknown[]) =>
-        invoke<T>(deviceId, channel, args, { preSend: () => { if (identityRef.current !== identity) throw new Error('OWNER_CHANGED'); } }), host, {
+        invoke<T>(deviceId, channel, args, { preSend: () => { if (!current()) throw new Error('OWNER_CHANGED'); } }), host, {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
         actionId,
         resourceRef: botGroupResourceRef(groupId),
@@ -205,13 +201,11 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
         await server.acceptListState((receipt.result as { listState?: unknown } | undefined)?.listState);
       }
       if (['hide', 'delete', 'leave'].includes(actionId) && identityRef.current === identity) {
-        fresh.current++; cachedGroups.delete(cacheKey); void clearHistoryDisk(namespace, groupId);
+        fresh.current++; cachedGroups.delete(cacheKey); clearPendingHostGroupRead(host.deviceId, groupId); void clearHistoryDisk(namespace, groupId);
         setState({ identity, value: { kind: 'missing' } });
       }
       return receipt;
     } finally {
-      // A refused action usually means the phone's copy is stale (PLAN_CLOSED, PLAN_OPEN): re-read either way.
-      // A deleted group is left by the screen instead.
       if (actionId !== 'delete' && actionId !== 'read' && actionId !== 'mask' && actionId !== 'mask-mentions' && identityRef.current === identity) reload();
     }
   }, [cacheKey, namespace, groupId, host, i18n.language, identity, invoke, openLink, reload, server.acceptListState]);
@@ -222,30 +216,56 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   const reportedLocalRead = useRef({ identity, at: 0 });
   const markRead = useCallback(async (messageIds: string[]) => {
     if (state.identity !== identity || state.value.kind !== 'ready') return;
+    const scope = captureHostGroupReadScope(host.deviceId);
+    if (!isHostGroupReadScopeCurrent(scope)) return;
     if (!state.value.group.supportsReadReceipts) {
       if (!state.value.group.supportsLocalReadSync) return;
-      // Early local group: hand the computer the newest main-timeline message shown, once per advance.
       const seenIds = new Set(messageIds);
       const at = state.value.group.messages.reduce((latest, message) =>
         seenIds.has(message.id) && !message.threadRootId ? Math.max(latest, message.createdAt) : latest, 0);
       if (reportedLocalRead.current.identity !== identity) reportedLocalRead.current = { identity, at: 0 };
       if (at <= reportedLocalRead.current.at) return;
       reportedLocalRead.current = { identity, at };
-      await act('read', { at }).catch(() => { if (reportedLocalRead.current.identity === identity && reportedLocalRead.current.at === at) reportedLocalRead.current = { identity, at: 0 }; });
+      const pendingEntry: PendingHostGroupRead = { kind: 'local', at };
+      try {
+        await act('read', { at });
+        if (isHostGroupReadScopeCurrent(scope)) clearPendingHostGroupRead(host.deviceId, groupId, pendingEntry);
+      } catch (error) {
+        if (!isHostGroupReadScopeCurrent(scope)) return;
+        if (isRetryableHostGroupReadError(error)) {
+          queuePendingHostGroupRead(scope, host, groupId, i18n.language, pendingEntry);
+        } else if (reportedLocalRead.current.identity === identity && reportedLocalRead.current.at === at) {
+          reportedLocalRead.current = { identity, at: 0 };
+        }
+      }
       return;
     }
     const seen = new Set(messageIds);
-    const message = state.value.group.messages.filter(message => seen.has(message.id) && !message.threadRootId)
-      .reduce<(typeof state.value.group.messages)[number] | undefined>((last, row) => !last || row.sequence > last.sequence ? row : last, undefined);
-    if (message) await act('read', { messageId: message.id }).catch(() => undefined);
-  }, [state, identity, act]);
+    const message = latestBotGroupMainReadMessage(state.value.group.messages, row => !row.deleted && seen.has(row.id));
+    if (!message) return;
+    const pendingEntry: PendingHostGroupRead = {
+      kind: 'receipt',
+      messageId: message.id,
+      sequence: message.sequence,
+    };
+    try {
+      await act('read', { messageId: message.id });
+      if (isHostGroupReadScopeCurrent(scope)) clearPendingHostGroupRead(host.deviceId, groupId, pendingEntry);
+    } catch (error) {
+      if (!isHostGroupReadScopeCurrent(scope)) return;
+      if (isRetryableHostGroupReadError(error)) {
+        queuePendingHostGroupRead(scope, host, groupId, i18n.language, pendingEntry);
+      }
+    }
+  }, [state, identity, act, host, groupId, i18n.language]);
   void presenceVersion;
-  // Unknown presence still allows actions; the host answers or the link reports offline.
   const online = status === 'online' && !!host.deviceId && getPresenceAvailability(host.deviceId) !== false;
-  // The Host projects media references. The signed-in phone resolves each
-  // attachment through the existing room-authorized Chat Server path, after a verified read.
+  const hostOffline = network !== 'unavailable'
+    && status === 'online'
+    && !!host.deviceId
+    && getPresenceAvailability(host.deviceId) === false;
   const serverMedia = online && state.verified && value.kind === 'ready' && value.group.serverBacked
     && typeof value.group.supportsGroupExecution === 'boolean' ? server.media : undefined;
-  return !host.deviceId ? { ...server, server: true } : { state: value, reload, act, online, verified: value.kind === 'ready' && state.verified === true && (!notificationKey || state.verifiedNotification === notificationKey), server: false, listHidden: server.listHidden, loadOlder: undefined, loadReadingPage: undefined, loadingOlder: false, media: serverMedia, markRead,
-    uploadAttachment: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, backfillThreads: undefined, threadsSyncing: false };
+  return !host.deviceId ? { ...server, server: true as const, hostOffline: false } : { state: value, reload, act, online, hostOffline, verified: value.kind === 'ready' && state.verified === true && (!notificationKey || state.verifiedNotification === notificationKey), server: false as const, listHidden: server.listHidden, loadOlder: undefined, loadReadingPage: undefined, loadingOlder: false, media: serverMedia, markRead,
+    uploadAttachment: undefined, resolveMessage: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, listThreads: undefined, backfillThreads: undefined, threadsSyncing: false };
 }

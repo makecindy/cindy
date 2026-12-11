@@ -47,11 +47,12 @@ describe('project bulk archive action', () => {
     expect(result.skippedRunning).toBe(1);
   });
 
-  it('restores only archived sessions in the project', () => {
+  it('restores archived ordinary sessions while preserving Worker history', () => {
     const sessions = [
       session('active', 'active'),
       session('archived', 'archived'),
       session('legacy-pinned-archived', 'archived', 'project-a', '2026-07-17T00:00:00.000Z'),
+      { ...session('archived-worker', 'archived'), orcaRole: 'worker' as const },
       session('deleted-during-confirmation', 'deleted'),
       session('other-project', 'archived', 'project-b'),
     ];

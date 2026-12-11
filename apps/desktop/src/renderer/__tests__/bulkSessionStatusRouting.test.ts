@@ -19,7 +19,7 @@ function handlerSource(startMarker: string, endMarker: string): string {
 describe('bulk session status routing', () => {
   it('multi-select delete freezes the resolved target and treats a local collision as local', () => {
     const handler = handlerSource(
-      'const handleBulkDelete = useCallback',
+      'const handleBulkDelete = useStableCallback',
       'const handleBulkArchive = useBulkSessionArchive',
     );
 

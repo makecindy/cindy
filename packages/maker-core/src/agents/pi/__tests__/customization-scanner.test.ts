@@ -124,9 +124,6 @@ describe('scanPiCustomizations', () => {
   });
 
   it('prefers a top-level skill over a nested namespace skill with the same name', async () => {
-    // `.agents/skills/foo` 与 `.agents/skills/bar/foo` 同名很常见。按目录名排序时
-    // `bar` 在前，嵌套项会被下游 mergeCommands（保留靠前者）选中，面板显示嵌套项的
-    // 描述与详情路径，共享投影 / 远程扫描 / `/learn` 却选直接项。
     const root = tempRoot();
     const repo = path.join(root, 'repo');
     mkdirSync(path.join(repo, '.git'), { recursive: true });
@@ -346,5 +343,46 @@ describe('scanPiCustomizations', () => {
       path.resolve(repo),
       path.resolve(linkedRepo),
     ].sort());
+  });
+
+  it('bounds concurrent realpath calls to at most 4 across deeply nested ancestor skill directories', async () => {
+    const root = tempRoot();
+    const repo = path.join(root, 'repo');
+    mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const nestedCwd = path.join(repo, 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10');
+    mkdirSync(nestedCwd, { recursive: true });
+    writeSkill(repo, path.join('.agents', 'skills'), 'root-ancestor-skill');
+    writeSkill(nestedCwd, path.join('.pi', 'skills'), 'leaf-pi-skill');
+
+    const origRealpath = fs.promises.realpath.bind(fs.promises);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let totalRealpathCalls = 0;
+    const spy = vi.spyOn(fs.promises, 'realpath').mockImplementation((async (
+      target: Parameters<typeof fs.promises.realpath>[0],
+      options?: Parameters<typeof fs.promises.realpath>[1],
+    ) => {
+      inFlight += 1;
+      totalRealpathCalls += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      try {
+        await new Promise<void>((resolve) => queueMicrotask(resolve));
+        await new Promise<void>((resolve) => queueMicrotask(resolve));
+        return await origRealpath(target, options as never);
+      } finally {
+        inFlight -= 1;
+      }
+    }) as typeof fs.promises.realpath);
+
+    try {
+      const result = await scanPiCustomizations({ workingDirs: [nestedCwd] }, { includeFiles: false });
+      const names = projectItems(result).map((item) => item.name);
+      expect(names).toContain('root-ancestor-skill');
+      expect(names).toContain('leaf-pi-skill');
+      expect(totalRealpathCalls).toBeGreaterThanOrEqual(12);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

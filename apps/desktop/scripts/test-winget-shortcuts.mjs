@@ -1,6 +1,3 @@
-// Explicit Windows-only NSIS regression check. The runnable fixture only touches
-// its own unique temp directory; production installer/uninstaller are compiled,
-// never executed. No actual installed app, registry or pinned item is modified.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -52,7 +49,6 @@ try {
   const nsi = path.join(root, 'fixture.nsi');
   await fs.writeFile(nsi, source);
   await fs.mkdir(path.join(root, 'menu'));
-  // Byte preservation is intentional: .lnk property stores must survive intact.
   const bytes = Buffer.from([0x4c, 0, 0, 0, 0xff, 0x12, 0x80]);
   for (const name of ['desktop.lnk', 'menu/start.lnk', 'taskbar.lnk', 'replacement.lnk', 'unrelated.lnk']) {
     await fs.writeFile(path.join(root, name), bytes);
@@ -66,8 +62,6 @@ try {
   await assert.rejects(fs.access(path.join(root, 'user-deleted.lnk')), { code: 'ENOENT' });
   console.log('PASS: old-uninstaller deletion, byte-preserving restore, missing parent, user-deleted and unrelated links.');
 
-  // Exercise real NSIS failures within this fixture only. A file blocks parent
-  // creation; a scoped ACL permits the directory but denies adding its link.
   const denied = path.join(root, 'denied');
   await fs.mkdir(denied);
   await fs.writeFile(path.join(root, 'blocked-parent'), 'not a directory');
@@ -91,7 +85,6 @@ try {
         '  CreateDirectory "$PLUGINSDIR\\cindy-shortcuts"',
         '  !insertmacro cindyBackupLink "$EXEDIR\\unrelated.lnk" "saved"',
         ...(parent === 'denied' ? [
-          // Confirm this case reaches CopyFiles, not a CreateDirectory failure.
           '  ClearErrors',
           '  CreateDirectory "$EXEDIR\\denied"',
           '  ${If} ${Errors}',
@@ -133,7 +126,6 @@ try {
       directories: { output: path.join(root, 'out'), buildResources: path.join(desktop, 'resources') },
       win: { signAndEditExecutable: false },
       nsis: {
-        // Match production: installer-directory.nsh supplies the directory page.
         oneClick: false, allowElevation: true, allowToChangeInstallationDirectory: false,
         createDesktopShortcut: 'always', createStartMenuShortcut: true,
         shortcutName: 'Cindy', runAfterFinish: false,
@@ -143,7 +135,6 @@ try {
   });
   console.log('PASS: production installer and uninstaller compile against pinned electron-builder.');
 } finally {
-  // Only this freshly allocated fixture directory is eligible for cleanup.
   assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
   assert.ok(path.basename(root).startsWith('cindy-winget-shortcuts-'));
   await fs.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

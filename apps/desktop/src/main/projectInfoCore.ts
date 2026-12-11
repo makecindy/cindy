@@ -1,4 +1,4 @@
-import { prepareNewProject, projectCreationRoot } from './projectCreation.js';
+import { inspectProjectFolder, prepareNewProject, projectCreationRoot } from './projectCreation.js';
 import {
   validateLocalProjectDirectory,
   validateExistingLocalProjectDirectory,
@@ -9,7 +9,7 @@ import {
   removeRecentWorkdir,
 } from './localDb/ipc/recentWorkdirsCore.js';
 import { restoreLocalProjectVisibility } from './sidebarSettingsStoreCore.js';
-import { readProjectDirectories, setProjectDirectories } from './projectDirectoryStore.js';
+import { readProjectDirectoryIdentities, readProjectDirectories, setProjectDirectories } from './projectDirectoryStore.js';
 import {
   projectAliasComparisonKey,
   parseProjectDirectories,
@@ -32,6 +32,11 @@ import {
   resolveProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import { readProjectIcons, setProjectIcon } from './projectIconStore.js';
+import {
+  isProjectKeyMutedSync,
+  readMutedProjects,
+  setProjectNotificationsMuted,
+} from './projectNotificationMuteStore.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from './appSessionState.js';
 import { normalizeProjectKey } from '../shared/projectKeys.js';
 import {
@@ -48,12 +53,13 @@ import {
   type ProjectInfoAuthorization,
 } from './projectInfoAuthorization.js';
 
-export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
+export async function readProjectInfo(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const ownerStamp = getActiveDataOwnerPushStamp();
   if (!ownerStamp.dataOwnerId || isAppSessionBoundaryPending())
     throwIpcError('PRECONDITION_FAILED', 'No active account');
   const aliases = await core.listProjectAliases();
   const creationRoot = await projectCreationRoot();
+  const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   const current = getActiveDataOwnerPushStamp();
   if (
     isAppSessionBoundaryPending() ||
@@ -61,6 +67,7 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
     current.ownerGeneration !== ownerStamp.ownerGeneration
   )
     throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  const mutedProjects = readMutedProjects();
   return {
     aliases: aliases
       .filter((row) => !row.projectKey.startsWith('device:'))
@@ -71,7 +78,9 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
     settingsSupported: true,
     settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
+    ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: process.platform,
     ownerStamp,
   };
@@ -115,10 +124,6 @@ async function writeProjectInfo(
       : null;
   if (!projectKey || (!projectKey.startsWith('local:') && !projectKey.startsWith('remote:')))
     throwIpcError('INVALID_PARAMS', 'Invalid host project identity');
-  // The recursive creation hand-off carries the allocator's native path (Windows
-  // uses `\`), while `projectKey` above is normalized. Compare the identity this
-  // request already authorized in the same spelling, otherwise Main's own new
-  // directory re-enters picker authorization and is rejected (#11632).
   const authorizedProjectKey = authorizedCreation
     ? normalizeProjectKey(authorizedCreation)
     : null;
@@ -129,12 +134,22 @@ async function writeProjectInfo(
         ? { icon: body.value }
         : body.field === 'name'
           ? { name: body.value }
-          : null;
+          : body.field === 'notificationsMuted'
+            ? { notificationsMuted: body.value }
+            : null;
   if (
     !changes ||
-    Object.keys(changes).some((key) => key !== 'name' && key !== 'icon' && key !== 'directories')
+    Object.keys(changes).some(
+      (key) =>
+        key !== 'name' &&
+        key !== 'icon' &&
+        key !== 'directories' &&
+        key !== 'notificationsMuted',
+    )
   )
     throwIpcError('INVALID_PARAMS', 'Invalid project setting');
+  if ('notificationsMuted' in changes && typeof changes.notificationsMuted !== 'boolean')
+    throwIpcError('INVALID_PARAMS', 'Invalid project notificationsMuted');
   if ('name' in changes && (typeof changes.name !== 'string' || changes.name.trim().length > 80))
     throwIpcError('INVALID_PARAMS', 'Invalid project name');
   if (
@@ -194,7 +209,6 @@ async function writeProjectInfo(
           ...(directories ?? []),
         ],
       });
-    // Preserve the selected folders if the user cancels the import and edits the draft.
     const confirmImport =
       authorization?.kind === 'renderer' && body.repositoryUrl
         ? async (url: string, directory: string) => {
@@ -224,7 +238,6 @@ async function writeProjectInfo(
       await prepared.cleanup();
       throw error;
     }
-    // A metadata failure can have an uncertain commit. Preserve the completed folder for recovery.
     const { repositoryUrl: _url, ...rest } = body;
     return writeProjectInfo(
       { ...rest, projectKey: `local:${prepared.directory}` },
@@ -237,7 +250,6 @@ async function writeProjectInfo(
       { aliases: [], platform: process.platform, directories: readProjectDirectories() },
       projectKey,
     );
-  // The user's native sheet may stay open indefinitely. Do not hold the store lock while waiting.
   let confirmedSsh: typeof directories;
   if (remoteRenderer && directories) {
     confirmedSsh = newProjectDirectoryAccess(directories, currentDirectories() ?? [], true);
@@ -261,6 +273,7 @@ async function writeProjectInfo(
       if (!status.held) throwIpcError('INTERNAL', 'Project settings are busy');
       assertCurrent();
       const previousDirectories = currentDirectories();
+      const previousIdentities = directories && readProjectDirectoryIdentities(projectKey);
       const previouslyRegistered = body.create ? await hasRecentWorkdir(projectKey.slice(6)) : true;
       if (authorizedProjectKey !== projectKey) {
         await authorizeProjectDirectoryChanges({
@@ -298,17 +311,22 @@ async function writeProjectInfo(
             projectAliasComparisonKey(projectKey, process.platform),
         )?.alias ?? '';
       assertCurrent();
+      const previousMuted = isProjectKeyMutedSync(projectKey);
       let nameWritten = false;
       let registered = false;
       let directoriesWritten = false;
       let iconWritten = false;
+      let mutedWritten = false;
       try {
         if ('icon' in changes) {
           await setProjectIcon(projectKey, icon, assertCurrent);
           iconWritten = true;
         }
+        if ('notificationsMuted' in changes) {
+          await setProjectNotificationsMuted(projectKey, changes.notificationsMuted, assertCurrent);
+          mutedWritten = true;
+        }
         if (directories) {
-          // A directory or ancestor may have changed during a picker, sheet or lock wait.
           const current = await validateProjectDirectories(
             projectKey,
             requestedDirectories!,
@@ -356,15 +374,15 @@ async function writeProjectInfo(
         if (registered && !previouslyRegistered)
           await removeRecentWorkdir(projectKey.slice(6), process.platform, ...dispatchGuard);
         if (directoriesWritten)
-          await setProjectDirectories(projectKey, previousDirectories, assertCurrent);
+          await setProjectDirectories(projectKey, previousDirectories, assertCurrent, previousIdentities);
         if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
+        if (mutedWritten) await setProjectNotificationsMuted(projectKey, previousMuted, assertCurrent);
         if ('icon' in changes)
           await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent, ...dispatchGuard).catch(
             () => {},
           );
         throw error;
       }
-      // Reference cleanup is best effort: a committed profile must not appear to have failed.
       if ('icon' in changes)
         await releasePreviousProjectImages(projectKey, icon, assertCurrent, ...dispatchGuard).catch(() => {});
     },

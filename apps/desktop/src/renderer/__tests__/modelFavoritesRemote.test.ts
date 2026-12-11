@@ -56,8 +56,6 @@ it('two controllers add independently without replacing the table; duplicate add
   accessHostModelFavorites('owner', { kind: 'add', item });
   expect(accessHostModelFavorites('owner')).toHaveLength(2);
 });
-// 回归：被控端按配置身份去重。fast 与 ultrafast 是两条；重复添加 ultrafast 不新增。
-// 改推理档不得把已存的 ultrafast 收成普通 fast。
 it('keeps ultrafast distinct from fast and does not duplicate a repeated add', () => {
   accessHostModelFavorites('owner', { kind: 'add', item: { ...item, fast: true } });
   const first = accessHostModelFavorites('owner', { kind: 'add', item: { ...item, fast: 'ultrafast' } });

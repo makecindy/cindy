@@ -1,10 +1,4 @@
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
-/**
- * Atomic Tiptap node for file, directory, Agent, command, conversation and
- * project references in the composer. The React NodeView keeps all reference
- * kinds on the same visual/interaction contract while renderHTML remains the
- * clipboard and draft-serialization fallback.
- */
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import { useEffect, useState } from 'react';
@@ -30,7 +24,6 @@ import { parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { resolvePastedSessionMessageText } from './sessionLinkPaste';
 
 export interface MentionChipAttrs {
-  /** Chip kind — decides icon + trailing slash behaviour + serialization. */
   kind:
     | 'file'
     | 'dir'
@@ -44,20 +37,13 @@ export interface MentionChipAttrs {
     | 'todo'
     | 'plugin-resource'
     | 'plugin-capability';
-  /** Visible basename, Agent name, command, conversation title/message or project name. */
   label: string;
-  /** Serialization path/deep-link. */
   path: string;
-  /** Resolved session/project labels serialize as explicit Markdown labels. */
   titled?: boolean;
-  /** Readable target message body for the agent-facing projection. */
   agentText?: string;
   agentTextTruncated?: boolean;
-  /** Plugin display name for an opaque business-resource reference. */
   sourceLabel?: string;
-  /** Plugin-provided one-line resource summary. */
   sourceDescription?: string;
-  /** Host-verified Plugin identity for a Host capability invocation chip. */
   pluginId?: string;
 }
 
@@ -158,8 +144,6 @@ function MentionChipNodeView({ node, selected }: NodeViewProps) {
         tooltip={tooltip}
         ariaLabel={displayLabel(attrs)}
         selected={selected}
-        // ProseMirror atomic node:chip 整体被选中 / 删除,内部文字不参与
-        // selection(外层 wrapper 也已 userSelect: none,这里显式声明意图)。
         textSelectable={false}
         className={attrs.kind === 'slash' ? 'text-[var(--chat-input-text)]' : undefined}
       />
@@ -289,7 +273,6 @@ export const MentionChipNode = Node.create<Record<string, never>, Record<string,
   },
 });
 
-/** Lucide path fallback used by ProseMirror DOM serialization. */
 const ICON_PATHS: Record<Exclude<MentionChipAttrs['kind'], 'slash'>, string[]> = {
   file: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4'],
   dir: [

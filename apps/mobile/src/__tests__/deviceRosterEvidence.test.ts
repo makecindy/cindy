@@ -3,8 +3,6 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
-// Execute the production adapter: a second copy of these ordering checks would
-// not catch a stale REST response being wired to the live presence handler.
 const source = ts.createSourceFile('context.tsx', readFileSync(resolve(process.cwd(), 'src/device-link/DeviceLinkContext.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function fixture() {
   let expression: ts.Expression | undefined;
@@ -21,6 +19,8 @@ function fixture() {
     remoteResponseEvidenceEpochs: { next: 0, byDevice: new Map<string, number>() },
     presenceAvailableByDeviceRef: { current: new Map<string, boolean>() },
     presenceUnavailableVerdictsRef: { current: new Map<string, { kind: string }>() },
+    latestPresenceByDeviceRef: { current: new Map<string, { deviceName: string; online: boolean }>() },
+    queuePresencePublish: vi.fn(),
     applyPresence: vi.fn(),
   };
   const compiled = ts.transpileModule(`const create = ${expression.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -37,6 +37,8 @@ it('seeds an already offline host and does not reset unchanged online links', ()
   f.presenceAvailableByDeviceRef.current.set('host', true);
   f.apply([{ ...device, online: true }]);
   expect(f.applyPresence).not.toHaveBeenCalled();
+  expect(f.latestPresenceByDeviceRef.current.get('host')).toMatchObject({ deviceName: 'Computer', online: true });
+  expect(f.queuePresencePublish).toHaveBeenCalledExactlyOnceWith({ bumpPresence: true });
 });
 
 it('keeps remote-disabled distinct from offline even after a recent response', () => {
@@ -55,7 +57,10 @@ it('rejects stale offline REST evidence after a response, presence update or con
     if (source === 'response') f.remoteResponseEvidenceEpochs.byDevice.set('host', 1);
     if (source === 'presence') f.presenceAvailabilityEpochsRef.current.byDevice.set('host', 1);
     if (source === 'connection') f.connectionEpochRef.current++;
+    f.latestPresenceByDeviceRef.current.set('host', { deviceName: 'Computer', online: true });
     f.apply([device]);
     expect(f.applyPresence).not.toHaveBeenCalled();
+    expect(f.latestPresenceByDeviceRef.current.get('host')?.online).toBe(true);
+    expect(f.queuePresencePublish).not.toHaveBeenCalled();
   }
 });

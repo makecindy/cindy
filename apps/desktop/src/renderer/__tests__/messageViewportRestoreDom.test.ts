@@ -28,8 +28,6 @@ import * as makerChatModule from '../lib/makerChatStore';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
 
-// Run the actual capture and positioning callbacks with a deterministic layout.
-// jsdom cannot lay out, so rectangles model a message moving into a work group.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -122,8 +120,6 @@ describe('message viewport capture and restore across remount', () => {
     expect(view.row.getBoundingClientRect().top).toBe(52);
   });
 
-  // Unit regression for #7594: the earlier DOM cases keep the same message.
-  // Two merged cards suffice: the old detail offset can exceed the new card's height.
   it('restores to the remaining card when the removed card had open details', () => {
     const groupKey = 'work-journal-old';
     const view = setup([{
@@ -152,9 +148,6 @@ describe('message viewport capture and restore across remount', () => {
     expect(card.getBoundingClientRect().top).toBe(view.container.getBoundingClientRect().top);
   });
 
-  // Unit regression: when an expanded work_group remounts collapsed (height
-  // shrinks below the saved offset and its inner child is hidden), applyRestore
-  // must clamp itemOffset to 0 and land at the collapsed group's top edge.
   it('clamps an expanded work_group offset when remounted collapsed', () => {
     const groupKey = 'work-tool-1';
     const view = setup([{
@@ -166,7 +159,6 @@ describe('message viewport capture and restore across remount', () => {
     }]);
     view.row.dataset.renderItemKey = groupKey;
     delete view.row.dataset.messageClientId;
-    // Remounted collapsed to 40px, with saved offset 1200 from expanded state.
     view.measure(view.row, 500, 40);
     view.container.scrollTop = 0;
     view.snapshotRef.current = {
@@ -181,9 +173,6 @@ describe('message viewport capture and restore across remount', () => {
     expect(view.container.scrollTop).toBe(460);
   });
 
-  // Unit regression: if the viewport index returns a drifted row (above the
-  // viewport top or after a still-visible sibling), measureViewportTop must
-  // fall back to scanning items.children instead of returning null or drifting.
   it('falls back to scanning children when the indexed viewport row drifted', () => {
     const container = document.createElement('div');
     const items = container.appendChild(document.createElement('div'));
@@ -220,9 +209,7 @@ describe('message viewport capture and restore across remount', () => {
     };
     const { capture } = new Function(...Object.keys(bindings), code)(...Object.values(bindings));
 
-    // Case 1: indexed row drifted above viewport top -> falls back to actual row.
     expect(capture()).toMatchObject({ viewportTopKey: 'msg-actual', offset: 20 });
-    // Case 2: indexed row drifted below viewport top while previous sibling crosses top.
     indexed = below;
     expect(capture()).toMatchObject({ viewportTopKey: 'msg-actual', offset: 20 });
   });
@@ -302,13 +289,6 @@ it('bounds synchronous expansion rounds through thousands of non-rendering rows'
   expect(restore()).toBe(true);
 });
 
-// Unit regression for PR #14171. The real MessageStream owns both the layout
-// cleanup and scroll effects, which the search navigation tests don't mount.
-// One mounted row is enough to save a stale anchor during a route change, and
-// one absent message is enough to defer a search focus or a history restore.
-// The assertions check the saved reading position and the actual viewport.
-// Single-file Vitest run: 13.54 s including 12.00 s of module collection on
-// the loaded host, with 181 ms spent executing all 10 tests.
 describe('MessageStream follow-latest lifecycle', () => {
   const recent: ChatMessage = { clientId: 'recent', role: 'user', content: 'Latest message' };
   const older: ChatMessage = { clientId: 'older', role: 'user', content: 'Earlier message' };
@@ -499,7 +479,6 @@ describe('MessageStream follow-latest lifecycle', () => {
     const sessionId = 'leave-near-bottom-after-micro-unpin';
     const view = mountStream(sessionId);
     try {
-      // Unpin near the tail (within 100px of bottom, e.g. slight trackpad nudge or bottom disclosure).
       view.viewport.scrollTop = view.viewport.scrollHeight - view.viewport.clientHeight - 40;
       fireEvent.wheel(view.viewport, { deltaY: -20 });
       act(() => flushSync(() => {
@@ -512,9 +491,6 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
-  // Unit regression #14561: the raw mirror ends in the preceding user row
-  // when lazy details are evicted. Mount the real viewport with an outline
-  // ending in a folded work range, with no addition, a stored row or a live row.
   it.each(['unchanged', 'stored', 'live'] as const)('only invalidates a lazy-history bookmark if its source tail advanced (%s)', async (tail) => {
     const sessionId = `reopen-after-lazy-work-${tail}`;
     const thought: HistoryChatMessage = {
@@ -559,8 +535,6 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
-  // Unit regression #14561: a ready disk outline can settle the anchor before
-  // the initial network answer. Later ordinary updates must not take over.
   it.each(['advanced', 'unchanged', 'user scrolled', 'raw fallback'] as const)(
     'reconciles cached entry on the first fresh history (%s)', async (outcome) => {
       const sessionId = `reopen-from-disk-${outcome}`;
@@ -610,7 +584,6 @@ describe('MessageStream follow-latest lifecycle', () => {
     },
   );
 
-  // Stored raw provenance never settles a new visit until its own latest page.
   it('waits for a new raw read before invalidating a retained bookmark', () => {
     const sessionId = 'retained-raw-entry';
     saveSessionScroll(sessionId, {
@@ -624,7 +597,6 @@ describe('MessageStream follow-latest lifecycle', () => {
       mounted.viewport.scrollTop = 20;
       expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
       expect(mounted.viewport.scrollTop).toBe(20);
-      // The reconciliation confirms provenance without replacing the projection.
       act(() => mounted.renderStream(messages, 'raw'));
       expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
       expect(mounted.viewport.scrollTop).toBe(mounted.viewport.scrollHeight - mounted.viewport.clientHeight);
@@ -646,14 +618,12 @@ describe('MessageStream follow-latest lifecycle', () => {
     const lookup = vi.spyOn(makerChatStore, 'loadAroundMessageClientId');
     const view = mountStream(sessionId);
     try {
-      // mountStream renders [recent], whose clientId differs from saved client ID (older.clientId).
       expect(lookup).not.toHaveBeenCalled();
       expect(readSessionScroll(sessionId)).toMatchObject({
         isNearBottom: true,
         windowAnchorKey: null,
         viewportTopKey: '',
       });
-      // Once layout geometry is populated, the stream auto-follows to the latest tail.
       act(() => view.renderStream([older, recent]));
       expect(view.viewport.scrollTop).toBe(view.viewport.scrollHeight - view.viewport.clientHeight);
     } finally {
@@ -662,14 +632,10 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
-  // Unit regression: leaving at bottom when viewport rows cannot be measured
-  // (e.g. hidden/zero-height pane on unmount) must still clear any stale
-  // non-bottom bookmark instead of silently preserving it.
   it('clears a stale non-bottom bookmark when leaving at bottom with unmeasurable rows', () => {
     const sessionId = 'leave-bottom-unmeasurable-pane';
     const view = mountStream(sessionId);
     try {
-      // Simulate an older non-bottom bookmark present in the store before leaving.
       saveSessionScroll(sessionId, {
         windowAnchorKey: 'msg-older',
         viewportTopKey: 'msg-older',
@@ -677,7 +643,6 @@ describe('MessageStream follow-latest lifecycle', () => {
         isNearBottom: false,
         readingTail: { clientId: older.clientId },
       });
-      // Make rows report zero height (hidden/collapsed pane during unmount).
       const row = view.viewport.querySelector<HTMLElement>('[data-render-item-key="msg-recent"]')!;
       row.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
 
@@ -692,9 +657,6 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
-  // Unit regression: leaving a non-bottom scroll position while a historyView
-  // outline is not yet ready must still persist a readingTail so newer messages
-  // arriving later invalidate the bookmark instead of pinning it forever.
   it('retains a readingTail when saving a non-bottom bookmark before outline readiness', () => {
     const sessionId = 'leave-non-bottom-before-outline-ready';
     const view = new HistoryViewController<HistoryChatMessage>({

@@ -136,7 +136,6 @@ it('serializes bursts of generation pushes on the generic resource route and pre
     expect(h.list).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="remoteResources.item.bot-1"]')).not.toBeNull();
     const list = container.querySelector<HTMLDivElement>('[data-list]')!; list.scrollTop = 120;
-    // A queued refresh must not issue another RPC after leaving the route.
     h.list.mockReturnValue(new Promise(resolve => { settle = resolve; }));
     await act(async () => { notify('mac', { collectionId: 'tools' }); notify('mac', { collectionId: 'tools' }); });
     expect(container.querySelector('[data-list]')).toBe(list);

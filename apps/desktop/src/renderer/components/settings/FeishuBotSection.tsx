@@ -130,7 +130,6 @@ export function FeishuBotSectionView({
   idPrefix?: string;
   canDisconnect?: boolean;
   canReconnect?: boolean;
-  /** 本地设置页用扫码授权; 云端表单没有本机 IPC, 继续用手填凭证。 */
   credentialEntry?: 'qr' | 'form';
   controller: Omit<
     ReturnType<typeof useFeishuBot>,
@@ -566,7 +565,6 @@ export function useFeishuListStatus(): { configured: boolean; tone: ImBotStatusT
   return { configured: hasSavedCreds, tone: statusTone[display], labelKey: statusKey[display] };
 }
 
-/** 设置 → IM 机器人 → 飞书 / Lark 里「你自己的机器人」, 以及它的更深一层页面。 */
 export function FeishuBotSettings({
   preferredService,
   searchActivation,
@@ -578,24 +576,17 @@ export function FeishuBotSettings({
     service,
     setService,
     appId,
-    setAppId,
-    appSecret,
-    setAppSecret,
     status,
     errorMessage,
     hasSavedCreds,
     hasLoadedState,
     ownerOpenId,
-    validationError,
-    isSaving,
     isClearing,
     isReconnecting,
-    save,
     reconnect,
     clear,
   } = useFeishuBot();
 
-  const [showSecret, setShowSecret] = useState(false);
   const nav = useImBotNav();
   const replyTarget = useImReplyTarget('feishu');
   const toCompanion = replyTarget.supported && !!replyTarget.companionBotId;
@@ -607,13 +598,11 @@ export function FeishuBotSettings({
     if (hasLoadedState && !hasSavedCreds && preferredService) setService(preferredService);
   }, [hasLoadedState, hasSavedCreds, preferredService, searchActivation, setService]);
 
-  // 在填写页绑好之后进这个机器人的设置页。
   useEffect(() => {
     if (hasSavedCreds && nav.page === 'setup') nav.open('personal');
   }, [hasSavedCreds, nav]);
 
   const displayStatus = isReconnecting ? 'testing' : status;
-  const canSave = appId.trim().length > 0 && appSecret.trim().length > 0 && !isSaving;
 
   const handleClearClick = useCallback(async () => {
     const confirmed = await confirm({
@@ -626,29 +615,7 @@ export function FeishuBotSettings({
     await clear();
   }, [confirm, clear, t]);
 
-  const openLauncher = useCallback(() => {
-    window.electronAPI.openExternal?.(APP_LAUNCHER_URL[service]);
-  }, [service]);
-
-  const manualConfig = (
-    <ManualConfig
-      services={FEISHU_SERVICES}
-      service={service}
-      setService={setService}
-      appId={appId}
-      setAppId={setAppId}
-      appSecret={appSecret}
-      setAppSecret={setAppSecret}
-      showSecret={showSecret}
-      setShowSecret={setShowSecret}
-      validationError={validationError}
-      errorMessage={errorMessage}
-      isSaving={isSaving}
-      canSave={canSave}
-      onSave={save}
-      onOpenLauncher={openLauncher}
-    />
-  );
+  const qrConfig = <FeishuBotQrConfig service={service} setService={setService} />;
 
   switch (nav.page) {
     case 'groupPermission':
@@ -666,7 +633,7 @@ export function FeishuBotSettings({
     case 'setup':
       return (
         <ImBotSubPage title={t('settings.imBot.ways.personalSetupTitle')} description={t('settings.feishuBot.description')}>
-          <ImBotBlockCard>{manualConfig}</ImBotBlockCard>
+          <ImBotBlockCard>{qrConfig}</ImBotBlockCard>
         </ImBotSubPage>
       );
   }
@@ -674,7 +641,7 @@ export function FeishuBotSettings({
   if (!shouldShowSavedCredentialsCard(hasSavedCreds)) {
     return (
       <ImBotPersonalWay id={imBotSettings.feishu.targetId}>
-        <ImBotBlockCard>{manualConfig}</ImBotBlockCard>
+        <ImBotBlockCard>{qrConfig}</ImBotBlockCard>
       </ImBotPersonalWay>
     );
   }
@@ -688,7 +655,6 @@ export function FeishuBotSettings({
       receive={<ImReplyTargetField target={replyTarget} setting="feishu" />}
       defaults={<ImBotDefaultsCard channel="feishu" appName={name} settingId={imBotSettings.feishu.id} />}
       chats={(
-        // 设置搜索「飞书群聊」落在这张卡上(锚点 id 沿用, 深链不失效)。
         <div id={imBotSettings.feishuGroups.targetId} className="scroll-mt-4">
           <ImChatSettingsCard channel="feishu" />
         </div>

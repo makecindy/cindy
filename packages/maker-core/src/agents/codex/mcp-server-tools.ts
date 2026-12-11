@@ -13,14 +13,6 @@ type StatusRequest = <T>(
   opts: { timeoutMs: number },
 ) => Promise<T>;
 
-/**
- * Read one MCP server's tools from this thread's own MCP status. The shared
- * app-server's process-level list is not evidence for a thread, so `threadId`
- * and `serverName` are always sent. Without the server selector, native Codex
- * starts fresh catalog discovery for every configured server, even with a
- * threadId; a stalled sibling can then hide a healthy helper behind a timeout.
- * Read-only: reuse the selected thread connection, never start catalog clients.
- */
 export async function readCodexThreadMcpServerTools(
   request: StatusRequest,
   threadId: string,
@@ -30,7 +22,6 @@ export async function readCodexThreadMcpServerTools(
   return readCodexThreadMcpServerToolsBeforeDeadline(request, threadId, serverName, Date.now() + timeoutMs);
 }
 
-/** Query each selected thread server under one shared deadline. */
 export async function readCodexThreadMcpServersTools(
   request: StatusRequest,
   threadId: string,
@@ -80,12 +71,8 @@ function reportFromCodexStatus(server: CodexMcpServerStatus): AgentMcpServerTool
     return { name, ...(typeof description === 'string' && description ? { description } : {}),
       ...(inputSchema && typeof inputSchema === 'object' && !Array.isArray(inputSchema) ? { inputSchema: inputSchema as Record<string, unknown> } : {}) };
   });
-  // A catalog probe may successfully discover tools even though this thread's
-  // exact client failed startup. Only the native thread state proves readiness.
   switch (server.runtimeStatus) {
     case 'failed': return { state: 'failed', tools: [] };
-    // Explicit null means the current configuration has no runtime yet;
-    // only an absent field may use the older-runtime catalog fallback.
     case null:
     case 'notStarted':
     case 'starting': return { state: 'pending', tools: [] };
@@ -95,6 +82,5 @@ function reportFromCodexStatus(server: CodexMcpServerStatus): AgentMcpServerTool
   }
   if (Object.hasOwn(server, 'runtimeStatus') && server.runtimeStatus !== 'connected') return { state: 'pending', tools: [] };
   if (tools.length > 0) return { state: 'connected', tools };
-  // Old runtimes have no thread state; an empty map stays ambiguous.
   return { state: server.authStatus === 'notLoggedIn' ? 'needs-auth' : 'no-tools', tools: [] };
 }

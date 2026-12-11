@@ -1,4 +1,3 @@
-/** Cindy provider policies, consolidated from codex-proxy-host. Route selection stays in the host. */
 import { isPlainObject } from "../object";
 import { normalizeXaiResponsesWebSearch } from "../upstream/adapters/xai-web-search";
 
@@ -33,10 +32,6 @@ export function xaiToolChoiceAfterSanitize(
     return allowedTools.length > 0 ? { ...toolChoice, tools: allowedTools } : 'none';
   }
 
-  // Fail closed: a forced choice that references a removed tool (e.g. a
-  // cache-only web_search that was dropped, or an unsupported namespace tool)
-  // must NOT widen into 'auto', which would let the model call surviving tools
-  // the caller never authorized. Collapse to 'none' so no tool is callable.
   return referencesSurvivingTool(toolChoice) ? toolChoice : 'none';
 }
 
@@ -44,8 +39,6 @@ export function sanitizeXaiTools(
   body: Record<string, unknown>,
   options: { preserveNoneToolChoice?: boolean; preserveSerialToolCalls?: boolean } = {},
 ): Record<string, unknown> | null {
-  // This policy is invoked only after the host selects the xAI dialect, including its
-  // explicitly identified gateway route. The vendor predicate remains exact-host scoped.
   const normalized = normalizeXaiResponsesWebSearch(body, { baseUrl: 'https://api.x.ai/v1' });
   const source = isPlainObject(normalized) ? normalized : body;
   let changed = source !== body;
@@ -76,17 +69,6 @@ export function sanitizeXaiTools(
     if (choice !== undefined) next.tool_choice = choice;
   } else {
     delete next.tools;
-    // All declared tools were filtered out. When server-side x_search is
-    // re-injected afterwards, a tool_choice that *references a removed tool*
-    // (an object forced choice, an emptied allowed_tools, or 'required') must
-    // collapse to 'none' so the model cannot widen the caller's authorization
-    // by auto-calling the injected search. 'auto' does NOT reference a
-    // specific tool — it means "choose any available tool" — so it stays,
-    // letting Grok use the re-injected x_search as the caller intended; a
-    // request that had no tool_choice (or already 'none') is left untouched.
-    // When nothing is re-injected (Guardian / cache-only search), drop the
-    // control field entirely — a 'none' with no tools is still an invalid xAI
-    // request (PR #2444 Codex P1/P2).
     if (options.preserveNoneToolChoice) {
       const choice = next.tool_choice;
       if (

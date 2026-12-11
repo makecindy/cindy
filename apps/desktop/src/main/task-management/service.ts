@@ -37,6 +37,11 @@ const unavailable: ArchiveProtection = {
 export function isTaskBusyForArchive(id: string): boolean {
   return !runtime || runtime.busy(id) || isProvisionalSession(id);
 }
+export async function isTaskWaitingOrPendingForArchive(id: string): Promise<boolean> {
+  if (!runtime) return true;
+  if (runtime.waiting(id)) return true;
+  return runtime.pending(id);
+}
 export const taskArchiveEngine = createTaskArchiveEngine({
   scope: () => {
     const scope = taskManagementScope();
@@ -90,13 +95,11 @@ const scheduler = createTaskArchiveScheduler({
   warn: () => log.warn('Idle task archive scheduling interrupted'),
 });
 
-/** MainLayout reports only after mounting; runtime + every window must be ready. */
 export function refreshTaskArchiveReadiness(): void {
   let ready = false;
   try {
     ready = Boolean(runtime && platform?.canRun() && platform.protection().ready);
   } catch {
-    // Account/database boundaries are not ready for background maintenance.
   }
   scheduler.setReady(ready);
 }
@@ -105,7 +108,6 @@ export function requestTaskArchiveCheck(force = true): void {
   scheduler.request(force);
 }
 
-/** UI and Agent settings share persistence, notifications and scheduling. */
 export async function updateTaskArchiveSettings(patch: Partial<TaskArchiveSettings> | null) {
   const scope = taskManagementScope();
   taskArchiveEngine.invalidate();
@@ -117,7 +119,6 @@ export async function updateTaskArchiveSettings(patch: Partial<TaskArchiveSettin
   return value;
 }
 
-/** Metadata is persisted before restoring, including manual/remote/Agent restores (restoreObserver.ts). */
 export function configureTaskArchivePlatform(next: typeof platform): void {
   platform = next;
   setSessionRestoreObserver(next ? recordTaskArchiveRestores : null);

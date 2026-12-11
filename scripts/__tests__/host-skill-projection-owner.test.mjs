@@ -1,15 +1,3 @@
-/*
- * 测试价值
- * - 规则依据：发布表第 25 行 25b，审核方定 (a)：Host 常驻进程（serve）不发布 Skill 投影的 owner，
- *   由窗口或 `cindy-host login` 发布。闸门 `configureProjectionBoundaryOwnerCommit` 默认允许（桌面不注入），
- *   所以拒绝完全靠 serve 入口的那一次注入。失效后果：注入丢了，serve 能在没有窗口的情况下改写边界，
- *   方案 A 被静默打破；login 不注入允许时则一样（默认允许），但改坏顺序或换文件就不再可见。
- * - 为什么是静态检查：注入发生在 main.ts 的 serve 分支顶层，加载 main.ts 就会启动整个服务；拒绝本身的
- *   行为由 apps/host/src/boundary.test.mjs“25b: serve refuses …”经生产函数覆盖。
- * - 最小失败输入：删掉 main.ts 里的 `refuseSkillProjectionOwnerCommit();`，或把它挪到监听之后；或别的
- *   Host 文件直接调用 `configureProjectionBoundaryOwnerCommit(`。
- * - tier：guard（登记在 check-test-hygiene.mjs 的 ROOT_SOURCE_CONTRACTS）。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

@@ -3,7 +3,6 @@ import { WORKING_PHASE_KEYS, type WorkingPhase } from '../../../shared/workingSt
 import { WorkingStatusText } from '@/features/cc-agent/WorkingStatusText';
 import { useWorkingStatusCopy } from './useWorkingStatusCopy';
 
-/** Lists consume exactly the same public phase and host copy cache as the composer. */
 export function BotGenerationLabel({ sessionId, phase = 'processing', startedAt = null, remote }: {
   sessionId?: string; phase?: WorkingPhase; startedAt?: number | null;
   remote?: { deviceId: string; botId: string };

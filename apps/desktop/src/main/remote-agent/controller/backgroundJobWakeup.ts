@@ -1,18 +1,3 @@
-/**
- * 远程执行器（`cindy_exec`）后台命令完成自动唤醒协调器（控制端）。
- *
- * 远程 / 共享引擎（ACP 插件引擎、远程 Claude Code 等）的 `Bash(run_in_background: true)`
- * 跑在本机控制端的 `ShellSession` 里，外部引擎本身收不到进程退出事件。本模块在「工作类」
- * 后台命令自然退出后，按短防抖窗口合并并通过会话输入协调器投递一条隐藏续跑消息，让模型
- * 无需每轮手动轮询或设 `schedule` 定时器即可自动续跑。
- *
- * 边界保护：
- *  - 已通过 `BashOutput` 读到完成态、或被 `KillShell` 杀掉的作业不再唤醒，并撤回尚未派发的排队续跑；
- *  - 用户点击停止（`abort`）后递增代次，停止前启动的作业后续退出不再唤醒，停止后新启动的作业照常生效；
- *  - 会话关闭（`dispose`）立即撤销防抖定时器、撤回排队续跑，并通过同步栅栏阻止在途入队；
- *  - 续跑正文只携带 `bash_id` 与退出码（不含未信任的 stdout/stderr 或本机路径），由模型再调 `BashOutput` 读取。
- */
-
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
@@ -20,28 +5,26 @@ export interface BackgroundJobExitEvent {
   id: string;
   exitCode: number | null;
   errored: boolean;
-  /** 工作类后台命令超过运行上限被执行器自动终止时为 true。 */
   timedOut?: boolean;
 }
 
+export interface RemoteExecBackgroundDispatchInput {
+  sessionId: string;
+  clientId: string;
+  message: string;
+  assertDispatchCurrent?: () => void;
+}
+
 export interface RemoteExecBackgroundContinuation {
-  /** 通过会话输入队列派发一条隐藏续跑消息（空闲时自动拉起下一轮，忙时排队）。 */
-  dispatch(input: {
-    sessionId: string;
-    clientId: string;
-    message: string;
-    /** 入队前同步复核：若已被读取、用户停止或会话关闭则抛错中止入队。 */
-    assertDispatchCurrent?: () => void;
-  }): Promise<{ ok: boolean; queuedMessageId?: string }>;
-  /** 撤回仍在队列中尚未派发的续跑消息；成功撤回返回 true。 */
+  dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
   cancelQueued?(sessionId: string, clientId: string): boolean;
+  isDelivering?(sessionId: string, clientId: string): boolean;
 }
 
 export interface RemoteExecBackgroundNotifierOptions {
   sessionId: string;
   continuation: RemoteExecBackgroundContinuation;
   newId: () => string;
-  /** 多个并行后台作业同时退出时的合并防抖窗口（毫秒）。 */
   coalesceMs?: number;
   log?: {
     debug?(message: string, meta?: Record<string, unknown>): void;
@@ -61,7 +44,6 @@ class BackgroundContinuationSupersededError extends Error {
 interface TrackedBatch {
   clientId: string;
   generation: number;
-  /** 本批次尚未被 `BashOutput`/`KillShell` 观察到的已完成作业（按完成先后保序）。 */
   jobs: Map<string, BackgroundJobExitEvent>;
   cancelled: boolean;
   enqueued: boolean;
@@ -105,12 +87,10 @@ export class RemoteExecBackgroundNotifier {
     this.coalesceMs = Math.max(0, Math.floor(opts.coalesceMs ?? DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS));
   }
 
-  /** 当前停止代次；后台命令启动时快照该值，用于隔离用户点「停止」之前启动的作业。 */
   currentEpoch(): number {
     return this.abortGeneration;
   }
 
-  /** 工作类后台命令自然退出时触发。 */
   onJobExited(event: BackgroundJobExitEvent, startedEpoch: number): void {
     if (this.disposed || startedEpoch !== this.abortGeneration) return;
     this.pending.set(event.id, event);
@@ -123,7 +103,6 @@ export class RemoteExecBackgroundNotifier {
     }
   }
 
-  /** 模型已通过 `BashOutput` 读到完成态，或通过 `KillShell` 结束作业时调用。 */
   onJobObserved(jobId: string): void {
     this.pending.delete(jobId);
     if (this.pending.size === 0 && this.timer) {
@@ -142,13 +121,11 @@ export class RemoteExecBackgroundNotifier {
     }
   }
 
-  /** 用户主动停止当前回合：作废之前启动的所有后台作业通知，之后新启动的作业仍正常生效。 */
   onAbort(): void {
     this.abortGeneration += 1;
     this.clearPendingAndQueued();
   }
 
-  /** 会话句柄释放：停止所有待发与排队中的续跑通知。 */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -197,17 +174,15 @@ export class RemoteExecBackgroundNotifier {
     this.pending.clear();
     const generation = this.abortGeneration;
 
-    // 合并仍在队列中尚未派发的同代批次：撤回旧排队消息并将其未读作业并入本批，
-    // 既避免长时间忙碌时堆积多条排队续跑，也保证无论累计多少批都不会丢失撤回能力。
-    // 若 cancelQueued 返回 false，说明该旧批次已被队列消费，直接清理跟踪记录不重复重发。
     const mergedJobs = new Map<string, BackgroundJobExitEvent>();
     if (this.opts.continuation.cancelQueued) {
       for (const [key, existing] of [...this.trackedBatches.entries()]) {
         if (!existing.enqueued || existing.cancelled || existing.generation !== generation) continue;
         const removed = this.safeCancelQueued(existing.clientId);
-        existing.cancelled = true;
+        if (!removed && this.opts.continuation.isDelivering?.(this.opts.sessionId, existing.clientId)) continue;
         this.trackedBatches.delete(key);
         if (removed) {
+          existing.cancelled = true;
           for (const [id, event] of existing.jobs) {
             mergedJobs.set(id, event);
           }
@@ -218,7 +193,6 @@ export class RemoteExecBackgroundNotifier {
       mergedJobs.set(job.id, job);
     }
 
-    const jobs = [...mergedJobs.values()];
     const clientId = `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}${this.opts.newId()}`;
     const batch: TrackedBatch = {
       clientId,
@@ -229,13 +203,13 @@ export class RemoteExecBackgroundNotifier {
     };
     this.trackedBatches.set(clientId, batch);
 
-    const message = formatBackgroundJobContinuationMessage(jobs);
-    // 后台命令自然退出属于宿主自发续跑，不继承子进程/定时器偶然带入的任务动作授权上下文。
     void Promise.resolve()
       .then(() => runTaskActionRequest(() => this.opts.continuation.dispatch({
         sessionId: this.opts.sessionId,
         clientId,
-        message,
+        get message() {
+          return formatBackgroundJobContinuationMessage([...batch.jobs.values()]);
+        },
         assertDispatchCurrent: () => {
           if (this.isBatchSuperseded(batch)) {
             throw new BackgroundContinuationSupersededError('Background job continuation superseded before enqueue');
@@ -270,5 +244,218 @@ export class RemoteExecBackgroundNotifier {
           error: error instanceof Error ? error.message : String(error),
         });
       });
+  }
+}
+
+export interface BackgroundWakeGates {
+  canDispatchImmediately(sessionId: string): boolean;
+  isIdleForRouteApply(sessionId: string): boolean;
+  pendingNativeWakes(sessionId: string): number;
+}
+
+export function canStartBackgroundWake(sessionId: string, gates: BackgroundWakeGates): boolean {
+  return gates.canDispatchImmediately(sessionId)
+    && gates.isIdleForRouteApply(sessionId)
+    && gates.pendingNativeWakes(sessionId) === 0;
+}
+
+export interface BackgroundWakeSessionPort {
+  canStartNow(sessionId: string): boolean;
+  prepare?(sessionId: string): Promise<void>;
+  send(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
+  cancelQueued?(sessionId: string, clientId: string): boolean;
+}
+
+export interface BackgroundWakeDeferralOptions {
+  port: BackgroundWakeSessionPort;
+  settleMs?: number;
+  log?: RemoteExecBackgroundNotifierOptions['log'];
+}
+
+export const DEFAULT_BACKGROUND_WAKE_SETTLE_MS = 150;
+
+class BackgroundWakeNotReadyError extends Error {
+  constructor() {
+    super('Session cannot start a new turn yet');
+    this.name = 'BackgroundWakeNotReadyError';
+  }
+}
+
+export const MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS = 3;
+
+interface HeldWake {
+  input: RemoteExecBackgroundDispatchInput;
+  rejections: number;
+}
+
+export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation {
+  private readonly settleMs: number;
+  private readonly held = new Map<string, Map<string, HeldWake>>();
+  private readonly abandoned = new Map<string, Set<string>>();
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly delivering = new Map<string, string>();
+
+  constructor(private readonly opts: BackgroundWakeDeferralOptions) {
+    this.settleMs = Math.max(0, Math.floor(opts.settleMs ?? DEFAULT_BACKGROUND_WAKE_SETTLE_MS));
+  }
+
+  async dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }> {
+    const wake: HeldWake = { input, rejections: 0 };
+    await this.prepare(input.sessionId);
+    if (this.delivering.has(input.sessionId) || !this.opts.port.canStartNow(input.sessionId)) {
+      return this.hold(wake);
+    }
+    const result = await this.deliver(wake);
+    return result.ok ? result : this.keepAfterRejection(wake);
+  }
+
+  cancelQueued(sessionId: string, clientId: string): boolean {
+    const bucket = this.held.get(sessionId);
+    if (bucket?.delete(clientId)) {
+      if (bucket.size === 0) this.forgetSession(sessionId);
+      return true;
+    }
+    const abandoned = this.abandoned.get(sessionId);
+    if (abandoned?.delete(clientId)) {
+      if (abandoned.size === 0) this.abandoned.delete(sessionId);
+      return true;
+    }
+    return this.opts.port.cancelQueued?.(sessionId, clientId) === true;
+  }
+
+  isDelivering(sessionId: string, clientId: string): boolean {
+    return this.delivering.get(sessionId) === clientId;
+  }
+
+  onSessionMaybeIdle(sessionId: string): void {
+    if (!this.held.has(sessionId) || this.timers.has(sessionId)) return;
+    const timer = setTimeout(() => {
+      this.timers.delete(sessionId);
+      void this.flush(sessionId).catch((error) => {
+        this.opts.log?.warn('remote-exec background wake flush failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, this.settleMs);
+    timer.unref?.();
+    this.timers.set(sessionId, timer);
+  }
+
+  private async prepare(sessionId: string): Promise<void> {
+    try {
+      await this.opts.port.prepare?.(sessionId);
+    } catch (error) {
+      this.opts.log?.debug?.('remote-exec background wake prepare failed', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private hold(wake: HeldWake): { ok: true; queuedMessageId: string } {
+    wake.input.assertDispatchCurrent?.();
+    const { sessionId, clientId } = wake.input;
+    let bucket = this.held.get(sessionId);
+    if (!bucket) {
+      bucket = new Map();
+      this.held.set(sessionId, bucket);
+    }
+    bucket.set(clientId, wake);
+    return { ok: true, queuedMessageId: clientId };
+  }
+
+  private forgetSession(sessionId: string): void {
+    this.held.delete(sessionId);
+    const timer = this.timers.get(sessionId);
+    if (timer) clearTimeout(timer);
+    this.timers.delete(sessionId);
+  }
+
+  private async flush(sessionId: string): Promise<void> {
+    if (this.delivering.has(sessionId) || !this.held.has(sessionId)) return;
+    await this.prepare(sessionId);
+    if (this.delivering.has(sessionId) || !this.opts.port.canStartNow(sessionId)) return;
+    const bucket = this.held.get(sessionId);
+    const next = bucket?.values().next().value;
+    if (!bucket || !next) return;
+    const { clientId } = next.input;
+    bucket.delete(clientId);
+    if (bucket.size === 0) this.forgetSession(sessionId);
+    try {
+      const result = await this.deliver(next);
+      if (!result.ok) this.keepAfterRejection(next);
+    } catch (error) {
+      this.opts.log?.debug?.('remote-exec background wake dropped before delivery', {
+        sessionId,
+        clientId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private keepAfterRejection(wake: HeldWake): { ok: true; queuedMessageId: string } {
+    wake.input.assertDispatchCurrent?.();
+    const { sessionId, clientId } = wake.input;
+    const rejections = wake.rejections + 1;
+    if (rejections < MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS) {
+      this.opts.log?.debug?.('remote-exec background wake not accepted; held for the next idle', {
+        sessionId,
+        clientId,
+        rejections,
+      });
+      return this.hold({ input: wake.input, rejections });
+    }
+    let abandoned = this.abandoned.get(sessionId);
+    if (!abandoned) {
+      abandoned = new Set();
+      this.abandoned.set(sessionId, abandoned);
+    }
+    abandoned.add(clientId);
+    this.opts.log?.warn('remote-exec background wake abandoned after repeated rejections', {
+      sessionId,
+      clientId,
+      rejections,
+    });
+    return { ok: true, queuedMessageId: clientId };
+  }
+
+  private async deliver(wake: HeldWake): Promise<{ ok: boolean; queuedMessageId?: string }> {
+    const { input } = wake;
+    input.assertDispatchCurrent?.();
+    const { sessionId } = input;
+    let notReady = false;
+    let superseded = false;
+    this.delivering.set(sessionId, input.clientId);
+    try {
+      return await this.opts.port.send({
+        sessionId,
+        clientId: input.clientId,
+        get message() { return input.message; },
+        assertDispatchCurrent: () => {
+          try {
+            input.assertDispatchCurrent?.();
+          } catch (error) {
+            superseded = true;
+            throw error;
+          }
+          if (!this.opts.port.canStartNow(sessionId)) {
+            notReady = true;
+            throw new BackgroundWakeNotReadyError();
+          }
+        },
+      });
+    } catch (error) {
+      if (notReady) return this.hold(wake);
+      if (superseded) throw error;
+      this.opts.log?.debug?.('remote-exec background wake delivery failed', {
+        sessionId,
+        clientId: input.clientId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { ok: false };
+    } finally {
+      this.delivering.delete(sessionId);
+    }
   }
 }

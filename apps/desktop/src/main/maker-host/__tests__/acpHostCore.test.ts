@@ -1,6 +1,8 @@
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AcpAgentDeps, StartSessionOptions } from '@cindy/maker-core';
@@ -10,6 +12,10 @@ import {
   hasRunningPluginEngineTurn,
   resetPluginEngineSessionsForTests,
 } from '../../cindy-brain/pluginHarnesses.js';
+import {
+  _resetCodexProcessRegistryForTests,
+  resolveAgentProcessRegistration,
+} from '../../process-monitor/codex-process-registry.js';
 import { buildAcpAgentCore, installPluginEnginesCore } from '../acpHostCore.js';
 import {
   getDesktopMcpToolApprovalEvidence,
@@ -19,18 +25,12 @@ import {
   createPluginEngineContextWatermarkStore,
   resetPluginEngineContextWatermarkStoreForTests,
 } from '../pluginEngineBriefingState.js';
-
-// 测试价值
-// - 生产入口与可观察结果：buildAcpAgentCore（installPluginEngines 注册的 ACP 引擎）开出的任务会话，
-//   在消息准备发送或回合运行期间让 hasRunningPluginEngineTurn(插件实例) 为 true，会话 close 后
-//   不再登记。插件市场的后台自动更新以此判断是否延后。
-// - Bug 依据：2026-11-28 后台自动更新停掉 Antigravity 插件，正在跑回合的 4 个任务被直接打断；
-//   #13717 的 P1 审查指出最终检查前还可能有新消息正在准备发送。
-// - 现有覆盖缺口：acpHostCore 此前没有测试；service.test 只验证市场按登记结果延后，不验证真实
-//   引擎会话会被登记、关闭后会注销。
-// - 最小失败输入：一个 acp-plugin 供应商会话的 send 尚未完成、isTurnRunning 仍为 false。
-// - tier：unit（AcpAgent 用内存 fake 代替，不起真实进程）。独立成文件：acpHostCore 没有现成测试文件，
-//   需要在模块级替换 AcpAgent。
+import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
+import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
+import {
+  getPluginEngineResumeSupport,
+  resetPluginHarnessModelCacheForTests,
+} from '../pluginEngineModelCache.js';
 
 const capturedDeps = vi.hoisted((): AcpAgentDeps[] => []);
 const fakeSessions = vi.hoisted((): Array<{
@@ -71,9 +71,28 @@ afterEach(() => {
   capturedDeps.length = 0;
   startGate.wait = null;
   resetPluginEngineSessionsForTests();
+  _resetCodexProcessRegistryForTests();
 });
 
 describe('plugin engine turn tracking', () => {
+  it('meters prompts written by the exact installed engine with only a normalized source', () => {
+    const onTurnStarted = vi.fn();
+    const observeEngineTurn = vi.fn(() => onTurnStarted);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      observeEngineTurn,
+    });
+    const onPromptSent = capturedDeps[0].observeTurnStart?.('_root__engine-plugin:agy', 'task');
+    expect(observeEngineTurn).toHaveBeenCalledExactlyOnceWith('_root__engine-plugin', 'task');
+    expect(onTurnStarted).not.toHaveBeenCalled();
+    onPromptSent?.(undefined, 'desktop');
+    onPromptSent?.('scheduler', 'desktop');
+    onPromptSent?.();
+    expect(onTurnStarted.mock.calls).toEqual([['user'], ['automatic'], ['unspecified']]);
+  });
   it('reports a running turn for the plugin instance until the task session closes', async () => {
     const agent = buildAcpAgentCore({
       logger: { child: () => ({}) } as never,
@@ -86,8 +105,6 @@ describe('plugin engine turn tracking', () => {
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(true);
     expect(hasRunningPluginEngineTurn('other-plugin')).toBe(false);
 
-    // Background work that outlives a turn (open tool calls or recent output) keeps the plugin busy
-    // until it settles, while an idle session with neither turns nor background work does not.
     fakeSessions[0].running = false;
     fakeSessions[0].backgroundActive = true;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(true);
@@ -140,7 +157,6 @@ describe('plugin engine turn tracking', () => {
     await handle.close();
   });
 
-  // 回归：buildAcpAgentCore 与 installPluginEnginesCore 必须把自动审批与 MCP 审批策略/证据透传给 AcpAgent
   it('forwards reviewAutoPermissionAction and MCP approval policy/evidence to AcpAgent', () => {
     const reviewer = vi.fn(async () => ({ verdict: 'allow' as const }));
     const customPolicy = vi.fn(() => 'auto-approve' as const);
@@ -161,7 +177,6 @@ describe('plugin engine turn tracking', () => {
     expect(capturedDeps[0].getMcpToolApprovalPolicy).toBe(customPolicy);
     expect(capturedDeps[0].getMcpToolApprovalEvidence).toBe(customEvidence);
 
-    // installPluginEnginesCore defaults MCP policy/evidence to Desktop's helpers and respects explicit undefined.
     const registry = getPluginHarnessRegistry();
     const listSpy = vi.spyOn(registry, 'list').mockReturnValue([{ key: '_root__engine-plugin:agy' } as never]);
     const onChangeSpy = vi.spyOn(registry, 'onChange').mockReturnValue(() => {});
@@ -202,7 +217,6 @@ describe('plugin engine turn tracking', () => {
     }
   });
 
-  // 回归：ACP 压缩水位与待重注标记需跨冷恢复持久化，短会话低水位不刷盘、高水位/压缩翻转时原子落盘，损坏文件容错
   it('persists ACP compaction watermarks across reload while gating disk flushes on milestones', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'cindy-acp-watermarks-'));
     const file = path.join(dir, 'plugin-engine-briefing-watermarks.json');
@@ -210,24 +224,20 @@ describe('plugin engine turn tracking', () => {
       resetPluginEngineContextWatermarkStoreForTests();
       const store = createPluginEngineContextWatermarkStore({ resolveFilePath: () => file });
 
-      // Below threshold (< 25k): kept in memory, not flushed until >= 25k or pending flip.
       store.write('sess-short', { peakContextTokens: 12_000, contextWindow: 1_000_000, briefingRefreshPending: false });
       expect(store.read('sess-short')).toEqual({ peakContextTokens: 12_000, contextWindow: 1_000_000, briefingRefreshPending: false });
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-short')).toBeUndefined();
 
-      // Milestone >= 25k and compaction pending flag persist across process reload.
       store.write('sess-long', { peakContextTokens: 510_000, contextWindow: 1_000_000, briefingRefreshPending: false });
       store.write('sess-long', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-long')).toEqual({ peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
 
-      // Clearing pending flag persists immediately too.
       store.write('sess-long', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: false });
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-long')).toEqual({ peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: false });
 
-      // Corrupt JSON on disk recovers cleanly without throwing.
       writeFileSync(file, '{corrupt json', 'utf8');
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-long')).toBeUndefined();
@@ -263,5 +273,288 @@ describe('plugin engine turn tracking', () => {
       resetPluginEngineContextWatermarkStoreForTests();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('opens and tears down a per-session host model proxy around harness spawn and transport close', async () => {
+    const closeProxy = vi.fn(async () => {});
+    const openHostModelProxy = vi.fn(async (): Promise<PluginHarnessModelProxyHandle> => ({
+      url: 'http://127.0.0.1:43210',
+      token: 'ephemeral-token',
+      protocol: 'openai-responses' as const,
+      modelId: 'grok-4.6',
+      close: closeProxy,
+    }));
+    const exitListeners: Array<(code: number | null, signal: string | null) => void> = [];
+    const emitExit = () => {
+      for (const listener of exitListeners.splice(0)) listener(0, null);
+    };
+    const child = {
+      stdin: { write: vi.fn(() => true), end: vi.fn(() => { emitExit(); }), on: vi.fn(), off: vi.fn() },
+      stdout: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      on: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') exitListeners.push(listener);
+      }),
+      once: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') exitListeners.push(listener);
+      }),
+      off: vi.fn(),
+      sendControl: vi.fn(() => {
+        emitExit();
+      }),
+      kill: vi.fn(() => {
+        emitExit();
+        return true;
+      }),
+      killed: false,
+      exitCode: null,
+    };
+    const spawnHarness = vi.fn(async () => child as never);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: spawnHarness as never,
+      openHostModelProxy,
+    });
+    const endpoints = capturedDeps[0]?.endpoints;
+    expect(endpoints).toBeDefined();
+
+    const transport = await endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+      sessionId: 'local-session',
+    });
+    expect(openHostModelProxy).toHaveBeenCalledWith('grok-acp:grok', {
+      providerId: 'xai',
+      model: 'grok-4.6',
+    }, 'local-session');
+    expect(spawnHarness).toHaveBeenCalledWith(
+      'grok-acp:grok',
+      expect.objectContaining({
+        hostModelProxy: {
+          url: 'http://127.0.0.1:43210',
+          token: 'ephemeral-token',
+          protocol: 'openai-responses',
+          modelId: 'grok-4.6',
+        },
+      }),
+    );
+    expect(closeProxy).not.toHaveBeenCalled();
+    await transport.close();
+
+    openHostModelProxy.mockClear();
+    spawnHarness.mockClear();
+    await expect(endpoints!.connect('grok-acp:grok', {
+      remoteWorkspace: true,
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow(/local tasks/i);
+    await expect(endpoints!.connect('grok-acp:grok', {
+      guestWorkspace: true,
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow(/local tasks/i);
+    expect(openHostModelProxy).not.toHaveBeenCalled();
+    expect(spawnHarness).not.toHaveBeenCalled();
+
+    const listSpy = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([
+      {
+        key: 'grok-acp:grok',
+        availability: { state: 'available' },
+        remoteWorkspace: true,
+        guestWorkspace: true,
+      } as never,
+    ]);
+    try {
+      const remoteUse = createPluginEngineRemoteUse({
+        isRemoteProviderInvocationAllowed: () => true,
+        setRemoteProviderInvocationEnabled: async () => {},
+      });
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok@xai')).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok@xai')).toBe(false);
+    } finally {
+      listSpy.mockRestore();
+    }
+    expect(closeProxy).toHaveBeenCalledTimes(1);
+
+    let triggerRevoked: (() => void) | null = null;
+    const closeRevokedProxy = vi.fn(async () => {});
+    const revokedExitListeners: Array<(code: number | null, signal: string | null) => void> = [];
+    const emitRevokedExit = () => {
+      for (const listener of revokedExitListeners.splice(0)) listener(0, null);
+    };
+    const revokedChild = {
+      stdin: { write: vi.fn(() => true), end: vi.fn(() => { emitRevokedExit(); }), on: vi.fn(), off: vi.fn() },
+      stdout: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      on: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') revokedExitListeners.push(listener);
+      }),
+      once: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') revokedExitListeners.push(listener);
+      }),
+      off: vi.fn(),
+      sendControl: vi.fn(() => { emitRevokedExit(); }),
+      kill: vi.fn(() => { emitRevokedExit(); return true; }),
+      killed: false,
+      exitCode: null,
+    };
+    openHostModelProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43212',
+      token: 'ephemeral-token-3',
+      protocol: 'openai-responses',
+      modelId: 'grok-4.6',
+      close: closeRevokedProxy,
+      onRevoked: (listener: () => void) => {
+        triggerRevoked = listener;
+        return () => { triggerRevoked = null; };
+      },
+    });
+    spawnHarness.mockResolvedValueOnce(revokedChild as never);
+    const revokedTransport = await endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    });
+    const onTransportClose = vi.fn();
+    revokedTransport.onClose(onTransportClose);
+    expect(triggerRevoked).not.toBeNull();
+    triggerRevoked!();
+    await Promise.resolve();
+    expect(revokedChild.sendControl).toHaveBeenCalledWith({ type: 'stdin-end' });
+    expect(onTransportClose).toHaveBeenCalledTimes(1);
+
+    const closeFailedProxy = vi.fn(async () => {});
+    openHostModelProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43211',
+      token: 'ephemeral-token-2',
+      protocol: 'openai-responses',
+      modelId: 'grok-4.6',
+      close: closeFailedProxy,
+    });
+    spawnHarness.mockRejectedValueOnce(new Error('spawn failed'));
+    await expect(endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow('spawn failed');
+    expect(closeFailedProxy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a harness that only pairs with Cindy providers local, even with remote use saved on', async () => {
+    const harness = {
+      key: 'grok-acp:grok',
+      availability: { state: 'available' },
+      remoteWorkspace: true,
+      guestWorkspace: true,
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const listSpy = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([harness as never]);
+    const saved = vi.fn(async () => {});
+    try {
+      const remoteUse = createPluginEngineRemoteUse({
+        isRemoteProviderInvocationAllowed: () => true,
+        setRemoteProviderInvocationEnabled: saved,
+      });
+      expect(remoteUse.pluginEngineRemoteUse(harness as never)).toEqual({ supported: false, enabled: false, shareSupported: false });
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(false);
+      expect(remoteUse.hasPluginEngineOfferedRemotely()).toBe(false);
+      await expect(remoteUse.setPluginEngineRemoteUse('grok-acp:grok', true)).rejects.toThrow('PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED');
+      await remoteUse.setPluginEngineRemoteUse('grok-acp:grok', false);
+      expect(saved).toHaveBeenCalledExactlyOnceWith('acp-plugin:grok-acp:grok', false);
+
+      listSpy.mockReturnValue([{ ...harness, models: [{ id: 'grok-4.6', name: 'Grok 4.6' }] } as never]);
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(true);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('registers spawned ACP harness PIDs with display name and sessionId and unregisters on exit', async () => {
+    const fakeProc = Object.assign(new EventEmitter(), {
+      pid: 7788,
+      killed: false,
+      stdin: { destroyed: false, write: vi.fn(() => true) },
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(() => true),
+    });
+    const registry = getPluginHarnessRegistry();
+    const listSpy = vi.spyOn(registry, 'list').mockReturnValue([
+      { key: '_root__engine-plugin:agy', name: 'Antigravity' } as never,
+    ]);
+    const onChangeSpy = vi.spyOn(registry, 'onChange').mockReturnValue(() => {});
+    const spawnSpy = vi.spyOn(registry, 'spawn').mockResolvedValue(fakeProc as never);
+    try {
+      const dispose = installPluginEnginesCore({
+        maker: { registerAgent: vi.fn(() => true) },
+        logger: { child: () => ({ warn: vi.fn() }), info: vi.fn() } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        wrapAgent: (agent) => agent,
+      });
+      try {
+        await capturedDeps[0].endpoints.connect('_root__engine-plugin:agy', {
+          sessionId: 'sess-acp-1',
+        });
+        expect(resolveAgentProcessRegistration(7788)).toMatchObject({
+          kind: 'acp',
+          role: 'task-host',
+          sessionId: 'sess-acp-1',
+          label: 'Antigravity',
+        });
+        fakeProc.emit('exit', 0, null);
+        expect(resolveAgentProcessRegistration(7788)).toBeNull();
+      } finally {
+        dispose();
+      }
+    } finally {
+      listSpy.mockRestore();
+      onChangeSpy.mockRestore();
+      spawnSpy.mockRestore();
+    }
+  });
+
+  it('wires observeResumeSupport into buildAcpAgentCore so ACP resume capability is cached', () => {
+    resetPluginHarnessModelCacheForTests();
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+    });
+    expect(capturedDeps[0].observeResumeSupport).toBeTypeOf('function');
+    capturedDeps[0].observeResumeSupport?.('_root__engine-plugin:agy', true);
+    expect(getPluginEngineResumeSupport('acp-plugin:_root__engine-plugin:agy')).toBe(true);
+    capturedDeps[0].observeResumeSupport?.('_root__engine-plugin:agy', false);
+    expect(getPluginEngineResumeSupport('acp-plugin:_root__engine-plugin:agy')).toBe(false);
+    resetPluginHarnessModelCacheForTests();
+  });
+
+  it('skips standalone account activity tracking for host-routed hybrid plugin harness sessions', async () => {
+    const onActivity = vi.fn();
+    const agent = buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      onActivity,
+    });
+
+    const hostRouted = await agent.startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy@google-gemini-api',
+    });
+    await hostRouted.send({ type: 'user', content: 'hi' });
+    await hostRouted.close();
+    expect(onActivity).not.toHaveBeenCalled();
+
+    const standalone = await agent.startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    await standalone.send({ type: 'user', content: 'hi' });
+    await standalone.close();
+    expect(onActivity).toHaveBeenCalledWith('_root__cindy-antigravity-acp:agy', undefined);
   });
 });

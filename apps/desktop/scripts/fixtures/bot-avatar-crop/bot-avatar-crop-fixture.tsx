@@ -17,8 +17,6 @@ function Portrait() {
 mountPage({
   host: {
     profileUpdate: forbid('profileUpdate'),
-    // Component-only host substitute. Real Electron prepares HDR through
-    // profileEdit.chooseAvatarSource; that path has its own main-process tests.
     localDb: {
       bots: {
         chooseAvatarSource: async () => {

@@ -1,9 +1,3 @@
-/**
- * 个人 Discord bot 的 owner-scoped 频道白名单，transport 每次现读，默认不开放。
- * 个人 bot 没有非主人轮次的工具 / 文件 / 检索隔离，读写必须丢弃 allowMembers；
- * 伙伴连接的成员准入由各自连接记录管理，不经过这里。
- */
-
 import {
   EMPTY_DISCORD_CHANNEL_ACCESS,
   normalizeDiscordChannelAccess,
@@ -15,7 +9,6 @@ import type { createLogger } from '../../logger.js';
 import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
 import { discordFinalTextGrantStamp, discordGrantTarget, discordGrantTargets, discordGrantValue, reconcileDiscordFinalTextGrants, type DiscordFinalTextGrants } from './authorizationGrants';
 
-/** 一期个人 bot 只有主人：成员准入（逐频道 / 服务器级 / 保留的选择里的）一律丢弃。 */
 function ownerOnly(raw: unknown): DiscordChannelAccessConfig {
   const access = normalizeDiscordChannelAccess(raw);
   return {
@@ -62,7 +55,6 @@ export function createPersonalDiscordChannelAccess(
     label: 'discord-channel-access',
     logLoadedValue: false,
     logReadErrorDetails: options?.logReadErrorDetails,
-    // 文件读不出来（损坏 / 被手改坏）时按「全部不开放」处理，并拒绝覆盖原文件。
     preserveUnreadableFile: true,
   });
 
@@ -74,7 +66,6 @@ export function createPersonalDiscordChannelAccess(
     write(config) {
       file.invalidateIfChanged();
       const access = ownerOnly(config);
-      // writePatch 合并已有键，省略 guilds 会留下已撤销的服务器。
       file.writePatch({ ...access, guilds: access.guilds ?? [] });
       return ownerOnly(file.read());
     },

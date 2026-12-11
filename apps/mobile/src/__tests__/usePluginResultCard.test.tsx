@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const storage = vi.hoisted(() => new Map<string, string>());
 const h = vi.hoisted(() => ({
-  focused: true, get: vi.fn(), auth: { accountGeneration: 1, user: undefined as { id: string } | undefined },
+  focused: true, get: vi.fn(), list: vi.fn(), auth: { accountGeneration: 1, user: undefined as { id: string } | undefined },
   push: undefined as undefined | ((device: string, payload: any) => void),
   foreground: undefined as undefined | ((state: string) => void),
   appState: { currentState: 'active', addEventListener: vi.fn() },
@@ -23,9 +23,9 @@ vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
 vi.mock('react-native', () => ({ AppState: h.appState }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
-vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: h.get }));
+vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: h.get, listRemoteCollection: h.list }));
 vi.mock('@/device-link/focusedTopicSubscription', () => ({ startFocusedTopicSubscription: () => () => {} }));
-import { usePluginResultCard, useSessionPluginResource } from '@/session/usePluginResultCard';
+import { usePluginResultCard, usePluginSpawnCards, useSessionPluginResource } from '@/session/usePluginResultCard';
 import {
   MAX_PLUGIN_RESOURCE_CACHE_BYTES,
   MAX_PLUGIN_RESOURCE_CACHE_ENTRIES,
@@ -61,14 +61,170 @@ beforeEach(async () => {
   await clearPluginResultCardCache();
   vi.clearAllMocks(); h.focused = true; h.link.status = 'online'; h.auth.accountGeneration = 1; h.auth.user = undefined; h.link.connectionEpoch = 1;
   h.appState.currentState = 'active'; h.get.mockReset().mockResolvedValue(result('done'));
+  h.list.mockReset().mockResolvedValue({ collectionId: 'plugin-results', items: [] });
   h.link.onRemoteResourceChanged.mockImplementation((cb) => { h.push = cb; return () => { h.push = undefined; }; });
   h.appState.addEventListener.mockImplementation((_event, cb) => { h.foreground = cb; return { remove() {} }; });
 });
 afterEach(async () => { act(() => root?.unmount()); root = undefined; await clearPluginResultCardCache(); storage.clear(); vi.useRealTimers(); });
+
+describe('spawned plugin cards', () => {
+  let children: string[];
+  const child = (task: string, id: string) => ({ ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify([task, id]) } });
+  function SpawnProbe({ device = 'mac', task = 's', card = 'c' }: { device?: string; task?: string; card?: string }) {
+    children = usePluginSpawnCards(device, task, card).callIds; return null;
+  }
+  async function show(props = {}) {
+    root ??= createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(SpawnProbe, props)); });
+  }
+  it('exposes discovery failure and retries both discovery and root through the card retry', async () => {
+    let card!: ReturnType<typeof usePluginResultCard>;
+    function CardProbe() { card = usePluginResultCard('mac', 's', 'c', false, true); return null; }
+    h.list.mockRejectedValueOnce(new Error('temporary timeout'));
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(CardProbe)); });
+    expect(card.blocks).toBeDefined();
+    expect(card.error).toBe(true);
+    expect(card.spawnCallIds).toEqual([]);
+    h.list.mockResolvedValue({ items: [child('s', 'c::sp1')] });
+    await act(async () => { card.retry(); });
+    expect(h.list).toHaveBeenCalledTimes(2);
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(card.error).toBe(false);
+    expect(card.spawnCallIds).toEqual(['c::sp1']);
+    h.list.mockRejectedValueOnce(new Error('temporary timeout'));
+    await act(async () => { card.retry(); });
+    expect(card.error).toBe(true);
+    expect(card.spawnCallIds).toEqual(['c::sp1']);
+    await act(async () => { card.retry(); });
+    expect(card.error).toBe(false);
+  });
+  it('restores persisted children on a fresh mount, pages once and filters foreign refs', async () => {
+    h.list.mockResolvedValueOnce({ items: [child('s', 'c::sp1'), child('foreign', 'c::sp2'), child('s', 'other::sp3')], nextCursor: 'c::sp1' })
+      .mockResolvedValueOnce({ items: [child('s', 'c::sp2'), child('s', 'c::sp1')] });
+    await show();
+    expect(children).toEqual(['c::sp1', 'c::sp2']);
+    expect(h.list.mock.calls.map(call => [call[4], call[5]])).toEqual([['["s","c"]', undefined], ['["s","c"]', 'c::sp1']]);
+    act(() => root!.unmount()); root = undefined;
+    h.list.mockResolvedValue({ items: [child('s', 'c::sp2')] });
+    await show(); expect(children).toEqual(['c::sp2']);
+  });
+  it('coalesces child changes while a read is slow, ignores foreign changes and stops in background', async () => {
+    vi.useFakeTimers();
+    let release!: (value: unknown) => void;
+    h.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await show();
+    const notice = (device: string, task: string, id: string) => h.push?.(device, { collectionId: 'plugin-results', resourceRefs: [child(task, id).ref] });
+    await act(async () => { notice('other', 's', 'c::sp1'); notice('mac', 'other', 'c::sp1'); notice('mac', 's', 'other::sp1'); await vi.advanceTimersByTimeAsync(250); });
+    expect(h.list).toHaveBeenCalledTimes(1);
+    h.list.mockResolvedValue({ items: [child('s', 'c::sp2')] });
+    await act(async () => {
+      for (let i = 0; i < 20; i += 1) notice('mac', 's', 'c::sp2');
+      await vi.advanceTimersByTimeAsync(250);
+      expect(h.list).toHaveBeenCalledTimes(1);
+      release({ items: [child('s', 'c::sp1')] });
+    });
+    expect(children).toEqual(['c::sp1']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(children).toEqual(['c::sp2']); expect(h.list).toHaveBeenCalledTimes(2);
+    h.appState.currentState = 'background';
+    await act(async () => { h.foreground?.('background'); notice('mac', 's', 'c::sp3'); await vi.advanceTimersByTimeAsync(1000); });
+    expect(h.list).toHaveBeenCalledTimes(2);
+    h.appState.currentState = 'active';
+    h.list.mockResolvedValue({ items: [] });
+    await act(async () => { h.foreground?.('active'); await vi.advanceTimersByTimeAsync(250); });
+    expect(children).toEqual([]);
+  });
+  it.each(['device', 'task', 'account'])('discards discovery after switching %s', async boundary => {
+    let release!: (value: unknown) => void;
+    h.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await show();
+    h.list.mockResolvedValue({ items: [] });
+    if (boundary === 'account') h.auth.accountGeneration += 1;
+    await show(boundary === 'device' ? { device: 'other' } : boundary === 'task' ? { task: 'other' } : {});
+    await act(async () => { release({ items: [child('s', 'c::sp1')] }); });
+    expect(children).toEqual([]);
+  });
+  it('does not recursively discover children of spawned cards or read an unfocused screen', async () => {
+    await show({ card: 'c::sp1' }); expect(h.list).not.toHaveBeenCalled();
+    h.focused = false; await show(); expect(h.list).not.toHaveBeenCalled();
+  });
+  it('shares paging between mounted consumers when the first consumer leaves', async () => {
+    let release!: (value: unknown) => void;
+    h.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValue({ items: [child('s', 'c::sp2')] });
+    root = createRoot(document.createElement('div'));
+    const pair = (first: boolean) => createElement('div', null,
+      first ? createElement(SpawnProbe, { key: 'first' }) : null,
+      createElement(SpawnProbe, { key: 'second' }));
+    await act(async () => { root!.render(pair(true)); });
+    expect(h.list).toHaveBeenCalledTimes(1);
+    await act(async () => { root!.render(pair(false)); });
+    await act(async () => { release({ items: [child('s', 'c::sp1')], nextCursor: 'c::sp1' }); });
+    expect(h.list).toHaveBeenCalledTimes(2);
+    expect(children).toEqual(['c::sp1', 'c::sp2']);
+  });
+  it('re-reads after re-entry instead of adopting an orphaned response from the previous visit', async () => {
+    let release!: (value: unknown) => void;
+    h.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValue({ items: [child('s', 'c::sp2')] });
+    await show();
+    act(() => root!.unmount()); root = undefined;
+    await show();
+    expect(h.list).toHaveBeenCalledTimes(2);
+    expect(children).toEqual(['c::sp2']);
+    await act(async () => { release({ items: [child('s', 'c::sp1')] }); });
+    expect(children).toEqual(['c::sp2']);
+  });
+  it('retains confirmed children on failure without spinning and rejects repeated cursors', async () => {
+    vi.useFakeTimers();
+    h.list.mockResolvedValue({ items: [child('s', 'c::sp1')] });
+    await show(); expect(children).toEqual(['c::sp1']);
+    h.list.mockRejectedValue(new Error('offline'));
+    await act(async () => { h.push?.('mac', { collectionId: 'plugin-results' }); await vi.advanceTimersByTimeAsync(250); });
+    expect(children).toEqual(['c::sp1']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(h.list).toHaveBeenCalledTimes(2);
+    h.list.mockResolvedValue({ items: [child('s', 'c::sp2')], nextCursor: 'same' });
+    await act(async () => { h.push?.('mac', { collectionId: 'plugin-results' }); await vi.advanceTimersByTimeAsync(250); });
+    expect(h.list).toHaveBeenCalledTimes(4);
+    expect(children).toEqual(['c::sp1']);
+  });
+});
 describe('plugin card lifecycle on Mobile', () => {
-  // Unit: an open draft editor follows host replacement and submits against the
-  // latest ID. Chat rows still hide old cards. Prior tests only checked hiding,
-  // which left an already-open editor permanently bound to the obsolete ID.
+  it.each(['stay', 'unmount', 'blur'])('bounds cold child reads and restores every result (%s)', async departure => {
+    const pending: Array<() => void> = [];
+    let active = 0, peak = 0;
+    h.get.mockImplementation((_invoke, _target, ref) => {
+      active += 1; peak = Math.max(peak, active);
+      const id = JSON.parse(ref.id)[1] as string;
+      return new Promise(resolve => pending.push(() => { active -= 1; resolve(result(id)); }));
+    });
+    function Child({ id }: { id: string }) {
+      const resource = usePluginResultCard('mac', 's', id);
+      return createElement('span', { 'data-ready': !!resource.blocks }, resource.blocks?.[0].fallbackMarkdown);
+    }
+    const host = document.createElement('div');
+    root = createRoot(host);
+    const content = () => createElement('div', null,
+      ...Array.from({ length: 200 }, (_, n) => createElement(Child, { key: n, id: `c::sp${n}` })),
+      createElement(Child, { key: 'shared-last-child', id: 'c::sp199' }));
+    try {
+      await act(async () => { root!.render(content()); });
+      expect(peak).toBeLessThanOrEqual(4);
+      if (departure === 'unmount') { act(() => root!.unmount()); root = undefined; }
+      if (departure === 'blur') { h.focused = false; await act(async () => { root!.render(content()); }); }
+      while (pending.length) {
+        const batch = pending.splice(0);
+        await act(async () => { for (const release of batch) release(); });
+      }
+      expect(peak).toBeLessThanOrEqual(4);
+      expect(h.get).toHaveBeenCalledTimes(departure === 'stay' ? 200 : 4);
+      if (departure === 'stay') expect(host.querySelectorAll('[data-ready="true"]')).toHaveLength(201);
+    } finally {
+      await act(async () => { root?.unmount(); root = undefined; for (const release of pending.splice(0)) release(); });
+    }
+  });
   it('follows the same draft replacement and refreshes pushes addressed to its latest card', async () => {
     vi.useFakeTimers();
     h.get.mockResolvedValueOnce(draft('new')).mockResolvedValueOnce(draft());
@@ -79,8 +235,6 @@ describe('plugin card lifecycle on Mobile', () => {
     await act(async () => { h.push?.('mac', { collectionId: 'plugin-results', resourceRefs: [{ kind: 'card', id: '["s","new"]' }] }); await vi.advanceTimersByTimeAsync(250); });
     expect(current.callId).toBe('latest'); expect(current.hidden).toBe(false);
   });
-  // The card's PR status only changes on the Host when the card is saved or the phone reads it again,
-  // so a card left open on a PR would show a stale "CI running" after it passed or merged.
   it('reads a card that shows PR status again every minute, and stops with the card', async () => {
     vi.useFakeTimers();
     const live = { display: { title: 'GitHub' }, blocks: [{ id: 'actions', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { prStatus: [{ key: 'o/r#1', fallback: [] }] } }] };
@@ -137,7 +291,6 @@ describe('plugin card lifecycle on Mobile', () => {
     let failOld!: (error: unknown) => void;
     h.get.mockImplementationOnce(() => new Promise((_resolve, reject) => { failOld = reject; })).mockResolvedValue(live);
     await render();
-    // A push starts a newer read that succeeds while the first is still pending.
     await act(async () => { h.push?.('mac', { collectionId: 'plugin-results' }); await vi.advanceTimersByTimeAsync(250); });
     expect(h.get).toHaveBeenCalledTimes(2);
     await act(async () => failOld(Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' })));
@@ -168,8 +321,6 @@ describe('plugin card lifecycle on Mobile', () => {
     await act(async () => release(draft()));
     expect(current.callId).toBe('c'); expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
   });
-  // A superseded card must disappear with its wrapper, including after an
-  // invalidation of an already visible card; keep the stored snapshot intact.
   it('hides a mail card when the host publishes its replacement and restores that state from history', async () => {
     vi.useFakeTimers();
     const mail = { accountId: 'a', draftId: 'd', key: '12345678-1234-1234-1234-123456789abc', from: '',
@@ -235,15 +386,6 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(current.error).toBe(false); expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果: usePluginResultCard / useSessionPluginResource 挂载、卸载重挂与缓存失效入口;
-  //   列表虚拟化滚动翻页或重新进入任务页时首帧同步拿到缓存 blocks(无「加载中」闪烁),并发挂载去重,
-  //   离屏推送/断线/退订后保留显示并后台刷新,撤权/清账号立即驱逐且拦截迟到回包。
-  // - Bug/规则依据: 手机端 PR 卡片翻页/滚出 LegendList drawDistance 后重挂重新 loading 回归;
-  //   engineering-conventions.md §7/§8.1 与 server-channel-review.md 共享通道去重约束。
-  // - 现有覆盖缺口: 原用例只在单次挂载内断言,未验证 unmount→remount、离屏推送、并发去重、LRU 与设备撤权围栏。
-  // - 最小失败输入: 已加载 PR 卡 unmount 后 20s 内 remount,修复前首帧 blocks 为 undefined 且立刻多发一次 getRemoteResource。
-  // - tier: unit (jsdom 真实 hook 渲染,全内存 fake,无外网/真实等待)。
   it('renders cached PR card synchronously on remount without refetching and preserves remaining poll schedule', async () => {
     vi.useFakeTimers();
     const live = { display: { title: 'GitHub' }, blocks: [{ id: 'actions', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { prStatus: [{ key: 'o/r#1', fallback: [] }] } }] };
@@ -297,14 +439,12 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(current.blocks?.[0].fallbackMarkdown).toBe('v1');
     act(() => root?.unmount()); root = undefined;
 
-    // Unrelated device or card push must not mark this entry stale.
     invalidatePluginResourceCache('other-mac', { collectionId: 'plugin-results', resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: '["s","c"]' }] });
     invalidatePluginResourceCache('mac', { collectionId: 'plugin-results', resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: '["s","other"]' }] });
     await render();
     expect(h.get).toHaveBeenCalledTimes(1);
     act(() => root?.unmount()); root = undefined;
 
-    // Matching off-screen push marks entry stale: remount paints cached v1 immediately and refreshes to v2.
     invalidatePluginResourceCache('mac', { collectionId: 'plugin-results', resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: '["s","c"]' }] });
     let resolveNext!: (value: unknown) => void;
     h.get.mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve; }));
@@ -345,7 +485,6 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(seen[0].title).toBe('GitHub');
     expect(h.get).toHaveBeenCalledTimes(1);
 
-    // After staleness, co-mounted subscribers share a single revalidation read too.
     act(() => root?.unmount()); root = undefined;
     markPluginResultCardCacheStaleForDevice('mac');
     let releaseRefresh!: (value: unknown) => void;
@@ -405,7 +544,6 @@ describe('plugin card lifecycle on Mobile', () => {
   });
 
   it('evicts oldest unmounted entries beyond capacity while protecting mounted cards', async () => {
-    // Keep one card mounted throughout to verify active subscribers are never evicted.
     h.get.mockResolvedValue(result('pinned'));
     await render({ card: 'pinned-card' });
     const auxRoot = createRoot(document.createElement('div'));
@@ -418,7 +556,6 @@ describe('plugin card lifecycle on Mobile', () => {
     }
     expect(cacheTesting.size()).toBeLessThanOrEqual(MAX_PLUGIN_RESOURCE_CACHE_ENTRIES);
     expect(cacheTesting.versionCount()).toBeLessThanOrEqual(MAX_PLUGIN_RESOURCE_CACHE_ENTRIES + 1);
-    // Re-mounting the pinned card does not require a refetch; oldest unmounted card (c-0) was evicted.
     const callsBefore = h.get.mock.calls.length;
     await render({ card: 'pinned-card' });
     expect(h.get).toHaveBeenCalledTimes(callsBefore);
@@ -426,9 +563,6 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(h.get).toHaveBeenCalledTimes(callsBefore + 1);
   });
 
-  // Cold-start persistence: lightweight PR cards survive process restart (hydrated as stale so
-  // frame 0 renders immediately even offline, then SWR refreshes online), while mail/form cards
-  // and base64 plugin icons never touch AsyncStorage, and account clear / device revocation scrub disk.
   it('persists lightweight PR cards across cold restart, isolates accounts, and scrubs revoked devices', async () => {
     vi.useFakeTimers();
     h.auth.user = { id: 'u1' };
@@ -443,7 +577,6 @@ describe('plugin card lifecycle on Mobile', () => {
     await render({ device: 'mac', task: 's1', card: 'pr-42' });
     h.get.mockResolvedValueOnce(result('other-device-card'));
     await render({ device: 'mac-2', task: 's2', card: 'pr-99' });
-    // Mail drafts, editable forms, and plugin icons must never be persisted to AsyncStorage.
     h.get.mockResolvedValueOnce(draft());
     await render({ device: 'mac', task: 's1', card: 'mail-1' });
     await act(async () => { await vi.advanceTimersByTimeAsync(1_300); });
@@ -453,7 +586,6 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(raw).toContain('pr-99');
     expect(raw).not.toContain('mail-1');
 
-    // Simulate process restart: wipe memory only, then hydrate and mount while still offline.
     act(() => root?.unmount()); root = undefined;
     cacheTesting.resetMemoryOnly();
     h.auth.accountGeneration = 2;
@@ -470,7 +602,6 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(seenCold[0]).toBe('#42 Cache PR card');
     expect(h.get).toHaveBeenCalledTimes(3);
 
-    // Coming online revalidates hydrated stale card in the background without losing display.
     h.link.status = 'online';
     h.get.mockResolvedValueOnce({
       display: { title: 'GitHub' },
@@ -480,13 +611,11 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(h.get).toHaveBeenCalledTimes(4);
     expect(current.blocks?.[0]?.fallbackMarkdown).toBe('#42 Merged');
 
-    // Another account cannot hydrate u1's cards.
     act(() => root?.unmount()); root = undefined;
     cacheTesting.resetMemoryOnly();
     await hydratePluginResultCardCache(3, 'u2');
     expect(cacheTesting.size()).toBe(0);
 
-    // Revoking 'mac' removes 'mac' from disk while keeping 'mac-2'.
     await hydratePluginResultCardCache(4, 'u1');
     evictPluginResultCardCacheForDevice('mac');
     await vi.waitFor(() => {
@@ -495,7 +624,6 @@ describe('plugin card lifecycle on Mobile', () => {
       expect(scrubbed).toContain('pr-99');
     });
 
-    // Clearing account cache removes persisted storage completely.
     await clearPluginResultCardCache();
     expect(storage.size).toBe(0);
   });

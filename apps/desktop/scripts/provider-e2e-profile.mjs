@@ -1,4 +1,3 @@
-// Read-only provenance check before any provider E2E UI or IPC mutation.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -27,7 +26,6 @@ export async function assertProviderE2EProfile(browser, dbFile, {
     assert.equal(record.profileKind, 'isolated-sandbox');
     assert.equal(record.state, 'ready');
     assert.equal(await realpath(record.userDataDir), profile, 'Connected Desktop uses another profile');
-    // Reject stale registrations after PID reuse. These scripts currently target macOS.
     assert.equal(platform, 'darwin', 'Profile identity verification requires macOS');
     const { stdout } = await run('ps', ['-ww', '-p', String(pid), '-o', 'lstart=', '-o', 'comm='], {
       encoding: 'utf8', timeout: 5000, maxBuffer: 16384, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' },

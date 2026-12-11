@@ -4,11 +4,13 @@ import {
   type CachedProjectAliases,
   type HostProjectAliasesSnapshot,
   type ProjectAliasesByDevice,
+  type ProjectAliasRefreshOptions,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
   parseSyncedProjectOrderOwnerStamp,
   type SyncedProjectOrderOwnerStamp,
 } from '@cindy/maker-shared/project-order-sync';
+import { evictMobileProjectIconDiskCacheForDevice } from './projectIconDiskCacheExpo';
 
 const mirror = createProjectAliasMirror();
 let account: { ownerId: string | null; generation: number } = { ownerId: null, generation: -1 };
@@ -17,7 +19,6 @@ const removedDevices = new Set<string>();
 const knownDevices = new Set<string>();
 const deviceGenerations = new Map<string, number>();
 
-/** Account changes invalidate both the visible map and every outstanding read. */
 export function setRemoteProjectAliasesAccount(ownerId: string | null, generation: number): void {
   if (account.ownerId === ownerId && account.generation === generation) return;
   account = { ownerId, generation };
@@ -32,11 +33,14 @@ export function useRemoteProjectAliases(): ProjectAliasesByDevice {
   return useSyncExternalStore(mirror.subscribe, mirror.getSnapshot, mirror.getSnapshot);
 }
 
+export const REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS = 30_000;
+
 export function refreshRemoteProjectAliases(
   deviceId: string,
   read: () => Promise<unknown>,
   isCurrent: () => boolean = () => true,
   invalidated = false,
+  options?: ProjectAliasRefreshOptions,
 ): Promise<void> {
   const scope = account;
   if (scope.ownerId === null || !isCurrent()) return Promise.resolve();
@@ -49,8 +53,6 @@ export function refreshRemoteProjectAliases(
     if (snapshot && !stamp) return false;
     if (stamp && (stamp.dataOwnerId !== scope.ownerId
       || (previous && stamp.ownerGeneration < previous.ownerGeneration))) return false;
-    // Only an accepted response advances the watermark. A failed reconnect read
-    // may retain an old visible snapshot, which is not evidence for this connection.
     if (stamp) ownerStamps.set(deviceId, stamp);
     return true;
   };
@@ -58,11 +60,12 @@ export function refreshRemoteProjectAliases(
     if (!current()) throw new Error('Project alias read superseded');
     return read();
   };
-  return (invalidated ? mirror.invalidate : mirror.refresh)(deviceId, guardedRead, current)
-    .catch(() => undefined); // Optional display metadata never fails task-list recovery.
+  return (invalidated
+    ? mirror.invalidate(deviceId, guardedRead, current)
+    : mirror.refresh(deviceId, guardedRead, current, options))
+    .catch(() => undefined);
 }
 
-/** New alias notifications are always owner-stamped; old hosts have no such channel. */
 export function acceptRemoteProjectAliasesChanged(
   deviceId: string,
   ownerStamp: unknown,
@@ -77,7 +80,6 @@ export function acceptRemoteProjectAliasesChanged(
   return true;
 }
 
-/** Disconnects fence late reads but retain same-account, last-known display names. */
 export function suspendRemoteProjectAliases(deviceId?: string): void {
   if (deviceId) {
     ownerStamps.delete(deviceId);
@@ -92,7 +94,6 @@ export function suspendRemoteProjectAliases(deviceId?: string): void {
   }
 }
 
-/** The caller supplies only topics whose last owner was released. Other owners keep the read alive. */
 export function suspendRemoteProjectAliasesForReleasedTopics(deviceId: string, topics: readonly string[]): void {
   if (topics.includes('sessions')) suspendRemoteProjectAliases(deviceId);
 }
@@ -103,6 +104,7 @@ export function removeRemoteProjectAliases(deviceId: string): void {
   knownDevices.delete(deviceId);
   deviceGenerations.set(deviceId, (deviceGenerations.get(deviceId) ?? 0) + 1);
   mirror.remove(deviceId);
+  void evictMobileProjectIconDiskCacheForDevice(deviceId);
 }
 
 export function hydrateRemoteProjectAliases(ownerId: string, deviceId: string, cached: CachedProjectAliases): void {

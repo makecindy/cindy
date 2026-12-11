@@ -2,8 +2,6 @@ import type { Session } from '@cindy/maker-core';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import { resolveGhostFsSessionSnapshot } from './ghostFsSessionSnapshot.js';
 
-/** Read the shared input coordinator's live authority, never DB preferences or
- * text supplied by a plugin/client. Both execution hosts use this snapshot. */
 export function readTaskActionInput(sessionId: string,
   getSession: (id: string) => Session | undefined, coordinator: AgentInputCoordinator | null, rewindLocked?: boolean) {
   const session = getSession(sessionId);

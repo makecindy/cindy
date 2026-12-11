@@ -1,4 +1,3 @@
-/** Offline retirement catalog. Metadata only: never grants or implements a capability. */
 export interface FeatureRetirement {
   id: string;
   copyKey: string;
@@ -9,18 +8,15 @@ export interface FeatureRetirement {
     sidebarKinds?: readonly string[];
     builtinToolsetIds?: readonly string[];
   };
-  /** Display copy lives under `${copyKey}.replacementName`. */
   replacement?: { ghostId: string; marketId: string; previousGhostIds?: readonly string[] };
 }
 
 export interface InstalledFeatureRetirement {
   id: string;
-  /** Installed and enabled when first observed, before runtime projection disables it. */
   eligible: boolean;
   unread: boolean;
 }
 
-/** Keep entries across releases so users who skip versions still receive the notice. */
 export const FEATURE_RETIREMENTS: readonly FeatureRetirement[] = [
   {
     id: 'embedded-ios-simulator',
@@ -40,13 +36,8 @@ export const FEATURE_RETIREMENTS: readonly FeatureRetirement[] = [
   },
 ];
 
-/**
- * Built-ins removed from Core without an in-app notice; users learn about the
- * replacement plugin from release notes. `contacts` moved to the cindy-contacts plugin.
- */
 const REMOVED_BUILTIN_TOOLSET_IDS: readonly string[] = ['contacts'];
 
-/** Retired built-ins must not reappear through saved companion selections. */
 export function isRetiredBuiltinToolset(id: string): boolean {
   return (
     REMOVED_BUILTIN_TOOLSET_IDS.includes(id) ||

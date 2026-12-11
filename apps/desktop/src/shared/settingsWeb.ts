@@ -2,10 +2,8 @@ import { managementCommandSchema, managementResultSchema } from './settingsManag
 import { z } from 'zod';
 import { ADDITIONAL_SETTINGS_DOMAINS, additionalSettingsSchema, normalizeAdditionalSettingsChange, settingsEditableValueSchema } from './settingsEditableCatalog.js';
 
-/** Separate from the public read-only snapshot. These values belong to the signed-in owner. */
 export const settingsWebDomainSchema = z.enum(['newTaskDefaults', 'personalization', 'databaseWarning', 'appearance', ...ADDITIONAL_SETTINGS_DOMAINS]);
 export const SETTINGS_WEB_MAX_BYTES = 64 * 1024;
-/** Catalog routes include every supported engine; saved override limits remain separate. */
 export const SETTINGS_WEB_MAX_CHOICES = 512;
 const id = z.string().uuid();
 const revision = z.string().min(1).max(128);
@@ -42,12 +40,6 @@ const additionalUpdate = z.strictObject({ ...updateBase, domain: additionalDomai
     if ((value.domain === 'workspaceTools') !== (value.workspaceId !== undefined)) ctx.addIssue({ code: 'custom', message: 'invalid workspace scope' }); });
 export const settingsWebUpdateSchema = z.union([nativeSettingsWebUpdateSchema, additionalUpdate]);
 const batchDomains = z.array(settingsWebDomainSchema).min(1).max(64).refine(domains => new Set(domains).size === domains.length);
-/**
- * Owner-only Host calls the cloud instance service's browser pages make in place of
- * DeviceLink invokes. A closed list: CIS relays only these names, and only to a Host
- * that declared them. The Host applies the same handlers and owner checks as DeviceLink.
- * The personal instructions are not here: their text travels over DeviceLink only.
- */
 export const SETTINGS_WEB_CHANNELS = [
   'cloud:provider-settings:v1',
   'cloud:im-settings:v1',
@@ -55,14 +47,12 @@ export const SETTINGS_WEB_CHANNELS = [
   'maker:get-capabilities',
   'maker:model-catalog:read',
   'maker:provider:list',
-  // Account quota, model favorites and the owner's provider management.
   'maker:usage:account',
   'maker:usage:codex-rate-limits',
   'maker:model-favorites:get',
   'maker:model-favorites:apply',
   'provider-group:remote',
 ] as const;
-/** The largest Host channel reply (the provider catalog) plus envelope headroom. */
 export const SETTINGS_WEB_LARGE_RESULT_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 const channelName = z.enum(SETTINGS_WEB_CHANNELS);
 const iceUrl = z.string().max(512).regex(/^(stun|turn|turns):[^\s]+$/u);
@@ -74,13 +64,11 @@ export const settingsWebCommandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('read'), domain: settingsWebDomainSchema, workspaceId: workspaceId.optional() }),
   z.strictObject({ kind: z.literal('update'), change: settingsWebUpdateSchema }),
   z.strictObject({ kind: z.literal('receipt'), operationId: id }),
-  // Opaque to CIS: the Host parses arguments and requests with its own schemas.
   z.strictObject({ kind: z.literal('channel'), channel: channelName, args: z.array(z.unknown()).max(8) }),
   z.strictObject({ kind: z.literal('desktop'), request: z.record(z.string(), z.unknown()) }),
   z.strictObject({ kind: z.literal('desktopIce') }),
 ]).refine(value => value.kind !== 'read' || value.workspaceId === undefined || value.domain === 'workspaceTools', 'invalid workspace scope');
 export type SettingsWebCommand = z.infer<typeof settingsWebCommandSchema>;
-/** Commands only a signed-in browser may send; the native client already has DeviceLink. */
 export const settingsWebConnectSchema = z.strictObject({ runtimeId: id, domains: batchDomains, readBatch: z.literal(true).optional(), managementV1: z.literal(true).optional(),
   channels: z.array(channelName).min(1).max(SETTINGS_WEB_CHANNELS.length).refine(names => new Set(names).size === names.length).optional(),
   desktopV1: z.literal(true).optional() });

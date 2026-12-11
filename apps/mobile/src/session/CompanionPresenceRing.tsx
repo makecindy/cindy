@@ -3,16 +3,10 @@ import { Animated, Easing, StyleSheet } from 'react-native';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { motionDuration, radius, useTheme } from '@/theme';
 
-/** Opacity range and half-period of the running breath; the task row's MobileVendorIcon uses the same values. */
 const BREATH_MIN = 0.3;
 const BREATH_HALF_MS = 750;
 const REDUCED_OPACITY = 0.8;
 
-/**
- * 伙伴「在做事」的呼吸环：头像外一圈 statusAccent 描边，透明度在 0.3 与 1 之间呼吸（与任务行运行中
- * 图标同一组参数）。结束时 150ms 淡出后卸载；减弱动效时静止在 0.8，结束时直接移除。只画环，不占布局：
- * 调用方把它放在 position: relative 的头像容器里，`gap` 是环内缘到头像的距离。
- */
 export function CompanionPresenceRing({ active, gap = 2, width = 2 }: { active: boolean; gap?: number; width?: number }) {
   const { colors } = useTheme();
   const animate = useLoopingAnimation();

@@ -113,7 +113,6 @@ describe('PersonalContribution', () => {
     const { contribution, deps } = harness({ change: () => change });
     const draft = await contribution.draft('run');
     vi.mocked(deps.git).mockClear();
-    // Mutating the original record must not mutate the issued confirmation.
     change.tree = 'c'.repeat(40);
     await expect(contribution.submit({ ...draft, email: 'ada@example.com' })).rejects.toMatchObject(
       { code: 'changed' },
@@ -424,7 +423,6 @@ describe('PersonalContribution', () => {
         case 'write-tree':
           return B;
         case 'commit-tree':
-          // The account switch happens while the submission is doing its Git work.
           scope = 'owner-2';
           return A;
         default:
@@ -448,7 +446,6 @@ describe('PersonalContribution', () => {
         email: 'ada@example.com',
       }),
     ).rejects.toMatchObject({ code: 'account' });
-    // The other account's ledger stays empty and its identity never pushes.
     expect(writes).toEqual([]);
     expect(git.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
   });
@@ -523,8 +520,6 @@ describe('PersonalContribution', () => {
         email: 'ada@example.com',
       }),
     ).rejects.toMatchObject({ code: 'network' });
-    // The push this client already made is recorded: a retry leases against it
-    // instead of failing forever against a branch this client itself moved.
     expect(store.run).toMatchObject({ number: 3, branch: 'cindy-make-pr/run', commit: B });
     const patch = fetchFn.mock.calls.find(([, init]) => init?.method === 'PATCH')?.[1];
     expect(JSON.parse(String(patch?.body))).toMatchObject({ base: 'main' });
@@ -555,7 +550,6 @@ describe('PersonalContribution', () => {
         case 'apply':
           return '';
         case 'push':
-          // The account switches while the push is awaited.
           scope = 'owner-2';
           return '';
         case 'diff':
@@ -605,8 +599,6 @@ describe('PersonalContribution', () => {
         email: 'ada@example.com',
       }),
     ).rejects.toMatchObject({ code: 'account' });
-    // The push this client already made is recorded in the ledger pinned at entry:
-    // a retry leases against this commit instead of failing forever.
     expect(writes.at(-1)?.run).toMatchObject({ number: 3, commit: B });
   });
 
@@ -654,7 +646,6 @@ describe('PersonalContribution', () => {
         email: 'ada@example.com',
       }),
     ).rejects.toMatchObject({ code: 'network' });
-    // Unknown is not "no pull request": nothing was opened behind the user's back.
     expect(fetchFn.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
 
@@ -688,7 +679,6 @@ describe('PersonalContribution', () => {
         email: 'ada@example.com',
       }),
     ).rejects.toMatchObject({ code: 'network' });
-    // Nothing moved and no second public PR was opened behind the user's back.
     expect(git).not.toHaveBeenCalled();
   });
 
@@ -736,7 +726,6 @@ describe('PersonalContribution', () => {
           JSON.stringify({
             number: 3,
             html_url: 'https://github.com/makecindy/cindy/pull/3',
-            // Open when the submission checked, closed before it could update.
             state: reads <= 2 ? 'open' : 'closed',
           }),
           { status: 200 },
@@ -763,7 +752,6 @@ describe('PersonalContribution', () => {
         email: 'ada@example.com',
       }),
     ).rejects.toMatchObject({ code: 'failed' });
-    // The dialog promised "update": no second public PR was created behind it.
     expect(fetchFn.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
 
@@ -791,9 +779,6 @@ describe('PersonalContribution', () => {
               .at(-1)!;
             const branch = args.at(-1)!.split(':').at(-1)!;
             pushes.push(`${branch}:${lease}`);
-            // The earlier names belong to closed pull requests; the last one
-            // is this client's own earlier push whose pull request
-            // response was lost (its absent lease fails).
             if (lease === '') throw new Error('remote ref already exists');
             return '';
           }
@@ -816,8 +801,6 @@ describe('PersonalContribution', () => {
         const target = String(url);
         if (target.includes('/pulls?state=open')) {
           const head = new URL(target).searchParams.get('head') ?? '';
-          // Earlier names have no open PR; the last candidate holds the PR
-          // whose creation response was lost.
           return new Response(
             JSON.stringify(
               head.endsWith(reconciledBranch)
@@ -858,8 +841,6 @@ describe('PersonalContribution', () => {
           email: 'ada@example.com',
         }),
       ).resolves.toMatchObject({ number: 7, state: 'open' });
-      // The occupied candidate is reconciled against its own open PR; no second
-      // public PR is published, including beyond the old four-attempt limit.
       expect(pushes).toEqual([
         'refs/heads/cindy-make-pr/run:',
         ...Array.from(

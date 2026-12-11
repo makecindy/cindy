@@ -24,7 +24,6 @@ interface Ports {
   defaultShell?(): HostTerminalStart['shellPref'];
 }
 
-/** Shared Desktop/Node Host adapter. Identity comes from the existing Host gateway or live Session. */
 export function createTerminalToolExecutor(ports: Ports): NonNullable<XdtHelperMcpDeps['terminal']> {
   function capture(context: LiziMcpSessionContext): HostTerminalScope {
     const owner = ports.owner();

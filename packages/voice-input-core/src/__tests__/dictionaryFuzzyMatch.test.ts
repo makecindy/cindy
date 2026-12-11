@@ -8,11 +8,6 @@ import {
 
 type CapturedRequest = Parameters<TextModelClient['requestJson']>[0];
 
-// 测试价值：验证零重依赖词典模糊召回（中文同音/近音、英文连写/分词、有界拼写编辑距离）及误召回防护，并确认通过 DictationRefiner 端到端注入。
-// 依据：语音输入优化 ⑧ 要求不引入重型三方拼音库，覆盖同音误识/英文空格拆分/轻微拼错，同时防止短词误召回与保持 prompt cache 前缀契约。
-// 缺口：既有 DictationRefiner.test.ts 仅覆盖精确别名字符串包含匹配，未覆盖无别名词条、拼音同音/近音、复合词去分隔符及 Damerau-Levenshtein 边界。
-// 最小输入：典型中英专有名词词表 + 同音/近音/空格拆分/单字错拼转写片段与易混淆短词反例。
-// tier: unit，纯内存执行，无外部依赖。
 describe('dictionaryFuzzyMatch', () => {
   it('recalls Chinese exact homophones and near-homophones without requiring manual aliases', () => {
     const matches = buildFuzzyUserDictionaryMatches(
@@ -28,7 +23,6 @@ describe('dictionaryFuzzyMatch', () => {
   });
 
   it('guards 2-character Chinese terms against loose near-homophone false collisions', () => {
-    // Neither syllable matches exact pinyin ("星通" xing+tong vs "心动" xin+dong).
     const matches = buildFuzzyUserDictionaryMatches(
       '我们看下星通的数据',
       undefined,
@@ -36,7 +30,6 @@ describe('dictionaryFuzzyMatch', () => {
     );
 
     expect(matches).toBeUndefined();
-    // Historical compact groups conflated gua/gui/guo and hua/hui/huo.
     expect(buildFuzzyUserDictionaryMatches('讨论国会安排', undefined, '桂花')).toBeUndefined();
   });
 
@@ -74,8 +67,6 @@ describe('dictionaryFuzzyMatch', () => {
     expect(hitMatches).toContain('Antigravity');
     expect(hitMatches).toContain('Claude');
 
-    // Short-word guard: 5-char Latin words like "codes" / "stack" must not falsely
-    // match unrelated 5-char terms "Codex" / "Slack".
     const falsePositiveCheck = buildFuzzyUserDictionaryMatches(
       'check the codes and stack trace first',
       undefined,
@@ -120,7 +111,6 @@ describe('dictionaryFuzzyMatch', () => {
     expect(userPayload.userDictionaryMatches).toContain('黄一孟');
     expect(userPayload.userDictionaryMatches).toContain('LiteLLM');
     expect(userPayload.context?.selectionBefore).toBe('会议记录：先同步下上周结论。');
-    // Strict schema invariant: precedingRefinedText must never leak as an unknown top-level or context field.
     expect(Object.keys(userPayload)).toEqual([
       'promptVersion',
       'context',

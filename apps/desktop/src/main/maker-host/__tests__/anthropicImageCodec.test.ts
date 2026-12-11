@@ -83,7 +83,6 @@ describe('desktopAnthropicImageCodec', () => {
   });
 });
 
-// Unit: Decisions accepts only PNG/JPEG. Existing bridge calls must still pass WebP through.
 it('converts WebP only when the caller restricts allowed formats', async () => {
   const bytes = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#336699' } }).webp().toBuffer();
   const input = { data: bytes.toString('base64'), mediaType: 'image/webp', maxEdge: 1568, qualities: [80], hardCap: 1024 * 1024 };

@@ -71,9 +71,6 @@ function save(raw: string, expectedPrefix?: string) {
   return done;
 }
 
-// Unit, private isolated SQLite fixture exercises the production DB revision query.
-// Existing transport tests cover temporary transfers only. A second turn or an
-// older message removal must make a previously complete offline backup unusable.
 it('reuses only the saved prefix on the next completed turn, then rejects and removes it after rewind', async () => {
   await save('first turn\n');
   db.exec(`

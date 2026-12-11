@@ -54,8 +54,6 @@ function queuedMessage(patch: Partial<QueuedMessage> = {}): QueuedMessage {
   };
 }
 
-// Unit / #11043 QA: a composer item keeps a persistence envelope after editing.
-// Existing plugin fixtures use plain persisted text, so they bypass the faulty body path.
 describe('PendingQueueBubble after a plugin edit', () => {
   it.each([
     ['edited text', false],
@@ -120,8 +118,24 @@ describe('PendingQueueBubble after a plugin edit', () => {
   });
 });
 
-// 插件引擎不支持同轮插话时，任务视图不传 onSteer：排队消息的菜单不出现插话，其他操作照旧。
-// 缺口：此前插话项始终显示，点了之后变成报错。最小失败输入：不传 onSteer 的普通排队消息。
+it('offers retry and delete for an unsent input', async () => {
+  const view = render(createElement(PendingQueueBubble, {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry: queuedMessage({ remoteDelivery: { state: 'failed' } }),
+    index: 0, count: 0, editingClientId: null, steeringClientIds: [],
+    editLocks: [], interactionLocks: [], retainedUnsent: true,
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    onRetryDelivery: vi.fn(), onDiscardDelivery: vi.fn(),
+  }), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  await act(async () => {});
+  expect(view.getByText('queued text', { exact: true })).toBeTruthy();
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') })).toBeTruthy();
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.delete') })).toBeTruthy();
+});
+
 describe('PendingQueueBubble steer action', () => {
   it.each([true, false])('offers steer only when the task can take it (steerable=%s)', async (steerable) => {
     const rendered = render(createElement(PendingQueueBubble, {
@@ -147,6 +161,73 @@ describe('PendingQueueBubble steer action', () => {
 
     expect(rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeTruthy();
     expect(Boolean(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.steerAction') }))).toBe(steerable);
+  });
+
+  it.each([
+    ['blocking interaction lock', { interactionLocks: ['session-rewind'] }],
+    ['execution-pause paired with blocking lock', { interactionLocks: ['execution-pause', 'profile-coexistence'] }],
+    ['read-only view', { readOnly: true }],
+  ])('never opens an empty dropdown menu for %s', async (_label, overrides) => {
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry: queuedMessage({ text: CONTINUE_AFTER_ERROR_PROMPT }),
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onSteer: async () => true,
+      onRemove: () => {},
+      onMove: () => {},
+      ...overrides,
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(trigger);
+      fireEvent.keyDown(trigger, { key: 'Enter' });
+    });
+    expect(rendered.queryByRole('menu')).toBeNull();
+  });
+
+  it('keeps cancel available (and omits steer/edit) on an execution-paused synthetic continue row', async () => {
+    const onRemove = vi.fn();
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry: queuedMessage({ clientId: 'continue-1', text: CONTINUE_AFTER_ERROR_PROMPT }),
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: ['execution-pause'],
+      onEdit: () => {},
+      onSteer: async () => true,
+      onRemove,
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+
+    const cancelItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.cancelSend') });
+    expect(cancelItem).toBeTruthy();
+    expect(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.steerAction') })).toBeNull();
+    expect(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeNull();
+
+    await act(async () => { fireEvent.click(cancelItem); });
+    expect(onRemove).toHaveBeenCalledWith('continue-1');
   });
 });
 
@@ -208,7 +289,6 @@ describe('getPendingQueueRowPresentation', () => {
         }),
       ).displayText,
     ).toBe('see attached');
-    // Without attachments a literal JSON message stays verbatim.
     expect(
       getPendingQueueRowPresentation(
         queuedMessage({ text: '{"text":"x"}', persistedContent: '{"text":"x"}', origin }),
@@ -244,7 +324,6 @@ describe('getPendingQueueRowPresentation', () => {
     });
   });
 
-  // 回归：批次 origin 即使带首个 Worker 的名字，也必须保留总数与正文（unit）。
   it('counts system batches without changing their content or permissions', () => {
     const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
     const origin = { kind: 'orca' as const, senderLabel: 'A', senderSessionId: 'worker-1', displayText: body };
@@ -258,8 +337,6 @@ describe('getPendingQueueRowPresentation', () => {
   });
 
   it('marks scheduler heartbeat rows with schedule name, hides silent-run suffix, locks edit/steer', () => {
-    // 撞忙排队的心跳:text 带隐藏静默协议后缀,展示用 persistedContent(原始 prompt);
-    // 机器生成 → 保留重排/删除,禁编辑/steer。
     const presentation = getPendingQueueRowPresentation(
       queuedMessage({
         text: 'PR #971 heartbeat prompt\n\n---\n[Silent scheduled run]\n...',
@@ -406,8 +483,6 @@ describe('getPendingQueueRowPresentation', () => {
   });
 
   it('flags synthetic [UI_ACTION_TRIGGER] rows and locks edit/steer', () => {
-    // error-tail-banner:coordinator 续跑分支入队的合成指令,面板按此标记显示
-    // i18n 遮蔽标签,禁编辑/steer(改了指令就不是规范化续跑了)。
     const presentation = getPendingQueueRowPresentation(
       queuedMessage({ text: '[UI_ACTION_TRIGGER] The previous turn errored partway through.' }),
     );
@@ -416,8 +491,6 @@ describe('getPendingQueueRowPresentation', () => {
       isSyntheticTrigger: true,
       canEdit: false,
       canSteer: false,
-      // 非续跑常量的合成触发(如 Mivo 图片按钮)→ 中性「系统指令」标签,
-      // 不得错标为「继续未完成的任务」(review P2)。
       syntheticKind: 'generic',
     });
   });
@@ -439,8 +512,6 @@ it('keeps answered question replies non-editable and non-steerable', () => {
   expect(getPendingQueueRowPresentation(answered)).toMatchObject({ canEdit: false, canSteer: false });
 });
 
-// Unit regression: pending task input must show the same paragraphs as delivered
-// history, while its send payload and an ordinary user's draft stay literal.
 it('decodes forwarded queue display without mutating the queued body', () => {
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n第二段"';
   const entry = queuedMessage({ text: content, persistedContent: content, origin: { kind: 'session', senderSessionId: 'sender', displayText: content } });
@@ -449,12 +520,7 @@ it('decodes forwarded queue display without mutating the queued body', () => {
   expect(getPendingQueueRowPresentation(queuedMessage({ text: content })).displayText).toBe(content);
 });
 
-// Queue bubbles now share the transcript key. Previous tests covered menu labels,
-// not independent queue/history arrival: this unit regression prevents double rows
-// and keeps pending input out of turn grouping (minimum: one stale queue echo).
 describe('pending queue timeline', () => {
-  // PR #9727: an accepted answer is already visible on its card. Previous
-  // timeline coverage only tested deduplication against history. Tier: unit.
   it('omits card answers before history arrives without consuming their queued payload', () => {
     const first = queuedMessage().chatMessage;
     const answer = { ...first, clientId: 'question-reply:answered:request-1' };
@@ -466,8 +532,6 @@ describe('pending queue timeline', () => {
     expect(appendPendingQueueItems([], [answer], [])).toEqual([]);
   });
 
-  // Unit: cindy_exec background-command exit wakeups enqueue under remote-exec-bg:
-  // while a turn is busy; hiding them prevents a confusing 「系统指令 · 排队中」 bubble.
   it('omits remote-exec background wakeups while keeping visible messages and other triggers', () => {
     const first = queuedMessage().chatMessage;
     const bgWakeup = {
@@ -497,8 +561,6 @@ describe('pending queue timeline', () => {
   });
 });
 
-// Unit: PendingQueuePanel must hide remote-exec-bg wakeups, render nothing when
-// only hidden entries exist, and map keyboard reorder targets across hidden rows.
 describe('PendingQueuePanel hidden remote-exec wakeups', () => {
   it('returns null when only remote-exec-bg entries are queued', () => {
     const bg = queuedMessage({
@@ -544,7 +606,6 @@ describe('PendingQueuePanel hidden remote-exec wakeups', () => {
     expect(container.querySelectorAll('[role="listitem"]').length).toBe(3);
     const firstHandle = container.querySelector('.pending-queue-drag-handle') as HTMLButtonElement;
     fireEvent.keyDown(firstHandle, { key: 'ArrowDown' });
-    // Moving u1 (visible 0) down past u2 (visible 1) inserts before u3 (raw index 3 in [u1, bg, u2, u3, u4, u5]).
     expect(onReorder).toHaveBeenCalledWith('u1', 3);
   });
 });

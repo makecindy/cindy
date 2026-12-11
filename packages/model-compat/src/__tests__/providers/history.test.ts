@@ -13,8 +13,6 @@ describe('Kimi route-scoped tool history', () => {
   const call = { type: 'function_call', call_id: 'exec:83', name: 'read', arguments: '{}' };
   const assistant = { type: 'message', role: 'assistant', content: 'Checking.' };
   const output = { type: 'function_call_output', call_id: 'exec:83', output: 'value' };
-  // #10024, unit: production normalizer must preserve the complete payload while
-  // repairing adjacency. Existing DeepSeek cases only allow developer messages.
   it('preserves parallel batches, reasoning, media and wire model without mutating input', () => {
     const reasoning = { type: 'reasoning', summary: [{ type: 'summary_text', text: 'synthetic' }] };
     const patch = { type: 'custom_tool_call', call_id: 'patch:1', name: 'apply_patch', input: 'patch' };
@@ -63,7 +61,6 @@ describe('Kimi route-scoped tool history', () => {
 });
 
 describe('Responses tool history normalization', () => {
-  // #7906: strict Responses providers reject repeated call IDs and duplicate outputs with a 400.
   it('rewrites repeated calls together with their ordered outputs', () => {
     const body = {
       model: 'amazon/nova-pro-v1',
@@ -107,8 +104,6 @@ describe('Responses tool history normalization', () => {
     expect(normalizeRepeatedResponseToolCallIds(valid)).toBeNull();
   });
 
-  // #10176, unit: notify and the final exec result share a call ID. The old
-  // single-output fixture only checked removal, so it missed lost final results.
   it.each([false, true])('preserves progress and final media output in wire order (progress first: %s)', progressFirst => {
     const call = { type: 'custom_tool_call', call_id: 'call_exec', name: 'exec', input: 'script' };
     const progress = { type: 'custom_tool_call_output', call_id: call.call_id, output: 'Still working' };
@@ -205,9 +200,6 @@ describe('DeepSeek V4.1 interleaved tool results', () => {
   const output = { type: 'function_call_output', call_id: 'call_1', output: 'one' };
   const developer = { type: 'message', role: 'developer', content: 'Keep the result.' };
 
-  // The real XD Responses endpoint rejects an otherwise complete result separated
-  // from its call by developer context. Preserve every item and only move results
-  // across developer messages within the same complete batch.
   it('preserves reasoning, multiple results and image output while completing the batch', () => {
     const reasoning = { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'synthetic' }] };
     const patch = { type: 'custom_tool_call', call_id: 'call_2', name: 'apply_patch', input: 'patch' };

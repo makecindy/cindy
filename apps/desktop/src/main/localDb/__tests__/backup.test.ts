@@ -1,13 +1,3 @@
-/**
- * backup.ts 单测——2026-07 备份体积失控事故的回归覆盖：
- *   - pruneIsoBackupsToBudget：份数 + 总体积双上限、keepNewest 语义、.bak.clean 隔离
- *   - isoBackupTotalBudgetBytes：大库自动收缩份数、小库保底预算
- *   - cleanupFailedBackupArtifacts：失败备份的 -journal 残留一并清理
- *   - estimateDbSizeBytes：db + WAL 求和
- *
- * 全部用 os.tmpdir() 下的临时目录制造假备份文件（规则 23：不落仓库工作区）。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -70,7 +60,6 @@ describe('pruneIsoBackupsToBudget', () => {
   });
 
   it('大库场景（事故回归）：总体积超预算 → 只留最新一份', () => {
-    // 按每 GiB 对应一个字节缩放文件和预算，保留实际的预算计算和文件删除路径。
     const b1 = makeBackup('2026-06-29T00-00-00-000Z', 4);
     const b2 = makeBackup('2026-07-01T00-00-00-000Z', 4);
     const b3 = makeBackup('2026-07-06T00-00-00-000Z', 4);

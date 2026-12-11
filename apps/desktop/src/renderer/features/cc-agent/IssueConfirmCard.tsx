@@ -1,20 +1,6 @@
 import { Button } from '@/components/ui/button';
 import { ChevronDown, Globe2, Pencil } from 'lucide-react';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
-/**
- * IssueConfirmCard
- * ---------------------------------------------------------------------------
- * submit_github_issue 工具的提交前确认卡片(kind='issue_confirm')。agent 整理好
- * issue 草稿后,main 进程 IssueConfirmBridge 把草稿 + 环境信息推到这里;用户可以
- * 编辑标题/正文、切换类型,确认或取消。确认是工具通往提交的唯一路径(main 侧
- * 代码强制),卡片上展示的环境信息就是最终附进 issue body 的内容。
- *
- * 视觉对齐 PermissionPrompt(替换 ChatInput 的占位卡片)。
- *
- * Keyboard shortcuts:
- *   Ctrl/Cmd+Enter → 编辑时回到预览；预览时提交
- *   Esc            → 编辑时回到预览；预览时取消
- */
 
 import { useCallback, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -49,9 +35,6 @@ interface IssueConfirmCardProps {
 }
 
 const TITLE_MAX = 200;
-// 4500 有意大于工具 schema 的 max(4000):schema 约束的是 agent 生成的草稿,
-// 用户在确认卡上可以再扩写一些;最终 description(body + env 块)由
-// githubIssueSubmitService clamp 到 server 上限 SERVER_DESC_MAX(5000)。
 const BODY_MAX = 4500;
 
 export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirmCardProps) {
@@ -111,22 +94,12 @@ export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirm
       ) {
         return;
       }
-      // Save synchronously with the input event so an immediate session switch
-      // cannot unmount the card before its latest edit reaches the draft slot.
       saveIssueConfirmDraft(sessionId, pending.requestId, next);
       setDraft(next);
     },
     [draft, pending.requestId, sessionId],
   );
 
-  // 构建区域代号,与登录页区域徽标同一套不对称命名(DESIGN.md §16.3):cn → CN、
-  // dev → Dev、global 不标。「哪些区域要标」只有 CINDY_REGION_CODE 一个事实源 ——
-  // main 侧 issue 正文用的是同一个常量,卡片承诺展示的就是最终写进 issue 的内容,
-  // 两侧各写一份判断迟早漂移。region 缺失(IPC payload 异常)时按不标处理,不猜。
-  // 展示文案仍走 i18n(同 login.regionPill.*,便于日后改判为可译文案),所以这里是
-  // 「常量决定标不标 + i18n 提供文案」;两者逐区域逐语言的一致性由
-  // __tests__/regionCode.consistency.test.ts 断言。key 写成字面量分支而非
-  // 动态拼接,保证 pnpm check:i18n 的静态提取能看到全部 key。
   const regionCode = !shouldLabelRegion(pending.env.region)
     ? null
     : pending.env.region === 'cn'
@@ -161,8 +134,6 @@ export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirm
 
   const finishEditing = () => {
     setEditing(false);
-    // The focused editor unmounts. Keep keyboard ownership on this card so a
-    // subsequent explicit shortcut can act on its preview, never another pane.
     cardRef.current?.focus({ preventScroll: true });
   };
 
@@ -194,7 +165,6 @@ export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirm
       tabIndex={-1}
       onKeyDown={(e) => {
         if (pending.submitting) return;
-        // Scoped bubbling excludes other panes and portalled Markdown content.
         if (e.repeat || e.nativeEvent.isComposing || !e.currentTarget.contains(e.target as Node))
           return;
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -253,7 +223,6 @@ export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirm
               />
             </div>
 
-            {/* Issue title input */}
             <label
               htmlFor={titleInputId}
               className="mt-3 block text-12 font-medium text-[var(--status-bar-meta)]"
@@ -274,7 +243,6 @@ export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirm
               )}
             />
 
-            {/* Issue body textarea */}
             <label
               htmlFor={bodyInputId}
               className="mt-3 block text-12 font-medium text-[var(--status-bar-meta)]"
@@ -314,10 +282,6 @@ export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirm
           </p>
         )}
 
-        {/*
-        新版 Main:平台 Bot 默认 + 可选 GitHub 用户。旧版 Main 可能已固定为 GitHub
-        用户，此时只能如实展示该单一身份，不能提供旧 Main 不会执行的平台切换。
-      */}
         <details
           className="group border-t border-[var(--chat-input-border)] py-2"
           open={identityExpanded}
@@ -406,7 +370,6 @@ export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirm
           )}
         </details>
 
-        {/* 只读环境信息(main 侧自动附进 issue body) */}
         <details className="group border-t border-[var(--chat-input-border)] py-2">
           <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 text-12 text-[var(--status-bar-meta)] [&::-webkit-details-marker]:hidden">
             {t('issueAgent.confirm.environment')}
@@ -441,7 +404,6 @@ export function IssueConfirmCard({ sessionId, pending, onRespond }: IssueConfirm
         </details>
       </div>
 
-      {/* Action buttons */}
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--chat-input-border)] px-5 py-3">
         <p className="min-w-0 flex-[1_1_220px] text-12 leading-relaxed text-[var(--status-bar-meta)]">
           {pending.submitting

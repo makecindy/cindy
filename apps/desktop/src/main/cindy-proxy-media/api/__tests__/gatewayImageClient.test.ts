@@ -3,8 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createGatewayImageClient, GatewayImageError } from '../gatewayImageClient.js';
 
-// #11020: verify the dispatched URLs for both operations, including custom
-// connections that deliberately supply an unversioned endpoint.
 describe('Images request URLs', () => {
   it.each([
     ['https://v1', '/v1', 'https://v1/v1'],
@@ -147,8 +145,6 @@ describe('gatewayImageClient 多来源通用化选项(2026-07)', () => {
     editPath: '/v1/images/edits',
   };
 
-  // #8673 / unit: real generate/edit serializers must carry unknown native
-  // fields. Existing tests only cover size/quality; a single extra field was lost.
   it('serializes native options as JSON or multipart without a parameter allowlist', async () => {
     const fetchImplementation = vi.fn<typeof fetch>(async () => okImageResponse());
     const client = createGatewayImageClient({ getApiKey: () => 'invalid-test-key', proxy, fetchImplementation });
@@ -232,7 +228,6 @@ describe('gatewayImageClient 多来源通用化选项(2026-07)', () => {
     expect((err as Error).message).toContain('不支持画幅/档位参数');
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // #8673: native options must respect the same existing source capability.
     for (const nativeParameters of [{ size: '1024x1024' }, { quality: 'high' }]) {
       await expect(client.generateImage({ model: 'm', prompt: 'p', nativeParameters })).rejects.toThrow('不支持画幅/档位参数');
     }

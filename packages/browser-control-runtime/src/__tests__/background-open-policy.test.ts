@@ -8,7 +8,6 @@ const { fetchJson, send, withCdpSocket } = vi.hoisted(() => ({
   withCdpSocket: vi.fn(),
 }));
 
-// Keep the real navigation and CDP endpoint guards. Only replace network IO.
 vi.mock('../_generated/extension/src/browser/cdp.helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../_generated/extension/src/browser/cdp.helpers.js')>()),
   fetchJson,

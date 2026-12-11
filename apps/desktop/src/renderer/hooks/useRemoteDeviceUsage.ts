@@ -5,24 +5,6 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { useDeviceLinkReconnectEpoch } from '../features/device-link/useDeviceLinkReconnectEpoch';
 import { CLAUDE_QUOTA_STATE_READ, isClaudeQuotaClear } from '../../shared/claudeQuotaState';
-/**
- * useRemoteDeviceUsage — device-link 远程会话各计费形态的被控端用量镜像集。
- *
- * 与 useRemoteClaudeSubscriptionUsage(Claude 订阅,先落地)并列,覆盖其余形态,
- * 装配复用 remoteDeviceUsageMirror(invoke warm-start + push 整帧替换 + owner
- * 栅栏 + CHANNEL_NOT_ALLOWED TTL):
- *   - Codex 账号窗口:invoke 'maker:usage:account'(agentKind='codex')返回权威组合
- *     payload(顶层 app-server 兼容位 + appServerBuckets 桶表 + webSnapshot WHAM 槽),
- *     push 'usage:codex-account-changed' 同形;槽 / 桶选择复用 useAccountUsage 导出的
- *     纯函数,在消费点按会话形态与模型执行(与本机同口径,绝不显示别的桶)。
- *   - Cindy AI 企业账号配额（Model Access 周期/日额度）:invoke 同 channel(agentKind=
- *     'claude-code'),push 'usage:claude-account-changed'。
- *   - xAI 订阅周用量:invoke 'maker:usage:xai-subscription'(被控端 dispatch 拦截
- *     执行),push 'usage:xai-subscription-changed'。
- *   - xAI 限流头:push-only('usage:xai-rate-limit-changed';独立账号走
- *     'usage:xai-provider-rate-limit-changed' { providerId, snapshot })—— 被控端无拉取端点,
- *     本机 renderer 同样只有推送缓存,远程与本机同语义降级。
- */
 
 import {
   matchCodexBucketForModel,
@@ -38,17 +20,12 @@ import { DEFAULT_ACCOUNT_USAGE_SCOPE } from '../../shared/subscriptionAccounts';
 import type { XaiRateLimitSnapshot } from '../../shared/xaiRateLimit';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage';
 
-/** 被控端 readCodexAccountUsageSnapshot 的组合 payload(与本机 push 同形)。 */
 export type RemoteCodexAccountUsagePayload = RateLimitSnapshot & {
-  /** Renderer-only: a native read failed and this is the host's retained snapshot. */
   refreshFailed?: boolean;
   webSnapshot?: RateLimitSnapshot | null;
   appServerBuckets?: Record<string, RateLimitSnapshot> | null;
 };
 
-// The native group card and the task quota projection need different result
-// shapes, but read exactly the same account. Share only the running RPC, not a
-// cached result or a retry: each mirror keeps its own observation/cancel fences.
 const nativeQuotaReads = new Map<string, { promise: Promise<unknown>; stop: () => void }>();
 function readRemoteCodexNativeQuota(deviceId: string, providerId = 'openai', scheduling?: { background?: boolean }): Promise<unknown> {
   const owner = getDataOwnerGeneration();
@@ -71,8 +48,6 @@ function readRemoteCodexNativeQuota(deviceId: string, providerId = 'openai', sch
       || push.channel === 'usage:codex-provider-account-changed' && push.payload !== null
         && typeof push.payload === 'object' && 'providerId' in push.payload && push.payload.providerId === providerId
         && 'snapshot' in push.payload && push.payload.snapshot === null;
-    // A new account observation must not join a pre-clear read. Its existing
-    // callers still settle normally and their mirror revisions discard it.
     if (cleared && nativeQuotaReads.get(key) === entry) nativeQuotaReads.delete(key);
   });
   try {
@@ -99,14 +74,10 @@ const codexAccountMirror = createRemoteDeviceUsageMirror<RemoteCodexAccountUsage
 const codexNativeRateLimitsMirror = createRemoteDeviceUsageMirror<MobileCodexRateLimitsResult>({
   refreshOnReconnect: true,
   invokeChannel: 'maker:usage:codex-rate-limits',
-  // Group cards use this richer native result for the default account. An
-  // unscoped read returns usable pool quota and can borrow another account.
   read: readRemoteCodexNativeQuota,
   pushChannel: 'usage:codex-account-changed',
   defaultProviderId: 'openai',
   providerPushChannel: 'usage:codex-provider-account-changed',
-  // A missed identity clear while collapsed/disconnected must not let an old
-  // native account override a fresh mirror indefinitely after a failed reread.
   clearOnReadFailure: true,
   decodeRead: (value) => {
     if (value === null) return null;
@@ -123,12 +94,9 @@ const codexNativeRateLimitsMirror = createRemoteDeviceUsageMirror<MobileCodexRat
       return undefined;
     return value as MobileCodexRateLimitsResult;
   },
-  // Native reads also emit usage pushes. Only identity clears apply to this richer
-  // RPC result; refetching on its own non-null push would create a request loop.
   decodePush: (value) => (value === null ? null : undefined),
 });
 
-/** Task chips, account cards and model lists share visible native reads. */
 const codexRateLimitsMirror = createRemoteDeviceUsageMirror<RemoteCodexAccountUsagePayload>({
   invokeChannel: 'maker:usage:codex-rate-limits',
   pushChannel: 'usage:codex-account-changed',
@@ -139,8 +107,6 @@ const codexRateLimitsMirror = createRemoteDeviceUsageMirror<RemoteCodexAccountUs
   minimumRequestIntervalMs: 5_000,
   failureBackoffMs: 60_000,
   isStale: snapshot => snapshot.refreshFailed === true,
-  // The native read itself emits the generic account push before returning its
-  // complete bucket table. Do not let that partial projection cancel the read.
   decodePush: value => value === null ? null : undefined,
   async read(deviceId, providerId = 'openai', scheduling) {
     const owner = getDataOwnerGeneration();
@@ -154,7 +120,6 @@ const codexRateLimitsMirror = createRemoteDeviceUsageMirror<RemoteCodexAccountUs
           [result.rateLimits.limitId ?? 'codex']: result.rateLimits,
         };
         return {
-          // An empty authoritative table must not revive the compatibility slot.
           ...(Object.keys(buckets).length ? result.rateLimits : {}),
           providerId,
           webSnapshot: null,
@@ -166,7 +131,6 @@ const codexRateLimitsMirror = createRemoteDeviceUsageMirror<RemoteCodexAccountUs
         };
       }
     } catch {
-      // Old hosts or temporary read failures retain the previous snapshot below.
     }
     if (!isDataOwnerGenerationCurrent(owner)) return undefined;
     const fallback = await window.electronAPI.deviceLink.invoke(
@@ -174,7 +138,6 @@ const codexRateLimitsMirror = createRemoteDeviceUsageMirror<RemoteCodexAccountUs
         ? ['codex', providerId, DEFAULT_ACCOUNT_USAGE_SCOPE] : ['codex', providerId],
       ...(scheduling ? [scheduling] as const : []),
     ) as (RemoteCodexAccountUsagePayload & { providerId?: string }) | null;
-    // A successful empty account read is authoritative (for example after logout).
     if (fallback === null) return null;
     if (!fallback || !matchesProvider(fallback)) throw new Error('Remote Codex quota unavailable');
     return { ...fallback, refreshFailed: true };
@@ -204,14 +167,11 @@ const xaiRateLimitMirror = createRemoteDeviceUsageMirror<XaiRateLimitSnapshot>({
   providerPushChannel: 'usage:xai-provider-rate-limit-changed',
 });
 
-/** 被控端 Codex 账号组合 payload 镜像(远程 codex / chatgpt-bridge 会话 chip 用)。 */
 export function useRemoteCodexAccountUsage(
   deviceId: string | null,
   providerId?: string,
   { live = false, web = false, groupLive = false, refreshEpoch, poll }: { live?: boolean; web?: boolean; groupLive?: boolean; refreshEpoch?: number; poll?: boolean } = {},
 ): RemoteCodexAccountUsagePayload | null {
-  // The WHAM slot still comes from the existing account reader. Sharing uses a
-  // separate permissioned quota reader; session chips retain their push mirror.
   const target = live && isProviderShareAgentDeviceId(deviceId) ? null : deviceId;
   const snapshot = codexAccountMirror.useMirror(live && !web ? null : target, providerId, { live: groupLive, refreshEpoch });
   const realtime = codexRateLimitsMirror.useMirror(live ? target : null, providerId, { poll });
@@ -232,7 +192,6 @@ export function requestRemoteCodexAccountRefresh(
   codexAccountMirror.request(deviceId, providerId, queueIfPending, scheduling);
 }
 
-/** Same native quota entry as Settings; never query the sharing permission boundary here. */
 export function useRemoteCodexRefreshState(deviceId: string | null, providerId?: string) {
   return codexRateLimitsMirror.useReadState(isProviderShareAgentDeviceId(deviceId) ? null : deviceId, providerId);
 }
@@ -241,7 +200,6 @@ export function requestRemoteCodexLiveRefresh(deviceId: string, providerId?: str
   if (!isProviderShareAgentDeviceId(deviceId)) codexRateLimitsMirror.request(deviceId, providerId, false, undefined, true);
 }
 
-/** Query the execution computer's native account RPC even when another card has a cached result. */
 export function useRemoteCodexRateLimits(
   deviceId: string | null,
   providerId?: string,
@@ -255,7 +213,6 @@ export function useRemoteCodexRateLimits(
 
 export const requestRemoteCodexRateLimitsRefresh = codexNativeRateLimitsMirror.request;
 
-/** 被控端 Cindy AI 企业账号配额（Model Access 周期/日额度）镜像(远程网关形态会话 chip 用)。 */
 export function useRemoteClaudeAccountUsage(
   deviceId: string | null,
 ): ClaudeAccountUsageSnapshot | null {
@@ -267,7 +224,6 @@ export function useRemoteClaudeAccountUsage(
   return usage;
 }
 
-/** 被控端 xAI 订阅周用量镜像(远程 xai 形态会话 chip 用)。 */
 export function useRemoteXaiSubscriptionUsage(
   deviceId: string | null,
   providerId?: string,
@@ -285,7 +241,6 @@ export function requestRemoteXaiSubscriptionRefresh(
   xaiSubscriptionMirror.request(deviceId, providerId, queueIfPending, scheduling);
 }
 
-/** 被控端 xAI 限流头镜像(push-only,tooltip 尽力显示;独立账号订阅各自的 provider 镜像)。 */
 export function useRemoteXaiRateLimit(
   deviceId: string | null,
   providerId?: string,
@@ -293,13 +248,6 @@ export function useRemoteXaiRateLimit(
   return xaiRateLimitMirror.useMirror(deviceId, providerId);
 }
 
-/**
- * 远程组合 payload → 会话形态对应的单快照(与本机 useAccountUsage 的选槽同口径):
- * chatgpt/ bridge 消耗 WHAM(openai-web)槽;Codex CLI 会话消耗 app-server 槽并按
- * 当前模型匹配限额桶(matchCodexBucketForModel,匹配不到宁可不显示,绝不显示别的
- * 桶);桶表为空(旧被控端 / 无 app 数据)回退顶层兼容位。split 复用本机同一实现
- * (含桶表 sanitize —— 远程 payload 一律按数据对待)。
- */
 export function selectRemoteCodexAccountUsage(
   payload: RemoteCodexAccountUsagePayload | null,
   quotaSource: CodexQuotaSource,
@@ -315,7 +263,6 @@ export function selectRemoteCodexAccountUsage(
   return parts.appServer ?? null;
 }
 
-/** 供单测重置全部镜像缓存。 */
 export function resetRemoteDeviceUsageMirrorsForTest(): void {
   for (const entry of nativeQuotaReads.values()) entry.stop();
   nativeQuotaReads.clear();

@@ -1,9 +1,3 @@
-/**
- * 开屏卡住诊断的 main 入口:这一行写进 `renderer-guard`,会随「日志与反馈」离开用户机器
- * (docs/dev-rules/log-upload-and-redaction.md §1.2)。锁住两件事:
- *   - 只认主窗口顶层 frame,且只写白名单字段——renderer 夹带的任何文本都不能落进日志;
- *   - 进程内封顶,renderer 异常重载不会刷屏。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { StartupGateStallSnapshot } from '../../shared/startupGateStall';

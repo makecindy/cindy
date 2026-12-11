@@ -1,4 +1,3 @@
-/** Names of this computer's MCP servers for the capabilities upload, read once per cycle instead of once per companion. */
 export function createMcpServerNamesReader(
   list: () => Promise<Array<{ id: string; name: string }>>,
   owner: () => string,
@@ -10,7 +9,6 @@ export function createMcpServerNamesReader(
   return () => {
     const current = owner();
     if (!last || last.owner !== current || now() - last.at > ttlMs) {
-      // A server list that cannot be read costs the names for this cycle only, as before.
       last = { owner: current, at: now(), value: list()
         .then(servers => Object.fromEntries(servers.map(server => [server.id, server.name]))).catch(() => ({})) };
     }

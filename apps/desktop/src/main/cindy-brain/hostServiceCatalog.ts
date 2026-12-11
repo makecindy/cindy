@@ -1,5 +1,10 @@
 import type { HostToolRuntime, LiziMcpProvider, LiziMcpSessionContext, XdtHelperMcpDeps } from '@cindy/mcps';
-import { declaredGhostHostToolGroups, GHOST_HOST_TOOL_GROUPS, type GhostHostToolGroup } from '@cindy/plugin-protocol';
+import {
+  declaredGhostHostToolGroups,
+  GHOST_HOST_TOOL_GROUPS,
+  type GhostHostCatalogServiceEntry,
+  type GhostHostToolGroup,
+} from '@cindy/plugin-protocol';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import type { PluginHostToolCaller } from '../mcp-integrations/hostToolCaller.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
@@ -11,7 +16,6 @@ const SERVERS: Record<GhostHostToolGroup, string> = {
   github: 'cindy_helper',
 };
 
-/** A projection of the existing providers. It owns no plugins, credentials or service resources. */
 export class HostServiceCatalog {
   private providers: readonly LiziMcpProvider[] = [];
   private supplied = new Map<string, string[]>();
@@ -22,8 +26,6 @@ export class HostServiceCatalog {
   replace(providers: readonly LiziMcpProvider[]): boolean {
     this.providers = providers;
     this.dirty = true;
-    // No consumer: registration only records references. In particular do not
-    // construct/close MCP runtimes or probe enablement on the startup path.
     if (this.snapshot === undefined) return false;
     this.materialize();
     const snapshot = JSON.stringify(this.project(this.context));
@@ -35,8 +37,6 @@ export class HostServiceCatalog {
   private materialize(): void {
     if (!this.dirty) return;
     this.supplied = new Map();
-    // A detached, explicit context prevents inspection from inheriting an Agent
-    // task or closing a plugin's native computer connection.
     for (const provider of this.providers) {
       if (!provider.toHostTools || !Object.values(SERVERS).includes(provider.name)) continue;
       let runtime: HostToolRuntime | undefined;
@@ -76,6 +76,27 @@ export class HostServiceCatalog {
 
   available(group: string, context: LiziMcpSessionContext): boolean {
     return this.list(context).some(service => service.group === group && service.available);
+  }
+
+  projectForCapabilities(supportsPluginServer?: (server: string) => boolean): GhostHostCatalogServiceEntry[] {
+    return this.list(this.context).map((service) => {
+      if (supportsPluginServer?.(service.server) === false) {
+        return {
+          group: service.group,
+          server: service.server,
+          available: false,
+          reason: 'unsupported' as const,
+          tools: [],
+        };
+      }
+      return {
+        group: service.group,
+        server: service.server,
+        available: service.available,
+        ...(!service.available && 'reason' in service && service.reason ? { reason: service.reason } : {}),
+        tools: service.tools,
+      };
+    });
   }
 }
 

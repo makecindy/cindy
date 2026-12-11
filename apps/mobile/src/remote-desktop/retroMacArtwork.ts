@@ -1,4 +1,3 @@
-/** Static Metro assets: no download, native dependency or generated runtime image. */
 export const retroMacArtwork = {
   display: require("../../assets/retro-mac/display.webp"),
   compact: require("../../assets/retro-mac/display-compact.webp"),
@@ -13,7 +12,6 @@ export const retroMacArtwork = {
     powerbook: require("../../assets/retro-mac/powerbook-display.webp"),
     thinkpad: require("../../assets/retro-mac/thinkpad-display.webp"),
   },
-  /** Plain bases with an empty keyboard well, drawn for the classic layout. */
   decks: {
     iceblue: {
       deck: require("../../assets/retro-mac/iceblue-deck.webp"),

@@ -10,7 +10,6 @@ import {
 import type { PluginSetupCommandInFlight } from '@/lib/makerChatStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 
-/** Same composable form for Host and plugin accounts, rendered in the transcript. */
 export function BotAuthorizationCardView({
   data,
   sessionId,
@@ -36,8 +35,6 @@ function AuthorizationBody({
   return (
     <div className="my-2 max-w-xl">
       <PluginSetupPrompt
-        // Bot cards bind only the OAuth bridge. Do not expose private forms even
-        // if a retained/newer snapshot advertises the regular setup capabilities.
         pending={
           remote
             ? { ...card.snapshot, remoteSecret: undefined, remoteConnection: undefined }

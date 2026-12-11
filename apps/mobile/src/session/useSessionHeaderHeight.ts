@@ -2,9 +2,6 @@ import { useLayoutEffect, useState, useCallback } from 'react';
 import { useFocusEffect, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 
-// Native Stack starts offscreen routes with an estimated header height. Reuse the
-// last measured task header for this geometry until the push has completed.
-// Geometry only: no account or task data, and no persisted state.
 const measuredHeights = new Map<string, number>();
 type HeaderNavigation = {
   addListener(event: 'transitionEnd', callback: (event: { data: { closing: boolean } }) => void): () => void;

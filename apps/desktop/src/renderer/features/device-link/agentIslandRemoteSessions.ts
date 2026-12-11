@@ -1,14 +1,3 @@
-/**
- * 把其它设备(device-link「我控制它」)任务的实时活动以及主窗左侧任务栏的隐藏/筛选
- * 规则同步给 main,供本机灵动岛与桌面通知使用。
- * ---------------------------------------------------------------------------
- * 范围跟侧栏「任务范围」走:只同步当前范围内、侧栏会展示的远程任务;断线设备的快照
- * 可能停在旧状态,不同步。状态跃迁的判定(何时弹出 / 响铃 / 发通知)在 main 的岛状态机。
- * 伙伴属于账号、不受任务范围限制:主力电脑在那台设备上的伙伴,聊天活动也同步过来。
- * 左侧栏的隐藏与筛选规则同时投影到本机与远程任务:被隐藏的任务运行中与提问仍可上岛,
- * 等待查看与等待处理不在灵动岛出现。
- */
-
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
@@ -19,7 +8,8 @@ import {
 } from '../../../shared/agentIsland';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
-import { useTaskCreatorIndex, useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import type { RemoteBot } from '@/features/bots/remoteBotRoster';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
@@ -28,6 +18,7 @@ import {
   getSidebarFilterChangeSnapshot,
   loadCreators,
   loadHideAutomations,
+  loadHideIm,
   loadHideTaskCreated,
   loadLastActivity,
   loadProjects,
@@ -38,13 +29,16 @@ import {
 import { projectKeyFromPinnedEntryId } from '@/features/cc-agent/lib/pinnedSidebarOrder';
 import {
   createSidebarVisibilityMatcher,
+  type SidebarTaskAttentionSignals,
   type SidebarVisibilityContext,
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useTaskCreatedHideAttentionSignals } from '@/features/cc-agent/lib/useTaskCreatedHideAttentionSignals';
+import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
+import { useRemoteProjectKeyScope } from './remoteProjectAliases';
 import {
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
@@ -61,9 +55,6 @@ export function buildAgentIslandRemoteSessionInputs(
   isSessionSidebarHidden?: (session: Session) => boolean,
 ): AgentIslandRemoteSessionInput[] {
   const inputs: AgentIslandRemoteSessionInput[] = [];
-  // Companions belong to the account, not to a task scope: a companion whose main computer is
-  // another device reports its chat here whatever machine the sidebar is scoped to. Its chat is
-  // a hidden Session, so it is never also in the remote task list.
   for (const bot of remoteBots) {
     if (inputs.length >= AGENT_ISLAND_REMOTE_SESSIONS_MAX) break;
     if (!bot.sessionId || !bot.online) continue;
@@ -84,15 +75,10 @@ export function buildAgentIslandRemoteSessionInputs(
   const companionSessionIds = new Set(inputs.map((input) => input.sessionId));
   for (const session of selectVisibleSessions([], remoteSessions, selection)) {
     const deviceId = session.deviceLinkDeviceId;
-    // Archived tasks stay in history, but the island must forget them: a turn closed before
-    // its terminal event leaves a truncation error behind that outlives the archive (#13473).
-    if (session.status === 'archived') continue;
-    // `connecting` rows are cached/unverified (cold start, relay reconnect): their retained
-    // activity may be stale, so it must not be presented as live in the island.
+    if (session.status === 'archived' || isOrcaWorkerSession(session) || session.orcaLeadSessionId) continue;
     const status = session.deviceLinkConnectionStatus;
     if (!deviceId || status === 'disconnected' || status === 'connecting') continue;
     if (companionSessionIds.has(session.id)) continue;
-    // Companions were added first, so the cap trims tasks, never a companion.
     if (inputs.length >= AGENT_ISLAND_REMOTE_SESSIONS_MAX) break;
     const activity = readActivity(session.id, deviceId);
     if (!activity) continue;
@@ -113,13 +99,39 @@ export function buildAgentIslandRemoteSessionInputs(
   return inputs;
 }
 
+function rendererOnlyLocalAttentionSignals(
+  attention?: SidebarTaskAttentionSignals,
+): SidebarTaskAttentionSignals | undefined {
+  if (!attention) return undefined;
+  return {
+    ...(attention.orcaLeadAttentionKinds ? { attentionKinds: attention.orcaLeadAttentionKinds } : {}),
+    ...(attention.urgentSessionIds ? { urgentSessionIds: attention.urgentSessionIds } : {}),
+    ...(attention.failedWorktreeSessionIds ? { failedWorktreeSessionIds: attention.failedWorktreeSessionIds } : {}),
+    ...(attention.pendingIssueConfirmSessionIds
+      ? { pendingIssueConfirmSessionIds: attention.pendingIssueConfirmSessionIds }
+      : {}),
+  };
+}
+
 export function buildAgentIslandSidebarVisibilityInput(
   localSessions: readonly Session[],
   context: SidebarVisibilityContext,
   ownerStamp: DataOwnerPushStamp,
 ): AgentIslandSidebarVisibilityInput {
-  const isHidden = createSidebarVisibilityMatcher(context);
+  const localAttention = rendererOnlyLocalAttentionSignals(context.attention);
+  const isHidden = createSidebarVisibilityMatcher({
+    ...context,
+    attention: localAttention,
+  });
+  const isHiddenWithoutTaskCreated = context.rules.hideTaskCreated
+    ? createSidebarVisibilityMatcher({
+      ...context,
+      attention: undefined,
+      rules: { ...context.rules, hideTaskCreated: false },
+    })
+    : null;
   const hiddenSessionIds: string[] = [];
+  const taskCreatedOnlyHiddenSessionIds: string[] = [];
   const knownSessionIds: string[] = [];
   const seen = new Set<string>();
   for (const session of localSessions) {
@@ -130,6 +142,9 @@ export function buildAgentIslandSidebarVisibilityInput(
     knownSessionIds.push(session.id);
     if (isHidden(session)) {
       hiddenSessionIds.push(session.id);
+      if (isHiddenWithoutTaskCreated && !isHiddenWithoutTaskCreated(session)) {
+        taskCreatedOnlyHiddenSessionIds.push(session.id);
+      }
     }
   }
   return {
@@ -137,8 +152,10 @@ export function buildAgentIslandSidebarVisibilityInput(
     ownerGeneration: ownerStamp.ownerGeneration,
     hiddenSessionIds,
     knownSessionIds,
+    ...(taskCreatedOnlyHiddenSessionIds.length > 0 ? { taskCreatedOnlyHiddenSessionIds } : {}),
     fallbackRules: {
       hideAutomations: context.rules.hideAutomations,
+      hideIm: context.rules.hideIm === true,
       hideTaskCreated: context.rules.hideTaskCreated,
       hideTeammates: context.rules.creators === 'none',
     },
@@ -165,9 +182,8 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
   };
 }
 
-/** 主窗常驻挂载一次(MainLayout)。内容未变时不发 IPC。 */
 export function useAgentIslandRemoteSessionsSync(): void {
-  const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
+  const localSessions = useCCSessionsAllStatuses();
   const remoteSessions = useRemoteProjectSessions();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
@@ -224,12 +240,17 @@ export function useAgentIslandRemoteSessionsSync(): void {
     return keys;
   }, [pinnedOrder]);
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const taskCreatorSessions = useMemo(() => [...localSessions, ...remoteSessions], [localSessions, remoteSessions]);
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(taskCreatorSessions);
   const creatorOptions = useTaskCreatorOptions();
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
+  const hideTaskCreated = useMemo(() => {
+    void filterRevision;
+    return loadHideTaskCreated(taskListMode);
+  }, [filterRevision, taskListMode]);
+  const taskCreatedAttention = useTaskCreatedHideAttentionSignals(hideTaskCreated);
   const [snoozeTick, setSnoozeTick] = useState(0);
 
-  // 收件箱模式下稍后处理到期时，自动刷新岛面可见性（不依赖其它事件到来）。
   useEffect(() => {
     if (taskListMode !== 'inbox') return;
     const now = Date.now();
@@ -247,18 +268,19 @@ export function useAgentIslandRemoteSessionsSync(): void {
     return () => clearTimeout(timer);
   }, [taskListMode, localSessions, remoteSessions, snoozeTick]);
 
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI?.platform ?? '');
   const visibilityContext = useMemo<SidebarVisibilityContext>(() => {
-    // filterRevision / snoozeTick 驱动重读 localStorage 筛选配置。
     void filterRevision;
     void snoozeTick;
     const ownerId = ownerStamp.dataOwnerId;
-    const localPlatform = window.electronAPI?.platform ?? '';
+    const storedCreators = normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions);
     return {
       rules: {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
-        hideTaskCreated: loadHideTaskCreated(taskListMode),
-        creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
+        hideIm: loadHideIm(taskListMode),
+        hideTaskCreated,
+        creators: storedCreators === 'none' ? 'all' : storedCreators,
         projects: loadProjects(ownerId, taskListMode),
         vendor: loadVendor(taskListMode),
         lastActivity: loadLastActivity(taskListMode),
@@ -267,19 +289,23 @@ export function useAgentIslandRemoteSessionsSync(): void {
       pinnedProjectKeys,
       taskCreatorIndex,
       teammatesElsewhere,
-      localPlatform,
+      localPlatform: projectKeyScope,
       now: Date.now(),
+      ...(taskCreatedAttention ? { attention: taskCreatedAttention } : {}),
     };
   }, [
     filterRevision,
     snoozeTick,
     ownerStamp.dataOwnerId,
     taskListMode,
+    hideTaskCreated,
     creatorOptions,
     hiddenProjectKeys,
     pinnedProjectKeys,
     taskCreatorIndex,
     teammatesElsewhere,
+    taskCreatedAttention,
+    projectKeyScope,
   ]);
 
   const lastRemoteSignatureRef = useRef<string | null>(null);
@@ -300,7 +326,6 @@ export function useAgentIslandRemoteSessionsSync(): void {
     if (signature === lastRemoteSignatureRef.current) return;
     lastRemoteSignatureRef.current = signature;
     void setRemoteSessions(inputs).catch(() => {
-      // 下一次变化时重发完整列表。
       lastRemoteSignatureRef.current = null;
     });
   }, [remoteSessions, remoteBots, selection, activityRevision, visibilityContext]);

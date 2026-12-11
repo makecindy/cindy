@@ -1,10 +1,3 @@
-/**
- * High-confidence secret redaction for snapshot label prompts.
- *
- * This is intentionally conservative. It is not a full secret scanner; it only
- * strips obvious tokens before diff text is sent to the out-of-band labeler.
- */
-
 interface SecretPattern {
   name: string;
   regex: RegExp;
@@ -27,7 +20,6 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
 const SECRET_ASSIGNMENT_RE =
   /(^|\n)([+-]?[^\S\r\n]*(?:(?:export[^\S\r\n]+)?(?:const|let|var)[^\S\r\n]+)?"?[A-Za-z0-9_.-]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)[A-Za-z0-9_.-]*"?(?:[^\S\r\n]*:[^=\r\n]+)?[^\S\r\n]*[:=][^\S\r\n]*)(['"]?)([^'"\s#]{8,})(\3)/giu;
 
-/** Redacts high-confidence secret-looking values from text before LLM use. */
 export function redactSecrets(text: string): string {
   let out = text;
   for (const pattern of SECRET_PATTERNS) {

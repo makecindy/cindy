@@ -11,6 +11,7 @@ const MAX_ESTIMATED_TOTAL_MS = 60 * 60 * 1000;
 type ProgressListener = (progress: DbSlimmingStartupProgress | null) => void;
 
 interface ActiveProgressJob {
+  ownerId: string;
   state: DbSlimmingStartupProgress;
   abortController: AbortController;
 }
@@ -33,7 +34,6 @@ function emit(progress: DbSlimmingStartupProgress | null): void {
     try {
       listener(progress ? { ...progress } : null);
     } catch {
-      // A presentation listener must never affect database maintenance.
     }
   }
 }
@@ -54,6 +54,7 @@ export function beginDbSlimmingStartupProgress(
   const startedAt = now();
   const abortController = new AbortController();
   const job: ActiveProgressJob = {
+    ownerId: request.ownerId,
     abortController,
     state: {
       requestId: request.id,
@@ -105,8 +106,8 @@ export function getDbSlimmingStartupProgress(): DbSlimmingStartupProgress | null
   return activeJob ? { ...activeJob.state } : null;
 }
 
-export function cancelDbSlimmingStartupProgress(): boolean {
-  if (!activeJob || !activeJob.state.cancellable || activeJob.abortController.signal.aborted) {
+export function cancelDbSlimmingStartupProgress(ownerId?: string): boolean {
+  if (!activeJob || (ownerId !== undefined && ownerId !== activeJob.ownerId) || !activeJob.state.cancellable || activeJob.abortController.signal.aborted) {
     return false;
   }
   activeJob.state = {

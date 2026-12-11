@@ -110,8 +110,6 @@ describe('execFileWithDiagnostics', () => {
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(privatePath);
   });
 
-  // Unit tier: read-only probes downgrade expected spawn ENOENT without changing
-  // default warn behavior for other spawn errors or write operations.
   it('supports per-failure info and silent overrides on beginExecFileDiagnostic', () => {
     const enoent = Object.assign(new Error('spawn git ENOENT'), {
       code: 'ENOENT',

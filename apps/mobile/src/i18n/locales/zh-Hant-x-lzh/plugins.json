@@ -52,6 +52,9 @@
   "notConnected": "未連",
   "loadFailed": "法器之資未能載，請稍後再試。",
   "actionFailed": "此舉未竟，請察連線後再試。",
+  "actionSlow": "網路遲緩，猶在處置…",
+  "actionUnconfirmed": "前番所點未得回音，可再試之。",
+  "actionRejected": "此番之事未行，請再試之。",
   "reinstallCleanupPending": "此法器尚未卸畢，請稍後再納",
   "reinstallStartupCleanupPending": "此法器尚未卸畢。Cindy 下次啟動時續理，清畢可復納",
   "noResults": "無相合之法器。",
@@ -269,8 +272,8 @@
       "subscribeAssistantReply": "可讀並重寫 AI 之答",
       "subscribeAssistantReplyDetail": "AI 每輪答畢先經其理：可潤飾改寫正文(徑替之，不留原文)，或以自繪之卡替答之氣泡(以卡替時原文仍存，一點可觀)。",
       "card": "繪訊之卡",
-      "cardExternalLink": "卡內可宣告外鏈，經君確認後啟瀏覽器",
-      "cardExternalLinkDetail": "點卡中連結則彈確認之框，君許之後方於系統瀏覽器啟之；唯限 http/https 地址。",
+      "cardExternalLink": "點卡中外鏈，即逕啟瀏覽器",
+      "cardExternalLinkDetail": "點卡中連結則逕於系統瀏覽器啟之；唯限 http/https 地址。",
       "notify": "可彈系統之提示(螢幕頂端之輕示)",
       "notifyDetail": "提示之文由此法器所供，其上標其名；自消，不擾君之所為。",
       "badge": "可於法器入口點亮未讀之記",
@@ -322,6 +325,9 @@
       "routineEvents": "自動化之事",
       "mcpUi": "可於言談中示互動之頁",
       "mcpUiDomains": "頁可連之網域：{{domains}}",
+      "pageBrowserFeatures": "{{page}}：{{features}}",
+      "pageWorker": "背景執行緒",
+      "pageWasm": "WASM",
       "uiPageAccess": "頁：{{pages}}\n頁可連之網域：{{domains}}\n頁可喚之工具：{{tools}}",
       "nodeSecretCount": "本機 Node 程式可得已存之憑證 {{count}} 件",
       "nodeSecretOne": "本機 Node 程式可得已存之憑證一件"
@@ -395,6 +401,13 @@
     "failed": "互動之頁未能啟，請察連線與法器之版後再試。"
   },
   "openLinkHost": "啟 {{host}}",
+  "structuredStatusRunning": "行之中",
+  "structuredStatusQueued": "待列",
+  "structuredStatusSuccess": "已成",
+  "structuredStatusFailure": "未成",
+  "structuredStatusWaiting": "候之",
+  "structuredStatusCancelled": "已罷",
+  "structuredStatusSkipped": "已略",
   "prStatus": {
     "checksFailed": "未成",
     "checksPending": "方行",
@@ -423,6 +436,18 @@
   "market": {
     "title": "法器市集",
     "installDestination": "納於：{{device}}",
+    "categories": {
+      "label": "以類擇器",
+      "all": "諸類",
+      "productivity": "文事",
+      "communication": "通信",
+      "creative": "創作",
+      "knowledge": "博聞",
+      "development": "工器",
+      "assistant": "智輔",
+      "lifestyle": "起居",
+      "other": "餘類"
+    },
     "filterLabel": "依來源篩法器",
     "filter": {
       "all": "皆",

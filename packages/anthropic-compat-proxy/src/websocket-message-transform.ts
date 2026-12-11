@@ -1,19 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { Transform, type TransformCallback } from 'node:stream';
 
-/**
- * Opt-in RFC6455 message filter. Negotiation must exclude compression/extensions.
- * An async filter holds back later frames until it settles, so message order is kept;
- * its signal aborts when the stream is destroyed.
- */
 export function createWebSocketMessageTransform(
   masked: boolean,
   filter: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer>,
   maxBytes = 128 * 1024 * 1024,
 ): Transform {
   const abort = new AbortController();
-  // Queue incoming chunks: a large frame arriving in small packets must not
-  // repeatedly copy its entire accumulated prefix (quadratic in frame size).
   let chunks: Array<Buffer | undefined> = [];
   let head = 0;
   let headOffset = 0;

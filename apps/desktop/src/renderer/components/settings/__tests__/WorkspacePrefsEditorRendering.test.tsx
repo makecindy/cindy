@@ -1,18 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 工作目录偏好行必须复用应用标准选择器,不许再私搭下拉。
- *
- * 回归目标(2026-07 用户定稿): 这一行曾自建裸下拉,把 'claude-code' 原始 id 直接
- * 露给用户、自己拼一遍可选模型清单、effort 显示未经 i18n 的 low/medium/high。
- * 这里锁三件事: 三个字段分别落在 AgentSelect / ModelSelector / PermissionSelector
- * 上;effort 没有独立控件(并进模型 trigger);禁用态整行同步。
- *
- * agent 字段自 2026-08-03 起复用新建对话工具条的引擎下拉(AgentSelect, #1350) ——
- * 定宽三等分的分段器每多一个引擎就窄一截。控件内部行为(展开/打勾/焦点/重选不回调)
- * 由 __tests__/agentSelect.test.tsx 负责,这里只验「用了它、参数对、写入对」。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,8 +13,6 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-// caps 可用性开关:capsUnavailable=true 模拟能力请求在途/失败(hook 返回 null),
-// 供「分段不因 caps 缺失禁死」用例使用;afterEach 复位。
 let capsUnavailable = false;
 vi.mock('@/hooks/useAgentCapabilities', () => ({
   useAgentCapabilities: (agent: 'codex' | 'claude-code') =>
@@ -71,16 +56,12 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-trigger-variant={props.triggerVariant}
       data-disabled={String(props.disabled)}
       data-aria-context={props.ariaContext ?? ''}
-      // onProviderChange 是「供应商分段模式」的开关(ModelSelector 内部
-      // sourcesEnabled = !!onProviderChange),这里暴露出来供断言。
       data-sources-enabled={String(props.onProviderChange !== undefined)}
       data-reselect-emits={String(props.reselectEmitsChange === true)}
-      // 未知模型的 trigger 文案由调用方给出;这里回放它对一个不存在的 id 的结果。
       data-unknown-label={props.unknownModelLabel?.('ghost-model-1') ?? ''}
       data-fast-configurable={String(props.fastModeConfigurable)}
       data-agent-device={props.remoteAgent?.selectedDeviceId ?? ''}
       onClick={() => props.onModelChange('gpt-5.5')}
-      // 分段行点击(供应商, 模型, effort)原子选择 —— 回放 onProviderChange 的行为锁触发器。
       onKeyDown={() => props.onProviderChange?.('anthropic', 'claude-opus-5')}
     >
       <button data-testid="shared-model" onClick={(event) => {
@@ -165,9 +146,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     expect(permission.getAttribute('data-trigger-variant')).toBe('field');
   });
 
-  // 2026-07 用户定稿基准反转:全软件一个模型选择面板,处处同行为 —— 供应商分段
-  // **必须开**。旧的「选 A 落 B」根因(选了来源没地方存)已由本地
-  // workspaceProviderSourceStore 消除:来源落本地,model 照旧走 server prefs。
   it('模型选择器开供应商分段(composer 同款全功能形态)', () => {
     render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
     expect(screen.getByTestId('model-selector').getAttribute('data-sources-enabled')).toBe('true');
@@ -182,8 +160,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     }, 'owner-provider', 'share:owner');
   });
 
-  // 双写串联(Greptile/codex review):model/effort 走远端 prefs patch,来源作为
-  // applyPatch 第三参在远端成功后落本地 —— 不再各自 fire-and-forget(分裂态风险)。
   it('分段行选择:(模型, 来源)经 applyPatch 串联落库,不直接调 applyProviderSource', () => {
     const applyProviderSource = vi.fn();
     render(
@@ -211,9 +187,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     });
   });
 
-  // 这一行的「当前模型」可能是从 IM 新会话默认解析出来的继承值(prefs.model === null)。
-  // ModelSelector 默认把「点当前选中行」当无操作,于是用户点了没反应、之后上游默认一变
-  // 这条偏好就被静默改掉 —— 必须开 reselectEmitsChange 才能把继承值钉成显式值。
   it('允许把继承来的模型钉成显式偏好(reselectEmitsChange)', () => {
     render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
     expect(screen.getByTestId('model-selector').getAttribute('data-reselect-emits')).toBe('true');
@@ -226,7 +199,7 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
         state={stateWith({
           prefsFor: () => ({
             workspace: 'cindy',
-            model: null, // 跟随默认
+            model: null,
             effort: null,
             agentKind: null,
             permissionMode: null,
@@ -240,8 +213,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     expect(applyPatch).toHaveBeenCalledWith('cindy', expect.objectContaining({ model: 'gpt-5.5' }));
   });
 
-  // 已存模型被隐藏 / 供应商断开 / 目录下架时,占位符「选择模型」会把「存过但不可用」
-  // 显示成「没选过」,用户既看不到自己存的是什么、也无从判断 bot 为何没用它。
   it('已存模型不在可见清单时显示裸 id 而非占位符', () => {
     render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
     expect(screen.getByTestId('model-selector').getAttribute('data-unknown-label')).toBe(
@@ -253,7 +224,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
 
     expect(screen.getByTestId('model-selector').getAttribute('data-effort')).toBe('high');
-    // 字段 label 只剩模型与权限
     expect(screen.queryByText('settings.tina.prefs.effortLabel')).toBeNull();
     expect(screen.queryByText('settings.tina.prefs.agentLabel')).toBeNull();
     expect(screen.getByText('settings.tina.prefs.modelLabel')).toBeTruthy();
@@ -288,8 +258,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     expect(screen.getByTestId('permission-selector').getAttribute('data-disabled')).toBe('true');
   });
 
-  // 容器上的 pointer-events-none 只挡鼠标:键盘仍能 Tab 到 tab 按钮并按 Enter,
-  // 在只读态(未连接/未绑定)或写入在途时绕过禁用触发 applyPatch。必须是原生 disabled。
   it('禁用态的 agent 分段在按钮级禁用,键盘也进不去', () => {
     render(<WorkspacePrefsEditor alias="cindy" state={stateWith({ editable: false })} />);
 
@@ -327,14 +295,13 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
             workspace: 'cindy',
             model: null,
             effort: null,
-            agentKind: null, // 跟随默认(claude-code)
+            agentKind: null,
             permissionMode: null,
           }),
         })}
       />,
     );
 
-    // 重选当前显示的 Claude = 把继承值钉成显式,否则 IM 默认一变这条目录被静默改掉
     expect(screen.getByTestId('model-selector').getAttribute('data-reselect-emits')).toBe('true');
     screen.getByTestId('model-harness-cc').click();
     expect(applyPatch).toHaveBeenCalledWith('cindy', {
@@ -353,17 +320,15 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
             workspace: 'cindy',
             model: null,
             effort: null,
-            agentKind: 'future-agent', // server 快照里的过期值
+            agentKind: 'future-agent',
             permissionMode: null,
           }),
         })}
       />,
     );
 
-    // 显示为默认 agent(claude-code)而非裸值;caps 可解析 → 整行不因 null caps 禁死
     expect(screen.getByTestId('model-selector').getAttribute('data-vendor')).toBe('cc');
     expect(screen.getByTestId('model-selector').getAttribute('data-disabled')).toBe('false');
-    // 用户可以选 Codex 纠正过期值
     screen.getByTestId('model-harness-codex').click();
     expect(applyPatch).toHaveBeenCalledWith('cindy', {
       agentKind: 'codex',
@@ -384,7 +349,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     }, 'xd', null);
   });
 
-  // 当前 Harness 的能力失败不能阻止改选另一个 Harness；权限仍依赖当前能力。
   it('当前 Harness caps 未就绪仍能选其他 Harness,权限字段保持禁用', () => {
     capsUnavailable = true;
     render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
@@ -400,8 +364,6 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     expect(screen.getByTestId('permission-selector').getAttribute('data-disabled')).toBe('true');
   });
 
-  // 读屏可及名:三个字段都带「字段名 · 行别名」上下文,多卡片同屏行与行可区分
-  // (三个字段统一经 ariaContext 前置到各自 trigger 的 aria-label)。
   it('两个字段都带 alias 化 ariaContext', () => {
     render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
 

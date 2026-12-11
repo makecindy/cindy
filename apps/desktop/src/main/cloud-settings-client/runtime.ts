@@ -29,7 +29,6 @@ import { CloudLoginWindow } from './login-window';
 import { throwIpcError } from '../utils/ipcValidate';
 import type { SupportedLocale } from '../../shared/locale';
 
-/** The region's cloud instance service; null when this client has none configured. */
 function cloudInstanceApiBaseUrl(realm: ReturnType<typeof auth.getActiveAuthRealm>): string | null {
   try {
     return getClientEndpointForRealm(realm, 'cloudInstanceApiBaseUrl') || null;
@@ -67,8 +66,6 @@ function identity(): CloudClientIdentity | null {
 }
 let registered = false;
 let loginWindow: CloudLoginWindow | undefined;
-// The login window is created when an instance first needs a sign-in, never from an access check,
-// so an account that only chats locally runs no extra renderer.
 export const cloudLoginWindowLifecycle = {
   setLocale: (locale: SupportedLocale) => loginWindow?.setLocale(locale),
   reset: () => loginWindow?.reset(),
@@ -127,8 +124,6 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
   for (const key of Object.keys(CLOUD_CLIENT_CHANNELS) as Array<keyof typeof handlers>) {
     ipcMain.handle(CLOUD_CLIENT_CHANNELS[key], (event, raw: unknown) => {
       const call = caller(event);
-      // No cloud instance service in this region: the access check says so once, and the
-      // renderer stops asking for this account.
       if (key === 'instanceAccess' && !cloudInstanceApiBaseUrl(auth.getActiveAuthRealm()))
         throwIpcError('CLOUD_SETTINGS_UNSUPPORTED', 'No cloud instance service in this region');
       return handlers[key](call, raw);
@@ -203,7 +198,6 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
       CLOUD_LOGIN_WINDOW.end,
       epoch.extend(cloudLoginHandleSchema.shape).strict(),
       (e, input) => {
-        // The unmount cleanup of a reset/closed window arrives after its sessions were invalidated.
         if (manager.isSuperseded(e.sender, input.generation)) return;
         manager.assertCurrent(e.sender, input.generation);
         return service.instanceLoginClose(windowCaller(e, input.generation), input.handle);

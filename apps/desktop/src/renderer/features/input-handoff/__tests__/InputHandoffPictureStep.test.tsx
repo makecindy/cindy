@@ -98,7 +98,6 @@ describe('InputHandoffCard screenshot step', () => {
       values: {},
       action: { kind: 'tap', x: 0.25, y: 0.75 },
     }));
-    // No quiet take-over: that would move the revision under the picture.
     expect(mocks.resolve).not.toHaveBeenCalled();
   });
 

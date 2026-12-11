@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 「协同」设置面板的渲染与写入回归。
- *
- * 这一段的落盘语义与「Agent 资源占用」相反 —— 它是 onChange 即写盘 + clamp(而不是
- * onBlur 提交制 + 拒绝非法值)。这里把该口径钉住,重点覆盖软/硬上限的耦合:软上限的
- * 上界是当前硬上限,不是常量。
- */
-
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -58,7 +50,6 @@ function installElectronApi(initial: Wire) {
   return { getCollaborationSettings, setCollaborationSetting, resetCollaborationSettings };
 }
 
-/** 三个数字框按 DOM 顺序 = 软上限 / 硬上限 / 空闲释放。 */
 function limitInputs(): HTMLInputElement[] {
   return screen.getAllByRole('spinbutton') as HTMLInputElement[];
 }
@@ -98,11 +89,10 @@ describe('CollaborationSection', () => {
   });
 
   it('clamps the soft limit to the current hard limit', async () => {
-    const api = installElectronApi(DEFAULT_WIRE); // hard = 8
+    const api = installElectronApi(DEFAULT_WIRE);
     render(<CollaborationSection />);
     await waitFor(() => limitInputs());
 
-    // 软上限的上界是硬上限(8),不是常量 —— 越界值被夹到 8 而不是原样落盘
     fireEvent.change(limitInputs()[0]!, { target: { value: '99' } });
     await waitFor(() => {
       expect(api.setCollaborationSetting).toHaveBeenCalledWith('workerSoftLimit', 8);
@@ -110,17 +100,15 @@ describe('CollaborationSection', () => {
   });
 
   it('clamps the hard limit between the current soft limit and 20', async () => {
-    const api = installElectronApi(DEFAULT_WIRE); // soft = 5
+    const api = installElectronApi(DEFAULT_WIRE);
     render(<CollaborationSection />);
     await waitFor(() => limitInputs());
 
-    // 上界是常量 20
     fireEvent.change(limitInputs()[1]!, { target: { value: '99' } });
     await waitFor(() => {
       expect(api.setCollaborationSetting).toHaveBeenCalledWith('workerHardLimit', 20);
     });
 
-    // 下界是当前软上限(5),不是 1 —— 硬上限必须 >= 软上限
     fireEvent.change(limitInputs()[1]!, { target: { value: '1' } });
     await waitFor(() => {
       expect(api.setCollaborationSetting).toHaveBeenCalledWith('workerHardLimit', 5);

@@ -1,9 +1,3 @@
-/**
- * Native regression for the 0.166 modelProviderMismatch input/resume guard.
- * Runs the production CodexAgent against a private home and a loopback Responses
- * server; no accounts or external model calls. Existing fake-host tests cannot
- * detect a process default disagreeing with thread/start. Integration tier.
- */
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -35,7 +29,6 @@ it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable ac
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
-    // Both native compaction protocols: legacy endpoint and Responses v2 trigger.
     if (req.url?.endsWith('/responses/compact') || body.includes('"type":"compaction_trigger"')) {
       failedCompactions++;
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
@@ -130,8 +123,6 @@ it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable ac
     };
   };
   try {
-    // Regression: an explicit off preference used to initialize the remote
-    // identity first, then restart the real process for the summary identity.
     serverCompactionPreference = false;
     for (const [provider, model] of [['openai', 'gpt-6.1-sol'], ['xd', 'codex/gpt-6.1-sol']]) {
       const before = nativeInitializations;
@@ -165,7 +156,6 @@ it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable ac
       const nextId = await next.send(`SWITCH_TO_${nativeProvider}`, nativeProvider, 'HISTORY_CINDY_SENTINEL');
       await next.close();
       if (provider === 'custom-probe') {
-        // #13314: the very first child must resume on its own ID with the selected history.
         const parentPath = locations.get(nextId)!;
         const parentHistory = await readFile(parentPath, 'utf8');
         const { newSdkSessionId } = await agent.forkSdkSession({ sourceSdkSessionId: nextId,
@@ -187,8 +177,6 @@ it.skipIf(!binaryPath)('keeps Cindy AI, subscription and custom routes usable ac
       if (nextId !== previousId) expect(await readFile(sourcePath, 'utf8')).toBe(source);
       previousId = nextId;
     }
-    // The explicit switch must affect real native requests after resume, while
-    // preserving the earlier history across the native provider mismatch guard.
     for (const enabled of [false, true]) {
       serverCompactionPreference = enabled;
       const next = await open('cindy', 'xd', 'codex/gpt-6.1-sol', previousId);

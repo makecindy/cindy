@@ -87,7 +87,6 @@ describe('Cindy Make version summary', () => {
 
   it.each([
     [{ changes: 0, source: { personalAhead: 0 } }, '官方 v0.9.3，还没有你的修改'],
-    // Changes made on another computer are not in this computer's history.
     [{ changes: 0 }, '官方 v0.9.3 ＋ 你的修改'],
     [{ source: { channel: 'dev' as const, ref: 'main' } }, '官方开发中的版本 ＋ 你的修改'],
   ])('names the basis of the personal version (%o)', async (props, expected) => {

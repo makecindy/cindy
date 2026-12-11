@@ -5,13 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { LoginBackButton, LoginInput, LoginMethodRow } from '../LoginControls';
 
-/**
- * hover / pressed 叠层只能染控件底色,不能盖住内容,也不能被内联样式吞掉:
- * - 返回钮、方式行的叠层挂在 ::after 上(position:absolute,绘制在后),
- *   内容层若没有 z-index 就会被盖住——亮色返回钮悬停时箭头只剩 1.76:1;
- * - 输入框的 hover 叠层是 background-image,内联 `background` 简写会把它重置为
- *   none,导致悬停反馈从未生效。
- */
 describe('登录控件 hover 叠层', () => {
   afterEach(() => cleanup());
 

@@ -1,10 +1,3 @@
-/**
- * desktopConfirmNotice.test.ts — 桌面专属确认卡的 IM 侧提示(#926)。
- * 钉死:飞书绑定会话收到「去桌面确认」提示;非 IM 会话零动作;发送失败只落
- * warn、绝不影响确认流程(fire-and-forget)。修复前飞书驱动的会话里确认卡只在
- * 桌面弹出,用户在 IM 侧毫无感知,只能等到 CONFIRM_TIMEOUT。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -18,7 +11,6 @@ import {
 import { GhostGrantConfirmBridge, type GhostGrantLane } from '../../cindy-brain/ghostGrantConfirmBridge';
 import { setMainLocale } from '../../i18n.desktop';
 
-// 断言中文控制文案:显式锁定界面语言,结束后还原默认。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -61,13 +53,11 @@ describe('createDesktopConfirmNotifier', () => {
       isSuppressed: (sessionId) => sessionId === 'muted',
     });
     notify('muted', '「提交 GitHub issue」的确认卡');
-    // 代输入指引走同一个工厂:同一条静音判定一起管。
     expect(await notify('muted', '任务名')).toBe(true);
     await flush();
     expect(send).not.toHaveBeenCalled();
     expect(getFeishuOpenId).not.toHaveBeenCalled();
 
-    // 同一次装配里未静音的任务不受影响。
     notify('loud', '「提交 GitHub issue」的确认卡');
     await flush();
     expect(send).toHaveBeenCalledOnce();
@@ -78,7 +68,6 @@ describe('createDesktopConfirmNotifier', () => {
     let muted = false;
     const notify = createDesktopConfirmNotifier({
       getFeishuOpenId: async () => {
-        // 查库期间用户点了「消息免打扰」。
         muted = true;
         return 'ou_123';
       },
@@ -157,8 +146,6 @@ describe('desktop confirm notice copy follows the interface language', () => {
   });
 });
 
-// 复盘(2026-11):Agent 取刚生成图片的本机路径时,飞书只收到「插件文件授权」提醒,主人看不懂
-// 在确认什么。经真实确认桥触发提醒,reveal_path 必须按实际事情称呼,其余 lane 保持原称呼。
 describe('文件授权确认桥的 IM 提醒按 lane 称呼卡片', () => {
   it.each<[GhostGrantLane, string, string]>([
     ['reveal_path', '图片等媒体文件在电脑上的位置', '插件文件授权'],

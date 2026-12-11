@@ -287,7 +287,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('still applies the route when closing the session fails hard', async () => {
-    // close 失败不能让用户的选择静默蒸发:route 照写,下一次发送由 getHost 仲裁兜底。
     const sessionId = rememberSession('pending-switch-close-failed');
     setSessionProvider(sessionId, 'openai');
     const h = createHarness([
@@ -304,8 +303,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('applies the latest registration when the user re-selects during the async close (last click wins)', async () => {
-    // review P1(2026-07-04):await closeSession 期间用户又切了一次来源,收口必须用
-    // 当前登记而非进入函数时捕获的 stale target,否则后选被先选覆盖。
     const sessionId = rememberSession('pending-switch-reselect-during-close');
     setSessionProvider(sessionId, 'openai');
     const h = createHarness([
@@ -348,8 +345,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('does not double-apply when its own close triggers the session-closed hook', async () => {
-    // onTurnSettled 的 apply 内部 closeSession 会触发宿主的 closed 事件接线,
-    // 该事件反过来调 onSessionClosed —— 完成权必须归 turn-settled 路径,只广播一次。
     const sessionId = rememberSession('pending-switch-reentrant-close');
     setSessionProvider(sessionId, 'openai');
     const h = createHarness([
@@ -357,7 +352,6 @@ describe('PendingCredentialSwitchService', () => {
     ]);
     const service = h.service;
     h.closeSession.mockImplementationOnce(async () => {
-      // 模拟 register.ts 的 closed 状态钩子在 close 过程中同步回调。
       service.onSessionClosed(sessionId);
     });
 
@@ -370,8 +364,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('self-heals via the retry timer when the turn ends without a done/error event', async () => {
-    // stop/interrupt/SDK crash 可能只发 status idle、不发 done/error:事件接线两条
-    // 路径都不触发,pending 门会把队列冻死 —— 自愈定时器必须兜住。
     const sessionId = rememberSession('pending-switch-self-heal');
     setSessionProvider(sessionId, 'openai');
     let running = true;
@@ -381,11 +373,9 @@ describe('PendingCredentialSwitchService', () => {
     );
 
     h.service.register(sessionId, { model: 'gpt-5.5', providerId: 'xd' });
-    // 第一轮定时器触发时仍在跑 → 保留 pending 并续期。
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(h.service.has(sessionId)).toBe(true);
 
-    // turn 静默死亡(无 done/error 事件),tracker 归 idle。
     running = false;
     await vi.waitFor(() => {
       expect(h.service.has(sessionId)).toBe(false);
@@ -396,7 +386,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('keeps the queue wake even when the applied broadcast throws', async () => {
-    // broadcast 只是 UI 提示;它抛错(如目标窗口已销毁)不允许连带吞掉队列唤醒。
     const sessionId = rememberSession('pending-switch-broadcast-throw');
     setSessionProvider(sessionId, 'openai');
     const h = createHarness([
@@ -421,8 +410,6 @@ describe('PendingCredentialSwitchService', () => {
     expect(h.onApplied).not.toHaveBeenCalled();
   });
 
-  // The proxy picks a busy task's route from this reader (provider-route.ts setPendingCredentialSwitchReader);
-  // a wrong value sends the request to the wrong model or provider. Shared by the desktop and the Node Host.
   it('gives the proxy the pending target and the model it replaces', () => {
     const h = createHarness([]);
     const read = createPendingCredentialSwitchRouteReader(h.service);
@@ -472,8 +459,6 @@ describe('PendingCredentialSwitchService', () => {
     });
 
     it('目标模型全部拷贝被停用 ⇒ 连模型一起换到启用兜底并回写(store + DB + 广播)', async () => {
-      // renderer 已把停用模型预写进 DB:只清来源不够 —— 下一次懒 resume 会经停用的
-      // 隐式来源重建(resume 免裁决,PR #744 review 第十四轮)。
       const sessionId = rememberSession('pending-switch-revalidate-model-swap');
       setSessionProvider(sessionId, 'openai');
       const resolveRoute = vi.fn(async () => ({
@@ -526,8 +511,6 @@ describe('PendingCredentialSwitchService', () => {
         model: 'claude-opus-5',
         providerId: 'xd',
         agentKind: 'claude-code',
-        // 回滚成套:renderer 已把目标 model/effort/fast 落盘,只回滚 model 会让旧
-        // 模型配上目标档位被上游拒(第十八轮)。
         previousRoute: {
           model: 'claude-sonnet-4-6',
           providerId: 'openai',
@@ -572,7 +555,6 @@ describe('PendingCredentialSwitchService', () => {
       });
       await h.service.onTurnSettled(sessionId);
 
-      // DB 还躺着 renderer 预写的停用目标:此刻唤醒队列 = 排队消息按停用路由懒 resume。
       expect(h.service.has(sessionId)).toBe(true);
       expect(h.onApplied).not.toHaveBeenCalled();
       expect(h.broadcastApplied).not.toHaveBeenCalled();
@@ -642,8 +624,6 @@ describe('PendingCredentialSwitchService', () => {
     });
 
     it('复核异常 ⇒ fail-closed:route 不写、保留登记(队列门不解除)、留给自愈重试', async () => {
-      // DB 里躺着 renderer 预写的目标路由(可能恰在等待期间被停用),异常时收口唤醒
-      // 会让排队消息按未经复核的路由懒 resume(PR #744 review 第二十轮)。
       const sessionId = rememberSession('pending-switch-revalidate-throw');
       setSessionProvider(sessionId, 'openai');
       const resolveRoute = vi.fn(async () => {
@@ -686,8 +666,6 @@ describe('PendingCredentialSwitchService', () => {
       h.service.register(sessionId, { model: 'gpt-5.5', providerId: 'xd', agentKind: 'codex' });
       await h.service.onTurnSettled(sessionId);
       expect(getSessionProvider(sessionId)).toBe('xd');
-      // R23:裁决接线存在时收口恒写幂等回正(吸收旧 finalizer 迟到写竞态),
-      // 路由未改也回写 (providerId, model) —— 对 renderer 已写值的幂等重写。
       expect(h.persistRoute).toHaveBeenCalledWith(sessionId, {
         providerId: 'xd',
         model: 'gpt-5.5',
@@ -696,8 +674,6 @@ describe('PendingCredentialSwitchService', () => {
         desiredFastMode: false,
       });
 
-      // agentKind 缺席:任一 agent 的裁决要求改动(此处 codex 判 reroute)即清空显式
-      // 来源,绝不把按别的 agent 解析出的来源钉给真实会话(第十二、十三轮)。
       const sessionId2 = rememberSession('pending-switch-no-agentkind');
       setSessionProvider(sessionId2, 'openai');
       const resolveRoute2 = vi.fn(async (agent: string, model: string, providerId: string | null) =>
@@ -719,16 +695,9 @@ describe('PendingCredentialSwitchService', () => {
   });
 });
 
-// Bug: the desktop's persistRoute (the route write a pending switch lands with) wrote `effort: null`
-// when the target model has no effort levels (resolveSessionRuntimeAxes resolves null). sessions.effort
-// is NOT NULL on an installed database (drizzle/0000_init.sql), so the write failed, the switch kept its
-// registration and retried at every turn end, and the task's input queue was never woken. Gap: the
-// service tests above stub persistRoute, so nothing ran this write against a real schema.
 describe('the desktop pending switch service on a migrated database', () => {
   const vec = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
 
-  // DB tier. The SQLite UPDATE really commits; a same-account connection epoch
-  // change at the receipt must leave the retry gate intact without a failure notice.
   it.each(['success', 'connection changes after the write', 'statement aborts'] as const)(
     'settles a model without effort levels when %s', async outcome => {
     const rebindAfterWrite = outcome === 'connection changes after the write';
@@ -827,7 +796,6 @@ describe('the desktop pending switch service on a migrated database', () => {
       expect(wakeSession).toHaveBeenCalledWith(sessionId, 'pending-credential-switch-applied');
       expect(db.prepare('SELECT model, effort, provider_id AS providerId FROM sessions WHERE id = ?').get(sessionId))
         .toEqual({ model: 'claude-haiku-4-5', effort: 'high', providerId: 'anthropic' });
-      // The model has no effort levels: the runtime starts without one, and the queued input carries none.
       expect(getSessionEffort(sessionId)).toBeNull();
       expect(refreshQueuedRoute).toHaveBeenCalledWith(sessionId, expect.objectContaining({ model: 'claude-haiku-4-5', effort: undefined }));
       const patch = broadcastSessionPatched.mock.calls[0]?.[1];
@@ -845,8 +813,6 @@ describe('the desktop pending switch service on a migrated database', () => {
     }
   });
 
-  // L342 N4. A failed replacement restores the original registration. A
-  // committed same-value effort edit is visible only in that registration.
   it.each(['native close', 'hot setModel'])('keeps the same-value effort edit across failed %s', async failure => {
     const dir = mkdtempSync(path.join(tmpdir(), 'restore-pending-credential-'));
     const file = path.join(dir, 'cindy.db');

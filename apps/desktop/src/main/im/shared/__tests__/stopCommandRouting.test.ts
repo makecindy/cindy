@@ -1,11 +1,3 @@
-/**
- * `!stop` 控制指令路由回归(issue #867)。
- *
- * 断言 messageHandler 把 `!stop` 从普通消息流里分流出来:
- *   - 命中 → turnRunner.stopActiveTurn(不进 runAgentTurn / slash / 不入队)
- *   - 回复 stopDone / stopIdle
- *   - 带附件 / 非精确匹配的文本不受影响, 照常走 agent turn
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChannelIM, IMAttachment, IMMessageEvent } from '@cindy/im';
@@ -23,8 +15,6 @@ vi.mock('../../../logger', () => ({
   createLogger: () => mocks.logger,
 }));
 
-// slashCommands 模块运行时依赖 maker-host / localDb 等重模块 — messageHandler
-// 只用到 looksLikeSlashCommand 这个纯函数, 整模块 mock 掉避免拖进 electron 依赖。
 vi.mock('../slashCommands', () => ({
   looksLikeSlashCommand: (text: string) => text.startsWith('/'),
 }));
@@ -99,7 +89,7 @@ describe('messageHandler !stop routing', () => {
 
   function wire(
     threadScoped: boolean,
-    notificationSessionId?: string,
+    notificationSessionId?: string | null,
     prepareAgentTurnText?: ImChannelAdapter['prepareAgentTurnText'],
     turnPermissionPolicyFor?: ImChannelAdapter['turnPermissionPolicyFor'],
     options: {
@@ -113,7 +103,6 @@ describe('messageHandler !stop routing', () => {
     handleSlashCommand = vi.fn(async () => true);
     sendMarkdownText = vi.fn(async () => undefined);
     sendText = vi.fn(async () => undefined);
-    // 群主流 @ 开话题的开场白卡收口能力(仅 feishu 实现; 这里模拟富卡渠道)。
     consumePendingOpenerCard = vi.fn(async () => false);
     consumePendingOpenerAsCard = vi.fn(async () => false);
 
@@ -130,7 +119,7 @@ describe('messageHandler !stop routing', () => {
 
     const adapter = {
       channel: options.channel ?? 'slack',
-      ...(notificationSessionId ? {
+      ...(notificationSessionId !== undefined ? {
         resolveNotificationReply: async () => notificationSessionId,
         notificationReplyText: { unavailable: 'unavailable', commands: 'topic commands' },
       } : {}),
@@ -181,9 +170,6 @@ describe('messageHandler !stop routing', () => {
     expect(turn.agentText).not.toMatch(/检查|看看|继续|附件/);
   });
 
-  // Unit regression r4674015074: production never told the facts builder a message was in a
-  // topic, so a bare @ inside a topic had no hint to read the topic. A message that opens a
-  // new topic from the main stream is not yet "in" it. Minimal input: empty text on a topic lane.
   it.each([
     [{}, true],
     [{ groupContextLane: { chatId: 'oc_chat', threadId: '' } }, false],
@@ -248,8 +234,6 @@ describe('messageHandler !stop routing', () => {
     expect(runAgentTurn.mock.calls[0][0].requesterIsOwner).toBe(false);
   });
 
-  // 回归(PR #6289 review): 企业微信 / 钉钉 / Discord 没有 channelToolScopeFor, 伙伴专线轮次之前不登记
-  // 作用域, 伙伴技能连主人也判只读。现在登记不带 transport 的 LaneTurnScope(触发者判定与本轮同一个)。
   it.each([
     ['the owner', { speaker: { id: 'owner', name: 'Owner', isOwner: true } }, true],
     ['a group member', { speaker: { id: 'guest', name: 'Guest', isOwner: false } }, false],
@@ -309,6 +293,16 @@ describe('messageHandler !stop routing', () => {
     deliver(makeEvent({ text: '/new', replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic' } }));
     await vi.waitFor(() => expect(sendMarkdownText).toHaveBeenCalledWith('U123456789', 'topic commands', { threadTs: 'om_root' }));
     expect(handleSlashCommand).not.toHaveBeenCalled();
+    expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(['/stop', '/model', '/new'])('routes %s in ordinary private topics without a notification receipt', async (text) => {
+    wire(false, null, undefined, undefined, { channel: 'feishu' });
+    deliver(makeEvent({ channelName: 'feishu', senderId: 'ou_owner', text,
+      replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic' } }));
+    await vi.waitFor(() => expect(handleSlashCommand).toHaveBeenCalledTimes(1));
+    expect(handleSlashCommand).toHaveBeenCalledWith(text, expect.objectContaining({ scopeKey: 'om_root' }));
+    expect(sendMarkdownText).not.toHaveBeenCalled();
     expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
@@ -419,9 +413,6 @@ describe('messageHandler !stop routing', () => {
     });
   });
 
-  // Tier 1, #9250 review4503463411: external receipt writes may fail while
-  // cancelling a queue. Existing stop tests only exercised runner failures.
-  // The production handler must still abort and report the cancellation error.
   it('stops an active turn even when external queue cancellation throws', async () => {
     wire(false, undefined, undefined, undefined, { channel: 'imessage' });
     const cancelPending = vi.fn(() => { throw new Error('ENOSPC'); });
@@ -461,17 +452,13 @@ describe('messageHandler !stop routing', () => {
     });
   });
 
-  // ── 控制命令的主人门 ──────────────────────────────────────────────────────
-  // 群消息的 senderId 是群 lane, 所以任何群成员的 !stop 都会解析到同一个群会话,
-  // 等于掐掉主人正在跑的那一轮; slash 则会去动主人的目录/会话。speaker 存在即
-  // 代表这是群里的一次发言, 必须 isOwner 才放行(fail-closed)。
   const groupSpeaker = (isOwner: boolean): IMMessageEvent['speaker'] => ({
     id: 'member-9001',
     name: '群友',
     isOwner,
   });
 
-  it('群成员的 !stop 静默丢弃: 不掐主人的 turn、不回提示、不落 agent', async () => {
+  it('群成员的 !stop 静默丢弃: 不掐用户的 turn、不回提示、不落 agent', async () => {
     deliver(makeEvent({ text: '!stop', speaker: groupSpeaker(false) }));
     await flushMicrotasks();
 
@@ -481,7 +468,7 @@ describe('messageHandler !stop routing', () => {
     expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
-  it('群成员的 slash 命令同样静默丢弃(不动主人的目录/会话)', async () => {
+  it('群成员的 slash 命令同样静默丢弃(不动用户的目录/会话)', async () => {
     deliver(makeEvent({ text: '/project', speaker: groupSpeaker(false) }));
     await flushMicrotasks();
 
@@ -490,7 +477,7 @@ describe('messageHandler !stop routing', () => {
     expect(sendMarkdownText).not.toHaveBeenCalled();
   });
 
-  it('群主人的 !stop 照常执行', async () => {
+  it('绑定用户的 !stop 照常执行', async () => {
     deliver(makeEvent({ text: '!stop', speaker: groupSpeaker(true) }));
     await flushMicrotasks();
 
@@ -500,7 +487,7 @@ describe('messageHandler !stop routing', () => {
     });
   });
 
-  it('群主人的 slash 命令照常执行', async () => {
+  it('绑定用户的 slash 命令照常执行', async () => {
     deliver(makeEvent({ text: '/project', speaker: groupSpeaker(true) }));
     await flushMicrotasks();
 
@@ -522,8 +509,6 @@ describe('messageHandler !stop routing', () => {
     expect(stopActiveTurn).not.toHaveBeenCalled();
   });
 
-  // 文本 + unsupported(音视频/超限/未知类型)不是"裸命令": 必须留在原有的
-  // unsupportedNotice + agent 路径上, 否则连"你那个音频我处理不了"的反馈一起被吞。
   const unsupportedEntry = [{ type: 'audio', label: '语音（暂不支持）' }] as IMMessageEvent['unsupported'];
 
   it('群成员发 !stop 但带 unsupported 内容: 不当命令, 照常走 unsupported + agent', async () => {
@@ -533,7 +518,6 @@ describe('messageHandler !stop routing', () => {
     await flushMicrotasks();
 
     expect(stopActiveTurn).not.toHaveBeenCalled();
-    // 关键: 没有被主人门静默丢掉 —— 反馈与 agent 路径都还在。
     expect(sendText).toHaveBeenCalledTimes(1);
     expect(runAgentTurn).toHaveBeenCalledTimes(1);
   });
@@ -549,7 +533,7 @@ describe('messageHandler !stop routing', () => {
     expect(runAgentTurn).toHaveBeenCalledTimes(1);
   });
 
-  it('主人发 !stop 但带 unsupported 内容: 同样不当命令(判据与门逐字一致)', async () => {
+  it('用户发 !stop 但带 unsupported 内容: 同样不当命令(判据与门逐字一致)', async () => {
     deliver(
       makeEvent({ text: '!stop', speaker: groupSpeaker(true), unsupported: unsupportedEntry }),
     );
@@ -605,11 +589,6 @@ describe('messageHandler !stop routing', () => {
     );
     expect(runAgentTurn).not.toHaveBeenCalled();
   });
-
-  // ── 群主流 @ 开话题的开场白卡收口(仅富卡渠道) ────────────────────────────
-  // 非流式终态分支若让「思考中」开场白卡留在话题里: 卡卡住, 且同话题下一条
-  // 真消息会把答案 patch 到这张旧卡上。终态分支要么消费卡 patch 回复, 要么
-  // 撤回卡让自备回复成为第一条实质内容。
 
   it('!stop 首条消费开场白卡: patch 回复, 不再另发', async () => {
     consumePendingOpenerCard.mockResolvedValue(true);
@@ -695,8 +674,6 @@ describe('messageHandler !stop routing', () => {
   });
 
   it('同话题后续 !stop 不消费上一轮的 pending opener(归属不抢占)', async () => {
-    // 消息 A 已开话题且其 pending opener 尚未被流式认领; 本条 B 是同一话题的
-    // 后续消息(groupContextLane 缺省)— B 不得 patch A 的思考卡。
     consumePendingOpenerCard.mockResolvedValue(true);
     deliver(makeEvent({ text: '!stop' }));
     await flushMicrotasks();
@@ -744,7 +721,6 @@ describe('messageHandler !stop routing', () => {
     expect(handleSlashCommand).toHaveBeenCalledTimes(1);
     expect(runAgentTurn).not.toHaveBeenCalled();
 
-    // sink 存在且首个 withMarkdown 消费开场白卡(第二次起回落)。
     expect(capturedCtx?.consumePendingOpener).toBeDefined();
     await expect(capturedCtx!.consumePendingOpener!.withMarkdown('U123456789', '回复')).resolves.toBe(true);
     expect(consumePendingOpenerCard).toHaveBeenCalledWith('U123456789', '回复');
@@ -772,8 +748,6 @@ describe('messageHandler !stop routing', () => {
   });
 
   it('同话题后续 !stop 不消费上一轮的 pending opener(归属不抢占)', async () => {
-    // 消息 A 已开话题且其 pending opener 尚未被流式认领; 本条 B 是同一话题的
-    // 后续消息(groupContextLane 缺省)— B 不得 patch A 的思考卡。
     consumePendingOpenerCard.mockResolvedValue(true);
     deliver(makeEvent({ text: '!stop' }));
     await flushMicrotasks();
@@ -797,8 +771,6 @@ describe('messageHandler !stop routing', () => {
     expect(capturedCtx?.consumePendingOpener).toBeUndefined();
   });
 
-  // Review (#12146): a lone oversize video only carried a retrievable note, so the handler replied
-  // "unsupported" and never invoked the model, which therefore could not fetch the original.
   it('可按编号取回的附件照样进入模型轮次, 也不向对方报不支持', async () => {
     deliver(makeEvent({
       text: '',

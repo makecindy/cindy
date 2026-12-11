@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionToolCatalogExecutor } from '../sessionToolCatalog.js';
 
-// Unit: execute the Desktop callback used by the real helper registry. Protect
-// the approved-Node MCP boundary and native-only reads; no previous catalog
-// callback existed. Minimal input: one HTTP server or one live MCP server name.
 describe('session native tool catalog', () => {
   function fixture(node = false) {
     const session = { agentKind: 'pi', remoteHostId: null,

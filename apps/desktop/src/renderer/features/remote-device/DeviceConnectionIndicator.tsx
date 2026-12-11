@@ -1,17 +1,7 @@
-/**
- * DeviceConnectionIndicator & NewDeviceArrivalNotice
- * ---------------------------------------------------------------------------
- * 取代旧版聊天输入框上方宽大的 ControlledBanner：
- *  1. DeviceConnectionIndicator：22px 极紧凑状态胶囊（语义圆点 + 在线设备数），
- *     嵌入左下角用户胶囊（窄轨在头像下方，侧栏完全隐藏时在顶栏右端）；点击直接打开
- *     DeviceStatusModal，悬停展示在线设备数与当前连入本机的设备名。
- *  2. NewDeviceArrivalNotice：仅在有未知新设备首次上线/连入时，在左下角锚定弹出一次
- *     轻量确认卡（侧栏隐藏时退回右下角），点「查看设备」或「知道了」后永久记入已见基线。
- */
-
 import { useMemo, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
+import { isScopedPeer } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 import { Button } from '@/components/ui/button';
@@ -19,7 +9,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
-import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
+import { DeviceIcon } from './DeviceIcon';
 
 import { useControlledBy } from './ControlledBanner';
 import { useNewDeviceArrival } from './deviceSeenRegistry';
@@ -29,7 +19,9 @@ export interface RemoteDeviceSummary {
   available: boolean;
   onlineCount: number;
   totalCount: number;
-  controlledBy: readonly { deviceId: string; name: string }[];
+  controlledBy: readonly { deviceId: string; name: string; activity?: 'viewing' | 'executing' }[];
+  executingBy: readonly { deviceId: string; name: string; activity?: 'viewing' | 'executing' }[];
+  viewingBy: readonly { deviceId: string; name: string; activity?: 'viewing' | 'executing' }[];
   hasNewArrival: boolean;
 }
 
@@ -37,7 +29,7 @@ export function useRemoteDeviceSummary(): RemoteDeviceSummary {
   const { mode } = useAuth();
   const available = mode === 'cloud';
   const devices = useDeviceLinkDeviceList();
-  const controlledBy = useControlledBy();
+  const rawControlledBy = useControlledBy();
   const { pendingNewDevices } = useNewDeviceArrival();
 
   return useMemo(() => {
@@ -47,9 +39,14 @@ export function useRemoteDeviceSummary(): RemoteDeviceSummary {
         onlineCount: 0,
         totalCount: 0,
         controlledBy: [],
+        executingBy: [],
+        viewingBy: [],
         hasNewArrival: false,
       };
     }
+    const controlledBy = rawControlledBy.filter((c) => !isScopedPeer(c.deviceId));
+    const executingBy = controlledBy.filter((c) => c.activity === 'executing');
+    const viewingBy = controlledBy.filter((c) => c.activity !== 'executing');
     const others = (devices ?? []).filter((d) => !d.isSelf);
     const onlineIds = new Set(others.filter((d) => d.online).map((d) => d.deviceId));
     for (const c of controlledBy) onlineIds.add(c.deviceId);
@@ -58,13 +55,14 @@ export function useRemoteDeviceSummary(): RemoteDeviceSummary {
       onlineCount: onlineIds.size,
       totalCount: Math.max(others.length, onlineIds.size),
       controlledBy,
+      executingBy,
+      viewingBy,
       hasNewArrival: pendingNewDevices.length > 0,
     };
-  }, [available, devices, controlledBy, pendingNewDevices.length]);
+  }, [available, devices, rawControlledBy, pendingNewDevices.length]);
 }
 
 interface DeviceConnectionIndicatorProps {
-  /** sidebar: 左下角用户胶囊内; rail: 窄轨头像下; header: 侧栏完全收起时的顶栏右端。 */
   variant: 'sidebar' | 'rail' | 'header';
   className?: string;
 }
@@ -78,10 +76,12 @@ export function DeviceConnectionIndicator({
 
   if (!summary.available) return null;
 
-  const isControlling = summary.controlledBy.length > 0;
+  const isExecuting = summary.executingBy.length > 0;
+  const isViewing = !isExecuting && summary.viewingBy.length > 0;
+  const isControlled = isExecuting || isViewing;
   const dotColor = summary.hasNewArrival
     ? 'var(--remote-status-ready)'
-    : isControlling
+    : isControlled
       ? 'var(--status-bar-accent)'
       : summary.onlineCount > 0
         ? 'var(--remote-status-ready)'
@@ -93,14 +93,21 @@ export function DeviceConnectionIndicator({
       : t('remoteDevice.indicator.tooltipNone');
 
   const secondaryLine =
-    summary.controlledBy.length === 1
-      ? t('remoteDevice.indicator.tooltipControllingOne', { name: summary.controlledBy[0].name })
-      : summary.controlledBy.length > 1
-        ? t('remoteDevice.indicator.tooltipControllingMany', {
-            name: summary.controlledBy[0].name,
-            count: summary.controlledBy.length,
+    summary.executingBy.length === 1
+      ? t('remoteDevice.indicator.tooltipExecutingOne', { name: summary.executingBy[0].name })
+      : summary.executingBy.length > 1
+        ? t('remoteDevice.indicator.tooltipExecutingMany', {
+            name: summary.executingBy[0].name,
+            count: summary.executingBy.length,
           })
-        : t('remoteDevice.indicator.tooltipManage');
+        : summary.viewingBy.length === 1
+          ? t('remoteDevice.indicator.tooltipViewingOne', { name: summary.viewingBy[0].name })
+          : summary.viewingBy.length > 1
+            ? t('remoteDevice.indicator.tooltipViewingMany', {
+                name: summary.viewingBy[0].name,
+                count: summary.viewingBy.length,
+              })
+            : t('remoteDevice.indicator.tooltipManage');
 
   const tooltip = (
     <div className="space-y-0.5">
@@ -114,12 +121,7 @@ export function DeviceConnectionIndicator({
         borderColor: 'color-mix(in srgb, var(--status-success) 36%, transparent)',
         backgroundColor: 'color-mix(in srgb, var(--status-success) 12%, transparent)',
       }
-    : isControlling
-      ? {
-          borderColor: 'color-mix(in srgb, var(--warning-accent) 36%, transparent)',
-          backgroundColor: 'var(--warning-bg-soft)',
-        }
-      : undefined;
+    : undefined;
 
   return (
     <Tip text={tooltip} side={variant === 'header' ? 'bottom' : 'right'}>
@@ -142,7 +144,7 @@ export function DeviceConnectionIndicator({
           'border-[var(--sidebar-user-card-border)] bg-[var(--sidebar-user-card-bg)] text-[var(--sidebar-user-card-text)]',
           'hover:bg-sidebar-item-hover',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-          summary.onlineCount === 0 && !isControlling && 'opacity-75',
+          summary.onlineCount === 0 && !isControlled && 'opacity-75',
           variant === 'sidebar' && 'mr-1',
           className,
         )}
@@ -150,7 +152,7 @@ export function DeviceConnectionIndicator({
         <span
           className={cn(
             'h-1.5 w-1.5 shrink-0 rounded-full',
-            isControlling && 'session-status-breathing',
+            isExecuting && 'session-status-breathing',
           )}
           style={{ backgroundColor: dotColor }}
           aria-hidden
@@ -162,7 +164,6 @@ export function DeviceConnectionIndicator({
 }
 
 interface NewDeviceArrivalNoticeProps {
-  /** 左侧栏当前是否展开可见，用于决定提醒卡锚定在左下角还是退回右下角。 */
   sidebarVisible: boolean;
 }
 
@@ -213,7 +214,13 @@ export function NewDeviceArrivalNotice({ sidebarVisible }: NewDeviceArrivalNotic
           style={{ backgroundColor: 'color-mix(in srgb, var(--status-success) 12%, transparent)' }}
           aria-hidden
         >
-          <PlatformGlyph platform={first.platform} isMobile={isMobile} size={16} />
+          <DeviceIcon
+            deviceId={first.deviceId}
+            platform={first.platform}
+            isMobile={isMobile}
+            name={first.name}
+            size={16}
+          />
         </span>
 
         <div className="min-w-0 flex-1">

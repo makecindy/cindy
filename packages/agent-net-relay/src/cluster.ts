@@ -5,68 +5,27 @@ import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { ID_PATTERN } from '@cindy/agent-net-protocol';
 
-/**
- * Horizontal scaling for the official relay (self-hosted relays stay one process).
- *
- * Every live connection and authenticated request of one account network is served by a single
- * replica, its owner, chosen by rendezvous hashing over the live member list. A replica that receives
- * another network's request passes the unchanged bytes to the owner, so routing, presence, revocation,
- * replay windows and attachment serialization keep their single-process semantics. Durable state is
- * replicated through the backend with optimistic commits; when a replica leaves, only the networks it
- * owned move, and their devices reconnect to the new owner.
- */
-
-/**
- * What every replica of one cluster must agree on: the shapes of the shared state documents, the hop
- * between replicas (headers, `/_agent-net-cluster/*`) and the ownership function. A backend admits a
- * replica only when the live members advertise the same value, so a build that changes any of these
- * is rolled out by stopping the old replicas first instead of a rolling update. Bump it in that change.
- */
 export const RELAY_CLUSTER_COMPAT = 1;
 
-/** A replica as the other replicas reach it. `url` is an internal base URL, never the public one. */
 export interface RelayClusterMember { id: string; url: string; }
-/** One shared document. Versions start at 1 and grow by one per commit; 0 means the key never existed.
- * An entry without `value` is a deletion. */
 export interface RelayStateEntry { key: string; version: number; value?: unknown; }
 export type RelayStateCommit = { ok: true; versions: Record<string, number> } | { ok: false; latest: RelayStateEntry[] };
-/**
- * What the replicas share. `createMemoryRelayCluster` is the in-process reference implementation;
- * a deployment supplies the same contract over its own database.
- */
 export interface RelayClusterBackend {
-  /** Every key at its latest committed version, including deletion tombstones. */
   snapshot(): Promise<RelayStateEntry[]>;
-  /** Atomic: only when every `expected` key is still at that version, apply all writes. Otherwise
-   * return the latest entries of the keys that moved. Empty writes still check every expected
-   * version, providing a targeted read barrier without changing state or emitting a notification. */
   commit(input: { origin: string; expected: Record<string, number>; writes: { key: string; value?: unknown }[] }): Promise<RelayStateCommit>;
-  /** Every state-changing commit, in commit order, delivered to every replica including its author. */
   onChange(listener: (entries: RelayStateEntry[]) => void): () => void;
-  /** Request-proof replay protection across replicas: false when the nonce is already claimed. */
   claimNonce(id: string, expiresAt: number): Promise<boolean>;
-  /** Serialize one attachment's file I/O AND state commit across all replicas, including during
-   * ownership changes. Supply the latest network entry after acquiring the lock (notifications may
-   * lag). Keep exclusivity until work settles; never expire/reassign a lock while its file I/O can
-   * still run. A backend using expiring leases must fence/quiesce the previous writer first. */
   withMediaLock<T>(networkKey: string, mediaId: string, work: (network: RelayStateEntry) => Promise<T>): Promise<T>;
   join(member: RelayClusterMember): Promise<void>;
   leave(id: string): Promise<void>;
-  /** Live replicas. A replica that stops without leaving must drop out after a short liveness timeout; a replica
-   * that can no longer renew its own liveness must leave itself out. Once joined, a replica serves no network
-   * that has no owner in this list (an empty list means it serves nothing). */
   members(): readonly RelayClusterMember[];
   onMembers(listener: (members: readonly RelayClusterMember[]) => void): () => void;
 }
 export interface RelayClusterOptions {
   backend: RelayClusterBackend;
-  /** Stable for the replica's lifetime, unique in the cluster. */
   replicaId: string;
-  /** Internal base URL the other replicas use; defaults to the relay's own listening URL. */
   url?: string;
-  /** Shared by every replica; marks hops between replicas. Never sent to clients. */
   secret: string;
-  /** After leaving, keep passing late requests to the new owners for this long before closing. */
   drainMs?: number;
 }
 
@@ -75,7 +34,6 @@ const HOP_HEADER = 'x-agent-net-cluster-hop';
 const CLIENT_HEADER = 'x-agent-net-cluster-client';
 const FORWARD_TIMEOUT_MS = 10_000;
 const STREAM_IDLE_TIMEOUT_MS = 30_000;
-// This Node-only router is also typechecked with React Native's numeric timer globals.
 type ClusterDeadline = ReturnType<typeof setTimeout> & { unref(): void };
 
 export function checkClusterOptions(options: RelayClusterOptions): RelayClusterOptions {
@@ -94,7 +52,6 @@ export function checkMemberUrl(value: string): URL {
   return url;
 }
 
-/** Rendezvous hashing: adding or removing one replica only moves the networks it gains or loses. */
 export function clusterOwner(networkId: string, members: readonly RelayClusterMember[]): RelayClusterMember | undefined {
   let owner: RelayClusterMember | undefined;
   let best = -1n;
@@ -105,10 +62,6 @@ export function clusterOwner(networkId: string, members: readonly RelayClusterMe
   return owner;
 }
 
-/**
- * The network an authenticated request claims, read without verification: it only picks the replica,
- * and that replica still authenticates. Requests without one (joins, enrollment, health) stay local.
- */
 export function routingNetwork(req: IncomingMessage, header: unknown = req.headers.authorization): string | undefined {
   if (typeof header !== 'string' || header.length > 16_384) return undefined;
   const space = header.indexOf(' ');
@@ -123,10 +76,6 @@ export function routingNetwork(req: IncomingMessage, header: unknown = req.heade
   return typeof id === 'string' && ID_PATTERN.test(id) ? id : undefined;
 }
 
-/**
- * Passes requests and WebSocket upgrades to the owning replica byte for byte. `source` resolves the
- * client address of a request that did not come from another replica (e.g. a trusted local proxy).
- */
 export function createClusterRouter(options: { secret: string; source?: (req: IncomingMessage) => string }) {
   const secret = Buffer.from(options.secret);
   const sockets = new Set<Duplex>();
@@ -147,8 +96,6 @@ export function createClusterRouter(options: { secret: string; source?: (req: In
       port: url.port || undefined, path, method, headers });
     requests.add(outgoing); outgoing.once('close', () => requests.delete(outgoing));
     const timeout = () => outgoing.destroy(new Error('CLUSTER_TIMEOUT'));
-    // A WebSocket has one bounded handshake. HTTP uploads instead have a bounded connect,
-    // progress-based stream timeout, then a response-header deadline after the body is sent.
     let deadline = setTimeout(timeout, FORWARD_TIMEOUT_MS) as ClusterDeadline;
     deadline.unref();
     let received = false;
@@ -205,7 +152,6 @@ export function createClusterRouter(options: { secret: string; source?: (req: In
       outgoing.on('upgrade', (response, backend, buffered) => {
         sockets.add(backend); backend.once('close', () => sockets.delete(backend));
         if (socket.destroyed) { backend.destroy(); return; }
-        // Datagrams are small and latency-bound; keepalive notices an owner host that vanished without closing.
         (backend as Socket).setNoDelay?.(true);
         (backend as Socket).setKeepAlive?.(true, 15_000);
         backend.on('error', () => socket.destroy());
@@ -220,7 +166,6 @@ export function createClusterRouter(options: { secret: string; source?: (req: In
       });
       outgoing.end();
     },
-    /** Live presence of a device on its owning replica (provider-share host status). */
     hostStatus(target: RelayClusterMember, networkId: string, deviceId: string): Promise<{ online: boolean; capabilities: string[] }> {
       return new Promise((resolve, reject) => {
         const query = new URLSearchParams({ network: networkId, device: deviceId });

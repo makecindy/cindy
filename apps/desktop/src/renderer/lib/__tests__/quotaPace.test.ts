@@ -10,7 +10,6 @@ const NOW_MS = 1_800_000_000_000;
 const FIVE_HOUR_MINUTES = 300;
 const WEEKLY_MINUTES = 10_080;
 
-/** 按窗口已过比例构造确定性的重置时间，避免测试依赖系统时钟。 */
 function inputAtProgress(
   utilization: number,
   progress: number,

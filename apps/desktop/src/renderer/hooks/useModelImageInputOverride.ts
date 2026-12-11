@@ -14,19 +14,15 @@ import type {
 const log = createLogger('UseModelImageInputOverride');
 const EMPTY: ModelImageInputView = { value: null, mixed: false };
 
-/** Requests never outlive their model or owner; catalog pushes cannot supersede a save. */
 export function useModelImageInputOverride(target: ModelImageInputTarget | null) {
   const key = JSON.stringify(target);
   const stableTarget = useMemo<ModelImageInputTarget | null>(() => JSON.parse(key), [key]);
   const [state, setState] = useState({ ...EMPTY, key, loading: true, error: false });
-  // Another device's settings (cloud instance page) answer instead of this device.
   const source = useModelSettingsSource();
   const remote = source !== null;
   const sourceRef = useRef(source);
   sourceRef.current = source;
-  // Resolved when a request runs, like a direct preload call.
   const maker = () => sourceRef.current?.maker ?? window.electronAPI?.maker;
-  // An older device runtime cannot read or change this override.
   const unavailable = remote && !source.maker.getModelImageInputOverride;
   const generation = useRef(0);
   const pendingWrite = useRef<{
@@ -37,7 +33,6 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
 
   const run = useCallback(
     async (write?: { value: boolean | null }) => {
-      // A save owns its result and recovery; provider notifications must not supersede it.
       if (
         !write &&
         pendingWrite.current?.request === generation.current &&
@@ -80,8 +75,6 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
         if (current()) setState({ ...view, key, loading: false, error: false });
       } catch (error) {
         log.warn('model image input request failed', error);
-        // A failed runtime refresh is rolled back by main. Read the committed
-        // value even if rollback/readback also failed; never retain a stale edit.
         if (write && current()) {
           try {
             const view = await read();
@@ -103,10 +96,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
     setState({ ...EMPTY, key, loading: stableTarget !== null, error: false });
     let active = true;
     let observedOwner = getDataOwnerGeneration();
-    // This device's owner and provider changes say nothing about another device's override.
     const unsubscribeOwner = remote ? undefined : window.electronAPI?.onAuthStateChange?.(() => {
-      // AuthContext publishes the accepted owner fence synchronously while
-      // handling this push. Wait until every listener has seen the event.
       queueMicrotask(() => {
         if (!active || isDataOwnerGenerationCurrent(observedOwner)) return;
         observedOwner = getDataOwnerGeneration();

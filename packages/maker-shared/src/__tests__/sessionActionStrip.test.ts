@@ -47,7 +47,6 @@ describe('shared session action strip model', () => {
   });
 
   it('labels pi sessions as Pi in the runtime subtitle', () => {
-    // codex review 回归:二元映射会把 Pi 会话副标题显示成 Claude Code。
     const overview = buildSessionActionStrip({
       messageCount: 1,
       pendingCount: 0,
@@ -108,8 +107,6 @@ describe('shared session action strip model', () => {
       { id: 'read-only', label: '只读', strong: true },
     ]);
     expect(overview.runtimeSubtitle).toBe('协作 Worker · Worktree app-worker · Codex · claude-sonnet-4-6 · plan · Fast');
-    // 这条 fixture 恰好证明禁用原因不能断言「因为不绑项目」: 它是 Orca Worker、
-    // 有 worktreePath, 只是 workingDir 为 null —— 判据只看 workingDir。
     expect(overview.actions.find((action) => action.id === 'files')).toMatchObject({
       disabled: true,
       disabledReason: '这个任务没有远程工作目录，不能浏览文件。',

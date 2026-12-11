@@ -3,12 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { DownloadRing } from '@/components/ui/download-meter';
 import type { PluginInstallProgressState } from './lib/pluginInstallProgress';
 
-/**
- * The progress shown in place of a plugin's install or update button: the standard ring plus the
- * words only a plugin install has (waiting for the permission confirmation, installed / updated,
- * failed). A failure names its reason where there is room (detail pages, the update-all dialog);
- * a card keeps the short word and offers the reason on hover and to screen readers.
- */
 export function PluginInstallRing({
   label,
   progress,
@@ -17,12 +11,10 @@ export function PluginInstallRing({
   failure,
   className,
 }: {
-  /** What is being installed or updated; for screen readers. */
   label: string;
   progress: PluginInstallProgressState;
   size?: 16 | 20 | 24;
   explainRetry?: boolean;
-  /** The reason to show when it failed; defaults to the one the runner recorded. */
   failure?: string;
   className?: string;
 }) {
@@ -30,7 +22,6 @@ export function PluginInstallRing({
   const phase = progress.download.phase;
   const install = progress.intent === 'install';
   const reason = failure ?? progress.failure;
-  // Surfaces with room (they pass a failure or explain retries) show the reason itself.
   const showReason = Boolean(failure) || Boolean(explainRetry);
   const failedWord = t(
     install ? 'settings.ghosts.installProgress.installFailed' : 'settings.ghosts.updateAll.statusFailed',

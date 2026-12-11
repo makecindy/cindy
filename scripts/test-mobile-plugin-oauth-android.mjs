@@ -1,8 +1,3 @@
-/** Real loopback lifecycle regression using the production Kotlin listener.
- * Only Expo's Promise bridge is stubbed. Requires kotlinc (or KOTLINC) and java.
- * An embedded compiler can supply KOTLIN_STDLIB instead of bundling its runtime.
- * Synthetic callbacks and compiler output live in a disposable directory.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

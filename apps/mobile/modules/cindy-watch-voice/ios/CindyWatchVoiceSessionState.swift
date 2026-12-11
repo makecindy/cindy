@@ -82,9 +82,6 @@ public struct CindyWatchChunkerResult: Sendable, Equatable {
   public let noiseFloorRms: Double
 }
 
-/// Watch-side continuous voice capture segmenter, local acoustic VAD, pre-roll ring
-/// buffer, server-VAD-safe DTX gate, and route-aware barge-in detector.
-/// Matches `apps/mobile/src/watch-voice/audioChunker.ts` thresholds identically.
 public final class CindyWatchAudioChunker {
   private let sampleRate: Int
   private let frameMs: Int
@@ -590,7 +587,6 @@ public enum CindyWatchSessionAction: Sendable, Equatable {
   case cancelWristMutedIdle
 }
 
-/// Pure Swift watchOS state core matching `WatchVoiceSessionMachine` in TypeScript.
 public final class CindyWatchSessionCore {
   public private(set) var state: CindyWatchSessionSnapshot
   private var captureRunning = false

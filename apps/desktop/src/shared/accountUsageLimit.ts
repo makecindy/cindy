@@ -1,9 +1,7 @@
-/** Pure quota checks shared by automatic continuation and provider-group routing. */
 import { matchScopedWindowForModel, type ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 
 export interface AccountUsageLimit {
   limited: boolean;
-  /** Latest reset among exhausted windows; null if any exhausted window has no reset. */
   resetAtMs: number | null;
 }
 
@@ -12,7 +10,6 @@ export interface UsageWindow {
   resetsAtSec: number | null | undefined;
 }
 
-/** Expired windows cannot keep an account blocked; unknown resets cannot borrow another window's reset. */
 export function accountUsageLimitFromExhaustedResets(
   resetsMs: readonly (number | null)[],
   nowMs: number,
@@ -31,7 +28,6 @@ export function accountUsageLimitFromWindows(windows: readonly UsageWindow[], no
   return accountUsageLimitFromExhaustedResets(resetsMs, nowMs);
 }
 
-/** Only this model's scoped weekly window can restrict the selected model. */
 export function claudeAccountUsageLimit(
   snapshot: ClaudeSubscriptionUsageSnapshot | null,
   modelId?: string | null,
@@ -42,8 +38,26 @@ export function claudeAccountUsageLimit(
   const windows: UsageWindow[] = [snapshot.fiveHour, snapshot.sevenDay, scoped]
     .filter((w): w is NonNullable<typeof w> => !!w && typeof w.utilization === 'number')
     .map((w) => ({ usedPercent: w.utilization, resetsAtSec: w.resetsAt }));
-  const claim = snapshot.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
-  const rejectedWindow = claim === 'five_hour' ? snapshot.fiveHour : claim === 'seven_day' ? snapshot.sevenDay : null;
-  if (rejectedWindow) windows.push({ usedPercent: 100, resetsAtSec: rejectedWindow.resetsAt });
+  const claimedWindow = snapshot.representativeClaim === 'five_hour' ? snapshot.fiveHour
+    : snapshot.representativeClaim === 'seven_day' ? snapshot.sevenDay : null;
+  if (snapshot.usingOverage === true) {
+    const reset = claudeOveragePlanReset(snapshot);
+    if (reset !== null || !windows.some(window => window.usedPercent >= 100
+      && (window.resetsAtSec == null || window.resetsAtSec * 1000 > nowMs))) {
+      windows.push({ usedPercent: 100, resetsAtSec: reset });
+    }
+  } else if (snapshot.rateLimitStatus === 'rejected' && claimedWindow) {
+    windows.push({ usedPercent: 100, resetsAtSec: claimedWindow.resetsAt });
+  }
   return windows.length === 0 ? null : accountUsageLimitFromWindows(windows, nowMs);
+}
+
+export function claudeOveragePlanReset(snapshot: ClaudeSubscriptionUsageSnapshot): number | null {
+  const claim = snapshot.representativeClaim;
+  if (claim === 'five_hour' || claim === 'seven_day') {
+    return (claim === 'five_hour' ? snapshot.fiveHour : snapshot.sevenDay)?.resetsAt ?? null;
+  }
+  const exhausted = [snapshot.fiveHour, snapshot.sevenDay].filter(window => (window?.utilization ?? 0) >= 100);
+  return exhausted.length && exhausted.every(window => window?.resetsAt != null)
+    ? Math.max(...exhausted.map(window => window!.resetsAt!)) : null;
 }

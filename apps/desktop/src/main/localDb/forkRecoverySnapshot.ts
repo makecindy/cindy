@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 
-/** Raw ordered prefix used for both the recovery handoff and the copied history. */
 export interface ForkSourceMessage {
   client_id: string;
   role: string;
@@ -21,7 +20,6 @@ export interface ForkSourceMessageCamelCase {
   createdAt: number;
 }
 
-/** Transaction precondition only; never persisted or derived from the truncated handoff. */
 export function computeForkSourceMessagesDigest(
   rows: readonly (ForkSourceMessage | ForkSourceMessageCamelCase)[],
 ): string {

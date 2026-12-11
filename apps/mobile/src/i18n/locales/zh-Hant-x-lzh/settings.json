@@ -73,6 +73,8 @@
       "saveFailed": "桌布之設未能存妥。",
       "static": "靜",
       "dynamic": "動",
+      "visibilityLabel": "桌布顯度",
+      "blurLabel": "桌布朦朧",
       "motionLabel": "展示之式",
       "options": {
         "none": "無",
@@ -189,7 +191,7 @@
     "checking": "方察",
     "checkingAccessibility": "方察更新",
     "testFlightCheckingAccessibility": "方察內容更新",
-    "testFlightUpdateManaged": "新測試版請於 TestFlight 中安裝。",
+    "testFlightUpdateManaged": "新測試版請於 TestFlight 中安裝；亦可在 TestFlight 啟「自動更新」，靜候後台自升。",
     "testFlightNoContentUpdate": "今無可用之內容更新。",
     "testFlightContentUpdateUnavailable": "此建置不能察內容更新。",
     "googlePlayUpdateManaged": "新版請於 Google Play 中更新。",
@@ -204,7 +206,10 @@
     "checkFailedDetail": "察更新未成：{{detail}}",
     "checkFailed": "察更新未成，請稍後再試",
     "currentLabel": "當前版本",
-    "pairedDesktopLabel": "所配桌面版"
+    "pairedDesktopLabel": "所配桌面版",
+    "tryBetaHint": "欲先嘗新本？請往官網觀之 ›",
+    "tryBetaHintAccessibility": "於瀏覽器啟官網下載頁以觀先行之本",
+    "releaseNotesAction": "更新志"
   },
   "betaChannel": {
     "title": "Beta 試行之途",
@@ -233,7 +238,15 @@
     "actionReplyPlaceholder": "書覆",
     "actionNotDelivered": "未達電腦，請啟 Cindy 處之。",
     "actionReplyNotDelivered": "覆未發出，請啟 Cindy 再發：{{text}}",
-    "actionRequestEnded": "此請已決，或已逾期。"
+    "actionRequestEnded": "此請已決，或已逾期。",
+    "liveActivity": "動態島與即時動態",
+    "liveActivityHint": "於鎖屏及動態島示方行之差事。與訊告分設，兩不相涉。",
+    "liveActivitySystemOff": "iOS 設定已闔 {{appName}} 之「即時動態」，須於系統設定啟之，方得顯示。",
+    "liveActivityOpenSystem": "啟系統設定",
+    "liveActivitySaveFailed": "此番已生效，然未能存之。",
+    "liveUpdates": "即時更新",
+    "liveUpdatesHint": "於鎖屏及狀態列示方行之差事。與訊告分設，兩不相涉。",
+    "liveUpdatesSystemOff": "Android 設定已闔 {{appName}} 之「即時更新」，須於系統設定啟之，方得顯示。"
   },
   "about": {
     "sectionTitle": "關於此手機",
@@ -326,7 +339,7 @@
   "voiceDictionary": {
     "sectionTitle": "語音詞典",
     "label": "覽詞典",
-    "hint": "詞典於電腦上修而自同步，手機僅可覽。",
+    "hint": "線上即可增刪詞條，與電腦自動同步；離線亦可覽快取詞典。",
     "openAccessibility": "覽語音詞典",
     "screenTitle": "語音詞典",
     "entryCount": "詞條 {{count}}",
@@ -366,7 +379,7 @@
     "title": "辨吾之聲",
     "sectionTitle": "聲紋濾別",
     "label": "辨吾之聲",
-    "entryHint": "語音輸入時，令旁人之聲靜默。聲紋僅存於此手機。",
+    "entryHint": "語音對談與語音輸入之時，令旁人之聲靜默。聲紋僅存於此手機。",
     "openAccessibility": "啟「辨吾之聲」之設",
     "on": "已啟",
     "off": "未啟",
@@ -551,7 +564,32 @@
     "keepEditing": "繼續編輯",
     "discard": "放棄修改",
     "colors": {
-      "default": "本色（隨主題）"
+      "default": "本色（隨主題）",
+      "soft": "柔和",
+      "vivid": "鮮明",
+      "gradient": "漸層",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黃",
+      "lime": "青檸",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "長春花",
+      "lilac": "丁香",
+      "orchid": "蘭花",
+      "sakura": "櫻粉",
+      "rosy": "薔薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青檸",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "極地",
+      "gradient-tropic": "熱帶"
     },
     "directories": "專案目錄",
     "directoriesHint": "自下輪起用於本專案諸任務；各任務既有目錄仍存。",
@@ -582,12 +620,22 @@
     "sourceShort_blank": "空白專案",
     "sourceShort_existing": "現有資料夾",
     "sourceShort_repository": "儲存庫匯入",
-    "automaticMain": "主目錄 · 自動建立",
+    "folderExists": "已有同名目錄",
+    "pathOccupied": "此名已用",
+    "useExistingFolder": "用既有目錄",
+    "createNamedFolder": "新建 {{name}}",
+    "checkLocationFailed": "未能查此處，請重試。",
+    "automaticMain": "擬建於此。若已有同名目錄，則於名末依次綴 -2、-3 等。",
     "source_local": "本機資料夾",
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",
     "chooseExistingFolder": "選擇現有資料夾",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "訊免擾",
+    "unmuteNotifications": "許訊告",
+    "muteNotificationsHint": "此業下諸差事悉默：常成不報、不點綠標、不入待理；遇錯或待君裁奪則仍告之。",
+    "muteFailed": "改此業免擾未成，請重試。",
+    "mutedBadge": "已免擾"
   },
   "navigation": {
     "unavailable": "未能開啟彼機設定。請驗其在線且已允遠控；版本舊則先更新 Cindy。"
@@ -600,5 +648,90 @@
     "grantCamera": "許用相機",
     "openSettings": "啟系統設定",
     "wrongCode": "此非 Cindy 登門之碼"
+  },
+  "voice": {
+    "sectionTitle": "聲語",
+    "label": "語音對談與辨識",
+    "screenTitle": "聲語",
+    "entryHint": "理全域語音對談之法、模型與音色，及私家詞典與辨吾之聲。",
+    "openAccessibility": "啟聲語設定",
+    "hostSection": "同步電腦",
+    "hostHint": "語音對談之設存於所擇電腦，手機與電腦同步生效。",
+    "hostOnline": "線上",
+    "hostOffline": "離線",
+    "noOnlineHost": "今無線上電腦，復連之後即可設語音模型與音色。",
+    "conversationModeTitle": "常例對談之法",
+    "conversationModeHint": "即時語音應答最疾；語音合成承本事之模型配 TTS 朗讀。",
+    "realtimeModelTitle": "即時語音模型",
+    "speechModelTitle": "語音合成模型",
+    "speechModelHint": "供語音合成對談與桌面訊息朗讀之用。",
+    "speedTitle": "語速",
+    "sentencePlayback": "逐句朗讀",
+    "sentencePlaybackHint": "啟之則每成一句即始朗讀，省候待之苦。",
+    "callPromptsTitle": "通話示音",
+    "callPromptsHint": "始收音時奏短入場示音，繼由 AI 致簡短問候以示可言。手機啟用旁白或 TalkBack 時，自動止開場問候。",
+    "interactionSound": "互動示音",
+    "openingGreeting": "開場問候",
+    "secondaryModeHint": "按需別設另一對談之法之備用模型與音色。",
+    "configureSpeechFallback": "設備用語音合成模型與音色",
+    "configureRealtimeFallback": "設備用即時語音模型與音色",
+    "restoreDefaults": "復歸常例語音之設",
+    "sharedSectionTitle": "共參辨識",
+    "sharedSectionHint": "私家語音詞典與聲紋濾別並行於語音對談與語音輸入。",
+    "realtimeTierStandard": "預設（標準檔）",
+    "realtimeTierPro": "高質（Pro 檔）",
+    "realtimeTierCustom": "自定",
+    "realtimeTierCustomHint": "擇 Cindy AI 或自設之相容即時語音模型",
+    "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
+    "realtimeCustomModelTitle": "自定即時語音模型"
+  },
+  "connection": {
+    "title": "連線"
+  },
+  "aboutCindy": {
+    "title": "關於 {{appName}}"
+  },
+  "sharing": {
+    "title": "分享與禮卡"
+  },
+  "community": {
+    "sectionTitle": "群賢",
+    "officialGroupLabel": "Cindy 議事群",
+    "officialGroupHint": "於 Cindy 中入官群，與同道商榷得失、陳言獻策。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "診斷與問疾",
+    "toggle": "自遣崩潰與異常之診",
+    "footer": "正式之版默閉，TestFlight、Beta、Canary 諸試版默啟，可隨時閉之。僅遣去敏後之誤類、誤碼與計數，不上呈言談、附件及手機所存之詳錄。",
+    "unconfigured": "此版未設診斷上呈。",
+    "status": {
+      "idle": "無待遣之診",
+      "uploading": "方遣…",
+      "pending": "待遣 {{n}} 條",
+      "lastUpload": "近呈於 {{time}}",
+      "lastUploadCode": "近呈於 {{time}} · #{{code}}",
+      "waitingNetwork": "待聯網後自補遣"
+    },
+    "snapshot": "遣今時狀態之摹",
+    "upload": "上呈診斷記錄",
+    "sending": "方遣…",
+    "enabledFeedback": "已啟，遇崩潰或異常則自遣其診。",
+    "disabledFeedback": "已閉，手機待遣之診已清。",
+    "saveFailed": "設定未能存，重啟後或復原值。",
+    "result": {
+      "uploaded": "已遣，編號 #{{code}}",
+      "uploadedCopied": "已遣，編號 #{{code}} 已錄",
+      "uploadedNoCode": "已遣",
+      "queuedOffline": "網路不通，聯網後自補遣。",
+      "queuedRetry": "暫未遣成，稍後自再試。",
+      "offline": "網路不通，請聯網後再試。",
+      "unconfigured": "此版未設診斷上呈。",
+      "consentRequired": "上呈診斷前，須同意隱私政策。",
+      "consentUnknown": "暫不能明隱私之許，請稍後再試。",
+      "authPending": "方驗登入之狀，請稍後再試。",
+      "busy": "方遣，請稍候。",
+      "disabled": "請先啟自遣崩潰與異常之診。",
+      "failed": "遣而未成，請稍後再試。"
+    }
   }
 }

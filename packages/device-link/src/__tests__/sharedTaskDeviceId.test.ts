@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { sharedTaskDeviceId, parseSharedTaskScope } from '@cindy/device-link-protocol/protocol';
 
-// Keep identical fixtures in both repositories' device-link tests.
 describe('shared task wire scope and physical device domain', () => {
   it.each(['phone:1', '_legacy', ' device ', '设备/手机', 'phone~1', '%3A', '"quoted"', '\ud800', '\u0000'.repeat(128), 'x'.repeat(128), 'shared-task~task~host'])('round-trips the auth device domain: %j', deviceId => {
     expect(sharedTaskDeviceId(deviceId)).toBe(deviceId);
