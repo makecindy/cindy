@@ -343,10 +343,11 @@ it('opens joined and owned shared tasks in a new window on primary-mod click', a
   expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, 'host-task', undefined, undefined);
   expect(select).not.toHaveBeenCalled();
 });
-it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then recovers immediately on presence re-enable', async () => {
+it.each(['DEVICE_LINK_REMOTE_DISABLED', 'LINK_NOT_OPEN'])('cools down owner peers after %s and resumes on host recovery', async code => {
+  const transient = code === 'LINK_NOT_OPEN';
   vi.useFakeTimers();
   try {
-    let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+    let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean; busy: boolean }) => void) | undefined;
     Object.assign(window, {
       electronAPI: {
         sharedTask: { account: state.account },
@@ -364,10 +365,10 @@ it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then reco
     const healthyItem = { sharedTaskId: 'healthy-share', sessionId: 'healthy-task', ownerAccountId: 'guest', hostDeviceId: 'healthy-host', local: false, title: 'Healthy host share' };
     state.sessions = [];
     state.account.mockResolvedValue([disabledItem, healthyItem]);
-    let remoteDisabled = true;
+    let unavailable = true;
     state.invoke.mockImplementation(async (peer: string, _channel: string, [sessionId]: [string]) => {
-      if (peer === disabledItem.hostDeviceId && remoteDisabled) {
-        throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target');
+      if (peer === disabledItem.hostDeviceId && unavailable) {
+        throw new Error('[' + code + '] peer unavailable');
       }
       return { id: sessionId, source: 'desktop' };
     });
@@ -383,16 +384,21 @@ it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then reco
     expect(screen.queryByText(disabledItem.title)).toBeNull();
     expect(screen.getByText(healthyItem.title)).toBeTruthy();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    const online = { deviceId: disabledItem.hostDeviceId, online: true, remoteControlEnabled: true, busy: true };
+    if (transient) {
+      await act(async () => { presenceListener?.(online); });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(transient ? 30_000 : 90_000); });
     await act(async () => { fireEvent(window, new Event('focus')); await Promise.resolve(); await Promise.resolve(); });
     expect(disabledCalls()).toBe(1);
     expect(healthyCalls()).toBe(1);
     expect(screen.queryByText(disabledItem.title)).toBeNull();
     expect(screen.getByText(healthyItem.title)).toBeTruthy();
 
-    remoteDisabled = false;
+    unavailable = false;
     await act(async () => {
-      presenceListener?.({ deviceId: disabledItem.hostDeviceId, online: true, remoteControlEnabled: true });
+      if (transient) presenceListener?.({ ...online, online: false });
+      presenceListener?.(online);
       await Promise.resolve();
       await Promise.resolve();
     });

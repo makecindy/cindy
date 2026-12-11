@@ -1,3 +1,5 @@
+import type { RemoteRunReadPosition } from './readRecovery';
+import type { RemoteEventProjection } from './eventProjection';
 import { claudeSubscriptionUnavailableReason, isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
@@ -163,6 +165,11 @@ export interface StartRemoteAgentDeps {
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   nativeHistoryBackup?: boolean;
+  remoteRunRecovery?: boolean;
+  requiredNativeSessionId?: string;
+  onReadInterrupted?(runId: string, position: RemoteRunReadPosition, nativeId: string, projection: RemoteEventProjection): boolean;
+  onRunEnded?(runId: string, nativeId: string): boolean;
+  onReadRestored?(runId: string): void;
   recoverSharedReconnect?: boolean;
   startupSignal?: AbortSignal;
   assertStartupCurrent?(): void;
@@ -673,6 +680,7 @@ async function prepareAndStartRemoteAgentSession(
   let oneShotPending = opts.vendorOptions?.resumeSessionAt !== undefined || opts.vendorOptions?.forkSession !== undefined;
   let hasHistory = isNativeSessionId(opts.resumeSessionId);
   let restartResumeRequired = false;
+  let endedNativeResumeRequired = false;
   let lastStarted: RemoteStartedInfo | null = null;
 
   let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
@@ -887,6 +895,10 @@ async function prepareAndStartRemoteAgentSession(
       }
     };
     const client: RemoteAgentRunClient = new RemoteAgentRunClient(runId, poller, {
+      onReadInterrupted: (position) => opened && isCurrent() && controller?.hasActiveTurn() === true
+        && isNativeSessionId(controller.handle.id)
+        && deps.onReadInterrupted?.(runId, position, controller.handle.id, controller.forkReadProjection()) === true,
+      onReadRestored: () => deps.onReadRestored?.(runId),
       onSend: reporting ? () => { void syncReporting(runId, isCurrent); } : undefined,
       onEvent: (event) => {
         if (!isCurrent()) return;
@@ -962,7 +974,7 @@ async function prepareAndStartRemoteAgentSession(
         }
         if (request.type === 'callback' && request.name === 'onInvalidResumeSession') {
           const expected = request.args[0];
-          if (reconnect && restartResumeRequired && expected === expectedResume) {
+          if (deps.requiredNativeSessionId || (reconnect && restartResumeRequired && expected === expectedResume)) {
             return { type: 'callback', value: false };
           }
           const value = typeof expected === 'string' && opts.onInvalidResumeSession
@@ -991,6 +1003,7 @@ async function prepareAndStartRemoteAgentSession(
         trace.record('rejection', 'classified', cause);
       },
       onClosed: (reason, error, idleReclaimed) => {
+        deps.onReadRestored?.(runId);
         if (active !== client || linkState === 'releasing' || linkState === 'closed') return;
         if (isConfirmedRunEnd(reason, idleReclaimed)) closeRunMcpInstance(client.runId);
         if (!opened) {
@@ -998,7 +1011,22 @@ async function prepareAndStartRemoteAgentSession(
           return;
         }
         deps.onTaskGrantRenewable?.(false);
-        const restart = reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
+        const accessLost = reason === 'access-revoked' || (reason === 'read-failed' && error?.code !== undefined
+          && ['ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
+            'REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'REMOTE_AGENT_ACCOUNT_CHANGED'].includes(error.code));
+        const endedRun = deps.remoteRunRecovery === true && (reason === 'missing' || reason === 'controller-gone' || accessLost);
+        const nativeId = controller?.handle.id;
+        const nativeIdKnown = isNativeSessionId(nativeId);
+        const manualReason = accessLost ? 'remote-access-denied' : !nativeIdKnown ? 'missing-native-session'
+          : !deps.onRunEnded ? 'unwired-recovery' : undefined;
+        if (endedRun && manualReason) {
+          deps.log?.info('remote run recovery declined', {
+            sessionRef: opts.sessionId?.slice(0, 8), runRef: runId.slice(0, 8),
+            reason: manualReason, remoteCloseReason: reason, code: error?.code, nativeIdKnown,
+          });
+        }
+        const manualRecovery = endedRun && (!!manualReason || !nativeIdKnown || deps.onRunEnded?.(runId, nativeId) !== true);
+        const restart = endedRun || reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
         if (!restart && idleReclaimed && controller?.hasActiveTurn()) {
           linkState = 'releasing';
           let finishRelease!: () => void;
@@ -1029,9 +1057,14 @@ async function prepareAndStartRemoteAgentSession(
           if (!restart) controller.onState({ turnRunning: false, preparing: false });
           deps.log?.info('remote agent connection released by the other computer', { kind, runId: client.runId, reason });
           if (restart) {
-            controller.onInterrupted({ reason, runId: client.runId }, () => {
+            controller.onInterrupted({
+              reason,
+              runId: client.runId,
+              ...(endedRun ? { endedRun: manualRecovery ? 'manual' : 'native' } : {}),
+            }, () => {
               hasHistory = true;
               restartResumeRequired = true;
+              endedNativeResumeRequired = endedRun && !manualRecovery;
             });
           }
           queuePluginEngineBackgroundReset();
@@ -1088,10 +1121,13 @@ async function prepareAndStartRemoteAgentSession(
         await closeStartedRun(client).catch(() => undefined);
         throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
       }
-      if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
+      if ((deps.requiredNativeSessionId && started.id !== deps.requiredNativeSessionId)
+          || (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume))) {
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
-        throw new Error('[REMOTE_AGENT_UNAVAILABLE] The original conversation could not be resumed after the supplier stopped.');
+        const code = deps.requiredNativeSessionId || endedNativeResumeRequired
+          ? 'REMOTE_AGENT_HISTORY_UNAVAILABLE' : 'REMOTE_AGENT_UNAVAILABLE';
+        throw new Error(`[${code}] The original conversation could not be resumed after the supplier stopped.`);
       }
       if (!projectionReady) applyProjection(started, started.virtualWorkspace ? started.mirrorRoot : undefined);
       opened = true;
@@ -1472,6 +1508,7 @@ async function prepareAndStartRemoteAgentSession(
         };
         const client = await connectWithRecovery();
         restartResumeRequired = false;
+        endedNativeResumeRequired = false;
         reconnectLocalBgNoticePending = true;
         return client;
       } catch (error) {

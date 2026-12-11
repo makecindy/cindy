@@ -32,6 +32,7 @@ import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadSta
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
 import { isDeliveryBackpressure, RemoteAgentDeliveryGate } from './deliveryPressure';
 import { currentScheduledModelDispatch } from './scheduledModelDispatch';
+import { MAX_REMOTE_READ_PARTIAL_BYTES, type RemoteRunReadPosition } from './readRecovery';
 
 export { isRetryableLinkError, RemoteAgentPoller, type RemoteAgentInvoke } from './poller';
 
@@ -88,6 +89,8 @@ export interface RemoteAgentRunHandlers {
   holdsRemote?(): boolean;
   walkApproval?(): RemoteAgentWalkApproval | undefined;
   onSend?(): void;
+  onReadInterrupted?(position: RemoteRunReadPosition): boolean;
+  onReadRestored?(): void;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
 }
@@ -165,6 +168,17 @@ export class RemoteAgentRunClient implements PolledRun {
     this.drained = new Promise<void>((resolve) => {
       this.markDrained = resolve;
     });
+  }
+
+  onReadInterrupted(cursor: number): boolean {
+    if (this.closed || !this.handlers.onReadInterrupted) return false;
+    const prefix = this.splitter.copyBufferedBytes(MAX_REMOTE_READ_PARTIAL_BYTES);
+    const partialLine = prefix === null ? null : prefix.length ? prefix.toString('base64') : undefined;
+    return this.handlers.onReadInterrupted({ cursor, ...(partialLine === undefined ? {} : { partialLine }) });
+  }
+
+  onReadRestored(): void {
+    this.handlers.onReadRestored?.();
   }
 
   async recoverAuthorization(options?: { force?: boolean }): Promise<void> {
