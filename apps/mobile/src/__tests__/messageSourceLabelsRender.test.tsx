@@ -344,7 +344,14 @@ vi.mock("@/session/CompanionMessageActions", () => ({
     createElement("div", { "data-testid": "companion.messageActions" },
       actions.some((action: any) => action.id === "add-to-chat")
         ? createElement("button", { "data-testid": "companion.messageReply", onClick: () => onAction("add-to-chat") })
-        : null),
+        : null,
+      actions.filter((action: any) => action.id === "thread").map((action: any) =>
+        createElement("button", {
+          key: action.id,
+          "data-testid": "companion.messageThread",
+          disabled: action.disabled,
+          onClick: () => onAction(action.id),
+        }, action.title))),
 }));
 vi.mock("@/session/CompanionMessageCard", () => ({
   CompanionMessageCard: () => null,
@@ -1758,6 +1765,46 @@ it('renders scheduled automation requests as a collapsible left-aligned pill in 
     expect(humanBubble?.textContent).toContain('普通用户消息');
   } finally {
     regularMounted.unmount();
+  }
+});
+
+it('opens existing topics from expanded scheduled requests even before their first reply', () => {
+  const rootClientId = 'scheduled-topic-root';
+  const open = vi.fn();
+  const topics = (replyCount?: number) => ({
+    avatar: null, busy: false, open,
+    threads: new Map(replyCount === undefined ? [] : [[rootClientId, { rootClientId, replyCount }]]),
+  });
+  const scheduled = msg(rootClientId, '检查构建结果', {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+  });
+  const h = mount([scheduled], { companion: true, companionThreads: topics() });
+  try {
+    const pill = h.host.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    const action = () => h.host.querySelector<HTMLElement>('[data-testid="companion.messageThread"]');
+    const summary = () => h.host.querySelector<HTMLElement>(`[data-testid="companion.thread.${rootClientId}"]`);
+    act(() => pill.click());
+    expect(action()).toBeNull();
+    expect(summary()).toBeNull();
+
+    h.rerender({ companionThreads: topics(0) });
+    expect(action()?.textContent).toBe(i18n.t('groupChat.thread.open'));
+    expect(summary()).toBeNull();
+    act(() => action()!.click());
+
+    h.rerender({ companionThreads: topics(2) });
+    expect(summary()?.textContent).toContain(i18n.t('groupChat.thread.replyCount', { count: 2 }));
+    act(() => summary()!.click());
+    expect(open.mock.calls).toEqual([
+      [expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) })],
+      [expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) })],
+    ]);
+
+    act(() => pill.click());
+    expect(action()).toBeNull();
+    expect(summary()).toBeNull();
+  } finally {
+    h.unmount();
   }
 });
 

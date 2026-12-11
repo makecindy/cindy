@@ -4266,8 +4266,10 @@ function MessageBubble({
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
   }), [canCopy, canEdit, canFork, hasRelativeTime, isBotLetter, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
+  const hasCompanionThread = actions.companionThreads?.threads.has(clientId);
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
-    && !isBotLetter && !isCollapsedAutomation && !!companionReplyQuoteFor(item.message);
+    && !isBotLetter && (!isCollapsedAutomation || (automationExpanded && hasCompanionThread))
+    && !!companionReplyQuoteFor(item.message);
   const hasActions = !actions.intermediateProcess && (actionBar.items.length > 0 || canShare || !!threadEligible);
   const reserveActionSlot = !actions.intermediateProcess && !shareSelectionActive
     && !actions.companion
@@ -4656,7 +4658,7 @@ function MessageBubble({
     <CompanionMessageActions user={isUser && !isBotLetter && !isCollapsedAutomation} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
       onCopy={canCopy ? copyMessage : undefined}
       actions={[
-        ...(threadEligible ? [{ id: 'thread', title: t(actions.companionThreads?.threads.has(clientId) ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
+        ...(threadEligible ? [{ id: 'thread', title: t(hasCompanionThread ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
         ...(canCopy ? [{ id: 'copy', title: copyActionLabel(copyState), image: 'doc.on.doc', disabled: copyState === 'copying' }] : []),
         ...(canShare ? [{ id: 'share', title: t('session.shareImage.shareMessage'), image: 'square.and.arrow.up' }] : []),
         ...messageMenu.map((item) => ({ id: item.id, title: item.label, image: item.image, destructive: item.destructive, disabled: actionBusy })),
@@ -4670,6 +4672,81 @@ function MessageBubble({
         else if (id === 'share') actions.onEnterShareSelection?.(clientId);
         else if (messageMenu.some((item) => item.id === id)) selectMenuAction(id as MobileMessageMenuActionId);
       }} />
+  ) : null;
+
+  const companionThreadSummary = threadEligible && actions.companionThreads ? (
+    <View style={styles.companionThreadSummary}>
+      <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
+    </View>
+  ) : null;
+
+  const messageActionsNode = hasActions || reserveActionSlot ? (
+    <View
+      style={[
+        styles.messageActionBar,
+        reserveActionSlot && styles.messageActionSlot,
+        !isCollapsedAutomation && actionBar.align === 'right' ? styles.userMessageActionBar : styles.agentMessageActionBar,
+      ]}
+      testID={hasActions ? 'message.actionBar' : 'message.actionSlot'}
+    >
+      {hasActions ? actionBar.items.map((id) => {
+        if (id === 'time') return timeText;
+        if (id === 'cost') return costText;
+        if (id === 'more') {
+          return (
+            <NativePullDownMenu
+              disabled={disabled && !forkBusy}
+              actions={messageMenu.map((item) => ({
+                image: item.image,
+                destructive: item.destructive,
+                disabled: actionBusy && (item.id === 'edit' || item.id === 'rewind' || item.id === 'delete'),
+                id: item.id,
+                title: item.label,
+              }))}
+              key="more"
+              onAction={(actionId) => selectMenuAction(actionId as MobileMessageMenuActionId)}
+            >
+              <MessageMoreButton
+                buttonSize={actionBar.buttonSize}
+                disabled={disabled && !forkBusy}
+                iconSize={actionBar.iconSize}
+                onPress={usesNativePullDownMenu() ? () => undefined : openMessageActionMenu}
+              />
+            </NativePullDownMenu>
+          );
+        }
+        if (isMessageControlActionId(id)) {
+          return (
+            <Fragment key={id}>
+              <MessageControlButton
+                buttonSize={actionBar.buttonSize}
+                busy={id === 'fork' && forkBusy}
+                copyState={copyState}
+                disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
+                id={id}
+                iconSize={actionBar.iconSize}
+                onPress={() => selectControlAction(id)}
+              />
+              {id === 'copy' && canShare ? (
+                <MessageShareButton
+                  buttonSize={actionBar.buttonSize}
+                  iconSize={actionBar.iconSize}
+                  onPress={() => actions.onEnterShareSelection?.(clientId)}
+                />
+              ) : null}
+            </Fragment>
+          );
+        }
+        return null;
+      }) : null}
+      {hasActions && canShare && !actionBar.items.includes('copy') ? (
+        <MessageShareButton
+          buttonSize={actionBar.buttonSize}
+          iconSize={actionBar.iconSize}
+          onPress={() => actions.onEnterShareSelection?.(clientId)}
+        />
+      ) : null}
+    </View>
   ) : null;
 
   const messageNode = isBotLetter ? (
@@ -4748,65 +4825,8 @@ function MessageBubble({
       ) : null}
       {attachmentStripNode}
       {dispatchRouteNotice}
-      {automationExpanded ? (
-        companionActionsNode ?? (hasActions ? (
-          <View
-            style={[styles.messageActionBar, styles.agentMessageActionBar]}
-            testID="message.actionBar"
-          >
-            {actionBar.items.map((id) => {
-              if (id === 'time') return timeText;
-              if (id === 'cost') return costText;
-              if (id === 'more') {
-                return (
-                  <NativePullDownMenu
-                    disabled={disabled && !forkBusy}
-                    actions={messageMenu.map((entry) => ({
-                      image: entry.image,
-                      destructive: entry.destructive,
-                      disabled: actionBusy && (entry.id === 'edit' || entry.id === 'rewind' || entry.id === 'delete'),
-                      id: entry.id,
-                      title: entry.label,
-                    }))}
-                    key="more"
-                    onAction={(actionId) => selectMenuAction(actionId as MobileMessageMenuActionId)}
-                  >
-                    <MessageMoreButton
-                      buttonSize={actionBar.buttonSize}
-                      disabled={disabled && !forkBusy}
-                      iconSize={actionBar.iconSize}
-                      onPress={usesNativePullDownMenu() ? () => undefined : openMessageActionMenu}
-                    />
-                  </NativePullDownMenu>
-                );
-              }
-              if (isMessageControlActionId(id)) {
-                return (
-                  <Fragment key={id}>
-                    <MessageControlButton
-                      buttonSize={actionBar.buttonSize}
-                      busy={id === 'fork' && forkBusy}
-                      copyState={copyState}
-                      disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
-                      id={id}
-                      iconSize={actionBar.iconSize}
-                      onPress={() => selectControlAction(id)}
-                    />
-                    {id === 'copy' && canShare ? (
-                      <MessageShareButton
-                        buttonSize={actionBar.buttonSize}
-                        iconSize={actionBar.iconSize}
-                        onPress={() => actions.onEnterShareSelection?.(clientId)}
-                      />
-                    ) : null}
-                  </Fragment>
-                );
-              }
-              return null;
-            })}
-          </View>
-        ) : null)
-      ) : null}
+      {companionThreadSummary}
+      {automationExpanded ? companionActionsNode ?? messageActionsNode : null}
       <MessageActionSheet
         disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
         items={messageMenu}
@@ -4930,11 +4950,7 @@ function MessageBubble({
           onOpenSessionLink={actions.onOpenSessionLink}
         />
       ) : null}
-      {threadEligible && actions.companionThreads ? (
-        <View style={styles.companionThreadSummary}>
-        <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
-      </View>
-      ) : null}
+      {companionThreadSummary}
       {item.message.kind === 'assistant' && item.message.body.trim() ? (
         <CompanionLearningFooter receipts={item.message.source.agentMeta?.botLearning}
           onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined}
@@ -4966,76 +4982,7 @@ function MessageBubble({
       {item.historyConfirmation && actions.pendingSend ? (
         <OutboxHistoryConfirmationRow clientId={clientId} requested={item.historyConfirmation === 'requested'}
           onConfirm={actions.pendingSend.onRetryOutbox} onRemove={actions.pendingSend.onRemoveOutbox} />
-      ) : companionActionsNode ? (
-        companionActionsNode
-      ) : hasActions || reserveActionSlot ? (
-        <View
-          style={[
-            styles.messageActionBar,
-            reserveActionSlot && styles.messageActionSlot,
-            actionBar.align === 'right' ? styles.userMessageActionBar : styles.agentMessageActionBar,
-          ]}
-          testID={hasActions ? 'message.actionBar' : 'message.actionSlot'}
-        >
-          {hasActions ? actionBar.items.map((id) => {
-            if (id === 'time') return timeText;
-            if (id === 'cost') return costText;
-            if (id === 'more') {
-              return (
-                <NativePullDownMenu
-                  disabled={disabled && !forkBusy}
-                  actions={messageMenu.map((item) => ({
-                    image: item.image,
-                    destructive: item.destructive,
-                    disabled: actionBusy && (item.id === 'edit' || item.id === 'rewind' || item.id === 'delete'),
-                    id: item.id,
-                    title: item.label,
-                  }))}
-                  key="more"
-                  onAction={(actionId) => selectMenuAction(actionId as MobileMessageMenuActionId)}
-                >
-                  <MessageMoreButton
-                    buttonSize={actionBar.buttonSize}
-                    disabled={disabled && !forkBusy}
-                    iconSize={actionBar.iconSize}
-                    onPress={usesNativePullDownMenu() ? () => undefined : openMessageActionMenu}
-                  />
-                </NativePullDownMenu>
-              );
-            }
-            if (isMessageControlActionId(id)) {
-              return (
-                <Fragment key={id}>
-                  <MessageControlButton
-                    buttonSize={actionBar.buttonSize}
-                    busy={id === 'fork' && forkBusy}
-                    copyState={copyState}
-                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
-                    id={id}
-                    iconSize={actionBar.iconSize}
-                    onPress={() => selectControlAction(id)}
-                  />
-                  {id === 'copy' && canShare ? (
-                    <MessageShareButton
-                      buttonSize={actionBar.buttonSize}
-                      iconSize={actionBar.iconSize}
-                      onPress={() => actions.onEnterShareSelection?.(clientId)}
-                    />
-                  ) : null}
-                </Fragment>
-              );
-            }
-            return null;
-          }) : null}
-          {hasActions && canShare && !actionBar.items.includes('copy') ? (
-            <MessageShareButton
-              buttonSize={actionBar.buttonSize}
-              iconSize={actionBar.iconSize}
-              onPress={() => actions.onEnterShareSelection?.(clientId)}
-            />
-          ) : null}
-        </View>
-      ) : null}
+      ) : companionActionsNode ?? messageActionsNode}
       <MessageActionSheet
         disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
         items={messageMenu}
