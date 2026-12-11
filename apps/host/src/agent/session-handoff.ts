@@ -162,7 +162,7 @@ export function createHostSessionHandoff(ports: {
         companion?.assertCurrent();
       }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected });
       if (companion === null) copyLocalTaskActionDeliveryBaseline(deliveryGuard, guard);
-      return await ports.input.enqueue(id, { clientId, text: message }, {
+      const result = await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
         onFirstGroupInputAccepted,
         companion: companion !== null,
@@ -170,6 +170,7 @@ export function createHostSessionHandoff(ports: {
         taskActionDeliveryGuard: deliveryGuard,
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
+      return result.ok && !result.queuedMessageId ? { ...result, queuedMessageId: clientId } : result;
     } catch (error) {
       if (queueAcceptanceStarted) throw error;
       if (isTaskActionRevoked(error))

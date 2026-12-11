@@ -3999,6 +3999,7 @@
         "imported": "インポート済み",
         "sourceError": "{{name}} の記録を読み取れません"
       },
+      "directoryUnconfirmed": "フォルダーの状態は未確認です",
       "missingDir": "元のフォルダなし",
       "groupTasks_other": "{{count}} 件",
       "dialogue": "会話",
@@ -14883,6 +14884,7 @@
         "description": "サインイン情報、パスワード、確認コードなど本人の入力が必要なとき、この仲間がいずれかのデバイスでの入力を依頼できます。入力した内容が仲間に渡ることはありません。"
       },
       "intro": "この仲間が使えるスキル、ツール、MCP を選びます。次のメッセージから反映されます。",
+      "projectIntro": "この仲間は、所属するプロジェクトからローカルプラグインのスキルを引き継ぎます。",
       "alwaysOn": "常にオン",
       "core": {
         "group": "コアスキル",
@@ -15112,6 +15114,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
       "shadowTitle": "この仲間は「{{device}}」で動作しています",
       "shadowHint": "このコンピュータには読み取り専用の会話履歴が残ります。以降のメッセージはメインのコンピュータで確認できます。",
+      "localRestorePendingTitle": "この仲間のこのコンピュータへの復元が未完了です",
+      "localRestorePendingHint": "このコンピュータには読み取り専用の会話履歴が残ります。右側のボタンから復元を再試行してください。",
       "openOnHome": "「{{device}}」で開く",
       "runsOn": "「{{device}}」で実行中",
       "runsHere": "このパソコンで実行中",
@@ -23953,6 +23957,17 @@
       "team": "チーム",
       "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Lead にメッセージを書く",
+      "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
+      "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
+      "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
+      "teamCount_other": "チーム · {{count}} 人",
+      "members": "チームメンバー：{{names}}",
+      "sendAndEnable": "送信してコラボレーションを開始",
+      "firstMessageSent": "最初のメッセージを Lead に送信しました"
+    },
     "teamProgress": {
       "title": "チーム作成の進行状況",
       "summary": "{{total}} 人中 {{created}} 人を作成しました",
@@ -27178,6 +27193,8 @@
       "only": "今使えるのはこれだけ",
       "soonest": "すべてのソースのクォータを使い切りました。これが最も早く回復します",
       "soonestUntil": "すべてのソースのクォータを使い切りました。これが最も早く回復します（{{reset}}）",
+      "creditsFallback": "サブスクリプションの枠をすべて使い切ったため、credits で続けます",
+      "creditsFallbackSource": "サブスクリプションの枠をすべて使い切ったため、{{source}} の credits で続けます",
       "standby": "今回は選ばれませんでした",
       "standbyQuota": "残り {{left}}%、リセットは {{reset}} のため温存",
       "off": "このルートではオフ",
@@ -27403,6 +27420,7 @@
     "turnSwitch": {
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
+      "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },
