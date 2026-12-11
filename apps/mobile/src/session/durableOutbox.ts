@@ -7,6 +7,8 @@ import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
 import type { QueuedRemoteMessage, RemoteMessage, RemoteSerializedAttachment } from "./types";
+import { matchesPendingOssUpload } from './attachmentOssRef';
+import { acknowledgeNativeBackgroundUpload, cancelNativeBackgroundUpload } from './nativeBackgroundUpload';
 
 export interface DurableUploadPendingTransfer {
   transferId: string;
@@ -735,7 +737,7 @@ export function observeDurableOutboxSending(
   });
 }
 
-export function withDurableUpload(
+function withDurableUpload(
   record: DurableOutboxRecord,
   slot: number,
   attachment: RemoteSerializedAttachment,
@@ -752,4 +754,27 @@ export function withDurableUpload(
       (id) => record.item.slotByLocalId[id] !== slot,
     ),
   };
+}
+
+export async function persistDurableUploadResult<T>(
+  record: DurableOutboxRecord,
+  slot: number,
+  attachment: RemoteSerializedAttachment,
+  save: (patch: Pick<DurableOutboxRecord, 'item' | 'uploads'>) => Promise<T>,
+): Promise<T> {
+  const pending = record.uploads.find(upload => upload.slot === slot)?.pendingTransfer;
+  const saved = await save({
+    item: withDurableUpload(record, slot, attachment),
+    uploads: pending ? record.uploads.map(upload =>
+      upload.slot === slot ? { ...upload, pendingTransfer: undefined } : upload,
+    ) : record.uploads,
+  });
+  if (pending) {
+    if (pending.kind === 'chat' ? pending.mediaId === attachment.id : matchesPendingOssUpload(pending, attachment)) {
+      void acknowledgeNativeBackgroundUpload(pending.transferId);
+    } else {
+      void cancelNativeBackgroundUpload(pending.transferId);
+    }
+  }
+  return saved;
 }

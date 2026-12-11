@@ -165,7 +165,7 @@ describe('nativeBackgroundUpload adapter', () => {
     }));
   });
 
-  it('recovers completed OSS background upload without re-presigning or re-uploading', async () => {
+  it.each([false, true])('retains the OSS receipt for the slot writer (recovered=%s)', async recovered => {
     setMobileAuthOwner('alice', 'cn');
     const mock = createMockNativeModule();
     mock.getUploadResult.mockResolvedValueOnce({
@@ -175,33 +175,38 @@ describe('nativeBackgroundUpload adapter', () => {
     });
     configureNativeBackgroundUploadRuntime({ platform: 'ios', native: mock.module });
 
-    const apiFetch = vi.fn();
+    const apiFetch = vi.fn(async () => ({ putUrl: 'https://oss.example.invalid/put', key: 'mobile-uploads/recovered.jpg' }));
     const onPendingTransfer = vi.fn();
     const attachment = await uploadMobileAttachmentFromFile(
       { name: 'photo.jpg', size: 4, mimeType: 'image/jpeg' },
       'file:///photo.jpg',
       {
         token: 'tok',
-        pendingTransfer: {
+        pendingTransfer: recovered ? {
           transferId: 'oss-bg-1',
           kind: 'oss',
           key: 'mobile-uploads/recovered.jpg',
           sha256: 'a'.repeat(64),
           mimeType: 'image/jpeg',
-        },
+        } : undefined,
         onPendingTransfer,
         deps: {
           apiFetch: apiFetch as never,
           snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => 'AQIDBA==',
           retainImage: async () => undefined,
         },
       },
     );
 
-    expect(apiFetch).not.toHaveBeenCalled();
-    expect(mock.startUpload).not.toHaveBeenCalled();
-    expect(mock.acknowledgeUpload).toHaveBeenCalledWith('oss-bg-1');
-    expect(onPendingTransfer).toHaveBeenCalledWith(null);
+    expect(apiFetch).toHaveBeenCalledTimes(recovered ? 0 : 1);
+    expect(mock.startUpload).toHaveBeenCalledTimes(recovered ? 0 : 1);
+    expect(mock.acknowledgeUpload).not.toHaveBeenCalled();
+    if (recovered) expect(onPendingTransfer).not.toHaveBeenCalled();
+    else expect(onPendingTransfer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      transferId: mock.startUpload.mock.calls[0]![0].transferId,
+      key: 'mobile-uploads/recovered.jpg',
+    }));
     expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('mobile-uploads/recovered.jpg');
   });
 

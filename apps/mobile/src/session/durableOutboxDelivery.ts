@@ -2,6 +2,7 @@ import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/de
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
+import { matchesPendingOssUpload } from './attachmentOssRef';
 import {
   canDiscardUncreatedSession,
   createDurableOutbox,
@@ -13,6 +14,7 @@ import {
   isInterruptedCreationDraft,
   needsHostCreation,
   needsPostHostCreation,
+  persistDurableUploadResult,
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type DurableUpload,
@@ -599,30 +601,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
                 return;
               }
               await enqueueWrite(async () => {
+                const pending = record.uploads.find(entry => entry.slot === upload.slot)?.pendingTransfer;
                 let retained = false;
                 try {
                   if (!current(record)) return;
                   updatingRecord = true;
-                  await update({
-                    item: {
-                      ...record.item,
-                      attachmentSlots: record.item.attachmentSlots.map((old, slot) =>
-                        slot === upload.slot ? attachment : old,
-                      ),
-                      waitingIds: record.item.waitingIds.filter(
-                        (localId) => record.item.slotByLocalId[localId] !== upload.slot,
-                      ),
-                      failedIds: record.item.failedIds.filter(
-                        (localId) => record.item.slotByLocalId[localId] !== upload.slot,
-                      ),
-                    },
-                    uploads: record.uploads.map((entry) =>
-                      entry.slot === upload.slot && entry.pendingTransfer
-                        ? { ...entry, pendingTransfer: undefined }
-                        : entry,
-                    ),
+                  await persistDurableUploadResult(record, upload.slot, attachment, patch => update({
+                    ...patch,
                     ...(firstFailedSlot === undefined ? { failedUploadSlot: undefined } : {}),
-                  });
+                  }));
                   retained = true;
                 } catch (error) {
                   if (firstFailure === null) {
@@ -631,7 +618,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
                   }
                 } finally {
                   updatingRecord = false;
-                  if (!retained) deps.discardUploads(record, [attachment]);
+                  if (!retained && !matchesPendingOssUpload(pending, attachment)) deps.discardUploads(record, [attachment]);
                 }
               });
             }

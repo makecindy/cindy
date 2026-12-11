@@ -1235,13 +1235,13 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     }
     if (action === 'cancel') {
       if (row.enqueueStarted || row.state === 'sending') throw new Error('MESSAGE_ALREADY_SENDING');
+      await mobileDurableOutbox.remove(row);
       cancelAdoptedInFlightUploads(row);
       for (const upload of row.uploads) {
         if (upload.pendingTransfer?.transferId) {
           void cancelNativeBackgroundUpload(upload.pendingTransfer.transferId).catch(() => undefined);
         }
       }
-      await mobileDurableOutbox.remove(row);
       if (row.uploads.length > 0) {
         void removeOutboxFiles(row).catch(() => undefined);
       }

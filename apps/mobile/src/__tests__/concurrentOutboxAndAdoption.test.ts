@@ -28,6 +28,7 @@ import { createDurableOutboxDelivery } from '@/session/durableOutboxDelivery';
 import { createMobileLocalAttachmentUploadController } from '@/session/mobileLocalAttachmentUpload';
 import {
   cancelAdoptedInFlightUploads,
+  claimAdoptedInFlightUpload,
   clearAdoptedInFlightUploadsForTests,
   outboxUploadAdoptionKey,
   outboxUploadAdoptionPrefix,
@@ -287,7 +288,7 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     expect(discarded).not.toHaveBeenCalled();
   });
 
-  it('aborts and discards unclaimed adopted uploads when record is cancelled', async () => {
+  it.each([false, true])('cancels adopted uploads and discards late results (claimed=%s)', async claimed => {
     const abort = vi.fn();
     const discard = vi.fn();
     let resolveLate!: (att: RemoteSerializedAttachment) => void;
@@ -307,8 +308,15 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
       },
     );
 
+    const key = outboxUploadAdoptionKey(record, 0);
+    const adoption = claimed ? claimAdoptedInFlightUpload(key) : null;
+    if (claimed) {
+      expect(adoption).not.toBeNull();
+      expect(claimAdoptedInFlightUpload(key)).toBeNull();
+    }
     cancelAdoptedInFlightUploads(record);
     expect(abort).toHaveBeenCalledOnce();
+    if (adoption) await expect(adoption.promise).rejects.toThrow('UPLOAD_CANCELLED');
     const late = makeAttachment('late-att', 'late.jpg');
     resolveLate(late);
     await Promise.resolve();
@@ -439,11 +447,16 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     expect(continuation.canContinue(pendingRecord)).toBe(true);
     expect(releaseConn).not.toHaveBeenCalled();
 
+    await vi.advanceTimersByTimeAsync(19_900);
+    expect(continuation.activate([pendingRecord], true)).toBe(true);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(continuation.canContinue(pendingRecord)).toBe(true);
+
     const handedOffRecord = { ...pendingRecord, state: 'host-owned', retrySafe: true } as unknown as DurableOutboxRecord;
     continuation.sync([handedOffRecord], true);
     expect(continuation.canContinue(handedOffRecord)).toBe(false);
-    expect(releaseConn).toHaveBeenCalledOnce();
-    expect(releaseWork).toHaveBeenCalledOnce();
+    expect(releaseConn).toHaveBeenCalledTimes(2);
+    expect(releaseWork).toHaveBeenCalledTimes(2);
     expect(onIdle).toHaveBeenCalledOnce();
   });
 });

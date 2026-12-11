@@ -60,9 +60,12 @@ export function useChatOutboxDelivery(accountId: string) {
       }
     };
 
-    const beginBackgroundContinuation = () => {
+    const beginBackgroundContinuation = (refresh = false) => {
       if (foreground || !current() || !hasPendingAttachmentSend()) return;
-      if (backgroundActive) return;
+      if (backgroundActive) {
+        if (!refresh) return;
+        endBackgroundContinuation(false);
+      }
       backgroundActive = true;
       let settled = false;
       let grantEnd: (() => void) | null = null;
@@ -130,9 +133,9 @@ export function useChatOutboxDelivery(accountId: string) {
     };
     let delivery = start();
     const run = () => { if (current() && canDeliver()) void delivery.runner.run().catch(() => undefined); };
-    const resume = () => {
+    const resume = (refresh = false) => {
       if (!current() || !hasPendingSendWork()) return;
-      beginBackgroundContinuation();
+      beginBackgroundContinuation(refresh);
       if (delivery.controller.signal.aborted) delivery = start();
       void delivery.runner.send(true).catch(() => undefined);
     };
@@ -177,7 +180,7 @@ export function useChatOutboxDelivery(accountId: string) {
     const offInvalidation = subscribeChatInvalidation(roomId => {
       if (current()) void suspendChatOutbox(mobileDurableOutbox, roomId).catch(() => undefined);
     });
-    const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(resume);
+    const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => resume(true));
     const timer = setInterval(run, 5_000);
     const app = AppState.addEventListener('change', state => {
       if (foreground === (state === 'active')) return;

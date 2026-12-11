@@ -14,7 +14,7 @@ export function isPendingAttachmentOutboxRecord(record: DurableOutboxRecord): bo
 }
 
 export interface AttachmentBackgroundContinuationController {
-  activate(records: readonly DurableOutboxRecord[]): boolean;
+  activate(records: readonly DurableOutboxRecord[], refresh?: boolean): boolean;
   sync(records: readonly DurableOutboxRecord[], isBackground: boolean): void;
   canContinue(record: DurableOutboxRecord): boolean;
   dispose(): void;
@@ -54,9 +54,9 @@ export function createAttachmentBackgroundContinuation(deps: {
     }
   };
 
-  const activate = (records: readonly DurableOutboxRecord[]): boolean => {
+  const activate = (records: readonly DurableOutboxRecord[], refresh = false): boolean => {
     if (!records.some(isPendingAttachmentOutboxRecord)) return false;
-    if (active && until > Date.now()) return true;
+    if (!refresh && active && until > Date.now()) return true;
     stop(false);
     active = true;
     const currentGen = ++generation;

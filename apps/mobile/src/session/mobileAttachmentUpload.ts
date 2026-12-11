@@ -709,10 +709,8 @@ export async function uploadMobileAttachmentFromFile(
           recoveredOk = false;
         }
       }
-      await acknowledgeNativeBackgroundUpload(pending.transferId);
-      await options.onPendingTransfer?.(null);
+      prepared();
       if (recoveredOk) {
-        prepared();
         const recoveredAttachment = buildMobileUploadedAttachment({
           id: options.id,
           ossKey: pending.key!,
@@ -723,6 +721,8 @@ export async function uploadMobileAttachmentFromFile(
         });
         if (recoveredAttachment) return await retain(recoveredAttachment);
       }
+      await options.onPendingTransfer?.(null);
+      await acknowledgeNativeBackgroundUpload(pending.transferId);
     }
     const mediaBase = options.sharedTaskId ? getOfficialDeviceLinkApiBaseUrl() : DEVICE_LINK_API_BASE_URL;
     const attemptPeer = peerCandidate && canAttemptMobilePeerUpload(options.deviceId!, candidate.size);
@@ -808,10 +808,6 @@ export async function uploadMobileAttachmentFromFile(
           onTransferAttempt,
         },
       );
-      if (persistedTransferId) {
-        await acknowledgeNativeBackgroundUpload(persistedTransferId);
-        await options.onPendingTransfer?.(null);
-      }
     } catch (error) {
       if (persistedTransferId) {
         await acknowledgeNativeBackgroundUpload(persistedTransferId);

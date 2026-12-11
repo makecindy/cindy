@@ -65,7 +65,7 @@ import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
 import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
-import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
+import { configureNativeBackgroundUploadRuntime, type NativeBackgroundUploadOutcome } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { clearAdoptedInFlightUploadsForTests, registerAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
 import { incomingShareSlotOrder, type MobileAttachmentHandoffReleaseOptions } from '@/session/mobileLocalAttachmentUpload';
@@ -1034,21 +1034,31 @@ it.each(['adopted', 'unclaimed', 'signed out'] as const)('handles an in-flight P
     .toHaveLength(disposition === 'adopted' ? 1 : 0);
 });
 
-it.each(['before mount', 'after mount'] as const)('delivers a restored native receipt while already backgrounded (%s)', async loadTime => {
+it.each(['before mount', 'after mount', 'near lease expiry'] as const)('delivers a restored native receipt while already backgrounded (%s)', async loadTime => {
   const account = getMobileAuthOwner().accountKey;
   const attachment = { name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 };
   const transfer = { transferId: 'uploaded-in-background', kind: 'chat' as const, mediaId: id, roomId: id, mimeType: attachment.mimeType };
   const startUpload = vi.fn();
   const acknowledgeUpload = vi.fn(async () => {});
+  const completesLate = loadTime === 'near lease expiry';
+  let uploadComplete: ((outcome: NativeBackgroundUploadOutcome) => void) | undefined;
+  let settleUpload!: (outcome: NativeBackgroundUploadOutcome) => void;
+  const attachUpload = vi.fn(() => new Promise<NativeBackgroundUploadOutcome>(resolve => { settleUpload = resolve; }));
+  let finishSeal!: () => void;
+  const seal = vi.fn(() => new Promise<void>(resolve => { finishSeal = resolve; }));
   configureNativeBackgroundUploadRuntime({ platform: 'ios', native: {
-    startUpload, acknowledgeUpload,
-    getUploadResult: async transferId => ({ state: 'completed', transferId, status: 200 }),
+    startUpload, acknowledgeUpload, attachUpload,
+    getUploadResult: async transferId => ({ state: completesLate ? 'active' : 'completed', transferId, status: 200 }),
+    addListener: vi.fn((event, listener) => {
+      if (event === 'onUploadComplete') uploadComplete = listener;
+      return { remove() {} };
+    }),
   } });
   const original = h.auth.apiFetch.getMockImplementation()!;
   const post = vi.fn(async content => ({ id: self, seq: '2', authorId: self, content,
     author: { kind: 'human', name: 'Me' }, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null }));
   h.auth.apiFetch.mockImplementation(async (path, options) => {
-    if (path.endsWith('/complete')) return {};
+    if (path.endsWith('/complete')) return completesLate ? seal() : {};
     if (path.endsWith('/messages') && options.method === 'POST') return post(options.body.content);
     return original(path, options);
   });
@@ -1065,9 +1075,24 @@ it.each(['before mount', 'after mount'] as const)('delivers a restored native re
   function Delivery() { useChatOutboxDelivery(account); return null; }
   h.appState = 'background';
   try {
-    if (loadTime === 'before mount') await restore();
+    if (completesLate) vi.useFakeTimers();
+    if (loadTime !== 'after mount') await restore();
     await render(Delivery);
     if (loadTime === 'after mount') await act(restore);
+    if (completesLate) {
+      expect(attachUpload).toHaveBeenCalledOnce();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_900);
+        const outcome = { transferId: transfer.transferId, status: 200 };
+        uploadComplete!(outcome);
+        settleUpload(outcome);
+      });
+      expect(seal).toHaveBeenCalledOnce();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+        finishSeal();
+      });
+    }
     await vi.waitFor(() => expect(post).toHaveBeenCalledExactlyOnceWith([
       { type: 'media', mediaId: id, caption: 'photo.jpg' },
     ]));
@@ -1075,6 +1100,7 @@ it.each(['before mount', 'after mount'] as const)('delivers a restored native re
     expect(startUpload).not.toHaveBeenCalled();
     expect(h.put).not.toHaveBeenCalled();
   } finally {
+    vi.useRealTimers();
     h.appState = 'active';
     configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
   }
@@ -1094,13 +1120,19 @@ it('clears a group when the upload prepare rejects its membership', async () => 
   expect(h.put).not.toHaveBeenCalled();
 });
 
-it('registers the in-flight attachment before delivery sees the row and sends the original share order', async () => {
+it.each(['deliver', 'cancel'] as const)('publishes an already adopted attachment in share order (%s)', async disposition => {
   const firstId = '00000000-0000-4000-8000-000000000031';
   const secondId = '00000000-0000-4000-8000-000000000032';
   const image = { name: 'shared.jpg', mimeType: 'image/jpeg', size: 42, path: '', ext: '.jpg', category: 'image' as const };
   const first = { ...image, id: firstId, name: 'first.jpg' };
   const second = { ...image, id: secondId, name: 'second.jpg' };
   const sent = vi.fn();
+  const abort = vi.fn();
+  const discard = vi.fn();
+  let completeLate!: (attachment: typeof first) => void;
+  const upload = disposition === 'cancel'
+    ? new Promise<typeof first>(resolve => { completeLate = resolve; })
+    : Promise.resolve(first);
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
     if (path.endsWith('/messages') && options.method === 'POST') {
@@ -1120,7 +1152,7 @@ it('registers the in-flight attachment before delivery sees the row and sends th
     const target = adopt?.('first');
     expect(target).toBeDefined();
     registerAdoptedInFlightUpload(target!.key, target!.prefix, {
-      promise: Promise.resolve(first), abort() {}, discard() {},
+      promise: upload, abort, discard,
     });
   });
   const seen = vi.fn();
@@ -1141,10 +1173,21 @@ it('registers the in-flight attachment before delivery sees the row and sends th
       });
     });
     expect(seen).toHaveBeenCalledExactlyOnceWith(1);
-    expect(sent).toHaveBeenCalledExactlyOnceWith([
-      { type: 'media', mediaId: firstId, caption: 'first.jpg' },
-      { type: 'media', mediaId: secondId, caption: 'second.jpg' },
-    ]);
+    if (disposition === 'cancel') {
+      await act(async () => {
+        await chat.act('send', { clientId: 'after-cancel', text: 'next', mentions: { all: false, botIds: [] } });
+        await chat.pendingAction!('share-order', 'cancel');
+      });
+      expect(abort).toHaveBeenCalledOnce();
+      expect(sent).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'next' }]);
+      completeLate(first);
+      await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith(first));
+    } else {
+      expect(sent).toHaveBeenCalledExactlyOnceWith([
+        { type: 'media', mediaId: firstId, caption: 'first.jpg' },
+        { type: 'media', mediaId: secondId, caption: 'second.jpg' },
+      ]);
+    }
     expect(h.put).not.toHaveBeenCalled();
   } finally {
     unsubscribe();

@@ -1,14 +1,13 @@
 import type { BotGroupMessageView, BotGroupQuoteView } from '@cindy/maker-shared/botGroupChat';
 import {
-  withDurableUpload,
+  persistDurableUploadResult,
   type DurableOutboxRecord,
   type DurableOutboxStore,
   type DurableUpload,
   type DurableUploadPendingTransfer,
 } from '@/session/durableOutbox';
 import { durableOutboxUploadUri, removeOutboxFiles } from '@/session/durableOutboxFiles';
-import { claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from '@/session/inFlightUploadAdoption';
-import { acknowledgeNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
+import { cancelAdoptedInFlightUploads, claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from '@/session/inFlightUploadAdoption';
 import { buildOutboxItem, outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -157,6 +156,7 @@ export async function suspendChatOutbox(store: DurableOutboxStore, roomId: strin
     while (row && !row.suspended) {
       try {
         await store.update(row, { state: 'failed', suspended: true, error: 'CONVERSATION_NOT_FOUND' });
+        cancelAdoptedInFlightUploads(row);
         break;
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
@@ -469,25 +469,16 @@ export function createChatOutboxDelivery(deps: {
                   }
                   updatingRow = true;
                   try {
-                    const transferId = row.uploads.find(entry => entry.slot === upload.slot)?.pendingTransfer?.transferId;
-                    const nextItem = withDurableUpload(row, upload.slot, uploaded);
-                    const nextAttachments = outboxItemAttachments(nextItem);
-                    row = await store.update(row, {
-                      item: nextItem,
-                      uploads: row.uploads.map((entry) =>
-                        entry.slot === upload.slot && entry.pendingTransfer
-                          ? { ...entry, pendingTransfer: undefined }
-                          : entry,
-                      ),
+                    row = await persistDurableUploadResult(row, upload.slot, uploaded, patch => store.update(row, {
+                      ...patch,
                       chat: {
                         ...row.chat!,
                         input: {
                           ...row.chat!.input,
-                          attachments: nextAttachments,
+                          attachments: outboxItemAttachments(patch.item),
                         },
                       },
-                    });
-                    if (transferId) void acknowledgeNativeBackgroundUpload(transferId);
+                    }));
                   } catch (error) {
                     if (firstFailure === null) firstFailure = error;
                   } finally {

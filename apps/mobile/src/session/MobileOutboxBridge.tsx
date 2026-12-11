@@ -64,6 +64,7 @@ import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
 import { createAttachmentBackgroundContinuation } from './attachmentBackgroundContinuation';
+import { cancelAdoptedInFlightUploads } from './inFlightUploadAdoption';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import {
   configureNativeBackgroundUploadRuntime,
@@ -562,6 +563,10 @@ export function MobileOutboxBridge() {
     const timer = setInterval(run, 2_000);
     const syncAttachmentContinuation = () => {
       if (!isCurrent()) return;
+      const records = mobileDurableOutbox.getSnapshot();
+      for (const record of records) {
+        if (record.cancelRequested || record.cleanupOutcome === "cancelled") cancelAdoptedInFlightUploads(record);
+      }
       attachmentContinuation.sync(
         getCurrentMobileOutboxRecords(),
         AppState.currentState !== "active",
@@ -571,7 +576,7 @@ export function MobileOutboxBridge() {
     const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => {
       if (!isCurrent()) return;
       if (AppState.currentState !== "active") {
-        if (attachmentContinuation.activate(getCurrentMobileOutboxRecords())) {
+        if (attachmentContinuation.activate(getCurrentMobileOutboxRecords(), true)) {
           delivery.wake();
           run();
         }

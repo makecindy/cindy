@@ -3,14 +3,15 @@ import { i18n } from '@/i18n';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from './attachmentUploadFailure';
 import type { DurableOutboxRecord, DurableUpload, DurableUploadPendingTransfer } from './durableOutbox';
-import { withDurableUpload } from './durableOutbox';
+import { persistDurableUploadResult } from './durableOutbox';
 import { durableOutboxUploadUri } from './durableOutboxFiles';
 import { claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from './inFlightUploadAdoption';
-import { discardMobileUploadedAttachment, uploadMobileAttachmentFromFile } from './mobileAttachmentUpload';
+import { discardMobileUploadedAttachment, uploadMobileAttachmentFromFile, type MobileAttachmentOssPendingTransfer } from './mobileAttachmentUpload';
 import { categorizeMobileAttachment, extractRemoteFileExt, mimeTypeForMobileAttachment } from './attachments';
 import type { RemoteSerializedAttachment } from './types';
 import type { MobileAttachmentHandoff, MobileAttachmentHandoffReleaseOptions, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
+import { matchesPendingOssUpload } from './attachmentOssRef';
 
 export async function handoffNewSessionAttachments<T>(
   begin: () => Promise<MobileAttachmentHandoff>,
@@ -94,8 +95,8 @@ export async function uploadRetainedAttachment(
   }
   const token = await getToken();
   if (!isCurrent()) throw new Error('OUTBOX_OWNER_CHANGED');
-  const ossPendingTransfer = upload.pendingTransfer?.kind === 'oss'
-    ? { ...upload.pendingTransfer, kind: 'oss' as const }
+  let ossPendingTransfer: MobileAttachmentOssPendingTransfer | undefined = upload.pendingTransfer?.kind === 'oss'
+    ? { ...upload.pendingTransfer, kind: 'oss' }
     : undefined;
   const attachment = await uploadMobileAttachmentFromFile(upload, durableOutboxUploadUri(record, upload), {
     token,
@@ -106,12 +107,17 @@ export async function uploadRetainedAttachment(
     ...(ossPendingTransfer ? { pendingTransfer: ossPendingTransfer } : {}),
     ...(onPendingTransfer
       ? {
-          onPendingTransfer: (transfer) => onPendingTransfer(transfer ? { ...transfer, mimeType: transfer.mimeType ?? 'application/octet-stream' } : null),
+          onPendingTransfer: async (transfer) => {
+            await onPendingTransfer(transfer ? { ...transfer, mimeType: transfer.mimeType ?? 'application/octet-stream' } : null);
+            ossPendingTransfer = transfer ?? undefined;
+          },
         }
       : {}),
   });
   if (!isCurrent()) {
-    discardMobileUploadedAttachment(attachment, { getToken: async () => token });
+    if (!matchesPendingOssUpload(ossPendingTransfer, attachment)) {
+      discardMobileUploadedAttachment(attachment, { getToken: async () => token });
+    }
     throw new Error('OUTBOX_OWNER_CHANGED');
   }
   return applyAnnotation(attachment);
@@ -212,19 +218,20 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
           return;
         }
         await enqueueWrite(async () => {
+          const pending = record.uploads.find(entry => entry.slot === source.slot)?.pendingTransfer;
           if (!isRecordCurrent()) {
-            deps.discard(record, [attachment]);
+            if (!matchesPendingOssUpload(pending, attachment)) deps.discard(record, [attachment]);
             if (firstFailure === null) firstFailure = new Error('OUTBOX_OWNER_CHANGED');
             return;
           }
           updatingRecord = true;
           try {
-            record = await deps.update(record, {
-              item: withDurableUpload(record, source.slot, attachment),
+            record = await persistDurableUploadResult(record, source.slot, attachment, patch => deps.update(record, {
+              ...patch,
               ...(!recordedFailedSlot ? { failedUploadSlot: undefined } : {}),
-            });
+            }));
           } catch (error) {
-            deps.discard(record, [attachment]);
+            if (!matchesPendingOssUpload(pending, attachment)) deps.discard(record, [attachment]);
             if (firstFailure === null) firstFailure = error;
           } finally {
             updatingRecord = false;

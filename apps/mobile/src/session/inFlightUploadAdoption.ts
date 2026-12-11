@@ -12,7 +12,7 @@ interface RegisteredEntry {
   prefix: string;
   timer: ReturnType<typeof setTimeout>;
   resolved?: RemoteSerializedAttachment;
-  settled: boolean;
+  cancelClaim?: () => void;
 }
 
 const ADOPTION_TTL_MS = 5 * 60_000;
@@ -40,37 +40,49 @@ export function registerAdoptedInFlightUpload(
   const record: RegisteredEntry = {
     entry,
     prefix,
-    settled: false,
     timer: setTimeout(() => {
       if (registry.get(key) !== record) return;
-      registry.delete(key);
-      if (record.resolved) {
-        entry.discard(record.resolved);
-      } else {
-        entry.abort();
-      }
+      cancelAdoptedInFlightUpload(key);
     }, ADOPTION_TTL_MS),
   };
   registry.set(key, record);
   void entry.promise.then(
     (attachment) => {
-      record.settled = true;
       if (registry.get(key) === record) {
         record.resolved = attachment;
       }
     },
-    () => {
-      record.settled = true;
-    },
+    () => undefined,
   );
 }
 
 export function claimAdoptedInFlightUpload(key: string): AdoptedInFlightUpload | null {
   const record = registry.get(key);
-  if (!record) return null;
-  registry.delete(key);
+  if (!record || record.cancelClaim) return null;
   clearTimeout(record.timer);
-  return record.entry;
+  const cancellation = new Error('UPLOAD_CANCELLED');
+  let aborted = false;
+  const cancelled = new Promise<never>((_, reject) => {
+    record.cancelClaim = () => {
+      aborted = true;
+      reject(cancellation);
+    };
+  });
+  const promise = Promise.race([record.entry.promise, cancelled])
+    .then((result) => {
+      if (aborted) throw cancellation;
+      return result;
+    })
+    .finally(() => {
+      if (registry.get(key) === record) registry.delete(key);
+    });
+  return {
+    promise,
+    abort: () => {
+      if (registry.get(key) === record) cancelAdoptedInFlightUpload(key);
+    },
+    discard: record.entry.discard,
+  };
 }
 
 export function cancelAdoptedInFlightUpload(key: string): void {
@@ -78,6 +90,7 @@ export function cancelAdoptedInFlightUpload(key: string): void {
   if (!record) return;
   registry.delete(key);
   clearTimeout(record.timer);
+  record.cancelClaim?.();
   if (record.resolved) {
     record.entry.discard(record.resolved);
   } else {

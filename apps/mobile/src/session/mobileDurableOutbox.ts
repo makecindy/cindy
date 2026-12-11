@@ -10,6 +10,7 @@ import {
 import { durableOutboxUploadUri, removeOutboxFiles } from "./durableOutboxFiles";
 import { cancelAdoptedInFlightUploads } from "./inFlightUploadAdoption";
 import { cancelNativeBackgroundUpload } from "./nativeBackgroundUpload";
+import { buildAttachmentOssRef } from './attachmentOssRef';
 import { outboxItemAttachments, type MobileOutboxItem } from "./sessionOutbox";
 import { discardMobileUploadedAttachment } from "./mobileAttachmentUpload";
 import type { RemoteSerializedAttachment } from "./types";
@@ -107,8 +108,17 @@ export async function cleanupOutboxResources(
   if (cancelled) {
     cancelAdoptedInFlightUploads(record);
     for (const upload of record.uploads) {
-      if (upload.pendingTransfer?.transferId) {
-        void cancelNativeBackgroundUpload(upload.pendingTransfer.transferId).catch(() => undefined);
+      const transfer = upload.pendingTransfer;
+      if (transfer) {
+        const cancellingTransfer = cancelNativeBackgroundUpload(transfer.transferId);
+        if (transfer.kind === 'oss' && typeof transfer.key === 'string' && transfer.key && record.accountId === owner.accountKey) {
+          const path = buildAttachmentOssRef({ ossKey: transfer.key, mimeType: transfer.mimeType });
+          void cancellingTransfer.then(() => discardMobileUploadedAttachment({ path }, { getToken: async () => {
+            if (!isMobileAuthOwnerCurrent(owner)) return null;
+            const token = await getToken();
+            return isMobileAuthOwnerCurrent(owner) ? token : null;
+          } }));
+        }
       }
     }
   }

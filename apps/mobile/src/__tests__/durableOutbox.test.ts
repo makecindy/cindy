@@ -13,6 +13,8 @@ import {
 } from '@/device-link/remoteStatus';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
+import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
+import { buildAttachmentOssRef } from '@/session/attachmentOssRef';
 import { accountVaultKey } from '@cindy/auth-client';
 import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetryIdentity, retryCreationPatch } from '../session/cancelledCreationDraft';
 import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
@@ -2570,6 +2572,50 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     delivery.wake();
     await delivery.run();
     expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+  });
+
+  it('retains the OSS receipt and object across a failed slot write and acknowledges after retry commits', async () => {
+    const storage = disk();
+    const { store, deps } = await setup(storage);
+    const record = message();
+    const pendingTransfer = { kind: 'oss' as const, transferId: 'receipt-1', key: 'uploads/key-1',
+      sha256: 'a'.repeat(64), mimeType: 'image/jpeg' };
+    record.item.attachmentSlots = [null];
+    record.uploads = [{ slot: 0, fileName: 'slot-0.jpg', name: 'photo.jpg', kind: 'image', size: 100, pendingTransfer }];
+    await store.add(record);
+    const attachment = { id: 'photo', name: 'photo.jpg', ext: '.jpg', size: 100, category: 'image' as const,
+      mimeType: 'image/jpeg', path: buildAttachmentOssRef({ ossKey: pendingTransfer.key }) };
+    const acknowledgeUpload = vi.fn(async () => {
+      const row = JSON.parse([...storage.data.values()][0]!) as DurableOutboxRecord;
+      expect(row.item.attachmentSlots).toEqual([attachment]);
+      expect(row.uploads[0]?.pendingTransfer).toBeUndefined();
+    });
+    configureNativeBackgroundUploadRuntime({ platform: 'ios', native: { startUpload: vi.fn(), acknowledgeUpload } });
+    const write = storage.setItem;
+    let failSlotWrite = true;
+    storage.setItem = async (key, value) => {
+      if (failSlotWrite && JSON.parse(value).item.attachmentSlots[0]) throw new Error('disk full');
+      await write(key, value);
+    };
+    const discardUploads = vi.fn();
+    const upload = vi.fn(async (_row, source) => {
+      expect(source.pendingTransfer).toEqual(pendingTransfer);
+      return attachment;
+    });
+    const delivery = createDurableOutboxDelivery({ ...deps, upload, discardUploads, retryable: () => true });
+    try {
+      await delivery.run();
+      expect(store.getSnapshot()[0]?.uploads[0]?.pendingTransfer).toEqual(pendingTransfer);
+      expect(acknowledgeUpload).not.toHaveBeenCalled();
+      expect(discardUploads).not.toHaveBeenCalled();
+      failSlotWrite = false;
+      delivery.wake();
+      await delivery.run();
+      expect(acknowledgeUpload).toHaveBeenCalledExactlyOnceWith(pendingTransfer.transferId);
+      await expect(acknowledgeUpload.mock.results[0]?.value).resolves.toBeUndefined();
+    } finally {
+      configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+    }
   });
 
   it('pauses canConnectOutboxPeer when local network is unavailable or peer circuit is open', () => {
