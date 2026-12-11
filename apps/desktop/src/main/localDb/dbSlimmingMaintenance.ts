@@ -466,25 +466,32 @@ function assertMaintenanceSpace(
       throw new DbSlimmingMaintenanceError('backup-failed', 'backup destination is not a directory');
     }
   }
-  if (backupDir && directoriesShareVolume(dbDir, backupDir)) {
+  const sharesVolume = backupDir !== null && directoriesShareVolume(dbDir, backupDir);
+  if (sharesVolume) {
     required += databaseBytes;
   }
-  const dbFree = directoryFreeBytes(dbDir);
-  if (dbFree !== null && dbFree < required) {
-    throw new DbSlimmingMaintenanceError(
-      'insufficient-space',
-      `database volume needs ${required} bytes but only ${dbFree} bytes are free`,
-    );
+  assertVolumeSpace(dbDir, 'database', required);
+  if (backupDir && !sharesVolume) {
+    assertVolumeSpace(backupDir, 'backup', databaseBytes + TEMP_SPACE_MARGIN_BYTES);
   }
-  if (paths.backupCandidate && backupDir && !directoriesShareVolume(dbDir, backupDir)) {
-    const backupFree = directoryFreeBytes(backupDir);
-    const backupRequired = databaseBytes + TEMP_SPACE_MARGIN_BYTES;
-    if (backupFree !== null && backupFree < backupRequired) {
+}
+
+function assertVolumeSpace(directory: string, volume: 'database' | 'backup', required: number): void {
+  const free = directoryFreeBytes(directory);
+  if (free === null) {
+    if (process.platform === 'linux') {
       throw new DbSlimmingMaintenanceError(
-        'insufficient-space',
-        `backup volume needs ${backupRequired} bytes but only ${backupFree} bytes are free`,
+        volume === 'backup' ? 'backup-failed' : 'cleanup-failed',
+        `could not measure free space on the ${volume} volume`,
       );
     }
+    return;
+  }
+  if (free < required) {
+    throw new DbSlimmingMaintenanceError(
+      'insufficient-space',
+      `${volume} volume needs ${required} bytes but only ${free} bytes are free`,
+    );
   }
 }
 

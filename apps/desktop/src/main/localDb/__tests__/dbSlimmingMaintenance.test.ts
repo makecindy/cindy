@@ -1,3 +1,4 @@
+import * as childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,11 @@ import {
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
 } from '../maintenanceStore';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof childProcess>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
 
 const REQUEST_ID = '9c5c7e99-6a6a-4d21-9152-4034a4959490';
 
@@ -263,6 +269,45 @@ function readMarker(filePath: string): string {
 }
 
 describe('runDbSlimmingMaintenance', () => {
+  it.each(['unavailable', 'malformed', 'available'])(
+    'requires a Linux free-space measurement before slimming (%s)',
+    async (measurement) => {
+      createCleanupFixture();
+      const original = fs.readFileSync(dbFilePath);
+      const beforeReplacement = vi.fn();
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      try {
+        const execFileText: (
+          file: string, args: readonly string[], options: childProcess.ExecFileSyncOptionsWithStringEncoding,
+        ) => string = childProcess.execFileSync;
+        const stat = vi.mocked(execFileText).mockImplementationOnce(() => {
+          if (measurement === 'unavailable') throw new Error('stat failed');
+          return measurement === 'malformed' ? 'unexpected output' : '4096 1000000';
+        });
+
+        const outcome = await runDbSlimmingMaintenance({
+          userDataDir: tmpDir, dbFilePath, request: request(), log, beforeReplacement,
+        });
+
+        expect(stat).toHaveBeenCalledWith('/usr/bin/stat', ['-f', '-c', '%S %a', '--', tmpDir], expect.anything());
+        if (measurement === 'available') {
+          expect(outcome.result.status).toBe('completed');
+          expect(beforeReplacement).toHaveBeenCalledOnce();
+        } else {
+          expect(outcome).toMatchObject({
+            originalDatabaseReady: true,
+            result: { status: 'failed', reason: 'cleanup-failed' },
+          });
+          expect(beforeReplacement).not.toHaveBeenCalled();
+          expect(fs.readFileSync(dbFilePath).equals(original)).toBe(true);
+        }
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform });
+      }
+    },
+  );
+
   it.each(['unchanged', 'replaced', 'redirected'])('binds a selected backup directory through restart (%s)', async mode => {
     createCleanupFixture();
     const directory = path.join(tmpDir, 'selected');
