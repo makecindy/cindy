@@ -1715,7 +1715,15 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           await input.release();
           if (!isCurrent() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
           if (!privacyScreenEnabled()) {
-            await lockDesktopScreen(isCurrent, signal);
+            try {
+              await lockDesktopScreen(isCurrent, signal);
+            } catch (error) {
+              if (!isCurrent() || signal.aborted || !supportsRemoteExitPrivacy()) throw error;
+              log.warn('Exit screen lock failed; keeping the desktop covered', error);
+              await coverDesktopLockFailure().catch(() => {
+                throw error;
+              });
+            }
             return;
           }
           try {
@@ -2284,7 +2292,7 @@ export function startLinuxAwayCover(): void {
     prepare: () => prepareLinuxPrivacy(() => true, true),
     readIdleMs: readLinuxPhysicalIdleMs,
     awayAfterMs: () => hostAwayAfterMs() ?? 10 * 60_000,
-    cover: () => linuxPrivacy.coverOnExit(() => true),
+    cover: () => linuxPrivacy.coverOnExit(() => privacyScreenEnabled() && !remoteDesktop.state),
     keepAwake: setLinuxAwayAwake,
     now: Date.now,
     onError: (error) => log.warn('Hyprland away cover unavailable', error),

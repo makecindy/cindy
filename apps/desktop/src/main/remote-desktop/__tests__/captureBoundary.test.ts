@@ -86,6 +86,7 @@ const h = vi.hoisted(() => ({
   lockDesktopScreen: vi.fn(async () => {}),
   awayEnabled: false,
   coverRemoteDesktopExit: vi.fn(async () => {}),
+  coverDesktopLockFailure: vi.fn(async () => {}),
   iceConfig: vi.fn(async (): Promise<any[]> => [
     { urls: ['turn:relay.example.test:3478'], username: 'temporary', credential: 'test-only' },
   ]),
@@ -332,6 +333,8 @@ vi.mock('../awayGuardService', async (original) => {
     privacyScreenEnabled: () => actual.privacyScreenAvailable() && h.awayEnabled,
     coverRemoteDesktopExit: (...args: Parameters<typeof actual.coverRemoteDesktopExit>) =>
       h.coverRemoteDesktopExit(...args),
+    coverDesktopLockFailure: (...args: Parameters<typeof actual.coverDesktopLockFailure>) =>
+      h.coverDesktopLockFailure(...args),
   };
 });
 vi.mock('../permissions', () => ({
@@ -2890,12 +2893,36 @@ it.skipIf(process.platform !== 'darwin')(
   async () => {
     h.lockDesktopScreen.mockClear();
     h.coverRemoteDesktopExit.mockClear();
+    h.coverDesktopLockFailure.mockClear();
     h.awayEnabled = false;
     expect(h.deps.exitProtection()).toBe('lock');
     const offOutcome = await h.deps.protectOnExit(() => true, new AbortController().signal);
     expect(offOutcome).toBeUndefined();
     expect(h.lockDesktopScreen).toHaveBeenCalledTimes(1);
     expect(h.coverRemoteDesktopExit).not.toHaveBeenCalled();
+    expect(h.coverDesktopLockFailure).not.toHaveBeenCalled();
+
+    h.lockDesktopScreen.mockRejectedValueOnce(new Error('DESKTOP_LOCK_FAILED'));
+    await expect(h.deps.protectOnExit(() => true, new AbortController().signal)).resolves.toBeUndefined();
+    expect(h.coverDesktopLockFailure).toHaveBeenCalledTimes(1);
+
+    h.coverDesktopLockFailure.mockClear();
+    h.lockDesktopScreen.mockRejectedValueOnce(new Error('DESKTOP_LOCK_FAILED'));
+    h.coverDesktopLockFailure.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+    await expect(h.deps.protectOnExit(() => true, new AbortController().signal)).rejects.toThrow(
+      'DESKTOP_LOCK_FAILED',
+    );
+
+    h.coverDesktopLockFailure.mockClear();
+    const cancelled = new AbortController();
+    h.lockDesktopScreen.mockImplementationOnce(async () => {
+      cancelled.abort();
+      throw new Error('DESKTOP_LEASE_EXPIRED');
+    });
+    await expect(h.deps.protectOnExit(() => true, cancelled.signal)).rejects.toThrow(
+      'DESKTOP_LEASE_EXPIRED',
+    );
+    expect(h.coverDesktopLockFailure).not.toHaveBeenCalled();
 
     h.lockDesktopScreen.mockClear();
     h.awayEnabled = true;
