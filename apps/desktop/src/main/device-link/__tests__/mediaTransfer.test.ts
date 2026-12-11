@@ -1517,6 +1517,61 @@ describe('putPresignedToOss — 慢速探测与 30 分钟加速路由记忆', ()
     expect(calledUrls).toEqual([ACCELERATE_URL]);
   });
 
+  it('最后一次加速重试再次挂起时在 600 秒完整上传预算到期后按时失败并清理远端对象', async () => {
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    const warmup = uploadLocalFile('/fixture/warmup-retry-timeout.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await warmup;
+
+    const size = 16 * 1024 * 1024;
+    statMock.mockResolvedValue({ isFile: () => true, size });
+    readFileMock.mockResolvedValue(Buffer.alloc(size, 0x2b));
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) return Promise.reject(new TypeError('fetch failed'));
+      return new Promise((_, reject) => {
+        init.signal?.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError')),
+        );
+      });
+    });
+    netFetchMock.mockImplementation((url: string) => {
+      calledUrls.push(`net:${url}`);
+      if (url === PRIMARY_URL) return Promise.reject(new TypeError('net::ERR_CONNECTION_REFUSED'));
+      return Promise.reject(new TypeError('net::ERR_CONNECTION_TIMED_OUT'));
+    });
+
+    const upload = uploadLocalFile('/fixture/stalled-16m-twice.bin');
+    const rejection = expect(upload).rejects.toThrow(/ETIMEDOUT/);
+    await vi.waitFor(() => expect(calledUrls).toEqual([ACCELERATE_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.waitFor(() => expect(calledUrls).toEqual([
+      ACCELERATE_URL,
+      PRIMARY_URL,
+      `net:${PRIMARY_URL}`,
+      ACCELERATE_URL,
+    ]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(600_000);
+    await rejection;
+    expect(apiFetch).toHaveBeenCalledWith(
+      DEL_PATH,
+      expect.objectContaining({ method: 'DELETE', body: { key: KEY } }),
+    );
+  });
+
   it('同批 A/B 主路不可达走加速时，A 的单次 403 不会抑制或阻断 B 随后写入加速偏好', async () => {
     const accA = Promise.withResolvers<{ ok: boolean; status: number; text: () => Promise<string> }>();
     const accB = Promise.withResolvers<{ ok: boolean; status: number; text: () => Promise<string> }>();

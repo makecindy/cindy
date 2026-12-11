@@ -5,6 +5,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import {
+  DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS,
   DIRECT_UPLOAD_PRIMARY_CUTOFF_MAX_MS,
   DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS,
   DIRECT_UPLOAD_SLOW_FLOOR_BYTES_PER_SEC,
@@ -350,7 +351,7 @@ async function putWithStallTimeout(
   bodySource: OssPutBodySource,
   contentType: string,
   opts: OssPutRouteOptions,
-  mode: 'primary-probe' | 'preferred-accelerate',
+  mode: 'primary-probe' | 'preferred-accelerate' | 'full-budget',
 ): Promise<ProbeAttemptResult> {
   const probeController = new AbortController();
   const onParentAbort = () => probeController.abort(opts.signal?.reason);
@@ -358,7 +359,9 @@ async function putWithStallTimeout(
   else opts.signal?.addEventListener('abort', onParentAbort, { once: true });
 
   const startedAt = Date.now();
-  const cutoffMs = primaryUploadCutoffMs(opts.sizeBytes, Boolean(opts.reportsProgress));
+  const cutoffMs = mode === 'full-budget'
+    ? DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS
+    : primaryUploadCutoffMs(opts.sizeBytes, Boolean(opts.reportsProgress));
   const checkSlowRate = mode === 'primary-probe';
   let timedOutByProbe = false;
   let settled = false;
@@ -492,7 +495,18 @@ async function putPresignedToOss(
       }
       opts.assertCurrent?.();
       log.warn(`OSS PUT default route unavailable after preferred accelerate timeout host=${hostOf(presigned.putUrl)}; retrying accelerate with full budget host=${hostOf(accelerateUrl)}`);
-      await putBytesToOss(accelerateUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+      const retry = await putWithStallTimeout(
+        accelerateUrl,
+        bodySource,
+        contentType,
+        opts,
+        'full-budget',
+      );
+      if (!retry.ok) {
+        throw retry.timedOut
+          ? new OssPutNetworkUnavailableError('OSS 上传失败（ETIMEDOUT）')
+          : retry.error;
+      }
       commitRouteDecision(() => route.noteAccelerateHealthy(), false);
       log.info(`OSS PUT completed via accelerate host=${hostOf(accelerateUrl)}`);
       return;
