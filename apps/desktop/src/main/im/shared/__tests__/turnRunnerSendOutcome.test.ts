@@ -8811,12 +8811,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
-    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error', 'disposed', 'continued-done-disposed', 'continued-error-disposed'] as const)(
+    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error', 'disposed', 'continued-done-disposed', 'continued-error-disposed', 'continued-done-runtime-close', 'continued-error-runtime-close', 'continued-done-explicit-close', 'continued-error-explicit-close'] as const)(
       'protects local image paths before an in-chat permission (%s)', async (mode) => {
         const h = setupSession(async () => ({ accepted: true }));
         const continued = mode.startsWith('continued');
         const earlyTerminal = mode.startsWith('continued-done') || mode.startsWith('continued-error');
         const errorTerminal = mode.startsWith('continued-error');
+        const runtimeClose = mode.endsWith('-runtime-close');
+        const explicitClose = mode.endsWith('-explicit-close');
         const completed = vi.fn();
         const desktopDecision = deferred<InteractionDecision>();
         if (continued) installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
@@ -8886,8 +8888,11 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
               terminalDelivery = h.emitAsync(errorTerminal
                 ? { type: 'error', data: { message: 'provider failed', isTerminal: true } }
                 : { type: 'done', data: {} });
-              if (mode.endsWith('-disposed')) {
-                await localRunner.disposeOneSession('feishu-session');
+              if (mode.endsWith('-disposed') || explicitClose) {
+                if (explicitClose) {
+                  h.getStatus.mockReturnValue('closed');
+                  emitMakerEvent({ type: 'session:closed', sessionId: h.session.id, session: h.session, reason: 'requested' });
+                } else await localRunner.disposeOneSession('feishu-session');
                 await expect(dispatched.terminal).resolves.toMatchObject({ kind: 'aborted' });
                 conversion.resolve(managed);
                 await terminalDelivery;
@@ -8897,9 +8902,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
                 expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
                 return;
               }
-              await localRunner.runAgentTurn({
-                botContextId: 'tg-bot', userId: '111', userMessageId: '111:13', text: 'next input', attachments: [],
-              });
+              if (runtimeClose) {
+                Object.assign(h.session, { wasClosedByRuntime: () => true });
+                h.getStatus.mockReturnValue('closed');
+                emitMakerEvent({ type: 'session:closed', sessionId: h.session.id, session: h.session, reason: 'unexpected' });
+              } else await localRunner.runAgentTurn({
+                  botContextId: 'tg-bot', userId: '111', userMessageId: '111:13', text: 'next input', attachments: [],
+                });
               expect(nextStream.finalize).not.toHaveBeenCalled();
               expect(completed).not.toHaveBeenCalled();
               expect(h.send).toHaveBeenCalledOnce();
@@ -8941,10 +8950,11 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           }
           if (earlyTerminal) {
             await expect(dispatched.terminal).resolves.toMatchObject({ kind: errorTerminal ? 'error' : 'done' });
-            await waitForAssertion(() => expect(h.send).toHaveBeenCalledTimes(2));
+            if (runtimeClose) expect(localRunner.getMakerSessionById(h.session.id)).toBeNull();
+            else await waitForAssertion(() => expect(h.send).toHaveBeenCalledTimes(2));
             expect(stream.finalize).toHaveBeenCalledBefore(completed);
             expect(dmIm.sendInteractiveCard).toHaveBeenCalledBefore(nextStream.finalize);
-            h.emit({ type: 'done', data: {} });
+            if (!runtimeClose) h.emit({ type: 'done', data: {} });
           }
         } finally {
           await localRunner.disposeAllSessions();
@@ -8953,6 +8963,43 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         }
       },
     );
+
+    it.each(['empty', 'managed', 'local'] as const)('keeps an explicit card for a queued media-only snapshot (%s)', async (mode) => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const queuedPath = '/media/designated-card.png';
+      const queuedUrl = 'xdt-image://designated-card.png';
+      const managed = `![queued](${queuedUrl})`;
+      const local = `![queued](${queuedPath})`;
+      const previousPorts = readImRuntimePorts();
+      const restore = bindImRuntimeFixture({ ...previousPorts,
+        materializeTaskImageText: async (_sessionId, text) => text.replace(local, managed),
+      });
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: queuedPath });
+      mocks.feishuIm.sendInteractiveCard.mockResolvedValueOnce({ messageId: 'media-only-permission' });
+      mocks.buildPermissionCard.mockReturnValue({ title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }] });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: 'fs-bot', userId: 'ou_user', userMessageId: 'explicit-media-input', text: 'preview', attachments: [],
+          outputCardMessageId: 'designated-output',
+        });
+        h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: queuedUrl }) } });
+        if (mode !== 'empty') h.emit({ type: 'text', data: { text: mode === 'local' ? local : managed, isFinal: true } });
+        const permission = h.dispatchInteraction({ kind: 'permission', requestId: 'explicit-media-permission', toolName: 'Read', input: { path: 'report.txt' } });
+        await waitForAssertion(() => expect(mocks.feishuIm.sendInteractiveCard).toHaveBeenCalledOnce());
+        const decide = mocks.registerPendingExternal.mock.calls[0]?.[3];
+        decide({ kind: 'permission', behavior: 'allow' });
+        await permission;
+        h.emit({ type: 'text', data: { text: 'After approval', isFinal: true } });
+        await h.emitAsync({ type: 'done', data: {} });
+        expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+        expect(mocks.feishuIm.patchMarkdownCard).toHaveBeenLastCalledWith('designated-output', 'After approval');
+      } finally {
+        await localRunner.disposeAllSessions();
+        restore();
+        bindImRuntimeFixture(previousPorts);
+      }
+    });
 
     it('presents a migrated shared permission on an attached session without an IM turn', async () => {
       const h = setupAttachedSession(async () => ({ accepted: true }));

@@ -1,4 +1,5 @@
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
+import { localTaskImagePath, taskImageReferences, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 
 import { getImMaker as getMaker, listImProviders, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
@@ -680,6 +681,8 @@ export function createTurnRunner(
         deps.acquirePendingAgentSwitch
       ) return;
       const headTurn = state?.queue[0];
+      if (state?.makerSession === event.session && event.reason === 'unexpected' &&
+          event.session.wasClosedByRuntime?.() === true && headTurn?.terminalFinalizationStarted && headTurn.resolveTerminal !== null) return;
       if (
         state &&
         state.makerSession === event.session &&
@@ -5505,6 +5508,8 @@ export function createTurnRunner(
       `turn done for session=...${(state.makerSession.id ?? '').slice(-8)}, queueDepth=${state.queue.length}`,
     );
     if (finishDeferredDetachIfIdle(state)) return;
+    if (observedCloses.get(state.makerSession) === 'unexpected' &&
+        forgetIfClosedAndIdle(state, 'maker session closed after terminal turn done')) return;
     maybeDispatchNextQueued(state, userId);
   }
 
@@ -5896,11 +5901,27 @@ export function createTurnRunner(
       ? turn.outputCardPrefix + turn.presenter.wholeText()
       : turn.presenter.wholeText();
     const explicitOutputCard = turn.outputCardMessageId !== null;
+    const mediaAbsPaths = [...turn.mediaAbsPaths];
+    const withoutQueuedImages = (body: string): string => {
+      if (mediaAbsPaths.length === 0) return body;
+      const replacements = new Map<string, string>();
+      for (const ref of taskImageReferences(body)) {
+        try {
+          const localPath = localTaskImagePath(ref.url);
+          if (!localPath && !ref.url.startsWith('xdt-image://') && !ref.url.startsWith('cindy-media://')) continue;
+          const absPath = localPath ?? resolveImageUrl(ref.url);
+          if (mediaAbsPaths.includes(absPath)) replacements.set(ref.url, '');
+        } catch {
+        }
+      }
+      return rewriteTaskImageReferences(body, replacements, () => '');
+    };
+    const snapshotBody = withoutQueuedImages(rawBody);
     turn.streamingHandle = null;
     turn.streamingHandlePromise = null;
     delete turn.streamingStartToken;
     turn.presenter.replaceBody('');
-    if (composeOutboundBody(rawBody, true).trim().length > 0) {
+    if (composeOutboundBody(snapshotBody, true).trim().length > 0) {
       turn.outputCardPrefix = '';
       turn.outputCardMessageId = null;
     }
@@ -5911,22 +5932,12 @@ export function createTurnRunner(
         snapshotHandle?.close();
         return;
       }
-      const materializedBody = await materializeTurnLocalImages(state, turn, rawBody);
+      const materializedBody = await materializeTurnLocalImages(state, turn, snapshotBody);
       if (!isCurrent()) {
         snapshotHandle?.close();
         return;
       }
-      const outboundBody = composeOutboundBody(materializedBody ?? rawBody, true, true);
-      const cleanBody = turn.mediaAbsPaths.length === 0 ? outboundBody : transformXdtRefs(outboundBody, {
-        image: (ref) => {
-          const original = outboundBody.slice(ref.start, ref.end);
-          try {
-            return turn.mediaAbsPaths.includes(resolveImageUrl(ref.url)) ? '' : original;
-          } catch {
-            return original;
-          }
-        },
-      });
+      const cleanBody = withoutQueuedImages(composeOutboundBody(materializedBody ?? snapshotBody, true, true));
       const hasCleanBody = cleanBody.trim().length > 0;
       if (hasCleanBody) {
         try {
