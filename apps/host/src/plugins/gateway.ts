@@ -261,16 +261,15 @@ export function createHostPluginGateway(options: GatewayOptions) {
     async answerPluginCall(caller: string, sessionId: string, raw: unknown, guard?: AnswerGuard) {
       guard?.();
       runtime.assertCurrent();
-      let result: unknown;
       try {
-        result = await answer(caller, sessionId, raw, guard);
+        return await answer(caller, sessionId, raw, guard);
       } catch (error) {
         const message = error instanceof Error ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
         throwIpcError('PRECONDITION_FAILED', /^(?:ANSWER_CALL_[A-Z_]+|MCP_APP_SESSION_UNAVAILABLE)$/.test(message) ? message : 'ANSWER_CALL_FAILED');
+      } finally {
+        guard?.();
+        runtime.assertCurrent();
       }
-      guard?.();
-      runtime.assertCurrent();
-      return result;
     },
     releaseCaller: (caller: string) => host.releaseCaller(caller),
     async close() { await host.reset(); custom.resetCustomMcpRegistry(); revisionKey.clear(); },

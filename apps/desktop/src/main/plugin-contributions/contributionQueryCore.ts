@@ -97,7 +97,7 @@ export function createContributionQueryCore(ports: ContributionQueryPorts) {
     }
   });
   async function request<S extends z.ZodTypeAny>(schema: S, route: string,
-    mutation?: { body: unknown; claim(subject: wire.ContributionSubject): void }): Promise<z.infer<S>> {
+    mutation?: { body: unknown; claim(subject: wire.ContributionSubject): void; settleRejection(): void }): Promise<z.infer<S>> {
     ports.assertCurrent();
     const initial = await ports.authorize();
     ports.assertCurrent();
@@ -126,7 +126,10 @@ export function createContributionQueryCore(ports: ContributionQueryPorts) {
     let raw: unknown;
     try { raw = await attempt(initial); }
     catch (error) {
-      ports.assertCurrent();
+      try {
+        if (mutation && error instanceof ServerApiError && [400, 401, 403, 422].includes(error.statusCode))
+          mutation.settleRejection();
+      } finally { ports.assertCurrent(); }
       if (error instanceof RequestNotSentError) throw error.cause;
       if (mutation || !(error instanceof ServerApiError) || error.statusCode !== 401
         || !['TOKEN_EXPIRED', 'UNAUTHORIZED', 'INVALID_TOKEN'].includes(error.code)) throw error;
@@ -214,19 +217,31 @@ export function createContributionQueryCore(ports: ContributionQueryPorts) {
       if (current.reviewStatus === 'cancelled') return confirmed(current);
       if (current.reviewStatus !== 'pending' || !current.actions?.canCancelReview)
         throwIpcError('PRECONDITION_FAILED', 'Review cannot be cancelled');
-      let claimed = false;
+      let claimedMarker: fs.BigIntStats | undefined;
+      let definitivelyRejected = false;
       try {
         const result = await request(wire.cancelledReview, '/plugins/' + segment(id) + '/releases/' + segment(release.releaseId) + '/cancel-review', {
           body: { expectedRelease }, claim(active) {
             if (active.authority !== subject.authority || active.membershipId !== subject.membershipId)
               throwIpcError('OWNER_CHANGED', 'Contribution account changed');
             fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-            try { fs.closeSync(fs.openSync(marker, 'wx', 0o600)); }
+            let fd: number;
+            try { fd = fs.openSync(marker, 'wx', 0o600); }
             catch (error) {
               if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
               throwIpcError('RESULT_UNKNOWN', 'Awaiting confirmation of the previous cancellation');
             }
-            claimed = true;
+            try { claimedMarker = fs.fstatSync(fd, { bigint: true }); }
+            finally { fs.closeSync(fd); }
+          },
+          settleRejection() {
+            definitivelyRejected = true;
+            if (!claimedMarker) return;
+            ports.assertWritableInstance();
+            const named = fs.lstatSync(marker, { bigint: true, throwIfNoEntry: false });
+            if (named?.isFile() && named.ino !== 0n && named.dev === claimedMarker.dev &&
+              named.ino === claimedMarker.ino && named.birthtimeNs === claimedMarker.birthtimeNs)
+              fs.rmSync(marker, { force: true });
           },
         });
         ports.assertCurrent();
@@ -235,12 +250,7 @@ export function createContributionQueryCore(ports: ContributionQueryPorts) {
         return confirmed(result.submission);
       } catch (error) {
         ports.assertCurrent();
-        if (!claimed) throw error;
-        if (error instanceof ServerApiError && [400, 401, 403, 422].includes(error.statusCode)) {
-          ports.assertWritableInstance();
-          fs.rmSync(marker, { force: true });
-          throw error;
-        }
+        if (!claimedMarker || definitivelyRejected) throw error;
         const latest = await findRelease(id, release);
         ports.assertCurrent();
         if (latest.subject.authority !== subject.authority || latest.subject.membershipId !== subject.membershipId)

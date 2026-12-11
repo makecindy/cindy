@@ -24,7 +24,7 @@ it('merges two processes marking fifty independent review decisions each', async
       list:async()=>({plugins:ids.map(pluginId=>({pluginId})),nextCursor:null}),
       detail:async()=>({history:{events:[{type:'disabled',at:'now',eventId:'event'}]}})};
     const core=createReviewReadStateCore({publicApi:()=>api, ownerKey:()=>'A', assertOwner:()=>{},
-      file:()=>file, passive:()=>false, organizationOwner:()=>null});
+      file:()=>file, passive:()=>false, organizationScope:()=>null});
     for(const update of await core.reviewUpdates()) await core.markReviewRead(update.pluginId, update.key);
     if(process.env.CINDY_TEST_SLOW_FS==='1'){
       const delays=globalThis[Symbol.for('cindy.testSlowFs')]?.first;
@@ -53,7 +53,7 @@ it('uses the same organization decisions for refresh and mark, and rejects a sta
   const core = createReviewReadStateCore({
     publicApi: () => ({ owner } as never), ownerKey: () => owner, assertOwner: original => {
       if (owner !== original) throw Error('owner changed');
-    }, file, passive: () => false, organizationOwner: () => owner, serverStatus: () => undefined,
+    }, file, passive: () => false, organizationScope: () => ({ id: 'team', lease: owner }), serverStatus: () => undefined,
     teamApi: () => ({
       changes: async () => ({ changedAt: 'now', eventCount: 1, readUpdatedAt: null }),
       listPages: async () => ({ plugins: [{ id: 'team', latestReviewEvent: { id: 'e', kind: 'approved', at: 'now' } }], nextCursor: null }),
@@ -79,7 +79,7 @@ it('isolates pending replies, cached reads and local markers across organization
   const fetched: string[] = [], pushed: string[] = [];
   const core = createReviewReadStateCore({
     ownerKey: () => 'account', assertOwner() {}, publicApi: () => ({owner:'account'} as never),
-    file: () => path.join(root, 'markers'), passive: () => false, organizationOwner: () => org, serverStatus: () => undefined,
+    file: () => path.join(root, 'markers'), passive: () => false, organizationScope: () => ({ id: org, lease: org }), serverStatus: () => undefined,
     teamApi() {
       const original = org;
       return {

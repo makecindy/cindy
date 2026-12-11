@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -89,6 +89,79 @@ it('checks the writer after credential preparation and reconciles an uncertain c
     server.closeAllConnections();
     server.close();
     await closed;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { status: 400, retired: true, superseded: false, canRetry: true },
+  { status: 401, retired: true, superseded: false, canRetry: true },
+  { status: 403, retired: true, superseded: false, canRetry: true },
+  { status: 422, retired: true, superseded: false, canRetry: true },
+  { status: 422, retired: false, superseded: false, canRetry: true },
+  { status: 422, retired: true, superseded: true, canRetry: false },
+  { status: 500, retired: true, superseded: false, canRetry: false },
+])('settles a cancellation (HTTP $status, retired: $retired, superseded: $superseded) with retry allowed: $canRetry', async ({ status, retired, superseded, canRetry }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cancel-settlement-'));
+  const now = '2026-01-01T00:00:00.000Z';
+  const release = { releaseId: 'release', sha256: 'a'.repeat(64), revision: now };
+  const subject = { authority: 'https://fixture.invalid', membershipId: 'actor' };
+  const submission = {
+    submissionId: 's', releaseId: release.releaseId, version: '1', submittedAt: now,
+    publishSource: 'community_upload', source: null,
+    revision: { releaseId: release.releaseId, sha256: release.sha256, displayUpdatedAt: now },
+    revisionState: 'current', reviewStatus: 'pending', decidedAt: null, reason: null, actions: { canCancelReview: true },
+  };
+  let generation = 0, posts = 0, reads = 0;
+  let markersAtDispatch: string[] = [];
+  let replacedMarker = false;
+  const create = () => {
+    const original = generation;
+    return createContributionQueryCore({
+      assertCurrent() { if (generation !== original) throw Error('retired'); },
+      assertWritableInstance() {},
+      installation: () => ({ state: 'missing' }), intentDirectory: () => root,
+      authorize: async () => ({ subject, token: 'fixture', baseUrl: subject.authority }),
+      clientVersion: 'fixture', transport: transport(async (_url, init) => {
+        const envelope = { subject, queriedAt: now, pluginId: 'plugin' };
+        if (init?.method !== 'POST') {
+          reads++;
+          return Response.json({ ...envelope, releases: [submission], nextCursor: null });
+        }
+        if (++posts === 1) {
+          if (retired) generation++;
+          markersAtDispatch = await readdir(root);
+          if (superseded) {
+            const marker = path.join(root, markersAtDispatch[0]);
+            const replacement = path.join(root, 'new-cancellation');
+            await writeFile(replacement, '', { flag: 'wx' });
+            await rm(marker);
+            await rename(replacement, marker);
+            replacedMarker = true;
+          }
+          return Response.json({}, { status });
+        }
+        return Response.json({ ...envelope, submission: { ...submission, reviewStatus: 'cancelled' } });
+      }),
+    });
+  };
+  try {
+    const cancel = create().cancelPluginReview('plugin', release);
+    if (retired) await expect(cancel).rejects.toThrow('retired');
+    else await expect(cancel).rejects.toMatchObject({ name: 'ServerApiError', statusCode: status });
+    expect(posts).toBe(1);
+    expect(reads).toBe(1);
+    expect(markersAtDispatch).toHaveLength(1);
+    expect(replacedMarker).toBe(superseded);
+    expect(await readdir(root)).toEqual(canRetry ? [] : markersAtDispatch);
+    if (canRetry) {
+      expect((await create().cancelPluginReview('plugin', release)).reviewStatus).toBe('cancelled');
+      expect(posts).toBe(2);
+    } else {
+      await expect(create().cancelPluginReview('plugin', release)).rejects.toThrow('RESULT_UNKNOWN');
+      expect(posts).toBe(1);
+    }
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { ServerApiError } from '../serverApiClient.desktop.js';
-import { createPluginAuthorApi, pluginAuthorOwnerKey } from '../plugin-author/host.js';
+import { createPluginAuthorApi, pluginAuthorOrganizationScope } from '../plugin-author/host.js';
 import { ContributionApi } from './api.js';
 import { assertContributionOwner, contributionAccountKey, contributionOwnerKey } from './prepared.js';
 import { createReviewReadStateCore } from './reviewReadStateCore.js';
@@ -12,7 +12,7 @@ export const { reviewUpdates, organizationReviewUpdates, markReviewRead } = crea
   teamApi: createPluginAuthorApi,
   ownerKey: contributionOwnerKey,
   assertOwner: assertContributionOwner,
-  organizationOwner: pluginAuthorOwnerKey,
+  organizationScope: pluginAuthorOrganizationScope,
   passive: isPassiveSharedUserDataInstance,
   serverStatus: error => error instanceof ServerApiError ? error.statusCode : undefined,
   file() {

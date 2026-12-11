@@ -44,7 +44,7 @@ export interface ReviewReadPorts {
   assertOwner(owner: string): void;
   publicApi(): PublicApi;
   teamApi(): TeamApi;
-  organizationOwner(): string | null;
+  organizationScope(): { id: string; lease: string } | null;
   passive(): boolean;
   file(): string;
   serverStatus(error: unknown): number | undefined;
@@ -55,17 +55,18 @@ export function createReviewReadStateCore(ports: ReviewReadPorts) {
   let team: { key: string; core: ReturnType<typeof createScopedReviews> } | undefined;
   function organizationReviews() {
     const account = ports.ownerKey();
-    const organization = ports.organizationOwner();
-    const key = JSON.stringify([account, organization]);
+    const organization = ports.organizationScope();
+    const lease = organization?.lease ?? null;
+    const key = JSON.stringify([account, lease]);
     if (team?.key !== key) {
       const check = (owner: string) => {
         ports.assertOwner(owner);
-        if (team?.core !== core || owner !== account || ports.organizationOwner() !== organization)
+        if (team?.core !== core || owner !== account || (ports.organizationScope()?.lease ?? null) !== lease)
           throwIpcError('OWNER_CHANGED', 'Review organization changed');
       };
       const core = createScopedReviews({ ...ports, assertOwner: check, file: () => {
         check(account);
-        return ports.file() + '.org-' + crypto.createHash('sha256').update(JSON.stringify(organization)).digest('hex');
+        return ports.file() + '.org-' + crypto.createHash('sha256').update(JSON.stringify(organization?.id ?? null)).digest('hex');
       } });
       team = { key, core };
     }
@@ -92,8 +93,8 @@ function createScopedReviews(ports: ReviewReadPorts) {
   const readSchema = z.object({ version: z.literal(1), read: z.record(z.string(), z.string()) });
   const organization = createOrganizationReviewUpdates({
     api: createPluginAuthorApi, ownerKey: () => {
-      const organization = ports.organizationOwner();
-      return organization && JSON.stringify([ports.ownerKey(), organization]);
+      const organization = ports.organizationScope();
+      return organization && JSON.stringify([ports.ownerKey(), organization.lease]);
     }
   });
 

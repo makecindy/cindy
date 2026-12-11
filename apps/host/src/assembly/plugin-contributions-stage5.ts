@@ -37,7 +37,7 @@ export function createPluginContributionsStage5(ports: PluginContributionPorts) 
     const { key, check } = capture();
     if (reviews?.key !== key) {
       const review = ports.reviews(check);
-      reviews = { key, core: createReviewReadStateCore({ ...review, organizationOwner() { check(); return review.organizationOwner(); }, assertOwner(owner) { check(); review.assertOwner(owner); } }) };
+      reviews = { key, core: createReviewReadStateCore({ ...review, organizationScope() { check(); return review.organizationScope(); }, assertOwner(owner) { check(); review.assertOwner(owner); } }) };
     }
     return reviews.core;
   }

@@ -34,6 +34,8 @@ import { heldCredentialError, holdCredentialFetch } from './agent/held-credentia
 import { createLiziMcpProviders } from '@cindy/mcps';
 import { buildGhostHostCapabilities } from '@cindy/plugin-protocol';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
+import { extractIpcError } from '../../desktop/src/shared/ipcError.ts';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import { listInstalledPlugins } from './plugins.mjs';
@@ -241,6 +243,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
 test('page tools accept a null task without changing task-bound context', async t => {
   let runPageTool;
   let held = false;
+  let answerStep;
   let completeTool = async () => ({ ok: true, result: { content: [{ type: 'text', text: 'delivered' }] } });
   const contexts = [], restored = [];
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
@@ -253,7 +256,8 @@ test('page tools accept a null task without changing task-bound context', async 
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
     createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
-    createAnswerPluginCall: () => ({ call: async () => ({}) }),
+    createAnswerPluginCall: ports => ({ call: () => answerStep(ports) }),
+    extractIpcError, throwIpcError,
     createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
@@ -269,7 +273,7 @@ test('page tools accept a null task without changing task-bound context', async 
   const localRequire = createRequire(import.meta.url), gatewayModule = { exports: {} };
   new Function('require', 'module', 'exports', built.outputFiles[0].text)(
     name => name.startsWith('node:') ? localRequire(name) : boundaries, gatewayModule, gatewayModule.exports);
-  gatewayModule.exports.createHostPluginGateway({
+  const gateway = gatewayModule.exports.createHostPluginGateway({
     runtime: {
       current: () => true,
       assertCurrent() {},
@@ -306,6 +310,26 @@ test('page tools accept a null task without changing task-bound context', async 
       {}, new AbortController().signal);
     assert.equal(result.isError, true);
     assert.deepEqual(JSON.parse(result.content[0].text), interrupted);
+  });
+
+  await t.test('answer tool failures preserve a retired profile lease without forwarding plugin errors', async () => {
+    let generation = 0;
+    const guard = () => {
+      if (generation !== 0) throwIpcError('PRECONDITION_FAILED', 'Plugin profile changed');
+    };
+    answerStep = async () => { throw new Error('fixture private plugin error'); };
+    await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] ANSWER_CALL_FAILED',
+    });
+    answerStep = async ports => {
+      await Promise.resolve();
+      generation += 2;
+      await ports.assertSession(session.id);
+      assert.fail('the stale guard must abort the call');
+    };
+    await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] Plugin profile changed',
+    });
   });
 });
 
