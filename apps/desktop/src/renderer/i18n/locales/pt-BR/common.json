@@ -27721,6 +27721,8 @@
       "unavailable": "Sem conexão, ou este modelo não pode ser escolhido agora",
       "limited": "Sem cota",
       "limitedUntil": "Sem cota até {{reset}}",
+      "belowReserve": "Atingiu a reserva mínima de cota",
+      "belowReservePercent": "Atingiu a reserva mínima de cota de {{percent}}%",
       "tight": "A cota de 5 horas está quase cheia, por isso é ignorada por agora",
       "cheapest": "Menor preço de tabela",
       "cheapestFree": "Ainda há cota de assinatura, sem custo adicional",
@@ -27751,6 +27753,14 @@
       "autoSwitch": {
         "title": "Trocar de fonte automaticamente quando uma falhar",
         "hint": "Quando a fonte que esta rota está usando falhar, trocar para a próxima utilizável e anotar isso abaixo daquela rodada. Desligado, a troca só é oferecida no erro."
+      },
+      "reservePercent": {
+        "title": "Reserva mínima de cota",
+        "hint": "Não afeta fontes pagas por uso",
+        "off": "Sem reserva (0%)",
+        "option": "Reservar {{percent}}%",
+        "optionRecommended": "Reservar {{percent}}% (Recomendado)",
+        "summary": "Reserva ≥{{percent}}%"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",

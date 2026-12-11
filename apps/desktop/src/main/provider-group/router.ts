@@ -400,7 +400,13 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           weight: r.member.weight,
           urgency: schedule ? schedule.urgency : quota.urgency,
           fiveHourTight: schedule ? schedule.fiveHourTight : quota.fiveHourTight,
-          ...(schedule ? {} : { fiveHourLeft: quota.fiveHourLeft, ...('quotaSpent' in quota && quota.quotaSpent ? { quotaSpent: true } : {}) }),
+          ...(schedule
+            ? (schedule.minWindowLeft !== undefined ? { minWindowLeft: schedule.minWindowLeft } : {})
+            : {
+                fiveHourLeft: quota.fiveHourLeft,
+                ...(quota.minWindowLeft !== undefined ? { minWindowLeft: quota.minWindowLeft } : {}),
+                ...('quotaSpent' in quota && quota.quotaSpent ? { quotaSpent: true } : {}),
+              }),
           headroom: schedule ? (schedule.headroom ?? null) : quota.headroom,
         };
       });

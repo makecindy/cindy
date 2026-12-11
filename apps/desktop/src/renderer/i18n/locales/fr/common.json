@@ -27720,6 +27720,8 @@
       "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
       "limited": "Quota épuisé",
       "limitedUntil": "Quota épuisé jusqu'au {{reset}}",
+      "belowReserve": "Réserve minimale de quota atteinte",
+      "belowReservePercent": "Réserve minimale de quota de {{percent}}% atteinte",
       "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
       "cheapest": "Prix affiché le plus bas",
       "cheapestFree": "Il reste du quota d'abonnement, sans coût supplémentaire",
@@ -27750,6 +27752,14 @@
       "autoSwitch": {
         "title": "Changer de source automatiquement en cas d’échec",
         "hint": "Quand la source utilisée par cette route échoue, passer à la suivante utilisable et le noter sous ce tour. Désactivé, le changement est seulement proposé sur l’erreur."
+      },
+      "reservePercent": {
+        "title": "Réserve minimale de quota",
+        "hint": "Ne s’applique pas aux sources à l’usage",
+        "off": "Aucune réserve (0%)",
+        "option": "Réserver {{percent}}%",
+        "optionRecommended": "Réserver {{percent}}% (Recommandé)",
+        "summary": "Réserve ≥{{percent}}%"
       },
       "newRoute": "Nouvelle route",
       "newRouteName": "Nouvelle route",

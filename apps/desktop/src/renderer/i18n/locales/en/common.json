@@ -27395,6 +27395,8 @@
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
       "limitedUntil": "Out of quota until {{reset}}",
+      "belowReserve": "Reached the minimum quota reserve",
+      "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "cheapest": "Lowest listed price",
       "cheapestFree": "Subscription quota left, no extra cost",
@@ -27425,6 +27427,14 @@
       "autoSwitch": {
         "title": "Switch sources automatically when one fails",
         "hint": "When the source this route is using fails, switch to the next usable one and note it under that turn. When off, a switch is only offered on the error."
+      },
+      "reservePercent": {
+        "title": "Minimum quota reserve",
+        "hint": "Pay-as-you-go sources are not affected",
+        "off": "No reserve (0%)",
+        "option": "Reserve {{percent}}%",
+        "optionRecommended": "Reserve {{percent}}% (Recommended)",
+        "summary": "Reserve ≥{{percent}}%"
       },
       "newRoute": "New route",
       "newRouteName": "New route",

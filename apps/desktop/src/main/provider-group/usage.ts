@@ -39,6 +39,12 @@ function fiveHourLeft(usedPercent: number | undefined, resetAtMs: number | null,
   return Math.max(0, Math.min(100, 100 - usedPercent));
 }
 
+function liveWindowLeft(usedPercent: number | undefined, resetAtMs: number | null, now: number): number | null {
+  if (usedPercent === undefined || !Number.isFinite(usedPercent)) return null;
+  if (resetAtMs !== null && resetAtMs <= now) return null;
+  return Math.max(0, Math.min(100, 100 - usedPercent));
+}
+
 function tightestLeft(values: readonly (number | null)[]): number | null {
   const known = values.filter((value): value is number => value !== null);
   return known.length > 0 ? Math.min(...known) : null;
@@ -122,11 +128,13 @@ export function quotaWindowsScheduleState(windows: readonly ProviderGroupMemberQ
   const full = live.filter((w) => w.usedPercent >= 100);
   const long = live.filter((w) => w.windowMs > FIVE_HOURS_MS);
   const paced = long.length > 0 ? long : live;
+  const minWindowLeft = tightestLeft(live.map((w) => liveWindowLeft(w.usedPercent, w.resetAtMs, now)));
   return {
     limited: full.length > 0,
     resetAtMs: full.length > 0 && full.every((w) => w.resetAtMs !== null) ? Math.max(...full.map((w) => w.resetAtMs!)) : null,
     fiveHourTight: live.some((w) => w.windowMs <= FIVE_HOURS_MS && fiveHourTight(w.usedPercent, w.resetAtMs, now)),
     fiveHourLeft: tightestLeft(live.filter((w) => w.windowMs <= FIVE_HOURS_MS).map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
+    ...(minWindowLeft !== null ? { minWindowLeft } : {}),
     ...paceState(paced.length > 0 ? paced : null, now),
   };
 }
@@ -239,12 +247,15 @@ function codexUsageState(
   const paced = long.length > 0 ? long : timed;
   const tight = timed.some((w) => w.windowMinutes! * 60_000 <= FIVE_HOURS_MS
     && fiveHourTight(w.usedPercent, w.resetsAt ? w.resetsAt * 1000 : null, now));
+  const minWindowLeft = tightestLeft(windows.map((w) =>
+    liveWindowLeft(w.usedPercent, w.resetsAt ? w.resetsAt * 1000 : null, now)));
   return {
     ...(snapshot.nativeAccountPool ? { limited: false, resetAtMs: null } : limit),
     ...(snapshot.nativeAccountPool && limit?.limited === true ? { quotaSpent: true as const } : {}),
     fiveHourTight: tight,
     fiveHourLeft: tightestLeft(timed.filter((w) => w.windowMinutes! * 60_000 <= FIVE_HOURS_MS)
       .map((w) => fiveHourLeft(w.usedPercent, w.resetsAt ? w.resetsAt * 1000 : null, now))),
+    ...(minWindowLeft !== null ? { minWindowLeft } : {}),
     ...paceState(paced.length > 0 && paced.every(current)
       ? paced.map((w) => ({
         usedPercent: w.usedPercent!, resetAtMs: w.resetsAt ? w.resetsAt * 1000 : null, windowMs: w.windowMinutes! * 60_000,
@@ -376,7 +387,12 @@ export function providerGroupMemberUsageState(
           resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
         ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
       ], now);
-      if (!limit.limited) return { ...quotaWindowsScheduleState(account.windows, now), ...limit };
+      if (!limit.limited) {
+        const accountState = quotaWindowsScheduleState(account.windows, now);
+        const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
+        const minWindowLeft = tightestLeft([accountState.minWindowLeft ?? null, scopedLeft]);
+        return { ...accountState, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit };
+      }
       if (limit.resetAtMs !== null) nextReset = Math.min(nextReset ?? limit.resetAtMs, limit.resetAtMs);
     }
     return { ...state, limited: true, resetAtMs: nextReset };
@@ -423,11 +439,17 @@ export function providerGroupUsageState(raw: unknown, model: string | null | und
   const scoped = matchScopedWindowForModel(snapshot?.scoped, model);
   const scopedWeek = current(scoped);
   const fiveHour = snapshot?.fiveHour;
+  const minWindowLeft = tightestLeft([
+    fiveHour ? liveWindowLeft(fiveHour.utilization, fiveHour.resetsAt ? fiveHour.resetsAt * 1000 : null, now) : null,
+    sevenDay ? liveWindowLeft(sevenDay.utilization, sevenDay.resetsAt ? sevenDay.resetsAt * 1000 : null, now) : null,
+    scopedWeek ? liveWindowLeft(scopedWeek.utilization, scopedWeek.resetsAt ? scopedWeek.resetsAt * 1000 : null, now) : null,
+  ]);
   return {
     limited: limit?.limited ?? false,
     resetAtMs: limit?.resetAtMs ?? null,
     fiveHourTight: fiveHour ? fiveHourTight(fiveHour.utilization, fiveHour.resetsAt ? fiveHour.resetsAt * 1000 : null, now) : false,
     fiveHourLeft: fiveHour ? fiveHourLeft(fiveHour.utilization, fiveHour.resetsAt ? fiveHour.resetsAt * 1000 : null, now) : null,
+    ...(minWindowLeft !== null ? { minWindowLeft } : {}),
     ...paceState(sevenDay && (!scoped || scopedWeek)
       ? [sevenDay, ...(scopedWeek ? [scopedWeek] : [])].map((w) => ({
         usedPercent: w.utilization, resetAtMs: w.resetsAt ? w.resetsAt * 1000 : null, windowMs: WEEK_MS,

@@ -174,6 +174,8 @@
       "off": "Nonaktif di rute ini",
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih sekarang",
       "limited": "Kuota habis",
+      "belowReserve": "Mencapai cadangan kuota minimum",
+      "belowReservePercent": "Mencapai cadangan kuota minimum {{percent}}%",
       "tight": "Kuota 5 jam hampir penuh, jadi untuk sementara dilewati",
       "noVision": "Pesan berisi gambar, dan model ini tidak bisa melihat gambar",
       "expiringQuota": "Sisa kuota {{left}}%, direset {{reset}}; pakai ini dulu",

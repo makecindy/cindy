@@ -244,7 +244,10 @@ export async function computeModelGroupSwitchOffer(
     needsImage,
   });
   const usablePick = (pick: ReturnType<typeof pickFrom>) =>
-    pick.index !== null && !('limitedUntilMs' in pick.trace[pick.index]) ? pick : null;
+    pick.index !== null
+      && !('limitedUntilMs' in pick.trace[pick.index])
+      && pick.trace[pick.index].why !== 'belowReserve'
+      ? pick : null;
   const isSameEngine = (
     a: { agentKind: ModelGroupAgentKind; providerId: string },
     b: { agentKind: ModelGroupAgentKind; providerId: string },

@@ -27239,6 +27239,8 @@
       "unavailable": "没有连接，或这个模型现在不可选",
       "limited": "配额用完了",
       "limitedUntil": "配额用完了，{{reset}} 恢复",
+      "belowReserve": "已触及最低保留配额",
+      "belowReservePercent": "已触及最低保留配额 {{percent}}%",
       "tight": "5 小时配额快满了，先不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅还有配额，不另外花钱",
@@ -27269,6 +27271,14 @@
       "autoSwitch": {
         "title": "出问题时自动换来源",
         "hint": "这条路由正在用的来源出问题时，自动换到下一个能用的来源，并在那一轮下面写明。关掉后只在出错时提议换来源。"
+      },
+      "reservePercent": {
+        "title": "最低保留配额",
+        "hint": "按量付费不受影响",
+        "off": "不保留 (0%)",
+        "option": "保留 {{percent}}%",
+        "optionRecommended": "保留 {{percent}}%（推荐）",
+        "summary": "保留 ≥{{percent}}%"
       },
       "newRoute": "新建路由",
       "newRouteName": "新路由",

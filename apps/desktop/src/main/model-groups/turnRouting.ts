@@ -16,9 +16,12 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupTraceWhy,
 } from '../../shared/modelGroups.js';
 import {
+  candidateReservePercent,
   pickModelGroupCandidate,
+  quotaBelowReserve,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
   type ModelGroupPick,
@@ -90,11 +93,20 @@ export interface ModelGroupTurnDecisionSwitch {
   crossLocation: boolean;
   crossAccount?: boolean;
   requiresHandoffForWindow?: boolean;
+  currentBelowReserve?: true;
+}
+
+export interface ModelGroupTurnDecisionBlock {
+  action: 'block';
+  reason: 'below-reserve';
+  groupName: string;
+  reasons: ModelGroupTraceWhy[];
 }
 
 export type ModelGroupTurnDecision =
   | ModelGroupTurnDecisionKeep
-  | ModelGroupTurnDecisionSwitch;
+  | ModelGroupTurnDecisionSwitch
+  | ModelGroupTurnDecisionBlock;
 
 export interface ModelGroupStatefulPickInput {
   selection: ModelGroupSelection;
@@ -126,6 +138,10 @@ export interface ModelGroupTurnRoutingDeps {
 function isLimitedInTrace(traceEntry: { state: string; why: string; limitedUntilMs?: number | null } | undefined): boolean {
   if (!traceEntry) return false;
   return traceEntry.why === 'limited' || ('limitedUntilMs' in traceEntry && traceEntry.limitedUntilMs !== undefined);
+}
+
+function isBelowReserveInTrace(traceEntry: { state: string; why: string } | undefined): boolean {
+  return traceEntry?.state === 'skipped' && traceEntry.why === 'belowReserve';
 }
 
 export async function evaluateModelGroupBeforeSend(
@@ -213,10 +229,15 @@ export async function evaluateModelGroupBeforeSend(
 
   const hoursRedirected = target.via.some((e) => e.type === 'hours');
   const currentInRoute = currentIdx >= 0;
+  const currentReservePercent = currentCandidate ? candidateReservePercent(route, currentCandidate) : 0;
+  const currentBelowReserve = currentInRoute && (
+    isBelowReserveInTrace(currentTrace)
+    || quotaBelowReserve(currentFact?.windows, currentFact?.inner, currentReservePercent, now).hit
+  );
   const currentUnavailable = turn.forceCurrentUnavailable === true
     ? true
     : currentInRoute
-      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace))
+      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace) || currentBelowReserve)
       : !hoursRedirected;
 
   const triggerUnavailable = autoSwitchOn && currentUnavailable;
@@ -225,7 +246,8 @@ export async function evaluateModelGroupBeforeSend(
     !c.off
     && facts[idx]?.available === true
     && facts[idx]?.acceptsImage === true
-    && !isLimitedInTrace(fullPick.trace[idx]),
+    && !isLimitedInTrace(fullPick.trace[idx])
+    && !isBelowReserveInTrace(fullPick.trace[idx]),
   );
   const triggerImage = turn.hasImages === true
     && currentFact?.acceptsImage === false
@@ -258,7 +280,10 @@ export async function evaluateModelGroupBeforeSend(
     : 0;
 
   const usablePick = (pick: ReturnType<typeof pickModelGroupCandidate>) =>
-    pick.index !== null && !('limitedUntilMs' in pick.trace[pick.index]) ? pick : null;
+    pick.index !== null
+      && !('limitedUntilMs' in pick.trace[pick.index])
+      && !isBelowReserveInTrace(pick.trace[pick.index])
+      ? pick : null;
 
   const makeFilteredRoute = (predicate: (c: ModelGroupCandidate, index: number) => boolean): ModelGroupRoute => ({
     ...route,
@@ -321,6 +346,20 @@ export async function evaluateModelGroupBeforeSend(
       crossLocation,
       ...(crossAccount ? { crossAccount: true } : {}),
       ...(requiresHandoffForWindow ? { requiresHandoffForWindow: true } : {}),
+      ...(currentBelowReserve ? { currentBelowReserve: true as const } : {}),
+    };
+  };
+
+  const blockBelowReserve = (): ModelGroupTurnDecisionBlock => {
+    const skipped = [...new Set(fullPick.trace.filter((entry) => entry.state === 'skipped').map((entry) => entry.why))];
+    const reasons: ModelGroupTraceWhy[] = skipped.includes('belowReserve')
+      ? skipped
+      : ['belowReserve', ...skipped];
+    return {
+      action: 'block',
+      reason: 'below-reserve',
+      groupName: target.groupName,
+      reasons,
     };
   };
 
@@ -337,7 +376,11 @@ export async function evaluateModelGroupBeforeSend(
     });
     const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) => {
       const candidate = route.candidates[idx];
-      return !candidate.off && fact.available && fact.acceptsImage === true
+      return !candidate.off
+        && fact.available
+        && fact.acceptsImage === true
+        && !isBelowReserveInTrace(fullPick.trace[idx])
+        && !quotaBelowReserve(fact.windows, fact.inner, candidateReservePercent(route, candidate), now).hit
         && (!isLimitedInTrace(fullPick.trace[idx]) || (fact.credits === true && candidate.allowCredits === true));
     });
     const pickInput: ModelGroupStatefulPickInput = {
@@ -355,13 +398,17 @@ export async function evaluateModelGroupBeforeSend(
       : null;
     const selected = stateful && stateful.pick.index !== null ? stateful.pick.trace[stateful.pick.index] : undefined;
     if (!stateful || !selected || ('limitedUntilMs' in selected && selected.why !== 'creditsFallback')) {
-      return { action: 'keep', reason: 'no-alternative' };
+      return currentBelowReserve ? blockBelowReserve() : { action: 'keep', reason: 'no-alternative' };
     }
     const traceSourceName = currentTrace?.sourceName;
     return switchTo('source-disabled', stateful.pick, {
       fromSource: traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
       ...(stateful.decisionId ? { decisionId: stateful.decisionId } : {}),
     });
+  }
+
+  if (currentBelowReserve && !autoSwitchOn) {
+    return blockBelowReserve();
   }
 
   if (!triggerUnavailable && !triggerImage && !cacheExpired) {
@@ -428,6 +475,7 @@ export async function evaluateModelGroupBeforeSend(
   }
 
   if (!picked || picked.index === null) {
+    if (currentBelowReserve) return blockBelowReserve();
     return { action: 'keep', reason: 'no-alternative' };
   }
   return switchTo(cause, picked);

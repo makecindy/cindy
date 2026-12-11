@@ -2500,6 +2500,7 @@ export async function readSubscriptionPoolUsage(
         urgency: usage.urgency,
         fiveHourTight: usage.fiveHourTight,
         fiveHourLeft: usage.fiveHourLeft,
+        ...(usage.minWindowLeft !== undefined ? { minWindowLeft: usage.minWindowLeft } : {}),
         headroom: usage.headroom,
       }];
     });
@@ -3173,6 +3174,7 @@ export async function acquireSubscriptionAccount(
         urgency: usage.urgency,
         fiveHourTight: usage.fiveHourTight,
         fiveHourLeft: usage.fiveHourLeft,
+        ...(usage.minWindowLeft !== undefined ? { minWindowLeft: usage.minWindowLeft } : {}),
         headroom: usage.headroom,
       };
     });
@@ -3228,6 +3230,7 @@ export async function acquireSubscriptionAccount(
         full: !pinned && routeMembersFull(eligible, grouped),
         urgency: next?.urgency ?? null, fiveHourTight: next ? fiveHourTightFor(next) : false,
         headroom: next?.headroom ?? null,
+        ...(next?.minWindowLeft !== undefined ? { minWindowLeft: next.minWindowLeft } : {}),
       });
       return { scheduling: true as const };
     }

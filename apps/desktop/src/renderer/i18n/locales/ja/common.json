@@ -27240,6 +27240,8 @@
       "unavailable": "未接続、またはこのモデルは今選べません",
       "limited": "クォータを使い切りました",
       "limitedUntil": "クォータを使い切りました。{{reset}} に回復",
+      "belowReserve": "最低保留クォータに達しました",
+      "belowReservePercent": "最低保留クォータ（{{percent}}%）に達しました",
       "tight": "5 時間のクォータがほぼ上限のため、今は使いません",
       "cheapest": "定価が最も安い",
       "cheapestFree": "サブスクリプションのクォータが残っており、追加費用なし",
@@ -27270,6 +27272,14 @@
       "autoSwitch": {
         "title": "問題が起きたらソースを自動で切り替える",
         "hint": "このルートで使用中のソースに問題が起きたら、次に使えるソースへ自動で切り替え、そのターンの下に記録します。オフにすると、エラー時に切り替えを提案するだけです。"
+      },
+      "reservePercent": {
+        "title": "最低保留クォータ",
+        "hint": "従量課金ソースには適用されません",
+        "off": "設定しない (0%)",
+        "option": "{{percent}}% を残す",
+        "optionRecommended": "{{percent}}% を残す（推奨）",
+        "summary": "クォータ ≥{{percent}}% 維持"
       },
       "newRoute": "ルートを作成",
       "newRouteName": "新しいルート",

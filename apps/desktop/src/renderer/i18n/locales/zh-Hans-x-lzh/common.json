@@ -27240,6 +27240,8 @@
       "unavailable": "未连线，或此模型今不可择",
       "limited": "限额已尽",
       "limitedUntil": "限额已尽，{{reset}} 复",
+      "belowReserve": "已及最低留额",
+      "belowReservePercent": "已及最低留额 {{percent}}%",
       "tight": "五小时限额将满，姑不用",
       "cheapest": "标价最低",
       "cheapestFree": "订阅尚有限额，不另费钱",
@@ -27270,6 +27272,14 @@
       "autoSwitch": {
         "title": "遇阻自换源",
         "hint": "此路所用之源有阻，则自换次一可用者，并于该轮下书明。关之，则仅于出错时提议换源。"
+      },
+      "reservePercent": {
+        "title": "最低留额",
+        "hint": "按量计费者不在此限",
+        "off": "不留 (0%)",
+        "option": "留 {{percent}}%",
+        "optionRecommended": "留 {{percent}}%（荐）",
+        "summary": "留 ≥{{percent}}%"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",

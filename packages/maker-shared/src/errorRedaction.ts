@@ -677,7 +677,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
-const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
 
 export function formatUnavailableModelGroup(name: string, reasons: string[]): string {
   return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });

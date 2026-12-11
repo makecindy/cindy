@@ -27358,6 +27358,8 @@
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih saat ini",
       "limited": "Kuota habis",
       "limitedUntil": "Kuota habis, pulih {{reset}}",
+      "belowReserve": "Mencapai cadangan kuota minimum",
+      "belowReservePercent": "Mencapai cadangan kuota minimum {{percent}}%",
       "tight": "Kuota 5 jam hampir penuh, jadi dilewati dulu",
       "cheapest": "Harga terdaftar terendah",
       "cheapestFree": "Langganan masih punya kuota, tanpa biaya tambahan",
@@ -27388,6 +27390,14 @@
       "autoSwitch": {
         "title": "Ganti sumber otomatis saat salah satu gagal",
         "hint": "Saat sumber yang sedang dipakai mode ini gagal, beralih ke sumber berikutnya yang bisa dipakai dan mencatatnya di giliran itu. Jika mati, peralihan hanya ditawarkan saat galat."
+      },
+      "reservePercent": {
+        "title": "Cadangan kuota minimum",
+        "hint": "Tidak memengaruhi sumber bayar sesuai pemakaian",
+        "off": "Tanpa cadangan (0%)",
+        "option": "Cadangkan {{percent}}%",
+        "optionRecommended": "Cadangkan {{percent}}% (Disarankan)",
+        "summary": "Cadangan ≥{{percent}}%"
       },
       "newRoute": "Buat mode baru",
       "newRouteName": "Mode baru",

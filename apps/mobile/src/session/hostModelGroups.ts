@@ -379,10 +379,11 @@ export interface HostModelGroupSkippedSource {
   modelName: string;
   sourceName: string;
   agentDeviceId?: string;
-  why: 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
+  why: 'off' | 'unavailable' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
+  reservePercent?: number;
 }
 
-const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
 const MAX_SKIPPED_SOURCES = 32;
 
 export interface HostModelGroupSwitchOffer {
@@ -412,16 +413,24 @@ function parseSkippedSources(trace: unknown): HostModelGroupSkippedSource[] {
   if (!Array.isArray(trace)) return [];
   return trace.slice(0, MAX_SKIPPED_SOURCES).flatMap((item) => {
     const entry = record(item);
-    const why = entry?.why;
+    const pickWhy = entry?.pickWhy;
+    const why = typeof pickWhy === 'string' && SKIPPED_WHY.has(pickWhy as HostModelGroupSkippedSource['why'])
+      ? pickWhy
+      : entry?.why;
     if (entry?.state !== 'skipped' || typeof why !== 'string' || !SKIPPED_WHY.has(why as HostModelGroupSkippedSource['why'])) return [];
     const model = str(entry.model, 256);
     const providerId = str(entry.providerId, 256);
     const agentDeviceId = str(entry.agentDeviceId, 256);
+    const rawReserve = num(entry.reservePercent);
+    const reservePercent = rawReserve !== null && Number.isInteger(rawReserve) && rawReserve >= 1 && rawReserve <= 99
+      ? rawReserve
+      : undefined;
     return [{
       modelName: str(entry.modelName, 256) || model,
       sourceName: str(entry.sourceName, 256) || providerId,
       ...(agentDeviceId ? { agentDeviceId } : {}),
       why: why as HostModelGroupSkippedSource['why'],
+      ...(reservePercent !== undefined ? { reservePercent } : {}),
     }];
   });
 }
@@ -652,7 +661,9 @@ export function hostModelGroupUnavailableText(
   const skipped = result && result.outcome !== 'routed' ? result.skipped ?? [] : [];
   const reasons = skipped.map((entry) => t('models.modelGroups.picker.skippedSource', {
     source: formatHostModelGroupSwitchOfferModel(entry, t, deviceName),
-    reason: t(`models.modelGroups.why.${entry.why}`),
+    reason: entry.why === 'belowReserve' && entry.reservePercent
+      ? t('models.modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
+      : t(`models.modelGroups.why.${entry.why}`),
   })).join(t('models.modelGroups.why.separator'));
   return reasons
     ? t('models.modelGroups.picker.switchUnavailableWhy', { name, reasons })

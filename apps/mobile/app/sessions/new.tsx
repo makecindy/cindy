@@ -5679,7 +5679,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               if (!isCurrentOwner() || !ensureDeviceAlive()) return 'cancelled';
               if (!modelGroupResult) return null;
               const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
-              if (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim()) {
+              const belowReserveBlocked = modelGroupResult.outcome === 'unavailable'
+                && modelGroupResult.skipped?.some((entry) =>
+                  entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined));
+              if (belowReserveBlocked || (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim())) {
                 throw new Error(
                   hostModelGroupUnavailableText(
                     modelGroupResult,
@@ -6293,6 +6296,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         return;
       }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
+      const goalBelowReserveBlocked = goalModelGroupResult?.outcome === 'unavailable'
+        && goalModelGroupResult.skipped?.some((entry) =>
+          entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined));
+      if (goalBelowReserveBlocked) {
+        setGoalError(
+          hostModelGroupUnavailableText(
+            goalModelGroupResult,
+            effectiveModelGroupName ?? '',
+            t,
+            (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+              ?? t('models.modelGroups.anotherDevice'),
+          ),
+        );
+        return;
+      }
       if (!goalModeRouted && !pluginEnginePick && !remoteAgentPick && !draft.model.trim()) {
         setGoalError(
           goalRouteId && !goalIsSourceRoute

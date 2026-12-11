@@ -1294,3 +1294,39 @@ it('preserves custom automatic smart provider names on mobile without scrubbing 
   ], payload);
   expect(listed.providers.find((item) => item.id === 'sroute:auto:openai')?.name).toBe('主力池 (2)');
 });
+
+it('decodes pickWhy belowReserve and reservePercent for unavailable routes on mobile', () => {
+  const parsed = parseHostModelGroupResult({
+    outcome: 'unavailable',
+    groupName: 'Daily',
+    trace: [
+      {
+        state: 'skipped',
+        why: 'limited',
+        pickWhy: 'belowReserve',
+        reservePercent: 15,
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        modelName: 'Opus',
+        sourceName: 'Claude',
+      },
+    ],
+  });
+  expect(parsed).toEqual({
+    groupName: 'Daily',
+    outcome: 'unavailable',
+    skipped: [
+      {
+        modelName: 'Opus',
+        sourceName: 'Claude',
+        why: 'belowReserve',
+        reservePercent: 15,
+      },
+    ],
+  });
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    values ? `${key}(${Object.entries(values).map(([k, v]) => `${k}=${String(v)}`).join(',')})` : key) as never;
+  expect(hostModelGroupUnavailableText(parsed, 'Daily', t, (id) => id)).toContain(
+    'models.modelGroups.why.belowReservePercent(percent=15)',
+  );
+});
