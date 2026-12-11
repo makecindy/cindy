@@ -2,7 +2,6 @@ import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/de
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
-import { matchesPendingOssUpload } from './attachmentOssRef';
 import {
   canDiscardUncreatedSession,
   createDurableOutbox,
@@ -14,6 +13,7 @@ import {
   isInterruptedCreationDraft,
   needsHostCreation,
   needsPostHostCreation,
+  matchesPendingOssUpload,
   persistDurableUploadResult,
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
@@ -37,6 +37,7 @@ export type DeliveryProjection = InputProjection &
 export type OutboxSessionPolicy = 'deliver' | 'discard' | 'wait';
 export interface DurableOutboxDeliveryDeps {
   store: ReturnType<typeof createDurableOutbox>;
+  onUploadCommitted?(pending: DurableUploadPendingTransfer, attachment: RemoteSerializedAttachment): void;
   isCurrent(): boolean;
   canRun(record: DurableOutboxRecord): boolean;
   observeCreationStatus?(record: DurableOutboxRecord): () => boolean;
@@ -609,7 +610,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
                   await persistDurableUploadResult(record, upload.slot, attachment, patch => update({
                     ...patch,
                     ...(firstFailedSlot === undefined ? { failedUploadSlot: undefined } : {}),
-                  }));
+                  }), deps.onUploadCommitted);
                   retained = true;
                 } catch (error) {
                   if (firstFailure === null) {

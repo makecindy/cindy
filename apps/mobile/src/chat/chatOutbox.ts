@@ -6,6 +6,7 @@ import {
   type DurableUpload,
   type DurableUploadPendingTransfer,
 } from '@/session/durableOutbox';
+import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
 import { durableOutboxUploadUri, removeOutboxFiles } from '@/session/durableOutboxFiles';
 import { cancelAdoptedInFlightUploads, claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from '@/session/inFlightUploadAdoption';
 import { buildOutboxItem, outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionOutbox';
@@ -478,7 +479,7 @@ export function createChatOutboxDelivery(deps: {
                           attachments: outboxItemAttachments(patch.item),
                         },
                       },
-                    }));
+                    }), finishDurableUploadTransfer);
                   } catch (error) {
                     if (firstFailure === null) firstFailure = error;
                   } finally {

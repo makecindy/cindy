@@ -3,7 +3,8 @@ import { i18n } from '@/i18n';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from './attachmentUploadFailure';
 import type { DurableOutboxRecord, DurableUpload, DurableUploadPendingTransfer } from './durableOutbox';
-import { persistDurableUploadResult } from './durableOutbox';
+import { matchesPendingOssUpload, persistDurableUploadResult } from './durableOutbox';
+import { finishDurableUploadTransfer } from './durableOutboxUpload';
 import { durableOutboxUploadUri } from './durableOutboxFiles';
 import { claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from './inFlightUploadAdoption';
 import { discardMobileUploadedAttachment, uploadMobileAttachmentFromFile, type MobileAttachmentOssPendingTransfer } from './mobileAttachmentUpload';
@@ -11,7 +12,6 @@ import { categorizeMobileAttachment, extractRemoteFileExt, mimeTypeForMobileAtta
 import type { RemoteSerializedAttachment } from './types';
 import type { MobileAttachmentHandoff, MobileAttachmentHandoffReleaseOptions, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
-import { matchesPendingOssUpload } from './attachmentOssRef';
 
 export async function handoffNewSessionAttachments<T>(
   begin: () => Promise<MobileAttachmentHandoff>,
@@ -229,7 +229,7 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
             record = await persistDurableUploadResult(record, source.slot, attachment, patch => deps.update(record, {
               ...patch,
               ...(!recordedFailedSlot ? { failedUploadSlot: undefined } : {}),
-            }));
+            }), finishDurableUploadTransfer);
           } catch (error) {
             if (!matchesPendingOssUpload(pending, attachment)) deps.discard(record, [attachment]);
             if (firstFailure === null) firstFailure = error;

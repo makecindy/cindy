@@ -13,6 +13,7 @@ import {
 } from '@/device-link/remoteStatus';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
+import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
 import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
 import { buildAttachmentOssRef } from '@/session/attachmentOssRef';
 import { accountVaultKey } from '@cindy/auth-client';
@@ -2602,7 +2603,7 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
       expect(source.pendingTransfer).toEqual(pendingTransfer);
       return attachment;
     });
-    const delivery = createDurableOutboxDelivery({ ...deps, upload, discardUploads, retryable: () => true });
+    const delivery = createDurableOutboxDelivery({ ...deps, upload, discardUploads, onUploadCommitted: finishDurableUploadTransfer, retryable: () => true });
     try {
       await delivery.run();
       expect(store.getSnapshot()[0]?.uploads[0]?.pendingTransfer).toEqual(pendingTransfer);

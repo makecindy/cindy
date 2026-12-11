@@ -1,3 +1,4 @@
+import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
@@ -7,8 +8,6 @@ import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
 import type { QueuedRemoteMessage, RemoteMessage, RemoteSerializedAttachment } from "./types";
-import { matchesPendingOssUpload } from './attachmentOssRef';
-import { acknowledgeNativeBackgroundUpload, cancelNativeBackgroundUpload } from './nativeBackgroundUpload';
 
 export interface DurableUploadPendingTransfer {
   transferId: string;
@@ -737,6 +736,13 @@ export function observeDurableOutboxSending(
   });
 }
 
+export function matchesPendingOssUpload(
+  transfer: { kind: string; key?: string } | undefined,
+  attachment: { path: string },
+): boolean {
+  return transfer?.kind === 'oss' && !!transfer.key && parseAttachmentOssRef(attachment.path)?.ossKey === transfer.key;
+}
+
 function withDurableUpload(
   record: DurableOutboxRecord,
   slot: number,
@@ -761,6 +767,7 @@ export async function persistDurableUploadResult<T>(
   slot: number,
   attachment: RemoteSerializedAttachment,
   save: (patch: Pick<DurableOutboxRecord, 'item' | 'uploads'>) => Promise<T>,
+  onCommitted?: (pending: DurableUploadPendingTransfer, attachment: RemoteSerializedAttachment) => void,
 ): Promise<T> {
   const pending = record.uploads.find(upload => upload.slot === slot)?.pendingTransfer;
   const saved = await save({
@@ -769,12 +776,6 @@ export async function persistDurableUploadResult<T>(
       upload.slot === slot ? { ...upload, pendingTransfer: undefined } : upload,
     ) : record.uploads,
   });
-  if (pending) {
-    if (pending.kind === 'chat' ? pending.mediaId === attachment.id : matchesPendingOssUpload(pending, attachment)) {
-      void acknowledgeNativeBackgroundUpload(pending.transferId);
-    } else {
-      void cancelNativeBackgroundUpload(pending.transferId);
-    }
-  }
+  if (pending) onCommitted?.(pending, attachment);
   return saved;
 }

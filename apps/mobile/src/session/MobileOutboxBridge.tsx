@@ -64,6 +64,7 @@ import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
 import { createAttachmentBackgroundContinuation } from './attachmentBackgroundContinuation';
+import { finishDurableUploadTransfer } from './durableOutboxUpload';
 import { cancelAdoptedInFlightUploads } from './inFlightUploadAdoption';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import {
@@ -385,6 +386,7 @@ export function MobileOutboxBridge() {
           r.deviceId,
         );
       },
+      onUploadCommitted: finishDurableUploadTransfer,
       upload: (r, upload, opts) => uploadRetainedAttachment(
         r,
         upload,
