@@ -1777,7 +1777,10 @@ export async function updateSessionInDb(
       touchRecentWorkdir: (raw, at, platform, client) => moveGuard?.preSend
         ? touchRecentWorkdir(raw, at, platform, client, moveGuard.preSend)
         : touchRecentWorkdir(raw, at, platform, client),
-      broadcastRecentWorkdirsChanged,
+      broadcastRecentWorkdirsChanged: (directory, scope) => {
+        moveGuard?.preSend?.();
+        broadcastRecentWorkdirsChanged(directory, scope);
+      },
     });
     let broadcastStatus = updated.status;
     let broadcastArchivedAt = updated.status === 'archived' ? updated.archivedAt : null;
@@ -1821,6 +1824,7 @@ export async function updateSessionInDb(
       inboxHandled !== undefined
     ) {
       if (isOwnerScopeCurrent(ownerScope)) {
+        moveGuard?.preSend?.();
         broadcastSessionPatched(sid, { ...broadcastPatch,
           ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),

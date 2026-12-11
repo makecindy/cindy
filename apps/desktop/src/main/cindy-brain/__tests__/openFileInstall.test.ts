@@ -1,4 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 
 import {
   attachStartupCindyInstallWindow,
@@ -14,10 +18,15 @@ import { resolveLocalCindyPackageForOpen } from '../../shellOpenPath.js';
 
 const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
-const packagePath = '/tmp/example.cindy';
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'open-file-install-')));
+const packagePath = path.join(root, 'example.cindy');
+beforeAll(() => {
+  for (const name of ['example', 'resolved', 'replacement', 'latest']) fs.writeFileSync(path.join(root, name + '.cindy'), name);
+});
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 function makeWindow(id: number) {
-  return { isDestroyed: vi.fn(() => false), webContents: { id, isDestroyed: () => false, send: vi.fn() } };
+  return { isDestroyed: vi.fn(() => false), webContents: Object.assign(new EventEmitter(), { id, mainFrame: {}, isDestroyed: () => false, send: vi.fn() }) };
 }
 
 describe('pending Cindy file install', () => {
@@ -59,9 +68,9 @@ describe('pending Cindy file install', () => {
     const mainWindow = makeWindow(10);
     queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA);
     const stale = peekPendingCindyInstall(10)!;
-    queuePendingCindyInstall('/tmp/replacement.cindy', mainWindow as never, ownerA, () => ownerA);
+    queuePendingCindyInstall(path.join(root, 'replacement.cindy'), mainWindow as never, ownerA, () => ownerA);
     expect(claimPendingCindyInstall(10, stale.id)).toBeNull();
-    expect(peekPendingCindyInstall(10)?.filePath).toBe('/tmp/replacement.cindy');
+    expect(peekPendingCindyInstall(10)?.filePath).toBe(path.join(root, 'replacement.cindy'));
     mainWindow.isDestroyed.mockReturnValue(true);
     expect(peekPendingCindyInstall(10)).toBeNull();
     expect(queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA)).toBe(false);
@@ -69,7 +78,7 @@ describe('pending Cindy file install', () => {
 });
 
 describe('OS Cindy file install', () => {
-  const resolvedPath = '/tmp/resolved.cindy';
+  const resolvedPath = path.join(root, 'resolved.cindy');
   const resolvedPackage = { kind: 'package', targetPath: resolvedPath } as const;
 
   it('validates the resolved path during startup and delivers it after the first stable sign-in and window attachment', async () => {
@@ -159,7 +168,7 @@ describe('OS Cindy file install', () => {
     const mainWindow = makeWindow(10);
     const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
     const previous = queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, () => promise);
-    const latestPath = '/tmp/latest.cindy';
+    const latestPath = path.join(root, 'latest.cindy');
     expect(await queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, async () => ({
       kind: 'package', targetPath: latestPath,
     }))).toBe(true);
