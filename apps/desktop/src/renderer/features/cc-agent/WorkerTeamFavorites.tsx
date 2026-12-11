@@ -75,7 +75,7 @@ export function useWorkerTeamFavorites({
   latest.current = { open, draftScope, scope, members };
   const entries = scope && list?.scope === scope ? list.entries : [];
   const signature = teamSignature(members);
-  const [baseline, setBaseline] = useWorkerTeamDraftMemoryField(memoryScope, 'baseline');
+  const [baseline, setBaseline] = useState<{ scope: string; signature: string }>();
 
   useEffect(() => {
     if (!memoryScope) setScratch(undefined);

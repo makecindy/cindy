@@ -12,7 +12,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { toast } from '@/lib/toast';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { beginLocalCapabilitiesRefresh, commitLocalCapabilitiesSnapshot } from '@/hooks/useAgentCapabilities';
 import { listOrcaTeamFavorites, saveOrcaTeamFavorite } from '@/state/orcaTeamFavorites';
 import { setRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
@@ -55,6 +55,7 @@ import {
   type CreateWorkerPopoverProps,
 } from '../CreateWorkerPopover';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { readWorkerTeamDraftMemory, workerTeamDraftScope } from '../workerTeamDraftMemory';
 import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import { createOrcaEnableRequest } from '../orcaMemberCreation';
 import { createWorkerDraft } from '../workerFormDraft';
@@ -849,6 +850,8 @@ describe('CreateWorkerPopover', () => {
       const developer = () => screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
       open();
       switchToTeam();
+      const draftScope = workerTeamDraftScope(getDataOwnerGeneration(), 'lead')!;
+      expect(readWorkerTeamDraftMemory(draftScope)).toEqual({});
       const template = screen.getByRole('button', { name: 'orca.teamView.developmentTest' }) as HTMLButtonElement;
       await waitFor(() => expect(template.disabled).toBe(false));
       fireEvent.click(template);
@@ -903,6 +906,7 @@ describe('CreateWorkerPopover', () => {
           const card = canvas.getByRole('button', { name: `orca.createWorker.templates.${member}.name` });
           fireEvent.click(within(card.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
         }
+        expect(readWorkerTeamDraftMemory(draftScope)).toEqual({});
         close();
         open();
         switchToTeam();

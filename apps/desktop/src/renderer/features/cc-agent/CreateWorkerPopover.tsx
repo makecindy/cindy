@@ -147,7 +147,7 @@ import {
   type WorkerTeamLimits,
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
-import { readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
+import { clearWorkerTeamDraftMemory, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
 import {
   buildWorkerRequest,
   canCreateWorker,
@@ -369,7 +369,7 @@ function CreateWorkerPopoverForm({
       const previous = memory.draft ?? EMPTY_TEAM;
       const next = typeof action === 'function' ? action(previous) : action;
       if (previous === next) return memory;
-      if (teamDraftScope && previous.members.length && !next.members.length) return {};
+      if (teamDraftScope && !next.members.length && (previous.members.length || !next.pinnedDevices.length)) return {};
       return { ...memory, draft: next };
     });
   }, [teamDraftScope, updateTeamMemory]);
@@ -415,6 +415,13 @@ function CreateWorkerPopoverForm({
       setShowPermissionConflicts(false);
     }
   }, [editDraft, open, teamAvailable, newTaskTeam, owner, teamDraftScope, setTeamDraft]);
+  useEffect(() => {
+    if (!open || !teamDraftScope) return;
+    return () => {
+      const { draft, scratch } = readWorkerTeamDraftMemory(teamDraftScope);
+      if (!draft?.members.length && !scratch?.members.length) clearWorkerTeamDraftMemory(teamDraftScope);
+    };
+  }, [open, teamDraftScope]);
   useEffect(() => {
     if (!open || !showTeam) return;
     let current = true;

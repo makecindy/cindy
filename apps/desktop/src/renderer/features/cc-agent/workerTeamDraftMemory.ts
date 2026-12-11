@@ -22,7 +22,6 @@ interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
   scratch?: WorkerTeamFavoriteScratch;
   selection?: { favoriteId: string | null; signature: string };
-  baseline?: { scope: string; signature: string };
 }
 
 const empty: WorkerTeamDraftMemory = {};
@@ -76,7 +75,7 @@ export function useWorkerTeamDraftMemory(scope: WorkerTeamDraftScope | null) {
   return [scope ? stored : local, update] as const;
 }
 
-export function useWorkerTeamDraftMemoryField<K extends 'scratch' | 'selection' | 'baseline'>(
+export function useWorkerTeamDraftMemoryField<K extends 'scratch' | 'selection'>(
   scope: WorkerTeamDraftScope | null,
   field: K,
 ) {
