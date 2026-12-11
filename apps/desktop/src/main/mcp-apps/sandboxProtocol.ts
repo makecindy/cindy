@@ -181,7 +181,7 @@ export function mountRemoteAppDocument(
   const policy = appCsp({ csp: document.policy });
   const id = randomUUID();
   const csp = assets ? policy.header.replace(/connect-src [^;]*/, match => match.replace("'none'", '').concat(" 'self'")) : policy.header;
-  supplyMcpAppDocument({ ...document, viewId: id, csp, policy: policy.csp }, caller, invoke, dispose, hostContext, assets, assets ? true : undefined);
+  supplyMcpAppDocument({ ...document, viewId: id, csp, policy: policy.csp }, caller, invoke, dispose, hostContext, assets, false, assets ? true : undefined);
   return id;
 }
 export function unmountRemoteAppDocument(id: string, caller: string): void {
