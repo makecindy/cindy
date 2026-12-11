@@ -25,9 +25,9 @@ async function fixture(t: TestContext) {
   const profile = path.join(root, 'profile');
   await fs.mkdir(profile);
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const state = { dataOwnerId: 'A', ownerGeneration: 1, pending: false };
+  const state = { dataOwnerId: 'A', ownerGeneration: 1, pending: false, holdGeneration: 0 };
   const owner = () => ({ dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration });
-  const admission = { readOwnerStamp: owner, isOwnerBoundaryPending: () => state.pending, profileHoldGeneration: () => 0,
+  const admission = { readOwnerStamp: owner, isOwnerBoundaryPending: () => state.pending, profileHoldGeneration: () => state.holdGeneration,
     assertWritable: () => assert.fail('Settings read requested write admission') };
   const ctx = testAssemblyContext({ profileDir: profile, localDbAdmission: admission });
   const entries = HOST_IPC_FAMILIES['saved-settings'];
@@ -146,6 +146,37 @@ test('an HTTP 200 for the previous generation or document cannot reach the windo
   f.delivery.afterHttp = () => f.controller.abort(new Error('document navigated'));
   await assert.rejects(f.invoke(lsp), /document navigated/);
   assert.equal(f.responses.at(-1), 200);
+});
+
+test('discards results from all five settings reads interrupted by a profile hold', async t => {
+  const f = await fixture(t);
+  await fs.mkdir(ownerScopedPath(f.profile, 'A'), { recursive: true });
+  const open = fs.open.bind(fs);
+  const mock = t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args);
+    if (args[0] === f.profile) f.state.holdGeneration += 2;
+    return handle;
+  });
+  for (const entry of HOST_IPC_FAMILIES['saved-settings']) {
+    const args = entry.channel === notes ? [f.owner()] : [];
+    await assert.rejects(f.invoke(entry.channel, ...args), /PRECONDITION_FAILED/, entry.channel);
+  }
+  mock.mock.restore();
+  assert.deepEqual(await f.invoke(lsp), { enabled: false });
+});
+
+test('delivers a completed settings read after a hold change for the same account', async t => {
+  const f = await fixture(t);
+  const entry = findHostIpcEntry(lsp)!;
+  const response = await f.ipcRoute.handle({
+    channel: lsp, caller: 'local-api:desktop', trustedNativeClient: true,
+    headers: { [HOST_INSTANCE_HEADER]: f.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) },
+    body: { owner: f.owner(), args: [] },
+  });
+  assert.equal(response.status, 200);
+  const deliver = await response.prepareReply!();
+  f.state.holdGeneration += 2;
+  assert.equal(deliver().status, 200);
 });
 
 test('rejects a profile replaced at its original path before the first settings request', async t => {

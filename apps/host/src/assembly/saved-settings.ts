@@ -121,13 +121,17 @@ export const savedSettingsFamily = {
   },
   bind(ctx) {
     const profile = captureProfileRoot(ctx.profileDir);
-    function read(scope: 'profile' | 'owner', project: (directory: string, args: readonly unknown[], owner: HostIpcOwnerStamp) => Promise<unknown>): HostIpcBinding {
+    function read(scope: 'profile' | 'owner', project: (directory: string, args: readonly unknown[], owner: HostIpcOwnerStamp, check: () => void) => Promise<unknown>): HostIpcBinding {
       return async (args, request) => {
         const { owner, signal } = request;
+        const holdGeneration = ctx.localDbAdmission.profileHoldGeneration();
         const current = () => !ctx.localDbAdmission.isOwnerBoundaryPending() && matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp());
         const check = () => {
           signal.throwIfAborted();
           if (!current()) throwIpcError('OWNER_CHANGED', 'The active account changed');
+          if (ctx.localDbAdmission.profileHoldGeneration() !== holdGeneration) {
+            throwIpcError('PRECONDITION_FAILED', 'The profile hold changed during the settings read');
+          }
         };
         check();
         if (!owner.dataOwnerId) throwIpcError('PRECONDITION_FAILED', 'Account is unavailable');
@@ -135,10 +139,14 @@ export const savedSettingsFamily = {
         request.registerReplyCheck?.(() => current() && profile.isCurrent());
         const profileRoot = profile.physical;
         const root = scope === 'owner' ? ownerScopedPath(profileRoot, owner.dataOwnerId) : profileRoot;
-        if (scope === 'owner' && !await matchesPhysicalDirectory((await locateDirectory(root)).physical, root)) {
-          throwIpcError('PERMISSION_DENIED', 'Account directory is unavailable');
+        if (scope === 'owner') {
+          const directory = await locateDirectory(root);
+          check();
+          const matches = await matchesPhysicalDirectory(directory.physical, root);
+          check();
+          if (!matches) throwIpcError('PERMISSION_DENIED', 'Account directory is unavailable');
         }
-        const result = await project(root, args, owner);
+        const result = await project(root, args, owner, check);
         check();
         if (!profile.isCurrent()) throwIpcError('PERMISSION_DENIED', 'Profile directory changed');
         return result;
@@ -160,8 +168,9 @@ export const savedSettingsFamily = {
         if (!matchesHostIpcOwnerStamp(owner, stamp)) throwIpcError('PRECONDITION_FAILED', 'The account changed');
         return normalizeMemberNotes(await readSettings(profile, root, 'provider-share-received-notes.json', MAX_MEMBER_NOTES_BYTES, true)).notes;
       }),
-      'wechatBot:get-channel-settings': read('owner', async root => {
+      'wechatBot:get-channel-settings': read('owner', async (root, _args, _owner, check) => {
         const settings = normalizeWechatSettings(await readSettings(profile, root, 'wechat-channel.json', 1024 * 1024));
+        check();
         const workingDirAvailable = await workingDirectoryAvailable(settings.workingDir, root);
         return { ...settings, workingDirAvailable };
       }),
