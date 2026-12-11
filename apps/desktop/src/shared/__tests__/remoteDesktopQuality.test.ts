@@ -27,10 +27,21 @@ const offer = [
 
 describe('remote desktop quality tiers', () => {
   it('lets the host own each tier while the viewer owns the frame rate', () => {
-    expect(desktopVideoProfile()).toMatchObject({ degradation: 'balanced', contentHint: 'detail' });
+    expect(desktopVideoProfile()).toMatchObject({
+      degradation: 'balanced',
+      contentHint: 'motion',
+      captureMaxEdge: 2560,
+    });
+    expect(desktopVideoProfile({ fps: 60, quality: 'saver', audio: false })).toMatchObject({
+      degradation: 'maintain-framerate',
+      contentHint: 'motion',
+      captureMaxEdge: 1920,
+    });
     expect(desktopVideoProfile({ fps: 60, quality: 'hd', audio: false })).toMatchObject({
       degradation: 'maintain-resolution',
       sharpWhenStill: false,
+      contentHint: 'text',
+      captureMaxEdge: 3840,
     });
     expect(desktopVideoFramerate({ fps: 60, quality: 'saver', audio: false })).toBe(60);
     expect(desktopVideoFramerate({ fps: 60, quality: 'auto', audio: false })).toBe(60);

@@ -6,9 +6,10 @@ export interface DesktopVideoProfile {
   startBitrateKbps: number;
   degradation: 'maintain-framerate' | 'maintain-resolution' | 'balanced';
   sharpWhenStill: boolean;
-  contentHint: '' | 'detail' | 'text';
+  contentHint: '' | 'motion' | 'detail' | 'text';
   jpegQuality: number;
   physicalMaxEdge: number;
+  captureMaxEdge: number;
   maxFrameBytes: number;
   windowsBitrate: 0 | 8_000_000 | 20_000_000;
 }
@@ -20,9 +21,10 @@ const PROFILES: Record<RemoteDesktopVideoSettings['quality'], DesktopVideoProfil
     startBitrateKbps: 4_000,
     degradation: 'balanced',
     sharpWhenStill: true,
-    contentHint: 'detail',
+    contentHint: 'motion',
     jpegQuality: 0.8,
     physicalMaxEdge: 2560,
+    captureMaxEdge: 2560,
     maxFrameBytes: 1_500_000,
     windowsBitrate: 8_000_000,
   },
@@ -32,9 +34,10 @@ const PROFILES: Record<RemoteDesktopVideoSettings['quality'], DesktopVideoProfil
     startBitrateKbps: 1_500,
     degradation: 'maintain-framerate',
     sharpWhenStill: true,
-    contentHint: '',
+    contentHint: 'motion',
     jpegQuality: 0.65,
     physicalMaxEdge: 0,
+    captureMaxEdge: 1920,
     maxFrameBytes: 1_000_000,
     windowsBitrate: 0,
   },
@@ -47,6 +50,7 @@ const PROFILES: Record<RemoteDesktopVideoSettings['quality'], DesktopVideoProfil
     contentHint: 'text',
     jpegQuality: 0.9,
     physicalMaxEdge: 3840,
+    captureMaxEdge: 3840,
     maxFrameBytes: 3_000_000,
     windowsBitrate: 20_000_000,
   },
