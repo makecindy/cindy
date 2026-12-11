@@ -3,7 +3,9 @@ import { checkHostDeviceRegistrations, checkRegisteredOwners } from '../host-dev
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { reconcileShards, shardPath, formatPath } from '../host-channel-shards.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -1401,4 +1403,120 @@ test('removing only the production worker bridge binding invalidates its device 
   });
   intact.delete(bridge);
   assert.deepEqual(remaining, intact);
+});
+
+function shardRepository(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-shards-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+  const write = (rel, value) => {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, value);
+  };
+  const commit = label => {
+    git('add', '.');
+    git('commit', '-qm', label);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-qb', 'main');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'maintenance.auto', 'false');
+  git('config', 'gc.auto', '0');
+  const rows = new Map();
+  for (let i = 0; i < 8; i++) {
+    const kind = i === 0 ? 'event' : 'invoke';
+    const channel = 'model-test:' + Math.max(1, i);
+    rows.set(kind + ':' + channel, '| `' + channel + '` | ' + kind + ' | A | — | 0 | `test.ts` |');
+  }
+  const doc = '# Host 通道覆盖清单（脚本生成）\n' + [...rows.values()].join('\n') + '\n';
+  const seed = JSON.stringify({ channels: [...rows.keys()] });
+  write(DOC_REL_PATH, doc);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  const legacy = commit('seed');
+  const sha = s => createHash('sha256').update(s).digest('hex');
+  const paths = [...rows.keys()].map(key => shardPath(key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)));
+  write(formatPath, JSON.stringify({ version: 2, debt: sha(seed), document: sha(doc), routing: sha(paths.join('\n')) }));
+  const reconcile = (current, options) => reconcileShards(root, current,
+    new Set([...current].filter(([, row]) => row.includes(' | A |')).map(([key]) => key)), options);
+  reconcile(rows, { base: legacy, checkOnly: true });
+  const base = commit('cutover');
+  return { root, git, rows, seed, write, commit, base, reconcile };
+}
+
+test('shard accounting rejects new debt, changed seeds, stale rows, missing registration and incorrect domain', t => {
+  const { root, rows, write, seed, commit, base, reconcile } = shardRepository(t);
+  const [event, invoke] = rows.keys();
+  const changed = new Map(rows).set(invoke, rows.get(invoke).replace(' | A |', ' | contract |'));
+  const check = (r = rows, ref = base) => reconcile(r, { base: ref, checkOnly: true });
+  const rejected = (current, error, ref = base, checkOnly = true) => {
+    const input = JSON.stringify({ root, rows: [...current], debts: [...current].filter(([, row]) => row.includes(' | A |')).map(([key]) => key), base: ref, checkOnly });
+    const module = new URL('../host-channel-shards.mjs', import.meta.url).href;
+    const probe = `import { reconcileShards } from ${JSON.stringify(module)};
+      import { readFileSync } from 'node:fs';
+      const {root, rows, debts, ...options} = JSON.parse(readFileSync(0));
+      reconcileShards(root, new Map(rows), new Set(debts), options);`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { input, encoding: 'utf8' });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
+  };
+  rejected(new Map(changed).set('invoke:extra', rows.get(event)), /New or revived/);
+  write(DEBT_BASELINE_REL_PATH, seed.replace(event, 'invoke:extra'));
+  rejected(rows, /Frozen/);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  const missing = new Map(rows);
+  missing.delete(event);
+  rejected(missing, /Explicit registration retirement/, base, false);
+  rejected(changed, /Stale or missing/);
+  rejected(rows, /unavailable-commit/, 'unavailable-commit');
+  reconcile(changed, { base });
+  const rel = shardPath('invoke', 'model-test:1');
+  const file = path.join(root, rel), wrong = rel.replace('/models/', '/sessions/');
+  const raw = fs.readFileSync(file, 'utf8');
+  write(wrong, raw);
+  rejected(changed, /Invalid shard/);
+  fs.unlinkSync(file);
+  rejected(changed, /Invalid shard/);
+  fs.unlinkSync(path.join(root, wrong));
+  write(rel, raw);
+  check(changed);
+  const retired = commit('retired');
+  fs.unlinkSync(file);
+  rejected(rows, /New or revived/, retired);
+  rejected(changed, /Stale or missing/, retired);
+});
+
+test('eight independent retirements merge pairwise and together without changing the inventory seeds', t => {
+  const { git, rows, commit, base, reconcile } = shardRepository(t);
+  const final = new Map(rows), branches = [];
+  for (const [key, row] of rows) {
+    const name = 'mount-' + branches.length;
+    git('switch', '-qc', name, base);
+    const migrated = row.replace(' | A |', ' | contract |');
+    const current = new Map(rows).set(key, migrated);
+    reconcile(current, { base });
+    commit(name);
+    branches.push(name);
+    final.set(key, migrated);
+  }
+  let pairs = 0;
+  for (const [i, first] of branches.entries()) {
+    for (const next of branches.slice(i + 1)) {
+      git('merge-tree', '--write-tree', first, next);
+      pairs++;
+    }
+  }
+  assert.equal(pairs, 28);
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--no-edit', ...branches);
+  assert.deepEqual(reconcile(final, { base, checkOnly: true }).channels, []);
+  assert.equal(git('diff', '--name-only', base, 'HEAD', '--', DOC_REL_PATH, DEBT_BASELINE_REL_PATH, formatPath), '');
+  assert.equal(git('diff', '--name-only', base, 'HEAD').split('\n').length, 8);
+  const mergedTree = git('rev-parse', 'HEAD^{tree}');
+  git('switch', '-qc', 'single-pass', base);
+  reconcile(final, { base });
+  commit('all eight in one generation');
+  assert.equal(git('rev-parse', 'HEAD^{tree}'), mergedTree);
 });
