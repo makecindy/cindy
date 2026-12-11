@@ -30,6 +30,19 @@ import Foundation
         job["baselineVersion"] = "1.0.0"
         let failure = try archive(["status":"failed","reason":"window-not-ready"])
         precondition(failure.contains("window-not-ready"))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let output = directory.appendingPathComponent("receipt.json")
+        try writeHostFailure(to: output, job: job, failure: .receiptTimeout)
+        let hostReceipt = try Data(contentsOf: output)
+        let envelope = try JSONSerialization.jsonObject(with: hostReceipt) as? Row
+        precondition(envelope?.count == 2 && envelope?["job"] as? [String:String] == job)
+        precondition(envelope?["result"] as? [String:String] == ["status":"failed","reason":"host-vm-receipt-timeout"])
+        let overwrite = try? writeHostFailure(to: output, job: job, failure: .invalidReceipt)
+        precondition(overwrite == nil)
+        let preserved = try Data(contentsOf: output)
+        precondition(preserved == hostReceipt)
         let sanitized = try archive(result,[id])
         precondition(!sanitized.contains("sentinel") && sanitized.contains(digest))
         precondition((try? archive(result)) == nil)

@@ -108,8 +108,11 @@ export function verifyInstallFailure(e: InstallFailure) {
 
 export async function verifySuccessor(e: { outcome: LinuxOutcome; w1?: Proc; parents: number[]; prefix: string; release: string }) {
   assert.ok(e.outcome.kind === 'installed', 'install failed');
+  assert.ok(e.outcome.verifiedPid !== null, 'relaunch not verified');
   assert.equal(await realpath(path.join(e.prefix, 'current')), e.release, 'current still points elsewhere');
   const bound = bindLaunch(e.w1, { parents: e.parents, release: e.release, after: e.outcome.startedAt });
+  assert.equal(bound.pid, e.outcome.verifiedPid, 'successor is not the verified relaunch');
+  assert.ok(!e.outcome.exits.some(exit => exit.pid === bound.pid), 'verified relaunch already exited');
   if (!e.w1!.argv.includes('--password-store=basic')) return blocked('credential-isolation-unproven');
   return { status: 'replaced' as const, ...bound };
 }

@@ -53,7 +53,7 @@ test('linux update log markers come from the production script and its embedded 
 });
 
 test('linux log yields ordered launch attempts and rejects forced exit, foreign updaters and rewrites', posix, async t => {
-  assert.deepEqual(outcome(installed), { kind: 'installed', startedAt: T0 + 3, exits: [{ pid: 501, alive: 1 }], retried: true, verified: true });
+  assert.deepEqual(outcome(installed), { kind: 'installed', startedAt: T0 + 3, exits: [{ pid: 501, alive: 1 }], retried: true, verifiedPid: 502 });
   assert.deepEqual(outcome(failed), { kind: 'install-failed', failedAt: T0 + 3, installer: ['Package SHA-256 mismatch.'] });
   assert.equal(outcome(installed.slice(0, 6)), undefined);
   assert.throws(() => outcome([...head, at(2) + 'PID 4242 still alive after 120s — exit appears hung, sending SIGKILL', ...installed.slice(2)]), /forced/);
@@ -120,6 +120,11 @@ test('successor binds to the new release, the switched current link and credenti
   await assert.rejects(check({ release: await f.release('1.0.0') }), /current still points elsewhere/);
   await assert.rejects(check({ release, w1: { ...w1, ppid: 77 } }), /another parent/);
   await assert.rejects(check({ release, outcome: outcome(failed) }), /install failed/);
+  const launchTrace = installed.slice(0, -1);
+  await assert.rejects(check({ release, outcome: outcome([...launchTrace, at(40) + 'WARNING: relaunch not verified']) }), /relaunch not verified/);
+  await assert.rejects(check({ release, w1: { ...w1, pid: 503, sid: 503 } }), /not the verified relaunch/);
+  await assert.rejects(check({ release, outcome: outcome([...launchTrace, at(24) + 'PROCESS VERIFIED: launched pid 501 stayed up for 5s']),
+    w1: { ...w1, pid: 501, sid: 501 } }), /verified relaunch already exited/);
   assert.deepEqual(await check({ release, w1: { ...w1, argv: argv.slice(0, 1) } }), { status: 'blocked', reason: 'credential-isolation-unproven' });
 });
 

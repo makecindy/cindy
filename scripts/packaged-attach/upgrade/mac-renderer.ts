@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
-import { until } from '../run-dir.mts';
+import { DriverError, until } from '../run-dir.mts';
 import type { Renderer } from '../renderer.ts';
 import type { Candidate, UpgradeHost, WindowObservation } from './handoff.ts';
 import { observeMacSuccessor } from './mac-observers.ts';
@@ -16,6 +16,15 @@ export function isMainDocument(url: string, document: string) {
 export function checkLiveWindow(observed: { version: string; owner: string | null; client: boolean }, build: Candidate, host: UpgradeHost) {
   assert.equal(observed.version, build.version, 'unexpected running app version');
   assert.ok(observed.client && observed.owner === host.owner, 'wrong renderer mode or owner');
+}
+
+export async function waitForMacMainPage<T>(deadline: number, read: () => T | undefined) {
+  try {
+    return await until('main renderer', deadline, read);
+  } catch (error) {
+    if (error instanceof DriverError && error.kind === 'deadline') throw Error('window-not-ready');
+    throw error;
+  }
 }
 
 export async function readMacRenderer(build: Candidate, host: UpgradeHost, oldPid: number,
@@ -34,7 +43,7 @@ export async function readMacRenderer(build: Candidate, host: UpgradeHost, oldPi
     const processes = await session.send('SystemInfo.getProcessInfo');
     assert.equal(processes.processInfo.find(p => p.type === 'browser')?.id, pid, 'inspector not owned by LaunchServices PID');
     const document = pathToFileURL(path.join(build.bundle, 'Contents/Resources/app.asar/.vite/renderer/main_window/index.html')).href;
-    const page = await until('main renderer', deadline, () => browser.contexts().flatMap(c => c.pages()).find(p => isMainDocument(p.url(), document)));
+    const page = await waitForMacMainPage(deadline, () => browser.contexts().flatMap(c => c.pages()).find(p => isMainDocument(p.url(), document)));
     const live = await page.evaluate(async () => ({ version: window.electronAPI.appVersion,
       client: window.electronAPI.hostClientMode, owner: (await window.electronAPI.authInitialize()).dataOwnerId }));
     checkLiveWindow(live, build, host);
@@ -45,5 +54,5 @@ export async function readMacRenderer(build: Candidate, host: UpgradeHost, oldPi
     const record: WindowObservation = { ...build, version: live.version, pid, started: birth, rendererPidOwner: pid,
       host, clientMode: live.client, protocol: sub.protocol, attachedSeq: sub.seq };
     return { record, page, disconnect: () => browser.close() };
-  } catch (error) { await browser.close(); throw error; }
+  } catch (error) { await browser.close().catch(() => {}); throw error; }
 }

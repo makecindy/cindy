@@ -4,7 +4,7 @@ import { openLog, position, prefixDigest, readRange } from './mac-update-log.ts'
 export type LogLine = { text: string; at?: number };
 export type LinuxOutcome =
   | { kind: 'install-failed'; failedAt: number; installer: string[] }
-  | { kind: 'installed'; startedAt: number; exits: { pid: number; alive: number }[]; retried: boolean; verified: boolean };
+  | { kind: 'installed'; startedAt: number; exits: { pid: number; alive: number }[]; retried: boolean; verifiedPid: number | null };
 
 const months = 'JanFebMarAprMayJunJulAugSepOctNovDec';
 const stamp = /^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) UTC (\d{4})\] (.+)$/;
@@ -57,7 +57,8 @@ export function linuxOutcome(lines: LogLine[], w0: number): LinuxOutcome | undef
     return { kind: 'install-failed', failedAt: trace[failed].at!, installer: trace.slice(exited, code).filter(line => !line.at).map(line => line.text) };
   }
   const start = trace.findIndex(line => line.at && line.text.startsWith('Starting app: '));
-  const done = trace.findIndex(line => line.at && /^(?:PROCESS VERIFIED: launched pid \d+ stayed up|WARNING: relaunch not verified)/.test(line.text));
+  const verified = /^PROCESS VERIFIED: launched pid ([1-9]\d*) stayed up for [1-9]\d*s$/;
+  const done = trace.findIndex(line => line.at && (verified.test(line.text) || line.text.startsWith('WARNING: relaunch not verified')));
   if (start < code || done < start) return;
   const launch = trace.slice(start, done).filter(line => line.at).map(line => line.text);
   const exits = launch.flatMap(text => {
@@ -66,5 +67,6 @@ export function linuxOutcome(lines: LogLine[], w0: number): LinuxOutcome | undef
   });
   const retries = launch.filter(text => /^still not up after \d+s — retrying relaunch$/.test(text));
   assert.ok(retries.length <= 1 && exits.length <= 1 + retries.length && exits.every(exit => exit.alive < 5), 'inconsistent relaunch trace');
-  return { kind: 'installed', startedAt: trace[start].at!, exits, retried: retries.length === 1, verified: texts[done].startsWith('PROCESS VERIFIED:') };
+  const pid = verified.exec(texts[done])?.[1];
+  return { kind: 'installed', startedAt: trace[start].at!, exits, retried: retries.length === 1, verifiedPid: pid ? Number(pid) : null };
 }

@@ -15,7 +15,7 @@ import { verifyDeferredThenApplied, withLaunchIsolation, type BannerProbe, type 
 import { verifyRecovery, verifyReplacement, verifySafeReplacement, type HandoffPorts, type Replacement, type RecoveryAttempt } from '../packaged-attach/upgrade/handoff.ts';
 import { checkCandidatePair, serveUpgradePayload, type PackageSource } from '../packaged-attach/upgrade/candidate.ts';
 import { preflight, guestRound, bannerNames } from '../packaged-attach/upgrade/mac-driver.ts';
-import { checkLiveWindow, isMainDocument } from '../packaged-attach/upgrade/mac-renderer.ts';
+import { checkLiveWindow, isMainDocument, waitForMacMainPage } from '../packaged-attach/upgrade/mac-renderer.ts';
 import { runNativeRound, type MacRound, type RoundPorts } from '../packaged-attach/upgrade/mac-round.ts';
 import { observeMacUpdate } from '../packaged-attach/upgrade/mac-update-log.ts';
 import { Latch, replyText } from '../packaged-attach/latch.mts';
@@ -29,7 +29,7 @@ const pending = { sessionId: 'task-c', requestId: 'ask', kind: 'permission' };
 const token = 'test-host-token';
 
 test('original interaction survives window replacement; rejecting and rebuilding its ID fails before answering', { timeout: 5000 }, async t => {
-  for (const scenario of ['original', 'rebuild', 'late duplicate', 'wrong choice']) {
+  for (const scenario of ['original', 'rebuild', 'late duplicate', 'wrong choice', 'window timeout']) {
     const rebuild = scenario === 'rebuild';
     const hub = createEventHub();
     const broker = createInteractionBroker({ hub });
@@ -43,6 +43,7 @@ test('original interaction survives window replacement; rejecting and rebuilding
     let original!: ReturnType<typeof ask>;
     let effects = 0, answers = 0, originalDecision = '';
     const handoff = replacement('', scope);
+    if (scenario === 'window timeout') handoff.ports.observeReplacement = () => waitForMacMainPage(0, () => undefined);
     const originalProbe: RoundPorts['original'] = {
       start() {
         original = ask();
@@ -85,6 +86,9 @@ test('original interaction survives window replacement; rejecting and rebuilding
       assert.deepEqual([answers, effects, originalDecision], [0, 0, 'deny']);
     } else if (scenario === 'wrong choice') {
       await assert.rejects(run, /explicit confirmation required/);
+      assert.equal(answers, 0);
+    } else if (scenario === 'window timeout') {
+      await assert.rejects(run, { message: 'window-not-ready' });
       assert.equal(answers, 0);
     } else if (scenario === 'late duplicate') {
       await assert.rejects(run, { name: 'AssertionError' });
@@ -512,9 +516,11 @@ function roundFixture(original: RoundPorts['original']): RoundPorts {
 
 test('native upgrade binds safe application, old exit, automatic retry and one eligible manual reopen', async () => {
   for (const round of ['safe','updater-retry','manual-reopen'] as const) {
-    for (const fault of ['', 'old alive', 'wrong log', 'early manual', 'process without window', 'log observed process']) {
+    for (const fault of ['', 'old alive', 'wrong log', 'early manual', 'process without window', 'log observed process', 'window timeout']) {
       if (['early manual','process without window','log observed process'].includes(fault) && round !== 'manual-reopen') continue;
+      if (fault === 'window timeout' && round !== 'safe') continue;
       const { input, ports } = replacement(fault === 'old alive' ? 'killed' : '');
+      if (fault === 'window timeout') ports.observeReplacement = () => waitForMacMainPage(0, () => undefined);
       const unused = () => { throw Error('unexpected call'); };
       const p = roundFixture({ replacement: input, handoff: ports, start: unused, pending: unused, publishMarker: unused, respond: unused,
         confirmUpgrade: async id => ({ clickId: id, confirmationClickId: id, choice: 'continue', applyCount: 1 }) });
@@ -528,7 +534,7 @@ test('native upgrade binds safe application, old exit, automatic retry and one e
         p.launchAttempts = async () => [first, { ...first, processObserved: fault === 'process without window' }];
       }
       const run = runNativeRound(round, p, AbortSignal.timeout(3000));
-      if (fault === 'process without window') await assert.rejects(run, /^Error: window-not-ready$/);
+      if (fault === 'process without window' || fault === 'window timeout') await assert.rejects(run, { message: 'window-not-ready' });
       else if (fault) await assert.rejects(run);
       else assert.equal((await run).round, round);
       assert.equal(manual, Number(failed && !fault));

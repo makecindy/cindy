@@ -47,32 +47,41 @@ struct UpgradeRunner {
         let mailbox = vm.directory.appendingPathComponent("mailbox"), nonce = UUID().uuidString.lowercased()
         let job = ["nonce": nonce, "round": args[0], "candidate": args[1], "baseline": args[2], "artifact": args[3],
                    "candidateArtifact": args[4], "driver": args[5], "tag": vm.tag].merging(pins) { _, pin in pin }
-        let request = try JSONSerialization.data(withJSONObject: job)
         defer { try? FileManager.default.removeItem(at: vm.directory) }
-        try request.write(to: mailbox.appendingPathComponent("round.json"), options: .atomic)
-        try await vm.machine.start()
+        let archive: Row
+        var failure = HostRunFailure.start
         do {
+            let request = try JSONSerialization.data(withJSONObject: job)
+            try request.write(to: mailbox.appendingPathComponent("round.json"), options: .atomic)
+            try await vm.machine.start()
+            failure = .observation
             let clock = ContinuousClock(), end = clock.now.advanced(by: .seconds(1200))
             let receipt = mailbox.appendingPathComponent("result-" + nonce)
             while !FileManager.default.fileExists(atPath: receipt.path) {
                 try vm.answerPendingChallenges()
-                guard clock.now < end else { throw CocoaError(.userCancelled) }
+                guard clock.now < end else {
+                    failure = .receiptTimeout
+                    throw CocoaError(.userCancelled)
+                }
                 try await Task.sleep(for: .milliseconds(100))
             }
+            failure = .stop
             try await vm.machine.stop()
+            failure = .invalidReceipt
             let fd = open(receipt.path, O_NOFOLLOW | O_NONBLOCK | O_RDONLY)
             guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size <= 32768,
                   let data = try handle.read(upToCount: 32769), data.count == info.st_size else { throw CocoaError(.fileReadCorruptFile) }
-            let archive = try validatedArchive(data, job: job, answered: vm.answered)
-            try JSONSerialization.data(withJSONObject: archive).write(to: file(args[6]), options: .withoutOverwriting)
-            if (archive["result"] as? Row)?["status"] as? String != "passed" { throw CocoaError(.validationMissingMandatoryProperty) }
+            archive = try validatedArchive(data, job: job, answered: vm.answered)
         } catch {
-            if vm.machine.canStop { try await vm.machine.stop() }
+            try? writeHostFailure(to: file(args[6]), job: job, failure: failure)
+            if vm.machine.canStop { try? await vm.machine.stop() }
             throw error
         }
+        try JSONSerialization.data(withJSONObject: archive).write(to: file(args[6]), options: .withoutOverwriting)
+        if (archive["result"] as? Row)?["status"] as? String != "passed" { throw CocoaError(.validationMissingMandatoryProperty) }
     }
 
     @MainActor static func makeVM(_ cfg: Config) throws -> MacUpgradeImageWitness {
@@ -90,6 +99,19 @@ struct UpgradeRunner {
 }
 
 typealias Row = [String: Any]
+
+enum HostRunFailure: String {
+    case start = "host-vm-start-failed"
+    case observation = "host-vm-observation-failed"
+    case receiptTimeout = "host-vm-receipt-timeout"
+    case stop = "host-vm-stop-failed"
+    case invalidReceipt = "host-guest-receipt-invalid"
+}
+
+func writeHostFailure(to output: URL, job: [String:String], failure: HostRunFailure) throws {
+    let archive: Row = ["job": job, "result": ["status": "failed", "reason": failure.rawValue]]
+    try JSONSerialization.data(withJSONObject: archive).write(to: output, options: .withoutOverwriting)
+}
 
 private func require(_ condition: Bool) throws {
     if !condition { throw CocoaError(.fileReadCorruptFile) }
