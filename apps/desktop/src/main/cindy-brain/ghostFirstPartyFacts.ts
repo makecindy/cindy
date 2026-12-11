@@ -2,7 +2,7 @@ import type { PluginMarketInstallationRecord } from '../plugin-market/ledger.js'
 import type { OrganizationPrefixLookup } from '../plugin-market/organizationPrefixStore.js';
 import {
   isTrustedPublicCindyResource,
-  isTrustedPublicMarketPackage,
+  isTrustedPublicSlackBrokerPackage,
 } from './ghostFirstPartyPrivilege.js';
 import type {
   GhostFirstPartyFacts,
@@ -243,7 +243,7 @@ export function loadGhostFirstPartyFactsLoader(
           builtin ||
           trustedSource ||
           legacyFirstPartyEligible ||
-          isTrustedPublicMarketPackage(builtinOnlyFacts().facts)
+          isTrustedPublicSlackBrokerPackage(builtinOnlyFacts().facts)
         ) {
           return builtinOnlyFacts();
         }
@@ -274,7 +274,7 @@ export function loadGhostFirstPartyFactsLoader(
         builtin ||
         trustedSource ||
         legacyFirstPartyEligible ||
-        isTrustedPublicMarketPackage(builtinOnlyFacts().facts)
+        isTrustedPublicSlackBrokerPackage(builtinOnlyFacts().facts)
       ) {
         return builtinOnlyFacts();
       }

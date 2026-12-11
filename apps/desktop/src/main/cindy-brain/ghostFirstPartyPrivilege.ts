@@ -243,8 +243,10 @@ export function authorizeGhostTokenBroker(
   brokerSlug?: string,
 ): boolean {
   if (load.kind !== 'ready' || !('facts' in load)) return false;
-  if (resolveGhostFirstPartyPrivilege(load.facts).brokerEligible) return true;
-  return brokerSlug === SLACK_OAUTH_BROKER_SLUG && isTrustedPublicSlackBrokerPackage(load.facts);
+  if (brokerSlug === SLACK_OAUTH_BROKER_SLUG) {
+    return isTrustedPublicSlackBrokerPackage(load.facts);
+  }
+  return resolveGhostFirstPartyPrivilege(load.facts).brokerEligible;
 }
 
 export function authorizeGhostHostPrimitive(

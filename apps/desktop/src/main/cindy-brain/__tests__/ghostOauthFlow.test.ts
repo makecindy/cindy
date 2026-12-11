@@ -937,7 +937,7 @@ describe('startGhostOauthFlow', () => {
   });
 
   it('scopeParam "user_scope" + broker bootstrap 无 transactionId(Slack OAuth v2 形态)', async () => {
-    const exchange = vi.fn(async () => ({
+    const exchange = vi.fn(async (_slug: string, _req: Record<string, unknown>) => ({
       ok: true as const,
       bundle: { accessToken: 'xoxe.xoxp-1', refreshToken: 'xoxe-1', expiresAt: null, grantedScope: 'search:read,users:read' },
     }));

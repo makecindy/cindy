@@ -188,7 +188,7 @@ describe('plugin identity and managed Skills: desktop production functions and t
       marketOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
       slackOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: true, audience: false },
       accountOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
-      organization: { facts: 'ready', verified: false, broker: true, slackBroker: true, audience: true },
+      organization: { facts: 'ready', verified: false, broker: true, slackBroker: false, audience: true },
     });
     expect(skills).toEqual({
       [`cindy-plugin-${parts.thirdParty}:demo`]: false,

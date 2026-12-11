@@ -35,10 +35,9 @@ import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageSer
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession, loadGhostFirstPartyFactsForGhost } from '../cindy-brain/index.js';
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
-import { PUBLIC_SLACK_PLUGIN_ID } from '@cindy/maker-shared/slack-plugin';
-import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE } from '../../shared/pluginIdentity.js';
+import { isOfficialSlackPluginActiveForWorkdir } from '../cindy-brain/ghostTrustedPublicSlackTarget.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
@@ -905,20 +904,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       getBridge: () => getSlackToolBridge(),
       isSupersededByPlugin: (workingDir) => {
         try {
-          const normalizedWorkdir = workingDir && workingDir !== '__session__' ? workingDir : null;
-          return getGhostManager().list().some((ghost) => {
-            if (
-              ghost.manifest.id !== PUBLIC_SLACK_PLUGIN_ID ||
-              ghost.namespace === LOCAL_PLUGIN_NAMESPACE ||
-              !ghost.enabled ||
-              ghost.approval.state !== 'approved'
-            ) {
-              return false;
-            }
-            const part = installedGhostStoragePart(ghost);
-            if (!isGhostAvailableForActiveSession(part)) return false;
-            if (normalizedWorkdir && isGhostDisabledForWorkdir(part, normalizedWorkdir)) return false;
-            return true;
+          return isOfficialSlackPluginActiveForWorkdir({
+            ghosts: getGhostManager().list(),
+            workingDir,
+            loadFacts: (part) => loadGhostFirstPartyFactsForGhost(part, 'runtime'),
+            isAvailableForActiveSession: isGhostAvailableForActiveSession,
+            isDisabledForWorkdir: isGhostDisabledForWorkdir,
           });
         } catch {
           return false;
