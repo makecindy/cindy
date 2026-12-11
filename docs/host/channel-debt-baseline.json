@@ -56,6 +56,7 @@
     "invoke:botImConnection:remove",
     "invoke:botImConnection:reset-lane",
     "invoke:botImConnection:set-discord-channel-access",
+    "invoke:botImConnection:set-feishu-result-only",
     "invoke:botImConnection:set-group-activation",
     "invoke:botImConnection:update-imessage-config",
     "invoke:botImConnection:wecom-registration-begin",
