@@ -831,6 +831,7 @@
     "legacyPlanRecovery": "Este computador não pode restaurar mensagens salvas no modo de planejamento. Desative o modo de planejamento ou atualize o Cindy no computador e tente novamente.",
     "creationRecoveryRequired": "Tente criar esta tarefa novamente antes de excluir sua primeira mensagem. Essa mensagem mantém os detalhes de recuperação das mensagens posteriores.",
     "confirmationRequired": "Este computador não pode confirmar se a mensagem foi recebida. Verifique o histórico ou atualize o Cindy antes de tentar novamente.",
+    "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
     "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
     "taskInactive": "Esta tarefa não pode receber mensagens no momento.",
     "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",

@@ -78,6 +78,16 @@ function isControllerAccessAllowed(deviceId: string): boolean {
   return allowed;
 }
 
+function notifyDeviceAccessChanged(deviceId: string): void {
+  if (!deviceId) return;
+  for (const listener of listeners) {
+    try {
+      listener({ deviceId });
+    } catch {
+    }
+  }
+}
+
 function bumpDeviceAccessGeneration(deviceId: string): number {
   if (!deviceId) return 0;
   const currentLocal = Math.max(deviceGenerations.get(deviceId) ?? 0, localDeviceGenerationFloor);
@@ -91,12 +101,7 @@ function bumpDeviceAccessGeneration(deviceId: string): number {
   }
   const nextLocal = Math.max(currentLocal, localDeviceGenerationFloor) + 1;
   deviceGenerations.set(deviceId, nextLocal);
-  for (const listener of listeners) {
-    try {
-      listener({ deviceId });
-    } catch {
-    }
-  }
+  notifyDeviceAccessChanged(deviceId);
   return deviceAccessGeneration(deviceId);
 }
 
@@ -119,5 +124,5 @@ function onRemoteControlAccessChanged(listener: Listener): () => void {
     listeners.delete(listener);
   };
 }
-return { remoteControlAccessGeneration, syncRemoteControlAccessGeneration, deviceAccessGeneration, isControllerAccessAllowed, bumpDeviceAccessGeneration, noteControllerAccessDenied, noteControllerAccessAllowed, onRemoteControlAccessChanged };
+return { remoteControlAccessGeneration, syncRemoteControlAccessGeneration, deviceAccessGeneration, isControllerAccessAllowed, bumpDeviceAccessGeneration, notifyDeviceAccessChanged, noteControllerAccessDenied, noteControllerAccessAllowed, onRemoteControlAccessChanged };
 }

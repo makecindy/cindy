@@ -91,6 +91,7 @@ export interface MenubarWindowInput {
 
 export interface MenubarCodexBucketInput {
   limitName?: string | null;
+  updatedAtMs?: number | null;
   windows?: MenubarWindowInput[];
 }
 
@@ -116,6 +117,11 @@ export interface MenubarSubscriptionInput {
   windows: MenubarWindowInput[];
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   balances?: readonly MenubarCurrencyBalance[];
+  quotaFacts?: {
+    unlimited?: boolean;
+    balances?: readonly { currency: string; remaining: number | null; total: number | null; resetsAt: number | null }[];
+    windowMinutes?: number;
+  };
   credits: number | null;
   creditsUnlimited: boolean;
   prepaidUsd: number | null;

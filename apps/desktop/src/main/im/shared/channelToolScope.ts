@@ -44,9 +44,7 @@ export type FeishuToolTransport = Pick<
   | 'unpinMessage'
   | 'recallMessage'
   | 'callApi'
-> & {
-  getShareBaseUrl?: () => string | null;
-};
+>;
 
 export interface FeishuToolScope {
   respondent?: string;
