@@ -1,6 +1,5 @@
 import { realpathSync } from 'node:fs';
 
-// Borrowed from the profile owner. Only the owner can retire/release the process-wide lease.
 export interface DomainAdmissionLease {
   readonly profile: string;
   assertCurrent(): void;

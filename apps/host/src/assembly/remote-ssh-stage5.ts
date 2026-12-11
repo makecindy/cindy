@@ -13,8 +13,6 @@ type DirectoryOptions = Parameters<typeof withSshDirectoryWriteLease>[0];
 
 interface Stage5SshPorts {
   directoryRuntime: SshDirectoryRuntime;
-  // Capture the confirmed connection, host key and caller scope. Each multi-step
-  // port must call check immediately before writing or exposing account data.
   pool: Parameters<typeof captureSshActionTarget>[0];
   platform: SshAgentPlatform;
   managerActions(host: RemoteHost, check: () => void, signal?: AbortSignal):

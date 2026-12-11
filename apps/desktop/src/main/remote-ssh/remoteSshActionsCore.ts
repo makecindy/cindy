@@ -1,8 +1,6 @@
 import type { ExecResult, ProbeResult, RemoteAgentKind } from '@cindy/maker-remote-ssh';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-// Bound to one confirmed connection. Ports that perform multiple writes must also
-// check the target and admission immediately before each write.
 export interface SshAgentActions {
   assertCurrent(): void;
   probe(kind: RemoteAgentKind): Promise<ProbeResult>;

@@ -207,7 +207,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   const explicitConnections = new Map<string, SharedAction<RemoteHost>>();
   return {
     get: (id: string) => pool.get(id),
-    // Closed directory assembly supplies the account-wide writer fence.
     directory: {
       list: () => pool.list(),
       hydrate: (configs: HostConfig[], check: () => void) => pool.hydrate(configs, check),
