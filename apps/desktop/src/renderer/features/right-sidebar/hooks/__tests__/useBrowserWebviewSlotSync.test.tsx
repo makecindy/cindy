@@ -221,6 +221,12 @@ describe('useBrowserWebviewSlotSync', () => {
       sidebar.dispatchEvent(endSidebar);
       queuedFrames.shift()!(48);
       expect(queuedFrames.length).toBe(0);
+
+      currentLeft = 300;
+      sidebar.dispatchEvent(
+        Object.assign(new Event('transitionend', { bubbles: true }), { propertyName: 'width' }),
+      );
+      expect(entry.wrapper.style.left).toBe('300px');
     } finally {
       sidebar.remove();
       unrelatedButton.remove();

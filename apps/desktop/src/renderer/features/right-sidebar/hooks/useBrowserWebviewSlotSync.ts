@@ -148,12 +148,15 @@ export function useBrowserWebviewSlotSync(
     const stopTransitionTracking = (event: Event) => {
       const target = event.target;
       if (!target) return;
-      const props = activeTransitions.get(target);
-      if (!props) return;
       const propertyName = (event as TransitionEvent).propertyName || '*';
-      props.delete(propertyName);
-      if (props.size === 0) activeTransitions.delete(target);
-      syncNow();
+      const props = activeTransitions.get(target);
+      if (props) {
+        props.delete(propertyName);
+        if (props.size === 0) activeTransitions.delete(target);
+      }
+      if (!NON_LAYOUT_TRANSITION_PROPERTIES.has(propertyName)) {
+        syncNow();
+      }
     };
 
     syncNow();
