@@ -936,7 +936,6 @@ describe('team favorites', () => {
     vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) => {
       const style = getComputedStyle(element, pseudoElement);
       if (element.matches('.modal-scrim, .modal-panel')) {
-        // Radix reads the live animation name to decide whether to wait before unmounting.
         Object.defineProperty(style, 'animationName', {
           get: () => element.getAttribute('data-state') === 'closed' ? 'modal-fade-out' : 'modal-scrim-in',
         });

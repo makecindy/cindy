@@ -747,7 +747,6 @@ export function WorkerTeamView({
           </Dialog.Content>
         </Dialog.Overlay>
       </Dialog.Portal>
-      {/* The overlay must release clicks even if a hidden window misses the exit animation event. */}
       {removal && (
         <ConfirmDialog
           open

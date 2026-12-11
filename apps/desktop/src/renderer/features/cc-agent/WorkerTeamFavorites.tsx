@@ -192,7 +192,6 @@ export function useWorkerTeamFavorites({
     }));
   };
 
-  // After the favorite is removed, saving is how the retained draft can retry its project checks.
   const canRetryOnSave = ({ source }: WorkerFavoriteProjectIssue) => activeId === null || source === 'save';
   const getIssues = ({ values, favoriteProjectIssues }: WorkerMemberDraft, includeRetryable = true): FavoriteMemberField[] =>
     (favoriteProjectIssues ?? []).filter((issue) => (includeRetryable || !canRetryOnSave(issue))
