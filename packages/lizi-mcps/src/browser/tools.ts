@@ -654,16 +654,18 @@ function plainObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function normalizeExtractArgs(raw: Record<string, unknown>): Record<string, unknown> {
+function normalizeExtractArgs(raw: Record<string, unknown>, issues: z.ZodIssue[]): Record<string, unknown> {
   const nested = plainObject(raw.extract);
   if ((raw.extract !== undefined && !nested) || (!nested && raw.fields === undefined)) return raw;
   const { fields, from, itemSelector, selector, limit, multiple, list, extract: _extract, ...rest } = raw;
   const spec: Record<string, unknown> = { ...nested };
-  const leftover: Record<string, unknown> = {};
   const adopt = (key: string, specKey: string, value: unknown) => {
     if (value === undefined) return;
     if (spec[specKey] === undefined) spec[specKey] = value;
-    else leftover[key] = value;
+    else issues.push({
+      code: 'custom', path: ['extract', specKey],
+      message: `外层 ${key} 与已指定的 extract.${specKey} 冲突,请只保留一处`,
+    });
   };
   adopt('fields', 'fields', fields);
   adopt('from', 'from', from);
@@ -671,13 +673,12 @@ function normalizeExtractArgs(raw: Record<string, unknown>): Record<string, unkn
   adopt('selector', 'from', selector);
   adopt('limit', 'limit', limit);
   adopt('multiple', 'multiple', multiple);
-  if (typeof list === 'boolean') adopt('list', 'multiple', list);
-  else if (list !== undefined) leftover.list = list;
+  adopt('list', 'multiple', list);
   if (spec.limit !== undefined && spec.multiple === undefined) spec.multiple = true;
-  return { ...rest, ...leftover, extract: spec };
+  return { ...rest, extract: spec };
 }
 
-function normalizeBrowserArgs(raw: Record<string, unknown>): Record<string, unknown> {
+function normalizeBrowserArgs(raw: Record<string, unknown>, issues: z.ZodIssue[]): Record<string, unknown> {
   const action = typeof raw.action === 'string' ? canonicalBrowserAction(raw.action) : raw.action;
   let args = action === raw.action ? raw : { ...raw, action };
   const request = plainObject(args.request);
@@ -690,7 +691,7 @@ function normalizeBrowserArgs(raw: Record<string, unknown>): Record<string, unkn
     const { expression, ...rest } = request;
     args = { ...args, request: { ...rest, fn: expression } };
   }
-  return args.action === 'extract' ? normalizeExtractArgs(args) : args;
+  return args.action === 'extract' ? normalizeExtractArgs(args, issues) : args;
 }
 
 function scrollRequestIssue(request: { direction?: unknown; pixels?: unknown; deltaX?: unknown; deltaY?: unknown }): string | undefined {
@@ -1367,9 +1368,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.action === 'extract') {
           if (!args.extract) {
             return errorResult('extract', 'extract requires an `extract` spec ({ from?, multiple?, fields, limit? })');
-          }
-          if (args.selector !== undefined || args.limit !== undefined) {
-            return errorResult('extract', '列表容器写在 extract.from、条数写在 extract.limit;外层的 selector / limit 与 extract 里已有的值冲突,请只保留一处');
           }
           const attrMistake = collectSelectors(args.extract as ExtractSpec).find((s) => s.includes('@'));
           if (attrMistake) {

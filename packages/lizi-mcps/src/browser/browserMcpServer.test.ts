@@ -2542,11 +2542,41 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       expect(sent()).toEqual({ fields: { name: 'a' }, from: 'main', limit: 3, multiple: true });
       await h.invoke({ action: 'extract', targetId: 't1', selector: 'main', fields: { name: 'a' } });
       expect(sent()).toEqual({ fields: { name: 'a' }, from: 'main' });
-      const before = h.calls.length;
-      const conflict = await h.invoke({ action: 'extract', targetId: 't1', selector: 'aside', extract: { from: 'main', fields: { name: 'a' } } });
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([
+    ['from', 'from', { from: 'aside' }],
+    ['selector', 'from', { selector: 'aside' }],
+    ['itemSelector', 'from', { itemSelector: 'li' }],
+    ['limit', 'limit', { limit: 3 }],
+    ['fields', 'fields', { fields: { name: 'p' } }],
+    ['multiple', 'multiple', { multiple: false }],
+    ['list', 'multiple', { list: false }],
+  ] as const)('points out duplicate extract parameter %s without dispatching', async (key, field, flat) => {
+    const h = await scripted(() => undefined);
+    try {
+      const conflict = await h.invoke({ action: 'extract', targetId: 't1', ...flat,
+        extract: { from: 'main', fields: { name: 'a' }, limit: 5, multiple: true } });
       expect(conflict.isError).toBe(true);
-      expect(conflict.body.message).toContain('extract.from');
-      expect(h.calls).toHaveLength(before);
+      expect(conflict.body).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', data: {
+        validation_errors: [{ path: ['extract', field], message: `外层 ${key} 与已指定的 extract.${field} 冲突,请只保留一处` }],
+      } });
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.cleanup(); }
+  });
+
+  it('rejects conflicting flat extract aliases in a batch before any step dispatches', async () => {
+    const h = await scripted(() => undefined);
+    try {
+      const conflict = await h.invoke({ action: 'batch', targetId: 't1', steps: [
+        { action: 'tabs' }, { action: 'extract', from: 'main', itemSelector: 'li', fields: { name: 'a' } },
+      ] });
+      expect(conflict.isError).toBe(true);
+      expect(conflict.body.message).toContain('steps[1]');
+      expect(conflict.body.message).toContain('itemSelector 与已指定的 extract.from 冲突');
+      expect(conflict.body.message).toContain('整批未执行');
+      expect(h.calls).toHaveLength(0);
     } finally { await h.cleanup(); }
   });
 
