@@ -59,6 +59,7 @@ export interface HostSessionActivitySummary {
   phase: AgentIslandSessionPhase;
   attention: boolean;
   lastActivityAtMs?: number;
+  startedAtMs?: number;
   currentActionSummary?: string;
 }
 
@@ -480,6 +481,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         currentActionSummary: safeSessionActionSummary(snapshot),
         ...(snapshot.phase === 'error' && snapshot.attention && snapshot.errorOccurredAt !== undefined
           ? { lastActivityAtMs: snapshot.errorOccurredAt } : {}),
+        ...(snapshot.phase !== 'error' && typeof snapshot.lastActivityAt === 'number'
+          ? { lastActivityAtMs: snapshot.lastActivityAt } : {}),
+        ...(typeof snapshot.startedAt === 'number' ? { startedAtMs: snapshot.startedAt } : {}),
       });
     }
     return map;

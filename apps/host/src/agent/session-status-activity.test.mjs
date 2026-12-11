@@ -75,6 +75,29 @@ test('Host session activity tracker emits running, interaction, completed, and r
   }
 });
 
+test('Host session activity summary carries the turn timestamps so the controller can tell completion turns apart', () => {
+  let now = 3_000;
+  const tracker = createHostSessionActivityTracker({
+    emit: () => {},
+    minIntervalMs: 0,
+    now: () => now,
+  });
+
+  try {
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's1', patch: { title: 'Build feature', workingDir: '/repo', agentKind: 'cc' } });
+    tracker.handleEvent({ sessionId: 's1', event: { type: 'status', data: { isRunning: true } } });
+    now += 500;
+    tracker.handleEvent({ sessionId: 's1', event: { type: 'done', data: {} } });
+
+    const summary = tracker.getSessionActivityMap().get('s1');
+    assert.equal(summary?.phase, 'completed');
+    assert.equal(summary?.startedAtMs, 3_000);
+    assert.equal(typeof summary?.lastActivityAtMs, 'number');
+  } finally {
+    tracker.dispose();
+  }
+});
+
 test('Host session activity tracker clears interrupted runs without unread completion and removes deleted sessions', async () => {
   const emitted = [];
   let now = 2_000;
@@ -637,6 +660,7 @@ test('Host session activity expires unread error attention after 4 hours and bro
       attention: true,
       currentActionSummary: '运行出错',
       lastActivityAtMs: now,
+      startedAtMs: 1_000_000,
     });
     assert.equal(emitted.at(-1)?.phase, 'error');
     assert.equal(emitted.at(-1)?.attention, true);
@@ -652,6 +676,7 @@ test('Host session activity expires unread error attention after 4 hours and bro
       attention: true,
       currentActionSummary: '运行出错',
       lastActivityAtMs: failedAt,
+      startedAtMs: 1_000_000,
     });
     const replayed = [];
     tracker.replay(payload => replayed.push(payload));
