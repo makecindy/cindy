@@ -1,3 +1,4 @@
+import { isRemoteRunReadCheckpoint, type RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery';
 import type {
   AgentInputNetworkRecoveryReason,
   AgentInputQueuedMessage,
@@ -13,6 +14,7 @@ export interface NetworkRecoverySnapshot {
   item: AgentInputQueuedMessage;
   error: string;
   errorReason?: string;
+  sleepHeld?: boolean;
   batch?: { source: string; followers: AgentInputQueuedMessage[] };
 }
 
@@ -26,7 +28,7 @@ function readRecoveryBatch(value: unknown): NetworkRecoverySnapshot['batch'] {
     batch.followers.length === 0 ||
     batch.followers.length > 16 ||
     !batch.followers.every(
-      (member) => isRestorableQueuedMessage(member) && !member.sharedTaskAuthor,
+      (member) => isRestorableQueuedMessage(member, 'network-recovery') && !member.sharedTaskAuthor,
     )
   ) {
     return undefined;
@@ -50,6 +52,8 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   savedAt: number;
   route: string;
   startupInterruptedAt?: number;
+  remoteRead?: RemoteRunReadCheckpoint;
+  endedRemoteRun?: RemoteRunReadCheckpoint;
   autoResumeStoppedAt?: number;
 }
 
@@ -105,7 +109,11 @@ export function createNetworkRecoveryStore(options: {
             (v.agentDeviceId !== undefined &&
               v.agentDeviceId !== null &&
               typeof v.agentDeviceId !== 'string') ||
-            !isRestorableQueuedMessage(v.item) ||
+            (v.remoteRead !== undefined && (!isRemoteRunReadCheckpoint(v.remoteRead)
+              || v.reason !== 'remote-device' || v.startupInterruptedAt === undefined)) ||
+            (v.endedRemoteRun !== undefined && !isRemoteRunReadCheckpoint(v.endedRemoteRun)) ||
+            !isRestorableQueuedMessage(v.item, 'network-recovery') ||
+            (v.sleepHeld !== undefined && typeof v.sleepHeld !== 'boolean') ||
             v.item.sharedTaskAuthor
           ) {
             continue;

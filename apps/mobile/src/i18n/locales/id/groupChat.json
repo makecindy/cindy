@@ -163,14 +163,14 @@
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas sesi jarak jauh.",
-        "advice": "Minta pemilik Rekan mengarsipkan sesi yang tidak dipakai.",
-        "details": "Minta pemilik Rekan mengarsipkan sesi yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”."
+        "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas tugas jarak jauh.",
+        "advice": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai.",
+        "details": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total sesi jarak jauh.",
-        "advice": "Minta pemilik komputer jarak jauh melepaskan sesi yang tidak dipakai atau menaikkan batas.",
-        "details": "Minta pemilik komputer itu melepaskan sesi yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”."
+        "summary": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total tugas jarak jauh.",
+        "advice": "Minta pemilik komputer jarak jauh melepaskan tugas yang tidak dipakai atau menaikkan batas.",
+        "details": "Minta pemilik komputer itu melepaskan tugas yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} tidak bisa membalas: model saat ini tidak mendukung gambar.",
@@ -803,10 +803,7 @@
     "title": "Rekan gagal membalas",
     "one": "{{name}} tidak dapat membalas",
     "oneAnonymous": "Rekan tidak dapat membalas",
-    "many_one": "{{count}} kegagalan balasan",
-    "many_other": "{{count}} kegagalan balasan",
-    "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
-    "dismissAll": "Hapus semua"
+    "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas"
   },
   "topicCard": {
     "replyTopic": "Balas topik",

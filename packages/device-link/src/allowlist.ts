@@ -49,6 +49,7 @@ import {
   SESSION_SYNC_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
@@ -175,6 +176,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:git-safety:get',
   'git-context:get-for-session',
   'git-context:pr-refs:list',
+  'git-context:pr-refs:list-all',
   'git-context:pr-refs:manage',
   'git-context:pr-status',
   'git-context:mr-status',
@@ -378,6 +380,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'desktop-cmd:run',
   'worktree:detect-cwd',
   'worktree:list-branches',
+  'worktree:list-sparse-profiles',
   'worktree:checkout',
   'worktree:branch-sync-status',
   'worktree:sync-branch',
@@ -474,6 +477,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'local-db:session:error-persisted',
   'sidebar-settings:project-order-changed',
   'local-db:project-aliases:changed',
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',

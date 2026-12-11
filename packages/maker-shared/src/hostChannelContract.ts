@@ -3,9 +3,9 @@ export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
 function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknown } {
-  return opts && typeof opts === 'object' && Object.hasOwn(opts, 'expectedTailRecoveryId')
-    ? { expectedTailRecoveryId: (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId }
-    : {};
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return {};
+  const expectedTailRecoveryId = (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId;
+  return expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId };
 }
 
 export interface HostChannelDef {
@@ -820,3 +820,11 @@ export function unsupportedHostChannel(path: string): Error & { code: string } {
     code: 'HOST_CHANNEL_UNSUPPORTED',
   });
 }
+
+export const HOST_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:migration:startup-progress',
+  path: '/control/startup/migration',
+  bind: '/control/startup/migration/bind',
+  header: 'x-cindy-migration-binding',
+  challenge: 'x-cindy-migration-document',
+} as const;

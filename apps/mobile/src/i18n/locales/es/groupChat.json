@@ -167,14 +167,14 @@
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} no puede responder: el dispositivo del amigo ha alcanzado su límite de sesión remota.",
-        "advice": "Pídale al propietario del amigo que archive las sesiones no utilizadas.",
-        "details": "Pídale al propietario del amigo que archive las sesiones no utilizadas o pídale al propietario de la computadora remota que aumente el límite en Remoto y compartido."
+        "summary": "{{name}} no puede responder: el dispositivo del amigo ha alcanzado su límite de tareas remotas.",
+        "advice": "Pídale al propietario del amigo que archive las tareas no utilizadas.",
+        "details": "Pídale al propietario del amigo que archive las tareas no utilizadas o pídale al propietario de la computadora remota que aumente el límite en Remoto y compartido."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} no puede responder: la computadora remota ha alcanzado su límite total de sesiones remotas.",
-        "advice": "Pide al propietario de la computadora remota que libere las sesiones no utilizadas o aumente el límite.",
-        "details": "Pide al propietario de esa computadora que libere las sesiones no utilizadas o aumente el límite en Remoto y compartido."
+        "summary": "{{name}} no puede responder: la computadora remota ha alcanzado su límite total de tareas remotas.",
+        "advice": "Pide al propietario de la computadora remota que libere las tareas no utilizadas o aumente el límite.",
+        "details": "Pide al propietario de esa computadora que libere las tareas no utilizadas o aumente el límite en Remoto y compartido."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} no pudo responder: el modelo actual no admite imágenes.",
@@ -814,11 +814,7 @@
     "title": "Respuestas fallidas",
     "one": "{{name}} no pudo responder",
     "oneAnonymous": "1 respuesta fallida",
-    "many_one": "{{count}} respuesta fallida",
-    "many_many": "{{count}} respuestas fallidas",
-    "many_other": "{{count}} respuestas fallidas",
-    "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
-    "dismissAll": "Borrar todo"
+    "inlineMany": "{{names}} y {{count}} amigos no pudieron responder"
   },
   "topicCard": {
     "replyTopic": "Responder al tema",

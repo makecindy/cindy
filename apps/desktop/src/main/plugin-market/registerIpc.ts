@@ -1,18 +1,13 @@
 import { readConfirmedGhostUninstall } from '../cindy-brain/confirmedGhostUninstall.js';
-import os from 'node:os';
+import { marketInstallSelection, marketSourceSelection } from './marketLifecycleCore.js';
 
 import { ipcMain } from 'electron';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginMarketIpcError } from './ipcError.js';
-import {
-  isGhostInstallApprovalToken,
-  type GhostManifest,
-} from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
   isPluginMarketCustomIconKey,
-  isPluginMarketInstallEntry,
   type PluginMarketSnapshot,
 } from '../../shared/pluginMarket.js';
 import {
@@ -27,7 +22,6 @@ import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { markGhostRecommendationInstalled } from '../cindy-brain/ghostRecommendationStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
-import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
 import { pluginMarketServerIconCache } from './serverIconCacheHost.js';
 import {
@@ -374,35 +368,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     'plugin-market:install',
     (event, pluginId: unknown, options: unknown) => {
       assertTrustedAppRendererEvent(event);
-      const obj =
-        typeof options === 'object' && options !== null
-          ? (options as {
-              expectedReleaseId?: unknown;
-              expectedInstalledApproval?: unknown;
-              expectedManifest?: unknown;
-              allowSourceReplacement?: unknown;
-              installSource?: unknown;
-            })
-          : null;
-      const expectedReleaseId = requireString(obj?.expectedReleaseId, 'expectedReleaseId');
-      const expectedInstalledApproval = obj?.expectedInstalledApproval;
-      const expectedManifest =
-        obj?.expectedManifest === undefined
-          ? undefined
-          : (requireObject(obj.expectedManifest) as unknown as GhostManifest);
-      if (
-        expectedInstalledApproval !== undefined &&
-        !isGhostInstallApprovalToken(expectedInstalledApproval)
-      ) {
-        throwIpcError(
-          'INVALID_PARAMS',
-          'expectedInstalledApproval must come from ghosts:list',
-        );
-      }
-      const allowSourceReplacement = obj?.allowSourceReplacement;
-      if (typeof allowSourceReplacement !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'allowSourceReplacement must be a boolean');
-      }
+      const selection = marketInstallSelection(options);
       const owner = getActiveAppSession();
       const ownerStamp = getActiveDataOwnerPushStamp();
       const previouslyInstalled = new Set(
@@ -413,13 +379,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
       return invokePluginMarket(async () => {
         const result = await service().install(
           requireString(pluginId, 'pluginId'),
-          {
-            expectedReleaseId,
-            ...(expectedInstalledApproval !== undefined ? { expectedInstalledApproval } : {}),
-            ...(expectedManifest !== undefined ? { expectedManifest } : {}),
-            ...(isPluginMarketInstallEntry(obj?.installSource) ? { installSource: obj.installSource } : {}),
-            allowSourceReplacement,
-          },
+          selection,
           {
             consent: {
               prompt: createWindowGhostInstallConsentPrompt(event.sender),
@@ -457,41 +417,8 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   });
   ipcMain.handle('plugin-market:add-source', (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const obj = requireObject(payload);
-    const source = requireString(obj.source, 'source');
-    if (source.length > 512) throwIpcError('INVALID_PARAMS', 'source is too long');
-    const ref =
-      obj.ref === undefined || obj.ref === null
-        ? undefined
-        : requireString(obj.ref, 'ref');
-    if (ref !== undefined && ref.length > 128) {
-      throwIpcError('INVALID_PARAMS', 'ref is too long');
-    }
-    let sparsePaths: string[] | undefined;
-    if (obj.sparsePaths !== undefined && obj.sparsePaths !== null) {
-      if (!Array.isArray(obj.sparsePaths) || obj.sparsePaths.length > 32) {
-        throwIpcError('INVALID_PARAMS', 'sparsePaths must be an array of at most 32 entries');
-      }
-      sparsePaths = obj.sparsePaths.map((entry) => {
-        const value = requireString(entry, 'sparsePaths entry');
-        if (value.length > 256) throwIpcError('INVALID_PARAMS', 'sparsePaths entry is too long');
-        return value;
-      });
-    }
-    const parsed = parseMarketSource(
-      { source, ...(ref !== undefined ? { ref } : {}), ...(sparsePaths !== undefined ? { sparsePaths } : {}) },
-      os.homedir(),
-    );
-    if (parsed.ok && parsed.source.type === 'local') {
-      throwIpcError('INVALID_PARAMS', 'Local folders must be added via the directory picker');
-    }
-    return invokePluginMarket(() =>
-      service().addSource({
-        source,
-        ...(ref !== undefined ? { ref } : {}),
-        ...(sparsePaths !== undefined ? { sparsePaths } : {}),
-      }),
-    );
+    const source = marketSourceSelection(payload);
+    return invokePluginMarket(() => service().addSource(source));
   });
   ipcMain.handle('plugin-market:pick-local-source', (event, defaultPath: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -522,6 +449,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   });
   ipcMain.handle('plugin-market:cached-server-icon', (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:cached-server-icon');
     const body = requireObject(payload);
     const sha256 = requireString(body.sha256, 'sha256');
     const variant = body.variant === 'thumb' || body.variant === 'full' ? body.variant : null;

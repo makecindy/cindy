@@ -10,6 +10,7 @@ import type {
   SchedulerEvent,
   ScheduleFireSource,
   SchedulerInflightRun,
+  SchedulerInflightRunAttribution,
   SchedulerInflightRunPolicy,
   SchedulerRuntimeSnapshot,
   SchedulerWaitingSchedule,
@@ -22,11 +23,20 @@ import type {
   ScheduleWebhookTrigger,
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
+  WorktreeWorkingDirFence,
 } from '../types.js';
-import { normalizePreRunPlugin, normalizeScheduleGroupDelivery, SCRIPT_CAPABILITIES } from '../types.js';
 import {
+  normalizePreRunPlugin,
+  normalizeScheduleGroupDelivery,
+  SCRIPT_CAPABILITIES,
+  WORKTREE_HIBERNATING_DEFER_REASON,
+} from '../types.js';
+import {
+  classifyPersistentPrecheckHookFailure,
+  computePersistentPrecheckBackoffMs,
   isTransientPrecheckHookFailure,
   shouldEscalateTransientPrecheckFailure,
+  type PersistentPrecheckFailureCategory,
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
@@ -267,6 +277,7 @@ export interface SchedulerOptions {
   runner: ScheduleRunner;
   captureFireContext?: () => () => void;
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
+  runInBackground?: <T>(work: () => T) => T;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
@@ -421,6 +432,9 @@ interface ReplanWriteReceipt {
 interface InflightAttempt extends SchedulerInflightRun {
   precheckOnly?: boolean;
   bypassExecutionSlotGate?: boolean;
+  scheduleAttributed?: boolean;
+  targetSessionId?: string;
+  workingDir?: string;
   degradedPrUrls?: Set<string> | true;
   completionNotificationRequested?: boolean;
   lastLongRunningLogAt?: number;
@@ -461,6 +475,7 @@ export class Scheduler extends EventEmitter {
   private readonly runner: ScheduleRunner;
   private readonly captureFireContext?: () => () => void;
   private readonly createBackgroundInterval: NonNullable<SchedulerOptions['createBackgroundInterval']>;
+  private readonly runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
   private readonly assertMutationAdmitted?: SchedulerOptions['assertMutationAdmitted'];
@@ -474,6 +489,15 @@ export class Scheduler extends EventEmitter {
 
   private readonly activeSchedules = new Map<string, Schedule>();
   private readonly consecutiveDeferrals = new Map<string, { count: number; firstAt: number; lastReason?: string }>();
+  private readonly persistentPrecheck = new Map<string, {
+    generation: number;
+    state?: {
+      category: PersistentPrecheckFailureCategory;
+      count: number;
+      firstAt: number;
+      backoffUntil?: number;
+    };
+  }>();
   private readonly pendingExpireWrites = new Map<string, {
     version: number;
     update: Promise<Schedule | null>;
@@ -526,7 +550,7 @@ export class Scheduler extends EventEmitter {
   private lastExpireWriteBackoffLogAt = 0;
   private readonly inflightAttempts = new Map<string, InflightAttempt>();
   private readonly automaticDispatchSchedules = new Map<string, Schedule>();
-  private readonly manualContinuations = new Set<string>();
+  private readonly manualContinuations = new Map<string, string | null>();
   private readonly waitingSchedules = new Map<string, SchedulerWaitingSchedule>();
   private lastGateLogAt: number | null = null;
   private lastGateLogSignature: string | null = null;
@@ -547,6 +571,8 @@ export class Scheduler extends EventEmitter {
   private readonly inFlightGuardReads = new Map<string, { read: Promise<Schedule | null>; generation: number }>();
   private inFlightSweep: { sweep: Promise<void>; generation: number } | undefined;
   private readonly invalidScheduleIds = new Set<string>();
+  private readonly workingDirFences = new Set<WorktreeWorkingDirFence>();
+  private readonly pendingScheduleWrites = new Set<Promise<unknown>>();
 
   constructor(opts: SchedulerOptions) {
     super();
@@ -554,7 +580,10 @@ export class Scheduler extends EventEmitter {
     this.replanStorage = replanRowStorage(opts.storage);
     this.runner = opts.runner;
     this.captureFireContext = opts.captureFireContext;
-    this.createBackgroundInterval = opts.createBackgroundInterval ?? ((callback, delayMs) => setInterval(callback, delayMs));
+    this.runInBackground = opts.runInBackground ?? ((work) => work());
+    this.createBackgroundInterval = opts.createBackgroundInterval
+      ? (callback, delayMs) => this.runInBackground(() => opts.createBackgroundInterval!(callback, delayMs))
+      : (callback, delayMs) => this.runInBackground(() => setInterval(callback, delayMs));
     this.canTick = opts.canTick;
     this.assertScheduleAvailable = opts.assertScheduleAvailable;
     this.assertMutationAdmitted = opts.assertMutationAdmitted;
@@ -735,6 +764,7 @@ export class Scheduler extends EventEmitter {
     this.inflightControllers.clear();
     this.inflightByschedule.clear();
     this.consecutiveDeferrals.clear();
+    this.persistentPrecheck.clear();
     this.stopHeartbeatLoopIfIdle();
     this.sessionIdToRunId.clear();
     this.runIdToSessionId.clear();
@@ -813,6 +843,11 @@ export class Scheduler extends EventEmitter {
           for (const scheduleId of this.consecutiveDeferrals.keys()) {
             if (!activeIds.has(scheduleId) && this.consecutiveDeferrals.delete(scheduleId)) {
               deferralsChanged = true;
+            }
+          }
+          for (const scheduleId of this.persistentPrecheck.keys()) {
+            if (!activeIds.has(scheduleId) && !this.hasInflightAttemptForSchedule(scheduleId)) {
+              this.persistentPrecheck.delete(scheduleId);
             }
           }
           if (deferralsChanged) this.emitRuntimeState();
@@ -907,19 +942,16 @@ export class Scheduler extends EventEmitter {
     const pendingScheduleIds = new Set([...this.inflightAttempts.values()].map((attempt) => attempt.scheduleId));
     for (const sch of due) {
       if (pendingScheduleIds.has(sch.id)) continue;
-      if (this.usesPrecheckPool(sch)) {
-        if (remainingPrecheckSlots > 0) {
-          remainingPrecheckSlots -= 1;
-          toFire.push(sch);
-        } else {
-          gatedSchedules.push(sch);
-        }
-      } else if (remainingExecSlots > 0) {
-        remainingExecSlots -= 1;
-        toFire.push(sch);
-      } else {
+      const precheck = this.usesPrecheckPool(sch);
+      if ((precheck ? remainingPrecheckSlots : remainingExecSlots) <= 0) {
         gatedSchedules.push(sch);
+        continue;
       }
+      const plannedFireAt = sch.nextFireAt!;
+      if (this.canTick?.({ scheduleId: sch.id, plannedFireAt, lateMs: Math.max(0, this.clock.now() - plannedFireAt) }) === false) continue;
+      if (precheck) remainingPrecheckSlots -= 1;
+      else remainingExecSlots -= 1;
+      toFire.push(sch);
     }
     const gated = gatedSchedules.length;
     for (const sch of toFire) {
@@ -1319,14 +1351,6 @@ export class Scheduler extends EventEmitter {
 
   private async fireOne(schedule: Schedule, tickHandle: ReturnType<typeof setInterval> | null): Promise<void> {
     if (this.tickHandle !== tickHandle) return;
-    if (this.canTick) {
-      const plannedFireAt = schedule.nextFireAt;
-      if (this.canTick(plannedFireAt === undefined ? undefined : {
-        scheduleId: schedule.id,
-        plannedFireAt,
-        lateMs: Math.max(0, this.clock.now() - plannedFireAt),
-      }) === false) return;
-    }
     const runId = this.generateId();
     const now = this.clock.now();
     this.beginInflightAttempt({
@@ -1337,6 +1361,9 @@ export class Scheduler extends EventEmitter {
       executionMode: schedule.executionMode ?? 'agent',
       slotWaitMs: Math.max(0, now - (schedule.nextFireAt ?? now)),
       phase: 'claiming',
+      scheduleAttributed: true,
+      ...(schedule.targetSessionId ? { targetSessionId: schedule.targetSessionId } : {}),
+      ...(schedule.workingDir ? { workingDir: schedule.workingDir } : {}),
       ...(this.usesPrecheckPool(schedule) ? { precheckOnly: true } : {}),
     });
     this.automaticDispatchSchedules.set(runId, schedule);
@@ -1390,7 +1417,7 @@ export class Scheduler extends EventEmitter {
         return;
       }
     }
-    this.updateInflightAttempt(runId, 'persisting');
+    this.updateInflightAttempt(runId, 'persisting', schedule);
     const firedAt = this.clock.now();
     const initialRun: ScheduleRun = {
       id: runId,
@@ -1447,6 +1474,11 @@ export class Scheduler extends EventEmitter {
     let nextCheckAt: number | undefined;
     let preRunCheckSucceeded = false;
     let knownSessionId: string | undefined;
+    let persistentBackoffMs: number | undefined;
+    let lastNonHostPersistedHookResult: PreRunHookRunResult | undefined;
+    const expectedScheduleRevision = schedule.scheduleRevision;
+    const expectedUpdatedAt = schedule.updatedAt;
+    const persistentResetGenAtStart = this.currentPersistentPrecheckGeneration(schedule.id);
     const enterPrecheck = this.usesPrecheckPool(schedule);
     if (enterPrecheck) {
       const attempt = this.inflightAttempts.get(runId);
@@ -1479,6 +1511,11 @@ export class Scheduler extends EventEmitter {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
+      if (this.isRunFenced({ targetSessionId: schedule.targetSessionId, workingDir: schedule.workingDir })) {
+        deferred = true;
+        deferRetryMs = 5_000;
+        deferReason = WORKTREE_HIBERNATING_DEFER_REASON;
+      } else {
       const result = await this.runner.fire(schedule, {
         timed: true,
         runId,
@@ -1487,10 +1524,23 @@ export class Scheduler extends EventEmitter {
         signal: controller.signal,
         canDispatch: () => !hasExpired(this.automaticDispatchSchedules.get(runId) ?? schedule, this.clock.now()),
         onSessionBound: this.buildOnSessionBound(schedule.id, runId),
-        onPreRunHookCompleted: this.buildOnPreRunHookCompleted(schedule.id, runId, firedAt, (hook) => {
-          preRunCheckSucceeded = hook.checkSucceeded === true;
-          if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
-        }),
+        onPreRunHookCompleted: this.buildOnPreRunHookCompleted(
+          schedule.id,
+          runId,
+          firedAt,
+          'automatic',
+          persistentResetGenAtStart,
+          (hook, meta) => {
+            preRunCheckSucceeded = hook.checkSucceeded === true;
+            if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
+            if (hook.automationHost?.hostOnly !== true) {
+              lastNonHostPersistedHookResult = meta.persistedResult;
+              if (meta.persistentBackoffMs !== undefined) {
+                persistentBackoffMs = meta.persistentBackoffMs;
+              }
+            }
+          },
+        ),
         acquireExecutionSlot: this.buildAcquireExecutionSlot(runId),
         onTurnActive: this.buildOnTurnActive(runId),
         createChildRun: this.buildCreateChildRun(schedule.id, firedAt),
@@ -1505,7 +1555,9 @@ export class Scheduler extends EventEmitter {
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
+      }
       }
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
@@ -1646,8 +1698,25 @@ export class Scheduler extends EventEmitter {
     if (wasAborted && !stallAborted && !replanInterruptedQueue) return;
 
     const finish = () =>
-      this.finishRunSchedule(schedule, runId, firedAt, finishedAt, 'automatic', undefined, plannedFireAt, scheduledIntervalMs,
-        replanInterruptedQueue && !stallAborted, skipped ? nextCheckAt : undefined);
+      this.finishRunSchedule(
+        schedule,
+        runId,
+        firedAt,
+        finishedAt,
+        'automatic',
+        undefined,
+        plannedFireAt,
+        scheduledIntervalMs,
+        replanInterruptedQueue && !stallAborted,
+        skipped ? nextCheckAt : undefined,
+        {
+          backoffMs: !wasAborted && !stallAborted && runError !== undefined ? persistentBackoffMs : undefined,
+          resetGenAtStart: persistentResetGenAtStart,
+          expectedScheduleRevision,
+          expectedUpdatedAt,
+          persistedHookResult: lastNonHostPersistedHookResult,
+        },
+      );
     if (skippedPersisted) {
       await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
     } else {
@@ -1714,6 +1783,15 @@ export class Scheduler extends EventEmitter {
     scheduledIntervalMs?: number,
     interruptedAutomaticRun = false,
     hintNextCheckAt?: number,
+    persistentBackoff?: {
+      backoffMs?: number;
+      resetGenAtStart: number;
+      expectedScheduleRevision?: number;
+      expectedUpdatedAt?: number;
+      persistedHookResult?: PreRunHookRunResult;
+      rearmIfBackedOff?: boolean;
+      hadInMemoryBackoffAtStart?: number;
+    },
   ): Promise<Schedule | null> {
     const validHintNextCheckAt =
       typeof hintNextCheckAt === 'number' &&
@@ -1731,15 +1809,46 @@ export class Scheduler extends EventEmitter {
       }
       return hint;
     };
+    let rearmBackedOffNextFireAt: number | undefined;
+    if (
+      persistentBackoff?.rearmIfBackedOff &&
+      validHintNextCheckAt === undefined &&
+      this.currentPersistentPrecheckGeneration(schedule.id) === persistentBackoff.resetGenAtStart
+    ) {
+      const latest = await this.storage.get(schedule.id);
+      if (
+        latest &&
+        latest.status === 'active' &&
+        latest.recurring &&
+        !latest.manual &&
+        latest.nextFireAt !== undefined
+      ) {
+        const backedOff =
+          persistentBackoff.hadInMemoryBackoffAtStart === latest.nextFireAt ||
+          await this.ownsPersistedPersistentBackoff(schedule.id, latest.nextFireAt, runId);
+        if (backedOff) {
+          rearmBackedOffNextFireAt = latest.nextFireAt;
+        }
+      }
+    }
     let appliedStretchedHint = false;
+    let appliedPersistentBackoffAt: number | undefined;
     let updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
       appliedStretchedHint = false;
+      appliedPersistentBackoffAt = undefined;
       const nextCheckAt = getHint(current);
       if (interruptedAutomaticRun && (current.status !== 'active' || !current.recurring || current.manual ||
           current.nextFireAt !== undefined)) return {};
       const ownsSchedule = source === 'automatic' || (source === 'recovery' &&
         !current.manual && (current.lastFiredAt === undefined || current.lastFiredAt < firedAt));
       const patch: Partial<Schedule> = { lastFinishedAt: finishedAt };
+      const persistentGuardMatches =
+        persistentBackoff !== undefined &&
+        this.currentPersistentPrecheckGeneration(schedule.id) === persistentBackoff.resetGenAtStart &&
+        (persistentBackoff.expectedScheduleRevision === undefined ||
+          current.scheduleRevision === persistentBackoff.expectedScheduleRevision) &&
+        (persistentBackoff.expectedUpdatedAt === undefined ||
+          current.updatedAt === persistentBackoff.expectedUpdatedAt);
       if (ownsSchedule) {
         patch.lastFiredAt = interruptedAutomaticRun
           ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
@@ -1767,6 +1876,20 @@ export class Scheduler extends EventEmitter {
           } else {
             nextAt = nextCronOrMonthlyFire(current.cronExpr, finishedAt, current.timezone);
           }
+          if (
+            nextCheckAt === undefined &&
+            persistentGuardMatches &&
+            persistentBackoff?.backoffMs !== undefined
+          ) {
+            const backoffAt = Math.min(
+              finishedAt + persistentBackoff.backoffMs,
+              finishedAt + MAX_NEXT_CHECK_AHEAD_MS,
+            );
+            if (backoffAt > nextAt) {
+              nextAt = backoffAt;
+              appliedPersistentBackoffAt = beforeDeadline(current, nextAt);
+            }
+          }
           patch.nextFireAt = beforeDeadline(current, nextAt);
         } else if (current.status !== 'paused') {
           patch.status = 'expired';
@@ -1792,13 +1915,57 @@ export class Scheduler extends EventEmitter {
           );
         }
       }
+      if (
+        !ownsSchedule &&
+        patch.nextFireAt === undefined &&
+        rearmBackedOffNextFireAt !== undefined &&
+        persistentGuardMatches &&
+        current.status === 'active' &&
+        current.recurring &&
+        !current.manual &&
+        current.nextFireAt === rearmBackedOffNextFireAt
+      ) {
+        const normalNextAt = this.normalPrNextCheckAt(current, finishedAt);
+        if (current.nextFireAt > normalNextAt) {
+          patch.nextFireAt = beforeDeadline(current, normalNextAt);
+        }
+      }
       if (current.status === 'expired' || (current.status === 'active' && hasExpired(current, finishedAt))) {
         patch.status = 'expired';
         patch.nextFireAt = undefined;
         appliedStretchedHint = false;
+        appliedPersistentBackoffAt = undefined;
       }
       return patch;
     });
+    if (
+      appliedPersistentBackoffAt !== undefined &&
+      updated?.status === 'active' &&
+      updated.nextFireAt === appliedPersistentBackoffAt
+    ) {
+      const entry = this.persistentPrecheck.get(schedule.id);
+      if (
+        entry?.state &&
+        persistentBackoff &&
+        entry.generation === persistentBackoff.resetGenAtStart
+      ) {
+        entry.state.backoffUntil = appliedPersistentBackoffAt;
+      }
+      if (persistentBackoff?.persistedHookResult) {
+        await this.storage.updateRun(runId, {
+          preRunHookResult: {
+            ...persistentBackoff.persistedHookResult,
+            persistentBackoffUntil: appliedPersistentBackoffAt,
+          },
+        }).catch((err) => {
+          this.logger?.warn?.('persist persistentBackoffUntil failed', {
+            scheduleId: schedule.id,
+            runId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+    }
     if (updated?.status === 'active') {
       this.activeSchedules.set(updated.id, updated);
       if (
@@ -1857,6 +2024,9 @@ export class Scheduler extends EventEmitter {
       runId,
       source: 'run-now',
       phase: 'loading',
+      scheduleAttributed: loaded !== undefined,
+      ...(loaded?.targetSessionId ? { targetSessionId: loaded.targetSessionId } : {}),
+      ...(loaded?.workingDir ? { workingDir: loaded.workingDir } : {}),
       ...(precheckOnly ? { precheckOnly: true } : {}),
       ...(manualAdmissionBypass ? { bypassExecutionSlotGate: true } : {}),
     });
@@ -1870,15 +2040,16 @@ export class Scheduler extends EventEmitter {
   async resumeInterruptedRun(
     sessionId: string,
     runner: ScheduleRunner = this.runner,
+    expectedRunId?: string,
   ): Promise<{ completion: Promise<{ runId: string; deferred?: boolean }> } | null> {
     if (!this.storage.claimInterruptedRun || !this.started) return null;
     if (this.manualContinuations.has(sessionId)) {
       throw new Error('Interrupted scheduled run is already continuing');
     }
-    this.manualContinuations.add(sessionId);
+    this.manualContinuations.set(sessionId, null);
     try {
       const assertFireContext = this.captureFireContext?.();
-      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now());
+      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now(), expectedRunId);
       if (!run) {
         this.manualContinuations.delete(sessionId);
         return null;
@@ -1887,7 +2058,15 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(run.id, { status: 'interrupted', errorMsg: 'app restarted' });
         throw new Error('scheduler stopped while resuming interrupted run');
       }
-      this.beginInflightAttempt({ scheduleId: run.scheduleId, runId: run.id, source: 'run-now', phase: 'loading' });
+      this.manualContinuations.set(sessionId, run.id);
+      this.beginInflightAttempt({
+        scheduleId: run.scheduleId,
+        runId: run.id,
+        source: 'run-now',
+        phase: 'loading',
+        scheduleAttributed: false,
+        targetSessionId: sessionId,
+      });
       this.buildOnTurnActive(run.id)(sessionId);
       const completion = this.runNowInner(run.scheduleId, run.id, undefined, run, runner, assertFireContext)
         .finally(() => {
@@ -1917,7 +2096,7 @@ export class Scheduler extends EventEmitter {
     const enterPrecheck = !recovery && this.usesPrecheckPool(schedule);
     const attempt = this.inflightAttempts.get(runId);
     if (enterPrecheck && attempt) attempt.precheckOnly = true;
-    this.updateInflightAttempt(runId, 'persisting', schedule);
+    this.updateInflightAttempt(runId, 'persisting', schedule, recovery?.sessionId);
     const firedAt = recovery?.firedAt ?? this.clock.now();
     const initialRun: ScheduleRun = {
       id: runId,
@@ -1940,7 +2119,16 @@ export class Scheduler extends EventEmitter {
         throw error;
       }
     }
-    if (!recovery) await this.storage.update(schedule.id, { lastFiredAt: firedAt });
+    const firedSnapshot = !recovery
+      ? await this.storage.update(schedule.id, { lastFiredAt: firedAt })
+      : null;
+    const hadInMemoryBackoffAtStart = !recovery
+      ? this.persistentPrecheck.get(schedule.id)?.state?.backoffUntil
+      : undefined;
+    if (!recovery) this.resetPersistentPrecheck(schedule.id);
+    const persistentResetGenAtStart = this.currentPersistentPrecheckGeneration(schedule.id);
+    const expectedScheduleRevision = firedSnapshot?.scheduleRevision ?? schedule.scheduleRevision;
+    const expectedUpdatedAt = firedSnapshot?.updatedAt ?? schedule.updatedAt;
     const cached = this.activeSchedules.get(schedule.id);
     if (cached && !recovery) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
     if (!this.inflightAttempts.has(runId)) {
@@ -2004,6 +2192,15 @@ export class Scheduler extends EventEmitter {
         await this.validateTargetSession?.(targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
+      if (this.isRunFenced({
+        targetSessionId,
+        workingDir: schedule.workingDir,
+        expectedPreRunWorkingDir: options?.expectedSchedule?.effectiveWorkingDir,
+      })) {
+        deferred = true;
+        deferRetryMs = 5_000;
+        deferReason = WORKTREE_HIBERNATING_DEFER_REASON;
+      } else {
       const result = await runner.fire(schedule, {
         runId,
         firedAt,
@@ -2017,10 +2214,17 @@ export class Scheduler extends EventEmitter {
           ? { expectedPreRunWorkingDir: options.expectedSchedule.effectiveWorkingDir } : {}),
         signal: controller.signal,
         onSessionBound: this.buildOnSessionBound(schedule.id, runId),
-        onPreRunHookCompleted: this.buildOnPreRunHookCompleted(schedule.id, runId, firedAt, (hook) => {
-          preRunCheckSucceeded = hook.checkSucceeded === true;
-          if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
-        }),
+        onPreRunHookCompleted: this.buildOnPreRunHookCompleted(
+          schedule.id,
+          runId,
+          firedAt,
+          'run-now',
+          persistentResetGenAtStart,
+          (hook) => {
+            preRunCheckSucceeded = hook.checkSucceeded === true;
+            if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
+          },
+        ),
         acquireExecutionSlot: this.buildAcquireExecutionSlot(runId),
         onTurnActive: (sessionId) => {
           continuationAccepted = true;
@@ -2038,7 +2242,9 @@ export class Scheduler extends EventEmitter {
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
+      }
       }
     } catch (err) {
       if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) throw err;
@@ -2188,6 +2394,18 @@ export class Scheduler extends EventEmitter {
       undefined,
       false,
       skipped ? nextCheckAt : undefined,
+      {
+        resetGenAtStart: persistentResetGenAtStart,
+        expectedScheduleRevision,
+        expectedUpdatedAt,
+        rearmIfBackedOff:
+          !recovery &&
+          !wasAborted &&
+          !stallAborted &&
+          runError === undefined &&
+          nextCheckAt === undefined,
+        hadInMemoryBackoffAtStart,
+      },
     );
     if (skipped && !wasAborted && !stallAborted && runError === undefined) {
       await this.finishSkippedRun(schedule, runId, runSessionId ?? '', preRunCheckSucceeded, finish);
@@ -2318,7 +2536,8 @@ export class Scheduler extends EventEmitter {
     }
     this.assertScheduleAvailable?.(schedule);
     await this.validateModelSelection?.(schedule);
-    const inserted = await this.storage.insert(schedule);
+    this.assertWorkingDirNotFenced(schedule);
+    const inserted = await this.trackScheduleWrite(() => this.storage.insert(schedule));
     this.schedulesWithKnownCleanCheck.add(id);
     if (inserted.status === 'active') this.activeSchedules.set(id, inserted);
     this.emitScheduleChanged(id, inserted);
@@ -2493,6 +2712,50 @@ export class Scheduler extends EventEmitter {
             : nextCronOrMonthlyFire(merged.cronExpr, now, merged.timezone);
       }
       recomputeFromTo = { from: existing.nextFireAt, to: updates.nextFireAt };
+    } else {
+      const precheckConfigChanged =
+        (Object.prototype.hasOwnProperty.call(patch, 'preRunHook') &&
+          stableJson(updates.preRunHook) !== stableJson(existing.preRunHook)) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'preRunPlugin') &&
+          stableJson(updates.preRunPlugin) !== stableJson(existing.preRunPlugin)) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'workingDir') &&
+          updates.workingDir !== existing.workingDir) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'targetSessionId') &&
+          updates.targetSessionId !== existing.targetSessionId) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'prTrigger') &&
+          stableJson(updates.prTrigger) !== stableJson(existing.prTrigger)) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'webhookTrigger') &&
+          stableJson(updates.webhookTrigger) !== stableJson(existing.webhookTrigger)) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'executionMode') &&
+          updates.executionMode !== existing.executionMode) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'scriptConfig') &&
+          stableJson(updates.scriptConfig) !== stableJson(existing.scriptConfig));
+      const merged: Schedule = { ...existing, ...updates };
+      if (
+        precheckConfigChanged &&
+        merged.status === 'active' &&
+        merged.recurring &&
+        !merged.manual &&
+        existing.nextFireAt !== undefined
+      ) {
+        let normalNextAt: number | undefined;
+        try {
+          normalNextAt = this.normalPrNextCheckAt(merged, now);
+        } catch {
+          normalNextAt = undefined;
+        }
+        if (normalNextAt !== undefined && existing.nextFireAt > normalNextAt) {
+          const backedOffInMemory =
+            this.persistentPrecheck.get(id)?.state?.backoffUntil === existing.nextFireAt;
+          const backedOff =
+            backedOffInMemory ||
+            await this.ownsPersistedPersistentBackoff(id, existing.nextFireAt);
+          if (backedOff) {
+            updates.nextFireAt = beforeDeadline(merged, normalNextAt);
+            recomputeFromTo = { from: existing.nextFireAt, to: updates.nextFireAt };
+          }
+        }
+      }
     }
     const nextSchedule = { ...existing, ...updates };
     if (needsRecompute || expiryChanged) {
@@ -2502,8 +2765,10 @@ export class Scheduler extends EventEmitter {
       updates.nextFireAt = undefined;
       if (nextSchedule.status === 'active') updates.status = 'expired';
     }
-    const updated = await this.storage.update(id, updates, existing);
+    this.assertWorkingDirNotFenced(nextSchedule);
+    const updated = await this.trackScheduleWrite(() => this.storage.update(id, updates, existing));
     if (!updated) return this.updateUnlocked(id, patch, expected);
+    this.resetPersistentPrecheck(id);
     this.refreshAutomaticDispatchSchedules(updated);
     if (updated.status === 'active') {
       this.activeSchedules.set(id, this.keepInvalidScheduleQuarantined(updated, now));
@@ -2576,6 +2841,7 @@ export class Scheduler extends EventEmitter {
     if (!updated) throw new Error(`Schedule not found: ${id}`);
     this.invalidateReplanWriteReceipts(id);
     this.invalidScheduleIds.delete(id);
+    this.resetPersistentPrecheck(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
@@ -2607,6 +2873,7 @@ export class Scheduler extends EventEmitter {
     if (!updated) throw new Error(`Schedule not found: ${id}`);
     this.invalidateReplanWriteReceipts(id);
     this.invalidScheduleIds.delete(id);
+    this.resetPersistentPrecheck(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     if (updated.status === 'active') this.activeSchedules.set(id, updated);
     else this.activeSchedules.delete(id);
@@ -2668,6 +2935,7 @@ export class Scheduler extends EventEmitter {
       : undefined;
     await this.storage.delete(id);
     this.invalidScheduleIds.delete(id);
+    this.resetPersistentPrecheck(id, { deleteEntry: true });
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     this.pendingReplans.delete(id);
     this.replanLatestIssue.delete(id);
@@ -2696,6 +2964,80 @@ export class Scheduler extends EventEmitter {
         this.scheduleMutationTails.delete(id);
       }
     }
+  }
+
+  getInflightRunAttributions(): readonly SchedulerInflightRunAttribution[] {
+    return [...this.inflightAttempts.values()].map((attempt) => ({
+      runId: attempt.runId,
+      scheduleId: attempt.scheduleId,
+      phase: attempt.phase,
+      scheduleAttributed: attempt.scheduleAttributed === true,
+      ...(attempt.targetSessionId ? { targetSessionId: attempt.targetSessionId } : {}),
+      ...(attempt.workingDir ? { workingDir: attempt.workingDir } : {}),
+    }));
+  }
+
+  hasInflightRunForSession(sessionId: string, excludeRunId?: string): boolean {
+    const continuationRunId = this.manualContinuations.get(sessionId);
+    if (continuationRunId !== undefined && continuationRunId !== excludeRunId) return true;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (excludeRunId && attempt.runId === excludeRunId) continue;
+      if (attempt.phase === 'finalizing') continue;
+      if (
+        attempt.targetSessionId === sessionId ||
+        this.runIdToSessionId.get(attempt.runId) === sessionId ||
+        this.runIdToBoundSessionId.get(attempt.runId) === sessionId
+      ) {
+        return true;
+      }
+      if (!attempt.scheduleAttributed && !attempt.targetSessionId) {
+        const snapshot = this.currentScheduleSnapshot(attempt.scheduleId);
+        if (!snapshot || snapshot.targetSessionId === sessionId) return true;
+      }
+    }
+    return false;
+  }
+
+  async withWorkingDirFence<T>(fence: WorktreeWorkingDirFence, run: () => Promise<T>): Promise<T> {
+    this.workingDirFences.add(fence);
+    try {
+      const pending = [...this.pendingScheduleWrites];
+      if (pending.length > 0) await Promise.allSettled(pending);
+      return await run();
+    } finally {
+      this.workingDirFences.delete(fence);
+    }
+  }
+
+  private assertWorkingDirNotFenced(schedule: Pick<Schedule, 'workingDir'>): void {
+    if (!schedule.workingDir || this.workingDirFences.size === 0) return;
+    for (const fence of this.workingDirFences) {
+      if (fence.matchesWorkingDir(schedule.workingDir)) {
+        throw new Error('Worktree is currently hibernating; retry after hibernation finishes');
+      }
+    }
+  }
+
+  private isRunFenced(target: {
+    targetSessionId?: string;
+    workingDir?: string;
+    expectedPreRunWorkingDir?: string;
+  }): boolean {
+    if (this.workingDirFences.size === 0) return false;
+    for (const fence of this.workingDirFences) {
+      if (target.targetSessionId && fence.targetSessionId === target.targetSessionId) return true;
+      if (target.workingDir && fence.matchesWorkingDir(target.workingDir)) return true;
+      if (target.expectedPreRunWorkingDir && fence.matchesWorkingDir(target.expectedPreRunWorkingDir)) return true;
+    }
+    return false;
+  }
+
+  private trackScheduleWrite<T>(write: () => Promise<T>): Promise<T> {
+    const promise = write();
+    this.pendingScheduleWrites.add(promise);
+    return promise.finally(() => {
+      this.pendingScheduleWrites.delete(promise);
+    });
   }
 
   getRuntimeSnapshot(): SchedulerRuntimeSnapshot {
@@ -2756,6 +3098,10 @@ export class Scheduler extends EventEmitter {
   }
 
   async rearmDeferredPrSchedules(urls?: readonly string[]): Promise<number> {
+    return this.runInBackground(() => this.rearmDeferredPrSchedulesDetached(urls));
+  }
+
+  private async rearmDeferredPrSchedulesDetached(urls?: readonly string[]): Promise<number> {
     if (this.passive || this.stopRequested || !this.started) return 0;
     const filter = urls && urls.length > 0 ? new Set(urls.map((u) => u.toLowerCase())) : null;
     for (const attempt of this.inflightAttempts.values()) {
@@ -2787,7 +3133,10 @@ export class Scheduler extends EventEmitter {
         });
         if (updated?.status === 'active') {
           this.activeSchedules.set(updated.id, updated);
-          if (didRearm) rearmed += 1;
+          if (didRearm) {
+            this.resetPersistentPrecheck(schedule.id);
+            rearmed += 1;
+          }
         }
       } catch (err) {
         this.logger?.warn?.('scheduler: failed to rearm deferred PR schedule on webhook degradation', {
@@ -3050,6 +3399,9 @@ export class Scheduler extends EventEmitter {
     input: Omit<SchedulerInflightRun, 'startedAt' | 'lastProgressAt'> & {
       precheckOnly?: boolean;
       bypassExecutionSlotGate?: boolean;
+      scheduleAttributed?: boolean;
+      targetSessionId?: string;
+      workingDir?: string;
     },
   ): void {
     if (this.inflightAttempts.has(input.runId)) {
@@ -3076,6 +3428,7 @@ export class Scheduler extends EventEmitter {
     runId: string,
     phase: ScheduleRunPhase,
     schedule?: Schedule,
+    overrideTargetSessionId?: string,
   ): void {
     const current = this.inflightAttempts.get(runId);
     if (!current) return;
@@ -3083,6 +3436,9 @@ export class Scheduler extends EventEmitter {
     if (schedule) {
       current.scheduleName = schedule.name;
       current.executionMode = schedule.executionMode ?? 'agent';
+      current.scheduleAttributed = true;
+      current.targetSessionId = overrideTargetSessionId ?? schedule.targetSessionId;
+      current.workingDir = schedule.workingDir;
     }
   }
 
@@ -3291,12 +3647,12 @@ export class Scheduler extends EventEmitter {
     for (const row of snapshots) {
       if (row?.source === 'project' && row.workingDir) dirs.add(row.workingDir);
     }
-    if (dirs.size) this.emit(event.type, event, [...dirs]);
+    if (dirs.size) this.runInBackground(() => this.emit(event.type, event, [...dirs]));
     else this.emitEvent(event);
   }
 
   private emitEvent(e: SchedulerEvent): void {
-    this.emit(e.type, e);
+    this.runInBackground(() => this.emit(e.type, e));
   }
 
   private resolveTerminalSessionId(
@@ -3379,14 +3735,66 @@ export class Scheduler extends EventEmitter {
     };
   }
 
+  private currentPersistentPrecheckGeneration(scheduleId: string): number {
+    return this.persistentPrecheck.get(scheduleId)?.generation ?? 0;
+  }
+
+  private resetPersistentPrecheck(scheduleId: string, options?: { deleteEntry?: boolean }): boolean {
+    const prev = this.persistentPrecheck.get(scheduleId);
+    const hadBackoff = prev?.state?.backoffUntil !== undefined;
+    if (options?.deleteEntry) {
+      this.persistentPrecheck.delete(scheduleId);
+    } else {
+      this.persistentPrecheck.set(scheduleId, { generation: (prev?.generation ?? 0) + 1 });
+    }
+    return hadBackoff;
+  }
+
+  private async ownsPersistedPersistentBackoff(
+    scheduleId: string,
+    expectedNextFireAt: number,
+    excludeRunId?: string,
+  ): Promise<boolean> {
+    try {
+      if (this.storage.ownsPersistedPersistentBackoff) {
+        return await this.storage.ownsPersistedPersistentBackoff(
+          scheduleId,
+          expectedNextFireAt,
+          excludeRunId,
+        );
+      }
+      const runs = await this.storage.listRuns(scheduleId, Number.MAX_SAFE_INTEGER);
+      for (const run of runs) {
+        if (excludeRunId && run.id === excludeRunId) continue;
+        const hook = run.preRunHookResult;
+        if (!hook || hook.automationHost?.hostOnly === true) continue;
+        if (hook.persistentBackoffUntil === expectedNextFireAt) return true;
+        if (hook.decision === 'run' || hook.decision === 'skip') return false;
+        if (hook.persistentBackoffUntil !== undefined) return false;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   private buildOnPreRunHookCompleted(
     scheduleId: string,
     runId: string,
     firedAt: number,
-    onResult?: (result: PreRunHookRunResult) => void,
+    source: ScheduleFireSource,
+    resetGenAtStart: number,
+    onResult?: (
+      result: PreRunHookRunResult,
+      meta: {
+        persistedResult: PreRunHookRunResult;
+        persistentBackoffMs?: number;
+        persistentFailureCategory?: PersistentPrecheckFailureCategory;
+      },
+    ) => void,
   ): (result: PreRunHookRunResult) => Promise<PreRunHookCompletionOutcome> {
+    let nonHostOutcomeRecorded = false;
     return async (result: PreRunHookRunResult) => {
-      onResult?.(result);
       let quietFailure = false;
       if (isTransientPrecheckHookFailure(result)) {
         try {
@@ -3405,9 +3813,55 @@ export class Scheduler extends EventEmitter {
       if (quietFailure && !this.inflightAttempts.has(runId)) {
         quietFailure = false;
       }
+      let persistentBackoffMs: number | undefined;
+      let consecutivePersistentFailures: number | undefined;
+      let persistentFailureCategory: PersistentPrecheckFailureCategory | undefined;
+      if (result.automationHost?.hostOnly !== true && !nonHostOutcomeRecorded) {
+        nonHostOutcomeRecorded = true;
+        if (this.currentPersistentPrecheckGeneration(scheduleId) === resetGenAtStart) {
+          if (result.decision === 'run' || result.decision === 'skip') {
+            this.persistentPrecheck.set(scheduleId, { generation: resetGenAtStart });
+          } else if (result.decision === 'block') {
+            const category = classifyPersistentPrecheckHookFailure(result);
+            if (!category) {
+              if (result.status !== 'aborted' && !result.aborted) {
+                this.persistentPrecheck.set(scheduleId, { generation: resetGenAtStart });
+              }
+            } else if (source === 'automatic') {
+              const prevState = this.persistentPrecheck.get(scheduleId)?.state;
+              const sameCategory = prevState?.category === category;
+              const count = sameCategory ? prevState.count + 1 : 1;
+              const firstAt = sameCategory ? prevState.firstAt : firedAt;
+              const backoffMs = computePersistentPrecheckBackoffMs(count, MAX_NEXT_CHECK_AHEAD_MS);
+              this.persistentPrecheck.set(scheduleId, {
+                generation: resetGenAtStart,
+                state: { category, count, firstAt },
+              });
+              if (backoffMs !== undefined) {
+                persistentBackoffMs = backoffMs;
+                consecutivePersistentFailures = count;
+                persistentFailureCategory = category;
+                this.logger?.warn?.('scheduler: backing off schedule after consecutive persistent pre-run hook failures', {
+                  scheduleId,
+                  runId,
+                  category,
+                  consecutiveFailures: count,
+                  failingForMs: Math.max(0, this.clock.now() - firstAt),
+                  backoffMs,
+                });
+              }
+            }
+          }
+        }
+      }
       const persistedResult: PreRunHookRunResult = quietFailure
         ? { ...result, transientQuiet: true }
         : result;
+      onResult?.(result, {
+        persistedResult,
+        persistentBackoffMs,
+        persistentFailureCategory,
+      });
       if (quietFailure) {
         this.quietFailedRuns.add(runId);
       }
@@ -3419,7 +3873,16 @@ export class Scheduler extends EventEmitter {
           error: err instanceof Error ? err.message : String(err),
         });
       }
-      return { quietFailure };
+      return {
+        quietFailure,
+        ...(persistentBackoffMs !== undefined
+          ? {
+              persistentBackoffMs,
+              consecutivePersistentFailures,
+              persistentFailureCategory,
+            }
+          : {}),
+      };
     };
   }
 
@@ -3732,6 +4195,7 @@ export class Scheduler extends EventEmitter {
     this.silencedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
     this.consecutiveDeferrals.delete(scheduleId);
+    this.resetPersistentPrecheck(scheduleId);
     const noProgressMs = now - attempt.lastProgressAt;
     this.logger?.error?.('scheduler: force-releasing stalled run slot (runner never settled)', {
       schedulerInstanceId: this.schedulerInstanceId,
@@ -4093,7 +4557,7 @@ export class Scheduler extends EventEmitter {
   ): Promise<void> {
     if (!this.notifyForcedFailureHook) return;
     try {
-      await this.notifyForcedFailureHook({ scheduleId, runId, errorMsg });
+      await this.runInBackground(() => this.notifyForcedFailureHook!({ scheduleId, runId, errorMsg }));
     } catch (err) {
       this.logger?.warn?.('scheduler: notifyForcedFailure hook threw', {
         scheduleId,

@@ -5,10 +5,11 @@ import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
-import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useMinuteNow } from '@/utils/useMinuteNow';
+import { resolveSidebarActiveFill } from './HomeActiveSelectionContext';
 import { formatRemoteSessionSidebarTime } from './sessionList';
 import { SessionRightSpinner } from './SessionRightSpinner';
 
@@ -21,7 +22,7 @@ export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind
 
 export function CompanionListRow({
   avatar, title, titleBadge, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
-  unread = false, unreadCount, mentioned = false, unreadLabel, disabled = false, last = false, accessibilityLabel, onPress, testID,
+  unread = false, unreadCount, mentioned = false, unreadLabel, active, disabled = false, last = false, accessibilityLabel, onPress, testID,
 }: {
   avatar: ReactNode;
   title: string;
@@ -37,14 +38,18 @@ export function CompanionListRow({
   unreadCount?: number;
   mentioned?: boolean;
   unreadLabel?: string;
+  active?: boolean;
   disabled?: boolean;
   last?: boolean;
   accessibilityLabel: string;
   onPress(): void;
   testID?: string;
 }) {
+  const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const readingSurface = useWallpaperReadingSurface(useWallpaper());
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
+  const activeFill = active ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
   const { i18n } = useTranslation();
   const date = trailing.kind === 'time' && trailing.timestamp !== undefined ? new Date(trailing.timestamp) : undefined;
   const validDate = date && Number.isFinite(date.getTime()) ? date : undefined;
@@ -72,7 +77,7 @@ export function CompanionListRow({
           </Text>
           : <View style={styles.previewSlot}>{preview}</View>}
         {unread ? unreadCount !== undefined
-          ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
+          ? <Text style={[styles.unreadCount, mentioned && styles.unreadCountMentioned]} accessibilityLabel={unreadLabel} testID="companion.row.unread">
             {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
           </Text>
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
@@ -80,15 +85,15 @@ export function CompanionListRow({
     </>
   );
   if (!trailingAction) {
-    return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
-      disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => pressed && !disabled && styles.pressed} testID={testID}>
+    return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
+      disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => [active && { backgroundColor: activeFill }, pressed && !disabled && styles.pressed]} testID={testID}>
       <View style={styles.avatar}>{avatar}</View>
       <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
     </HomeReadingRow>;
   }
   return (
-    <View style={[styles.rowWithAction, readingSurface]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
+    <View style={[styles.rowWithAction, readingSurface, active && { backgroundColor: activeFill }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
         disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
         <View style={styles.avatar}>{avatar}</View>
         <View style={[styles.bodyWithAction, !last && styles.divider]}>{bodyContent}</View>
@@ -139,7 +144,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   previewQuiet: { color: colors.textTertiary },
   previewSlot: { flex: 1, minWidth: 0, flexDirection: 'row' },
   prefix: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.subtitle, fontWeight: fontWeight.medium },
-  unreadCount: { color: colors.botUnread, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
+  unreadCount: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
+  unreadCountMentioned: { color: colors.groupMentionText },
   unread: { width: COMPANION_ROW_DOT_SIZE, height: COMPANION_ROW_DOT_SIZE, borderRadius: radius.pill, backgroundColor: colors.botUnread },
   presence: { position: 'absolute', right: 0, bottom: 0, padding: 2, borderRadius: radius.pill, backgroundColor: colors.surface },
 });

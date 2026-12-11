@@ -1,3 +1,4 @@
+import { createCompanionLiveReadCore } from './companionLiveReadCore.js';
 import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { COMPANION_LIVE_CHANNEL, COMPANION_LIVE_VERSION, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
@@ -24,7 +25,7 @@ import { companionAvatarThumbnail } from '../agent-island/companionIdentity.js';
 import { summarizeInteraction } from '../mcp-integrations/taskPhase.js';
 
 export const PLUGIN_COMPANION_REPLY_MAX = 8000;
-export const PLUGIN_COMPANION_HISTORY_MAX = 50;
+export { PLUGIN_COMPANION_HISTORY_MAX } from './companionLiveReadCore.js';
 export const PLUGIN_COMPANION_MESSAGE_MAX = 2000;
 const MIRROR_PAGE_ROWS = 100;
 export const REMOTE_COMPANION_CACHE_MS = 800;
@@ -596,23 +597,7 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
 
   return {
     ...adapter,
-    async serveRemote(raw: unknown) {
-      const request = record(raw);
-      if (request.version !== COMPANION_LIVE_VERSION) return invalid();
-      const noGuard = () => {};
-      if (request.kind === 'list') {
-        const view = await localView(noGuard);
-        return { version: COMPANION_LIVE_VERSION, ...view };
-      }
-      if (request.kind === 'reply' && typeof request.companionId === 'string' && request.companionId) {
-        return { version: COMPANION_LIVE_VERSION, reply: await localReply(request.companionId, noGuard) };
-      }
-      if (request.kind === 'history' && typeof request.companionId === 'string' && request.companionId) {
-        const limit = Number.isInteger(request.limit) && (request.limit as number) >= 1 ? Math.min(request.limit as number, PLUGIN_COMPANION_HISTORY_MAX) : PLUGIN_COMPANION_HISTORY_MAX;
-        return { version: COMPANION_LIVE_VERSION, history: await localHistory(request.companionId, limit, noGuard) };
-      }
-      return invalid();
-    },
+    serveRemote: createCompanionLiveReadCore({ localView, localReply, localHistory, invalid }),
   };
 }
 

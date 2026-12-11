@@ -7,6 +7,9 @@ import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb
 
 export type RemoteBotSessionAccess = 'ordinary' | 'visible' | 'hidden' | 'background' | 'missing';
 
+const PR_REFS_LIST_ALL_CHANNEL = 'git-context:pr-refs:list-all';
+const REMOTE_PR_REFS_MAX_BYTES = 1024 * 1024;
+
 const BACKGROUND_EXCLUDED_LIST_CHANNELS = new Set([
   PROJECT_ARCHIVE_CHANNEL,
   'local-db:sessions:list',
@@ -207,6 +210,31 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     });
     return { ...row, results };
   }
+  if (channel === PR_REFS_LIST_ALL_CHANNEL) {
+    if (!Array.isArray(value)) return value;
+    if (!lookup) throw new Error('[HOST_NOT_READY] Task visibility is not ready');
+    const sessionOf = (item: unknown) => {
+      const id = record(item)?.sessionId;
+      return typeof id === 'string' && id ? id : null;
+    };
+    const ids = [...new Set(value.map(sessionOf).filter((id): id is string => id !== null))];
+    if (!ids.length) return [];
+    const access = batchLookup
+      ? await batchLookup(ids, 'session')
+      : new Map(await Promise.all(ids.map(async id => [id, await lookup!(id, 'session')] as const)));
+    const encoder = new TextEncoder();
+    const bounded: unknown[] = [];
+    let bytes = 2;
+    for (const item of value) {
+      const id = sessionOf(item);
+      const status = id === null ? undefined : access.get(id);
+      if (status !== 'ordinary' && status !== 'visible') continue;
+      bytes += encoder.encode(JSON.stringify(item)).length + 1;
+      if (bytes > REMOTE_PR_REFS_MAX_BYTES) break;
+      bounded.push(item);
+    }
+    return bounded;
+  }
   if (channel === DL_HISTORY_QUERY_CHANNEL) {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
     const row = record(value);
@@ -218,6 +246,14 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     if (Array.isArray(row.relationships)) {
       await assertHistoryReferences([row.teammateId], 'bot');
       await assertHistoryReferences(row.relationships.map(item => record(item)?.sessionId), 'session');
+      return value;
+    }
+    if (Array.isArray(row.tasks)) {
+      const taskRows = [
+        ...row.tasks,
+        ...(Array.isArray(row.recentInView) ? row.recentInView : []),
+      ];
+      await assertHistoryReferences(taskRows.map((item) => record(item)?.id), 'session');
       return value;
     }
     const listing = Array.isArray(row.sessions);

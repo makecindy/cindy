@@ -69,6 +69,34 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   expect(historical.rawError).toBe(message);
 });
 
+it.each(['openai', 'xd'])('shows confirmed request budget guidance in history and the live queue for %s', async providerId => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'This request exceeds the available budget.';
+  const reason = 'request_budget_exceeded';
+  const summary = '本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。';
+  const [historical, ordinary] = normalizeRemoteMessages([
+    { ...row(message), content: JSON.stringify({ message, reason, providerId }) },
+    { ...row('HTTP 429 Too Many Requests'), id: 'ordinary', clientId: 'ordinary' },
+  ]);
+  expect(historical.body).toBe(summary);
+  expect(ordinary.body).not.toBe(summary);
+
+  await act(async () => root.render(<InlineQueueSection providerId={providerId}
+    projection={{ error: message, errorReason: reason } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(summary);
+  const explain = host.querySelector<HTMLButtonElement>('[data-testid="agentError.explain"]');
+  if (providerId === 'openai') {
+    expect(explain).toBeTruthy();
+    await act(async () => explain!.click());
+    const details = host.querySelector('[data-testid="notice-explain-details"]');
+    expect(details?.textContent).toContain(i18n.t('message.errorExplain.providerQuotaExceeded.title'));
+    expect(details?.textContent).toContain(summary);
+  } else {
+    expect(explain).toBeNull();
+  }
+});
+
 it.each([
   { surface: 'live', startup: false }, { surface: 'tail', startup: false },
   { surface: 'live', startup: true }, { surface: 'tail', startup: true },
@@ -541,6 +569,18 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
   });
 });
 
+it('shows plugin cooldown and viewer-local retry time in the mobile queue', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const until = Date.now() + 120_000;
+  const error = `LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] cooling\nresetAtMs=${until}\nCause: Error: No subscription account is available`;
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('订阅账号正在冷却');
+  expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(host.textContent).not.toContain('PLUGIN_ENGINE_POOL_UNAVAILABLE');
+});
+
 it('explains a mixed subscription pool failure in the mobile queue', async () => {
   await i18n.changeLanguage('zh-CN');
   const until = Date.now() + 3_600_000;
@@ -550,7 +590,7 @@ it('explains a mixed subscription pool failure in the mobile queue', async () =>
     onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
   expect(host.textContent).toContain('当前模型的订阅额度已达上限');
   expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
-  expect(host.textContent).toContain('另有订阅账号已登出');
+  expect(host.textContent).toContain('另有订阅账号已退出登录');
   expect(host.textContent).not.toContain('LAZY_CREATE_FAILED');
 });
 
@@ -658,4 +698,28 @@ it('shows certificate guidance on mobile for remote history and live errors', as
     onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
   expect(host.textContent).toContain(i18n.t('session.tail.certificateError'));
   expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.certificateError'));
+});
+
+it('shows an unsent Pi restore timeout only for the recovered queue head', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const timeout = 'LAZY_CREATE_FAILED: pi rpc timeout after 60000ms: switch_session';
+  const pendingQueue = [{ clientId: 'first' }, { clientId: 'second' }];
+  const recovery = { kind: 'queue-head', clientId: 'first' };
+  const render = async (error: string, owner: unknown, queue = pendingQueue) => {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error, recovery: owner, pendingQueue: queue, errorRetryText: 'original' } as InputProjection}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  };
+  await render(timeout, recovery);
+  expect(host.textContent).toContain('Pi 恢复任务超时。消息未发送，仍在队列。');
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+  expect(host.textContent).toContain(timeout);
+  for (const owner of [undefined, { kind: 'active-turn', item: pendingQueue[0] }, { ...recovery, clientId: 'second' }]) {
+    await render(timeout, owner);
+    expect(host.textContent).toContain('回复未完成');
+  }
+  await render(timeout, recovery, []);
+  expect(host.textContent).toContain('回复未完成');
+  await render(timeout.replace('switch_session', 'get_state'), recovery);
+  expect(host.textContent).toContain('回复未完成');
 });

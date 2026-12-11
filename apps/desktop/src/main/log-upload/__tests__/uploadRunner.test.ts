@@ -449,3 +449,41 @@ describe('锚点透传与真实 sendLogs 分批收尾', () => {
     expect(send.mock.calls[0]).toHaveLength(3);
   });
 });
+
+describe('throttle restore for crash backfill retries', () => {
+  const backfill = { reason: 'crash-backfill' as const, anchors: [1_775_000_000_000], claimed: [] };
+
+  it('does not consume the auto-upload window when nothing reached the server', async () => {
+    const { deps, send, nowRef } = harness();
+    send.mockResolvedValueOnce({ ok: false, batches: 0, sentRecords: 0, status: 0, error: 'network' });
+    expect((await runUpload(deps, backfill)).kind).toBe('failed');
+
+    nowRef.value += 15_000;
+    expect((await runUpload(deps, backfill)).kind).toBe('uploaded');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not consume the window when collection was empty', async () => {
+    const { deps, collect, nowRef } = harness();
+    collect.mockResolvedValueOnce(collected([]));
+    expect((await runUpload(deps, backfill)).kind).toBe('empty');
+    nowRef.value += 1_000;
+    expect((await runUpload(deps, backfill)).kind).toBe('uploaded');
+  });
+
+  it('keeps the window after a server rejection or partial send', async () => {
+    const { deps, send, nowRef } = harness();
+    send.mockResolvedValueOnce({ ok: false, batches: 0, sentRecords: 0, status: 503 });
+    await runUpload(deps, backfill);
+    nowRef.value += 15_000;
+    expect((await runUpload(deps, backfill)).kind).toBe('skipped-throttled');
+
+    resetThrottleForTests();
+    send.mockResolvedValueOnce({ ok: false, batches: 1, sentRecords: 5, status: 0 });
+    await runUpload(deps, backfill);
+    nowRef.value += 15_000;
+    expect((await runUpload(deps, backfill)).kind).toBe('skipped-throttled');
+    nowRef.value += AUTO_UPLOAD_MIN_INTERVAL_MS;
+    expect((await runUpload(deps, backfill)).kind).toBe('uploaded');
+  });
+});

@@ -6,7 +6,7 @@ import { filterDisabledSkillEntries } from './agents/shared/skill-activation.js'
 import type { PluginEngineBriefingSkill } from './agents/acp/briefing.js';
 import { formatPluginEngineAgentSkills } from './agents/acp/skill-invocation.js';
 
-import type { AgentKind, EngineKind } from './types/common.js';
+import type { AgentKind, EngineKind, UserMessage } from './types/common.js';
 import type { Capabilities } from './types/capabilities.js';
 import {
   isTerminalAgentErrorEvent,
@@ -72,6 +72,7 @@ export interface SessionStartFailureContext {
 
 export interface SessionLifecycleHooks {
   beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
   onStartSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
@@ -119,6 +120,11 @@ export class SessionCreationCleanupPendingError extends Error {
   }
 }
 
+interface SessionCreationObserver {
+  assertStartCurrent(): void;
+  onCreated?(session: Session): void;
+}
+
 export interface CreateSessionOptions extends StartSessionOptions {
   preserveStartupStoppedError?: boolean;
   hostStartupPreferences?: SessionStartupPreferences;
@@ -126,6 +132,7 @@ export interface CreateSessionOptions extends StartSessionOptions {
   title?: string;
   parentSessionId?: string;
   agentDeviceId?: string;
+  hiddenAt?: number | null;
   id?: string;
 }
 
@@ -139,6 +146,8 @@ export interface MakerSessionCloseFacts {
   reason: MakerSessionCloseReason;
   transient: boolean;
 }
+
+type SessionCloseRequest = Exclude<MakerSessionCloseReason, 'unexpected'> | 'orca-archive';
 
 export type MakerEvent =
   | { type: 'session:created'; session: Session }
@@ -519,12 +528,12 @@ export class Maker {
     }
   }
 
-  async createSession(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  async createSession(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     if (this.shutdownStarted) {
       throw new Error('Maker is shutting down; refusing to create a new session');
     }
-    const creation = this.createSessionWhileRunning(opts, signal);
+    const creation = this.createSessionWhileRunning(opts, signal, observer);
     this.pendingSessionCreations.add(creation);
     try {
       return await creation;
@@ -552,10 +561,10 @@ export class Maker {
     });
   }
 
-  private async createSessionWhileRunning(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  private async createSessionWhileRunning(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     if (!opts.id) {
-      return this.createSessionOnce(opts, signal);
+      return this.createSessionOnce(opts, signal, observer);
     }
 
     if (this.failedHandleCleanups.has(opts.id)) {
@@ -566,13 +575,13 @@ export class Maker {
     const cancelled = this.inFlightSessionCreations.get(opts.id);
     if (cancelled?.signal?.aborted) {
       await this.waitForSessionCleanup(cancelled.promise.then(() => undefined, () => undefined), signal);
-      return this.createSessionWhileRunning(opts, signal);
+      return this.createSessionWhileRunning(opts, signal, observer);
     }
 
     const existing = this.activeSessions.get(opts.id);
     if (existing?.hasStartedClosing()) {
       await this.waitForSessionCleanup(existing.close(), signal);
-      return this.createSessionWhileRunning(opts, signal);
+      return this.createSessionWhileRunning(opts, signal, observer);
     }
     if (existing?.getStatus() === 'error') {
       try {
@@ -589,7 +598,7 @@ export class Maker {
     const inFlight = this.inFlightSessionCreations.get(opts.id);
     if (inFlight) return inFlight.promise;
 
-    const creation = { promise: this.createSessionOnce(opts, signal), signal };
+    const creation = { promise: this.createSessionOnce(opts, signal, observer), signal };
     this.inFlightSessionCreations.set(opts.id, creation);
     try {
       return await creation.promise;
@@ -600,7 +609,7 @@ export class Maker {
     }
   }
 
-  private async createSessionOnce(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  private async createSessionOnce(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     const agent = opts.agentDeviceId && (this.startDeviceAgentSession || opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp')
       ? this.agents[opts.agentKind] : this.requireAgent(opts.agentKind);
@@ -741,6 +750,7 @@ export class Maker {
           threadId: startOpts.resumeSessionId,
         });
       }
+      observer?.assertStartCurrent();
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
       if (opts.agentKind === 'acp') {
@@ -893,6 +903,7 @@ export class Maker {
       existingRowBeforePersistence = opts.id ? await this.storage.get(opts.id) : null;
       signal?.throwIfAborted();
       checkPluginOwner(existingRowBeforePersistence);
+      observer?.assertStartCurrent();
       if (existingRowBeforePersistence) {
         if (opts.agentKind !== 'acp') nativeOwner.sdkSessionId = existingRowBeforePersistence.sdkSessionId;
         updatedSdkSessionId = handle.id !== '<pending>'
@@ -918,6 +929,7 @@ export class Maker {
           parentSessionId: opts.parentSessionId,
           remoteHostId: opts.remoteHostId,
           ...(opts.agentDeviceId ? { agentDeviceId: opts.agentDeviceId } : {}),
+          ...(opts.hiddenAt != null ? { hiddenAt: opts.hiddenAt } : {}),
           sdkSessionId: handle.id !== '<pending>' ? handle.id : undefined,
         });
         createdMetadata = true;
@@ -1056,6 +1068,7 @@ export class Maker {
       handle,
       hostStartupPreferences: opts.hostStartupPreferences,
       beforeTurn: this.lifecycleHooks.beforeTurn,
+      assertUserInputSupported: this.lifecycleHooks.assertUserInputSupported,
       capabilities: capabilitiesForSession(
         meta.agentKind,
         handle.negotiatedCapabilities ?? agent?.capabilities ?? applicationHandleCapabilities(handle),
@@ -1141,6 +1154,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
+    observer?.onCreated?.(session);
     return session;
   }
 
@@ -1268,7 +1282,7 @@ export class Maker {
 
   async closeSessionIfCurrent(
     session: Session,
-    reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
+    reason: SessionCloseRequest = 'requested',
     opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
@@ -1283,7 +1297,7 @@ export class Maker {
       previous.reason === 'runtime-refresh' && !opts?.afterCurrentTurn && !session.hasStartedClosing()
     )) {
       this.closeFacts.set(session, {
-        reason,
+        reason: reason === 'orca-archive' ? 'requested' : reason,
         transient: this.lifecycleHooks.isTransientCloseRequest?.(session.id) ?? false,
       });
     }
@@ -1292,7 +1306,7 @@ export class Maker {
       return 'closed';
     }
     if (opts?.afterCurrentTurn) return session.closeAfterCurrentTurn(opts);
-    await session.close();
+    await session.close(reason === 'orca-archive' ? { reason: 'navigation', origin: reason } : undefined);
     return 'closed';
   }
 
@@ -1305,7 +1319,7 @@ export class Maker {
 
   async closeSession(
     id: string,
-    reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
+    reason: SessionCloseRequest = 'requested',
   ): Promise<void> {
     const session = this.activeSessions.get(id);
     if (session) await this.closeSessionIfCurrent(session, reason);
@@ -1650,8 +1664,8 @@ export class Maker {
     return this.requireAgent(agentKind).setMemory(enabled);
   }
 
-  async resetAgentMemory(agentKind: AgentKind): Promise<MemoryResetResult> {
-    return this.requireAgent(agentKind).resetMemory();
+  async resetAgentMemory(agentKind: AgentKind, assertCurrent?: () => void): Promise<MemoryResetResult> {
+    return this.requireAgent(agentKind).resetMemory(assertCurrent);
   }
 
   async getAgentStatus(

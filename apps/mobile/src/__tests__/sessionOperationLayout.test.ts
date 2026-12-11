@@ -171,11 +171,16 @@ describe("session operation layout", () => {
     const key = expressions.get('composerDisabledReasonKey');
     const reason = expressions.get('composerDisabledReason');
     if (!key || !reason) throw new Error('Missing production composer disabled reason');
-    const renderReason = new Function('sessionOperationLayout', 'composerDisabledReasonI18nKey', 'companionEntry', 'sessionResourceCards', 't',
+    const renderReason = new Function('sessionOperationLayout', 'composerDisabledReasonI18nKey', 'companionEntry', 'sessionResourceCards', 't', 'cancellingCreation = null',
       `const composerDisabledReasonKey = ${key.getText(tree)}; return (${reason.getText(tree)});`);
     for (const source of ['session-syncing', 'pending-interaction'] as const) {
       expect(renderReason({ composerDisabledReasonSource: source, composerDisabledReason: 'untranslated' }, composerDisabledReasonI18nKey, { canCompose: true }, { blocked: false }, (key: string) => 'translated:' + key))
         .toBe('translated:' + composerDisabledReasonI18nKey(source));
+    }
+    for (const worktree of [undefined, {}]) {
+      expect(renderReason({ composerDisabledReasonSource: 'session-syncing' }, composerDisabledReasonI18nKey,
+        { canCompose: true }, { blocked: false }, (key: string) => 'translated:' + key, { creation: { worktree } }))
+        .toBe('translated:' + (worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed'));
     }
   });
 

@@ -290,9 +290,10 @@ export function MobileOutboxBridge() {
         ...fields, appState: AppState.currentState,
       }),
       session: (r) => maker(r).getSession(r.item.sessionId),
+      confirmMissingCreationSession: (r, error) => maker(r).confirmMissingCreationSession(r.item.sessionId, error),
       bindProjection: (r) => {
         const apply = bindOutboxProjection(
-          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+          remoteSessionStore, r.item.sessionId, r.deviceId, () => connectionEpochFor(r.deviceId),
         );
         return (projection) => {
           guard();
@@ -390,7 +391,7 @@ export function MobileOutboxBridge() {
         ) === true,
       cancel: async (r, unsentGeneration) => {
         const apply = unsentGeneration ? bindOutboxProjection(
-          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+          remoteSessionStore, r.item.sessionId, r.deviceId, () => connectionEpochFor(r.deviceId),
         ) : undefined;
         const result = await invokeOwned(r)<{
           inputDeliveryCancelled?: boolean;

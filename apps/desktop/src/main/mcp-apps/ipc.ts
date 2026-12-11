@@ -1,4 +1,5 @@
 import { McpAppViewSlots } from '@cindy/maker-shared/mcp-app-controller';
+import { DeviceLinkError } from '@cindy/device-link';
 import { localPluginEnvironment } from './pluginWindowContext.desktop.js';
 import { createMcpAppsService } from './service.js';
 import { extractIpcError } from '../../shared/ipcError.js';
@@ -41,7 +42,7 @@ import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { assertSharedTaskPluginPageInvoke } from '../device-link/sharedTaskDispatch.js';
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
-import { getRemoteLinkCloseEpoch, onRemoteLinkClosed, remoteInvoke } from '../device-link/index.js';
+import { canReadRemoteViewPackage, getRemoteLinkCloseEpoch, onRemoteLinkClosed, prepareRemoteViewPackages, remoteInvoke } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { McpAppsHost, appServerRevision, validateComposerAttachment, type McpAppsHostDeps } from './host.js';
 import { readAppServer, setMcpAppsHost } from './runtime.js';
@@ -49,7 +50,9 @@ import { MCP_APPS_INVOKE, MCP_APP_COMPOSER_ATTACHMENT_EVENT, parseMcpAppRecord, 
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from './operations.js';
 import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
+import { viewPackagesEnabled } from './viewPackage.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
+import { createComposerSnapshotReceiver, type ComposerSnapshotDelivery } from './composerSnapshotCore.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
 import {
   supplyMcpAppDocument,
@@ -76,6 +79,7 @@ export function registerMcpAppsIpc(
   ) => Promise<AutoReviewDecision>,
   allowPendingPage?: (sessionId: string, requestId: string) => void,
   isComposerWindow?: (window: BrowserWindow) => boolean,
+  composerSnapshots?: ComposerSnapshotDelivery,
 ): void {
   let saving = false;
   const slots = new McpAppViewSlots();
@@ -181,10 +185,15 @@ export function registerMcpAppsIpc(
     released: (owner, caller, peer, window) => slots.released(owner, caller, peer, window),
     owner: currentOwner,
     closeEpoch: getRemoteLinkCloseEpoch,
+    viewPackages: viewPackagesEnabled() ? {
+      prepare: prepareRemoteViewPackages, readable: canReadRemoteViewPackage, onClose: onRemoteLinkClosed,
+    } : undefined,
     invoke: async (deviceId, sessionId, input, preSend, options) => {
       if (!getAppCapabilities().canUseDeviceLink) throw new Error('MCP_APP_OWNER_ONLY');
       const result = await remoteInvoke(deviceId, MCP_APPS_INVOKE, [sessionId, input], { ...options, preSend });
       if (result.ok) return result.result;
+      if ((input.op === 'package-read' || input.op === 'package-ready') && result.error.code !== 'IPC_ERROR')
+        throw new DeviceLinkError(result.error.code, result.error.message);
       if (result.error.code === 'CHANNEL_NOT_ALLOWED')
         throw new Error('MCP_APP_CHANNEL_NOT_ALLOWED');
       throw new Error(result.error.message);
@@ -215,6 +224,7 @@ export function registerMcpAppsIpc(
     }
   });
   ipcMain.removeHandler(MCP_APPS_INVOKE);
+  const receiveComposerSnapshot = createComposerSnapshotReceiver(composerSnapshots, assertSession);
   const answerLog = createLogger('answer-plugin-call');
   const answerCalls = createAnswerPluginCall({
     assertSession,
@@ -250,6 +260,12 @@ export function registerMcpAppsIpc(
     if (typeof sessionId !== 'string' && (sessionId !== null || remote)) throwIpcError('INVALID_PARAMS', 'MCP_APP_INVALID_REQUEST');
     const caller = remote ? `device:${remote.controllerDeviceId}` : `renderer:${event.sender.id}`;
     try {
+      if (raw && typeof raw === 'object' && 'op' in raw && raw.op === 'composer-snapshot') {
+        const sender = remote ? undefined : event.sender;
+        const window = sender && BrowserWindow.fromWebContents(sender);
+        await receiveComposerSnapshot(window && isComposerWindow?.(window) ? sender : undefined, sessionId, raw);
+        return {};
+      }
       if (!remote && raw && typeof raw === 'object' && 'op' in raw && raw.op === 'plugin-action-cancel') {
         const requestId = 'requestId' in raw && raw.requestId;
         if (typeof requestId !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
@@ -416,7 +432,7 @@ export function registerMcpAppsIpc(
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         openMcpAppCindyLink(target);
                       } },
-                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId)),
+                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId), host.isLocalPluginView(document.viewId)),
               },
           async id => {
             const { bindPluginSessionPage } = await import('./pluginSession.js');

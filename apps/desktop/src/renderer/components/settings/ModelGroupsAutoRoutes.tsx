@@ -1,4 +1,4 @@
-import { wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 import {
   SettingsBlock,
   SettingsCard,
@@ -52,6 +53,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSource,
   type ModelGroupRoute,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
 } from '../../../shared/modelGroups';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
@@ -76,12 +78,16 @@ import {
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
 } from '../../../shared/subscriptionProviderName';
-import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import { remoteProviderGroupOf } from '../../../shared/remoteProviderGroups';
 import { useProvidersPageApi } from './providersPageApi';
+import { useProviderTaskHeader } from './ProviderTasksInUse';
+import { providerTaskKey, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { useRouteProviderTasks } from './useProviderTasksInUse';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
 
@@ -738,16 +744,45 @@ export function WholeProviderAddRow({ options, taken, onAdd }: {
   );
 }
 
-export function SourceRouteDetail({ route, config, options, localProvidersLoaded = false, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: {
+interface SourceRouteDetailProps {
   route: ModelGroupSourceRoute;
   config: ModelGroupsConfig;
   options: readonly SourceOption[];
   localProvidersLoaded?: boolean;
-  save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig): Promise<boolean>;
+  taskRouteIndex?: ProviderTaskRouteIndex;
+  save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit): Promise<boolean>;
   onBack(): void;
   onSwitchToModel?: (fromKeyboard: boolean) => void;
   switchingKind?: boolean;
   focusType?: boolean;
+}
+
+export function SourceRouteDetail(props: SourceRouteDetailProps) {
+  return props.route.auto && props.taskRouteIndex
+    ? <SourceRouteDetailWithTasks {...props} taskRouteIndex={props.taskRouteIndex} />
+    : <SourceRouteDetailBody {...props} />;
+}
+
+function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
+  const tasksByProvider = useRouteProviderTasks(props.route.id, props.taskRouteIndex);
+  return <SourceRouteDetailBody {...props} tasksByProvider={tasksByProvider} />;
+}
+
+const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
+
+function SourceRouteProviderTasks({ provider, name, usage }: {
+  provider?: Provider;
+  name: string;
+  usage?: ProviderTaskUsage;
+}) {
+  const { rootRef, usageStatus, dialog } = useProviderTaskHeader(usage ?? EMPTY_PROVIDER_TASK_USAGE, {
+    provider, providerName: name, routeScoped: true,
+  });
+  return <div ref={rootRef} className="contents">{usageStatus}{dialog}</div>;
+}
+
+function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksByProvider, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
+  tasksByProvider?: ReadonlyMap<string, ProviderTaskUsage>;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -809,7 +844,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
   const setExceptions = (next: ModelGroupException[]) => save((latest) => (route.auto
     ? { ...latest, autoExceptions: { ...(latest.autoExceptions ?? {}), [route.id]: next } }
     : { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, exceptions: next } : item)) }));
-  const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[]) => save((latest) => {
+  const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[], rowEdit?: ModelGroupSourceRowEdit) => save((latest) => {
     const current = (latest.sourceRoutes ?? []).find((item) => item.id === route.id)?.sources ?? route.sources;
     if (!route.auto) {
       return { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, sources: change(item.sources) } : item)) };
@@ -818,9 +853,9 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
     const shown = new Set(next.map(optionKey));
     const away = (latest.autoSources?.[route.id] ?? []).filter((item) => !shown.has(optionKey(item)));
     return { ...latest, autoSources: { ...(latest.autoSources ?? {}), [route.id]: [...next, ...away] } };
-  });
-  const patchSource = (key: string, patch: (source: ModelGroupSource) => ModelGroupSource) =>
-    setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)));
+  }, route.auto ? undefined : rowEdit);
+  const patchSource = (key: string, field: 'off' | 'weight' | 'tier' | 'allowCredits', patch: (source: ModelGroupSource) => ModelGroupSource) =>
+    setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)), { id: route.id, change: 'setting', key, field });
   const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))
     ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
   const sourceLabel = (source: ModelGroupSource) => optionOf(source)?.label ?? source.providerId;
@@ -832,7 +867,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
     const [item] = next.splice(index, 1);
     next.splice(to, 0, item!);
     return next;
-  });
+  }, { id: route.id, change: 'order' });
   const hasSources = route.sources.length > 0;
   return (
     <SettingsPageScope>
@@ -922,7 +957,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                 items={route.sources}
                 getId={optionKey}
                 nameOf={sourceLabel}
-                onReorder={(keys) => setSources((sources) => orderByKeys(sources, optionKey, keys))}
+                onReorder={(keys) => setSources((sources) => orderByKeys(sources, optionKey, keys), { id: route.id, change: 'order' })}
                 onMove={moveSource}
                 renderRow={(source, index, handle) => {
                 const key = optionKey(source);
@@ -939,9 +974,21 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                   option?.displayDetail,
                 ].filter(Boolean).join(' · ') || null;
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
+                const credits = sourceCreditsStatus(options, source);
+                const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
+                const offHint = !route.auto ? null
+                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceCreditsStatus(options, other)?.blocked
+                    && !wholeSourceStatus(options, other, t, localProvidersLoaded))
+                    ? t('modelGroups.settings.sourceOffHint')
+                    : t('modelGroups.settings.sourceOffHintNoAlternative');
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
+                const taskKey = providerTaskKey(source.agentDeviceId ?? null, source.providerId);
+                const showTasks = !source.accountId && !option?.pluginEngine
+                  && !pluginEngineKeyFromProviderId(source.providerId)
+                  && !taskRouteIndex?.groupMembers.has(taskKey) && !localGroup
+                  && !(source.agentDeviceId && option?.provider && remoteProviderGroupOf(option.provider));
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
                   : null;
@@ -965,17 +1012,34 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                       </span>
                     }
                     title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
-                    hint={sourceRowHint([rowDetailHint, sameHint, summary].filter(Boolean).join(' · '), reason)}
+                    hint={(() => {
+                      const detail = [rowDetailHint, sameHint, summary].filter(Boolean).join(' · ');
+                      if (!credits && !poolUsesCredits) return sourceRowHint(detail, reason);
+                      return <>
+                        {sourceRowHint(detail, reason)}
+                        {credits && <>
+                          {(detail || reason) && ' · '}
+                          <SourceCreditsControl status={credits} checked={source.allowCredits === true}
+                            onChange={(checked) => void patchSource(key, 'allowCredits', (item) => ({
+                              ...item, allowCredits: checked ? true : undefined,
+                            }))} />
+                        </>}
+                        {poolUsesCredits && <SourcePoolCreditsNote />}
+                      </>;
+                    })()}
                     {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
-                    className={sourceRowClassName(source.off, !!reason)}
+                    className={sourceRowClassName(source.off, !!reason || credits?.blocked === true)}
                     trailing={
-                      <span className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1">
+                        {tasksByProvider && showTasks && (
+                          <SourceRouteProviderTasks provider={option?.provider} name={rowTitle} usage={tasksByProvider.get(taskKey)} />
+                        )}
                         {route.strategy === 'expiring' && (
                           <span className="mr-2 flex items-center" data-model-group-source-tier={tier}>
                             <TierSelect
                               value={tier}
                               label={t('modelGroups.settings.tierAria', { name: label })}
-                              onChange={(next) => void patchSource(key, (item) => ({ ...item, tier: next }))}
+                              onChange={(next) => void patchSource(key, 'tier', (item) => ({ ...item, tier: next }))}
                             />
                           </span>
                         )}
@@ -985,7 +1049,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                               key={`${key}:${modelGroupWeight(source.weight)}`}
                               value={modelGroupWeight(source.weight)}
                               label={t('modelGroups.settings.weightAria', { name: label })}
-                              onCommit={(weight) => patchSource(key, (item) => {
+                              onCommit={(weight) => patchSource(key, 'weight', (item) => {
                                 const { weight: _weight, ...rest } = item;
                                 void _weight;
                                 return weight === 1 ? rest : { ...rest, weight };
@@ -997,18 +1061,21 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                           <RowIconButton label={t('modelGroups.sources.removeAria', { name: label })}
                             onClick={() => void setSources((sources) => sources.filter((item) => optionKey(item) !== key))}><X size={15} /></RowIconButton>
                         )}
-                        <Switch
-                          data-settings-search-action="Turns one source of this route on or off"
-                          className="ml-2"
-                          checked={!source.off}
-                          aria-label={t('modelGroups.settings.useSource', { name: label })}
-                          onCheckedChange={(on) => void patchSource(key, (item) => {
-                            const { off: _off, ...rest } = item;
-                            void _off;
-                            return on ? rest : { ...rest, off: true };
-                          })}
-                        />
-                      </span>
+                        <Tip text={offHint}>
+                          <span className="ml-2 inline-flex">
+                            <Switch
+                              data-settings-search-action="Turns one source of this route on or off"
+                              checked={!source.off}
+                              aria-label={t('modelGroups.settings.useSource', { name: label })}
+                              onCheckedChange={(on) => void patchSource(key, 'off', (item) => {
+                                const { off: _off, ...rest } = item;
+                                void _off;
+                                return on ? rest : { ...rest, off: true };
+                              })}
+                            />
+                          </span>
+                        </Tip>
+                      </div>
                     }
                   />
                   )}

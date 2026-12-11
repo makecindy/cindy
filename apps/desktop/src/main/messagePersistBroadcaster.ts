@@ -87,15 +87,17 @@ export interface MessagePersistencePorts {
   patchMessageAgentMetaWithResult: typeof patchMessageAgentMetaWithResult;
   updateDbMessageContent: typeof updateDbMessageContent;
   materializeToolProcessMedia: typeof materializeToolProcessMedia;
+  onTurnErrorQueued?: (sessionId: string, persistId: string, errorInstanceId: string) => void;
   onErrorPersisted: (
     sessionId: string,
     persistId: string,
     ownerScope: ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null,
+    errorInstanceId?: string,
   ) => void;
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -191,7 +193,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const clearBoundary = clearBoundaryBySession.get(sessionId);
     const isCurrentBoundary = () => clearBoundaryBySession.get(sessionId) === clearBoundary;
     const persistId = candidate.persistId;
-    enqueueWrite(`plugin_progress_meta:${sessionId}:${persistId}`, async (ownerScope) => {
+    enqueueWrite(sessionId, `plugin_progress_meta:${sessionId}:${persistId}`, async (ownerScope) => {
       if (!isCurrentBoundary() || !isOwnerScopeCurrent(ownerScope)) return;
       const patched = await patchMessageAgentMetaWithResult(
         sessionId,
@@ -219,6 +221,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   function queueSamplingSettlement(entry: PendingSamplingSettlement): void {
     enqueueWrite(
+      entry.sessionId,
       `assistant_sampling_meta:${entry.sessionId}:${entry.persistId}`,
       async (ownerScope) => {
         const patched = await patchMessageAgentMetaWithResult(
@@ -234,10 +237,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   async function flushAssistantSamplingMetadata(sessionId: string): Promise<boolean> {
-    await drainPersistQueue();
-    for (const entry of assistantSamplingSettlements.list(sessionId))
-      queueSamplingSettlement(entry);
-    await drainPersistQueue();
+    await drainSessionWrites(sessionId);
+    const unsettled = assistantSamplingSettlements.list(sessionId);
+    if (!unsettled.length) return true;
+    for (const entry of unsettled) queueSamplingSettlement(entry);
+    await drainSessionWrites(sessionId);
     return assistantSamplingSettlements.list(sessionId).length === 0;
   }
 
@@ -403,24 +407,24 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function noteSessionClearBoundary(
     sessionId: string,
     clearedAt: string | number | null | undefined,
-  ): void {
+  ): boolean {
     if (clearedAt === null || clearedAt === undefined) {
       clearBoundaryBySession.delete(sessionId);
-      return;
+      return false;
     }
     const parsed = typeof clearedAt === 'number' ? clearedAt : new Date(clearedAt).getTime();
-    if (!Number.isFinite(parsed)) return;
+    if (!Number.isFinite(parsed)) return false;
     const current = clearBoundaryBySession.get(sessionId);
-    if (current === undefined || parsed > current) {
-      assistantItemPersistIds.delete(sessionId);
-      pendingSamplingItems.delete(sessionId);
-      clearSessionThinkingSnapshots(sessionId);
-      clearBoundaryBySession.set(sessionId, parsed);
-      sealedAssistantLateFinalBySession.delete(sessionId);
-      lastBoundaryFlushedAssistantBySession.delete(sessionId);
-      clearPluginProgressState(sessionId);
-      clearAgentTaskPersistState(sessionId);
-    }
+    if (current !== undefined && parsed <= current) return false;
+    assistantItemPersistIds.delete(sessionId);
+    pendingSamplingItems.delete(sessionId);
+    clearSessionThinkingSnapshots(sessionId);
+    clearBoundaryBySession.set(sessionId, parsed);
+    sealedAssistantLateFinalBySession.delete(sessionId);
+    lastBoundaryFlushedAssistantBySession.delete(sessionId);
+    clearPluginProgressState(sessionId);
+    clearAgentTaskPersistState(sessionId);
+    return true;
   }
 
   function backgroundTurnPredatesSessionClear(sessionId: string, turnStartedAt: unknown): boolean {
@@ -583,7 +587,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     taskResultInputIds?: readonly string[],
   ): Promise<boolean> {
     if (!sessionId || !clientId) return Promise.resolve(false);
-    return enqueueDurableWrite(
+    return queueDurableWrite(
+      sessionId,
       `turn-boundary:${sessionId}:${clientId}:${completed}`,
       async (ownerScope) => {
         const botTaskResults =
@@ -635,7 +640,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     outcome: 'succeeded' | 'failed',
   ): Promise<boolean> {
     if (!sessionId || !clientId) return Promise.resolve(false);
-    return enqueueDurableWrite(
+    return queueDurableWrite(
+      sessionId,
       `auto-resume-outcome:${sessionId}:${clientId}`,
       async (ownerScope) => {
         const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, {
@@ -648,6 +654,27 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   let writeChain: Promise<unknown> = Promise.resolve();
+  const sessionWriteTails = new Map<string, Promise<unknown>>();
+  let unattributedWriteTail: Promise<unknown> | null = null;
+
+  function noteQueuedWrite(sessionId: string | null, tail: Promise<unknown>): void {
+    if (sessionId === null) {
+      unattributedWriteTail = tail;
+      void tail.then(() => {
+        if (unattributedWriteTail === tail) unattributedWriteTail = null;
+      });
+      return;
+    }
+    sessionWriteTails.set(sessionId, tail);
+    void tail.then(() => {
+      if (sessionWriteTails.get(sessionId) === tail) sessionWriteTails.delete(sessionId);
+    });
+  }
+
+  async function drainSessionWrites(sessionId: string): Promise<void> {
+    if (failedWrites.length) return drainPersistQueue();
+    await Promise.all([sessionWriteTails.get(sessionId), unattributedWriteTail]);
+  }
   const MAX_FAILED_WRITES = 512;
   const failedWrites: {
     label: string;
@@ -703,7 +730,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     );
   }
 
-  function enqueueWrite(label: string, fn: (ownerScope: OwnerScope) => Promise<unknown>): void {
+  function enqueueWrite(
+    sessionId: string,
+    label: string,
+    fn: (ownerScope: OwnerScope) => Promise<unknown>,
+  ): void {
     const ownerScope = captureOwnerScope();
     writeChain = writeChain
       .then(() => {
@@ -727,6 +758,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           error: err instanceof Error ? err.message : String(err),
         });
       });
+    noteQueuedWrite(sessionId, writeChain);
   }
 
   function enqueueTurnErrorWrite(
@@ -760,6 +792,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           error: err instanceof Error ? err.message : String(err),
         });
       });
+    noteQueuedWrite(sessionId, writeChain);
   }
 
   function enqueueVisibleDbMessage(
@@ -769,7 +802,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onPersisted?: () => void,
   ): void {
     const stamped = withAgentKindStamp(sessionId, body);
-    enqueueWrite(label, async (ownerScope) => {
+    enqueueWrite(sessionId, label, async (ownerScope) => {
       const result = await createVisibleDbMessage(sessionId, stamped, ownerScope);
       onPersisted?.();
       return result;
@@ -777,6 +810,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function enqueueDurableWrite<T>(
+    label: string,
+    fn: (ownerScope: OwnerScope) => Promise<T> | T,
+    canStart?: () => boolean,
+  ): Promise<T> {
+    return queueDurableWrite(null, label, fn, canStart);
+  }
+
+  function queueDurableWrite<T>(
+    sessionId: string | null,
     label: string,
     fn: (ownerScope: OwnerScope) => Promise<T> | T,
     canStart?: () => boolean,
@@ -813,6 +855,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           }
         })
         .catch(() => undefined);
+      noteQueuedWrite(sessionId, writeChain);
     });
   }
 
@@ -833,6 +876,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
     });
     writeChain = retry.catch(() => undefined);
+    noteQueuedWrite(null, writeChain);
     await retry;
   }
 
@@ -1086,6 +1130,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const isRecoveryCurrent = () =>
         agentTaskPersistScopeBySession.get(sessionId) === persistScope && isPatchStillPending();
       enqueueWrite(
+        sessionId,
         `agent_task_terminal_rehydrate:${sessionId}:${aliases.join(':')}`,
         async (ownerScope) => {
           if (!isRecoveryCurrent()) return;
@@ -1124,7 +1169,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
 
     const linkedTask = link;
-    enqueueWrite(`agent_task_terminal:${sessionId}:${linkedTask.persistId}`, async (ownerScope) => {
+    enqueueWrite(sessionId, `agent_task_terminal:${sessionId}:${linkedTask.persistId}`, async (ownerScope) => {
       await patchAgentTaskHistory(sessionId, linkedTask, patch, ownerScope);
     });
     return true;
@@ -1398,7 +1443,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
         });
       }
-      enqueueWrite(`tool_use_update:${sessionId}:${persistId}`, async (ownerScope) => {
+      enqueueWrite(sessionId, `tool_use_update:${sessionId}:${persistId}`, async (ownerScope) => {
         const updated = await updateDbMessageContent(sessionId, persistId, content);
         if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
       });
@@ -1414,7 +1459,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           : _turnStartedAtBySession.get(sessionId);
       if (planUpdate && !backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)) {
         const clearBoundaryAtEnqueue = clearBoundaryBySession.get(sessionId);
-        enqueueWrite(`codex_plan_state_update:${sessionId}:${planUpdate.turnId}`, () => {
+        enqueueWrite(sessionId, `codex_plan_state_update:${sessionId}:${planUpdate.turnId}`, () => {
           if (
             clearBoundaryBySession.get(sessionId) !== clearBoundaryAtEnqueue ||
             backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)
@@ -1480,7 +1525,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           : undefined;
     if (existingPersistId) {
       const content = { toolUseId, toolName, input: persistedInput };
-      enqueueWrite(`tool_use_update:${sessionId}:${existingPersistId}`, () =>
+      enqueueWrite(sessionId, `tool_use_update:${sessionId}:${existingPersistId}`, () =>
         updateDbMessageContent(sessionId, existingPersistId, content),
       );
       rememberCodexPlanRow(sessionId, toolName, toolUseId, existingPersistId, persistedInput);
@@ -1521,7 +1566,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): boolean {
     const planTerminal = parseCodexPlanTerminal(data);
     if (planTerminal) {
-      enqueueWrite(`codex_plan_state_terminal:${sessionId}:${planTerminal.turnId}`, () =>
+      enqueueWrite(sessionId, `codex_plan_state_terminal:${sessionId}:${planTerminal.turnId}`, () =>
         writeCodexPlanTerminal(sessionId, planTerminal),
       );
     }
@@ -1538,7 +1583,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const rows = codexPlanRowByTurnToolUseId.get(sessionId);
     if (!rows?.has(key)) return false;
     const completed = terminal.status === 'completed';
-    enqueueWrite(`acp_plan_terminal:${sessionId}:${key}`, () =>
+    enqueueWrite(sessionId, `acp_plan_terminal:${sessionId}:${key}`, () =>
       writeCodexPlanTerminal(sessionId, { turnId: terminal.turnId, plan: null, state: completed ? 'sealed' : 'interrupted' }),
     );
     const persisted = persistPlanTerminalRow(sessionId, terminal.turnId, completed);
@@ -1571,7 +1616,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const nextInput = { ...input, plan: nextPlan };
     if (info) infoMap?.set(toolUseId, { ...info, input: nextInput });
     planRowMap?.set(toolUseId, { persistId, input: nextInput });
-    enqueueWrite(`codex_plan_done:${sessionId}:${persistId}`, async (ownerScope) => {
+    enqueueWrite(sessionId, `codex_plan_done:${sessionId}:${persistId}`, async (ownerScope) => {
       const updated = await updateDbMessageContent(sessionId, persistId, {
         toolUseId,
         toolName: 'update_plan',
@@ -1601,11 +1646,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (!input || !Array.isArray(input.plan)) continue;
       const ownedTurnId = toolUseId.startsWith('plan:') ? toolUseId.slice('plan:'.length) : '';
       if (ownedTurnId) {
-        enqueueWrite(`codex_plan_state_error:${sessionId}:${ownedTurnId}`, () =>
+        enqueueWrite(sessionId, `codex_plan_state_error:${sessionId}:${ownedTurnId}`, () =>
           markCodexPlanInterrupted(sessionId, ownedTurnId),
         );
       }
-      enqueueWrite(`codex_plan_terminal_error:${sessionId}:${persistId}`, async (ownerScope) => {
+      enqueueWrite(sessionId, `codex_plan_terminal_error:${sessionId}:${persistId}`, async (ownerScope) => {
         const updated = await updateDbMessageContent(sessionId, persistId, {
           toolUseId,
           toolName: 'update_plan',
@@ -1925,7 +1970,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const capped = persistableToolResultContent(sessionId, content);
       storeToolResultContent(contentMap, existing, content, capped);
       if (capped !== cappedPrev) {
-        enqueueWrite(`tool_result_update:${sessionId}:${existing}`, () =>
+        enqueueWrite(sessionId, `tool_result_update:${sessionId}:${existing}`, () =>
           updateDbMessageContent(
             sessionId,
             existing!,
@@ -1997,7 +2042,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           ]),
         ).values(),
       ]);
-      enqueueWrite(`tool_media:${sessionId}:${persistId}`, async () => {
+      enqueueWrite(sessionId, `tool_media:${sessionId}:${persistId}`, async () => {
         assertStillValid();
         const content = contentWithProcessMedia(
           contentMap,
@@ -2111,7 +2156,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const capped = persistableToolResultContent(sessionId, fullText);
     storeToolResultContent(contentMap, target, fullText, capped);
     if (capped !== cappedPrev) {
-      enqueueWrite(`tool_result_full:${sessionId}:${target}`, () =>
+      enqueueWrite(sessionId, `tool_result_full:${sessionId}:${target}`, () =>
         updateDbMessageContent(
           sessionId,
           target,
@@ -2129,6 +2174,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       kind?: unknown;
       requestId?: unknown;
       questions?: unknown;
+      delivery?: unknown;
       plan?: unknown;
       planFilePath?: unknown;
     },
@@ -2148,7 +2194,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       enqueueVisibleDbMessage(`ask_user:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
         role: 'ask_user',
-        content: { requestId, questions: req.questions ?? [], status: 'pending', answers: null },
+        content: {
+          requestId, questions: req.questions ?? [], status: 'pending', answers: null,
+          ...(req.delivery === 'async' ? { delivery: 'async' } : {}),
+        },
         agentMeta: meta,
         createdAt,
       });
@@ -2191,7 +2240,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     persistId: string | undefined,
     kind: 'ask_user_question' | 'plan_review',
-    request: { requestId?: unknown; questions?: unknown; plan?: unknown; planFilePath?: unknown },
+    request: { requestId?: unknown; questions?: unknown; delivery?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
     replyClientId?: string,
   ): void {
@@ -2238,7 +2287,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         .map(([question, answer]) =>
           question.trim() ? `- ${question.trim()} → ${answer.trim()}` : `- ${answer.trim()}`,
         );
-      enqueueWrite(`ask_user_resolved:${sessionId}:${persistId}`, async (ownerScope) => {
+      enqueueWrite(sessionId, `ask_user_resolved:${sessionId}:${persistId}`, async (ownerScope) => {
         const updated = await updateDbMessageContent(
           sessionId,
           persistId,
@@ -2246,6 +2295,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             requestId,
             questions: request.questions ?? [],
             status: cancelled ? 'cancelled' : 'answered',
+            ...(request.delivery === 'async' ? { delivery: 'async' } : {}),
             ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
             answers,
             ...(!cancelled && skippedKeys?.length ? { skippedKeys } : {}),
@@ -2275,7 +2325,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const planFilePath = typeof request.planFilePath === 'string' ? request.planFilePath : '';
     const feedback =
       behavior === 'deny' && !dismissed ? ((decision.reason as string | undefined) ?? null) : null;
-    enqueueWrite(`plan_review_resolved:${sessionId}:${persistId}`, async (ownerScope) => {
+    enqueueWrite(sessionId, `plan_review_resolved:${sessionId}:${persistId}`, async (ownerScope) => {
       const updated = await updateDbMessageContent(
         sessionId,
         persistId,
@@ -2489,7 +2539,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const visible = stripInternalWebCitations(rawText);
       const clearBoundary = clearBoundaryBySession.get(sessionId);
       const isCurrentBoundary = () => clearBoundaryBySession.get(sessionId) === clearBoundary;
-      enqueueWrite(`assistant_item_final:${sessionId}:${linkedPersistId}`, async (ownerScope) => {
+      enqueueWrite(sessionId, `assistant_item_final:${sessionId}:${linkedPersistId}`, async (ownerScope) => {
         if (!isCurrentBoundary()) return;
         if (!visible) {
           const discarded = await discardPersistedAssistantMessage(
@@ -2554,6 +2604,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           const clearBoundary = clearBoundaryBySession.get(sessionId);
           const isCurrentBoundary = () => clearBoundaryBySession.get(sessionId) === clearBoundary;
           enqueueWrite(
+            sessionId,
             `assistant_late_final:${sessionId}:${lateFinalCandidate.persistId}`,
             async (ownerScope) => {
               if (!isCurrentBoundary()) return;
@@ -2617,6 +2668,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           const clearBoundary = clearBoundaryBySession.get(sessionId);
           const isCurrentBoundary = () => clearBoundaryBySession.get(sessionId) === clearBoundary;
           enqueueWrite(
+            sessionId,
             `boundary_flushed_content:${sessionId}:${boundaryFlushed.persistId}`,
             async (ownerScope) => {
               const updated = await updateDbMessageContent(
@@ -2635,6 +2687,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         }
         if (agentMeta) {
           enqueueWrite(
+            sessionId,
             `boundary_flushed_meta:${sessionId}:${boundaryFlushed.persistId}`,
             async (ownerScope) => {
               const patched = await patchMessageAgentMetaWithResult(
@@ -3006,6 +3059,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!standalone) flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
       content: { ...buildTurnErrorContent(sessionId, data, message), ...category },
+      errorInstanceId: typeof data?.errorInstanceId === 'string' ? data.errorInstanceId : undefined,
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       orderedAt: capturedAt,
@@ -3048,11 +3102,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMeta: AgentMeta | null;
       agentKind: 'cc' | 'codex' | 'pi' | 'acp' | undefined;
       orderedAt: number;
+      occurredAt?: number;
+      errorInstanceId?: string;
       turnStartedAt: number;
       blockCreatedAt?: number;
       standalone?: boolean;
     },
   ): void {
+    if (row.errorInstanceId && !row.standalone) {
+      deps.onTurnErrorQueued?.(sessionId, persistId, row.errorInstanceId);
+    }
     const {
       content,
       agentMeta: meta,
@@ -3075,7 +3134,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         {
           clientId: persistId,
           role: 'error',
-          content,
+          content: { ...content, occurredAtMs: row.occurredAt ?? orderedAt },
           agentMeta: meta,
           agentKind: dbAgentKindSnapshot,
           createdAt,
@@ -3083,7 +3142,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         { shouldBroadcast: () => row.standalone === true && isOwnerScopeCurrent(ownerScope) },
       );
       if (row.standalone || !isOwnerScopeCurrent(ownerScope)) return;
-      deps.onErrorPersisted(sessionId, persistId, ownerScope);
+      if (row.errorInstanceId) deps.onErrorPersisted(sessionId, persistId, ownerScope, row.errorInstanceId);
+      else deps.onErrorPersisted(sessionId, persistId, ownerScope);
     });
   }
 
@@ -3114,6 +3174,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMeta: row.agentMeta,
       agentKind: row.agentKind,
       orderedAt: Math.min(row.occurredAt, Date.now()),
+      occurredAt: row.occurredAt,
       turnStartedAt: row.turnStartedAt,
     });
     return persistId;

@@ -90,7 +90,7 @@ import { useXboxGamepad } from '@/hooks/useXboxGamepad';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { WorkLouderCodexEntry, WorkLouderCodexSettings } from './WorkLouderCodexSettings';
-import { AwayGuardShortcutNotes } from './AwayGuardShortcutRow';
+import { AwayGuardShortcutDescription } from './AwayGuardShortcutRow';
 import {
   isWorkLouderModel,
   VISIBLE_WORKLOUDER_MODELS,
@@ -800,15 +800,21 @@ export function KeyboardShortcutsSection({
                 </span>
               )}
             </div>
-            {showHint && (
-              <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
-                {descriptionText}
-              </p>
-            )}
-            {yieldedMessage && !isRecording && !conflict && !rowError && (
+            {showHint &&
+              (def.id === 'away-guard' ? (
+                <AwayGuardShortcutDescription
+                  description={descriptionText}
+                  yieldedMessage={yieldedMessage}
+                  showStatus={!isRecording && !conflict && !rowError}
+                />
+              ) : (
+                <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
+                  {descriptionText}
+                </p>
+              ))}
+            {def.id !== 'away-guard' && yieldedMessage && !isRecording && !conflict && !rowError && (
               <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
             )}
-            {def.id === 'away-guard' && !isRecording && <AwayGuardShortcutNotes />}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">

@@ -85,6 +85,8 @@ import {
   REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS,
   viewerDisplaySize,
   RemoteDesktopViewerMedia,
+  RemoteDesktopAutoVideoRoute,
+  remoteDesktopAttemptEndReason,
   remoteDesktopFailureKey,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_DESKTOP_MAX_FRAME_BYTES,
@@ -106,6 +108,7 @@ import {
   remoteDesktopChannelTimeoutMs,
 } from "@cindy/device-link";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { deviceConnectionIsDirect } from "@/device-link/deviceManagementConnection";
 import { BACKGROUND_TRANSITION_TIMEOUT_MS } from "@/device-link/backgroundConnection";
 import { useAuth } from "@/auth/AuthContext";
 import { DEVICE_LINK_API_BASE_URL } from "@/config/env";
@@ -120,6 +123,10 @@ import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { useScreenEdgePadding } from "@/components/screenEdgeInsets";
 import { goBackGuarded } from "@/utils/backGuard";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
+import {
+  recordRemoteDesktopMediaFallbackDiagnostic,
+  recordTurnConfigDiagnostic,
+} from "@/debug/structuredDiagnosticEvents";
 import {
   RTC_DIAGNOSTIC_REVISION,
   createRtcDiagnosticThrottle,
@@ -140,6 +147,7 @@ import {
 } from "@/theme";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
 import { remoteDesktopViewerHtml } from "./viewerHtml";
+import { ANDROID_SIDE_TOOLBAR_WIDTH } from "./geometry";
 import {
   NativeRemoteDesktopView,
   nativeMediaCommands,
@@ -542,6 +550,7 @@ export function RemoteDesktopSession({
     useConnectionRoutePreference(deviceId);
   const connectionRouteRef = useRef(connectionRoute);
   connectionRouteRef.current = connectionRoute;
+  const [videoRoute] = useState(() => new RemoteDesktopAutoVideoRoute());
   const [turnAvailable, setTurnAvailable] = useState<boolean | null>(null);
   const audioUnavailable = useRef(false);
   const [settingNotice, setSettingNotice] = useState<string | null>(null);
@@ -870,12 +879,14 @@ export function RemoteDesktopSession({
           timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: "no-store",
         }),
-      (result) =>
+      (result) => {
         mobileDebugLog("info", "device-link", "remote desktop ICE config", {
           revision: RTC_DIAGNOSTIC_REVISION,
           attempt: attemptId.slice(0, 8),
           ...result,
-        }),
+        });
+        recordTurnConfigDiagnostic(result);
+      },
     );
   const icePrefetch = useRef<{
     at: number;
@@ -910,7 +921,14 @@ export function RemoteDesktopSession({
             ? {
                 lease,
                 caps,
-                route: connectionRouteRef.current,
+                route: videoRoute.route(
+                  connectionRouteRef.current,
+                  () =>
+                    deviceConnectionIsDirect(
+                      linkRef.current.getDeviceConnections([deviceId]).get(deviceId),
+                    ),
+                  caps,
+                ),
                 settings: {
                   ...videoSettingsRef.current,
                   audio: Boolean(
@@ -925,6 +943,8 @@ export function RemoteDesktopSession({
         onIceAvailability: (available) => {
           if (alive.current) setTurnAvailable(available);
         },
+        onOfferRefused: (refusal) =>
+          mobileDebugLog("info", "device-link", "remote desktop offer refused", refusal),
         onAttempt: (attempt) => {
           if (mediaAttempt.current !== attempt) {
             abandonChannelRequests();
@@ -949,7 +969,7 @@ export function RemoteDesktopSession({
           setSettingNotice(t("remoteDesktop.videoSettingsFailed"));
         },
       }),
-    [request, send, t, abandonChannelRequests, deviceId],
+    [request, send, t, abandonChannelRequests, deviceId, videoRoute],
   );
   const safety = useRemoteDesktopSafety(
     deviceId,
@@ -1091,6 +1111,7 @@ export function RemoteDesktopSession({
       if (previous) pendingMediaOffers.current.delete(previous);
       mediaAttempt.current = null;
       viewerMedia.reset();
+      videoRoute.rebuild();
       streaming.current = false;
       receiveWindow.current = {
         since: Date.now(),
@@ -1352,7 +1373,10 @@ export function RemoteDesktopSession({
       )
         return;
       stop(!displayId || displayId === recovery.current.displayId);
-      if (displayId) recovery.current.resuming = false;
+      if (displayId) {
+        recovery.current.resuming = false;
+        videoRoute.restart();
+      }
       connecting.current = true;
       const current = generation.current;
       const mark = connectionDiagnostics(current);
@@ -1625,6 +1649,7 @@ export function RemoteDesktopSession({
     returnToSource();
   };
   const retry = () => {
+    videoRoute.restart();
     securityRef.current.resetConnectionAttempt();
     recovery.current.enabled = true;
     recovery.current.at = Date.now();
@@ -1640,6 +1665,7 @@ export function RemoteDesktopSession({
       );
   };
   takeoverAction.current = () => {
+    videoRoute.restart();
     securityRef.current.resetConnectionAttempt();
     recovery.current.enabled = true;
     recovery.current.at = Date.now();
@@ -1980,6 +2006,10 @@ export function RemoteDesktopSession({
           : 0,
       rightInset: 0,
       leftInset: 0,
+      wheelRightInset:
+        Platform.OS === "android" && landscape && !screenPlugin
+          ? ANDROID_SIDE_TOOLBAR_WIDTH + spacing.xs
+          : 0,
       enabled:
         showMouseButtons &&
         !lease?.screen &&
@@ -2402,8 +2432,15 @@ export function RemoteDesktopSession({
         timing.current?.("screenshot-presented");
         setFrameReady(true);
         break;
-      case "fallback":
+      case "fallback": {
+        const reason = viewerMedia.fallbackReason(message);
         if (!viewerMedia.fallback(message)) return;
+        if ((videoRoute.current ?? connectionRouteRef.current) === "direct")
+          mobileDebugLog("info", "device-link", "remote desktop direct video attempt ended", {
+            reason: remoteDesktopAttemptEndReason(reason),
+          });
+        videoRoute.attemptEnded(reason);
+        recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
           appState: AppState.currentState,
@@ -2443,6 +2480,7 @@ export function RemoteDesktopSession({
         setStatus("compatibility");
         if (linkRef.current.status !== "online" && !presentation.current) pause();
         break;
+      }
       case "network": {
         const transport = message.transport;
         if (
@@ -2669,6 +2707,7 @@ export function RemoteDesktopSession({
     setConnectionRoute(next);
     if (next === "direct") setTurnAvailable(null);
     viewerMedia.resetPlan();
+    videoRoute.rebuild();
     icePrefetch.current = null;
     if (active.current) {
       pendingRouteChange.current = active.current;

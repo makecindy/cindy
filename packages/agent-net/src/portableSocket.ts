@@ -216,6 +216,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         },
         onIncoming: (channel) => socket.adopt(channel, false),
       });
+      if (socket.closed) {
+        await socket.transport.close();
+        await relayDone;
+        throw relayError ?? new Error('AGENT_NET_SOCKET_CLOSED');
+      }
       socket.uplink?.onDatagram((id, data) => socket.receive(id, data));
       const early = socket.early ?? []; socket.early = null;
       for (const { id, data } of early) socket.receiveDatagram?.(id, data);
@@ -234,7 +239,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         socket.lan.start();
       }
       if (relayDone) {
-        if (relayError !== undefined && socket.closed) { socket.close(); throw relayError; }
         for (const id of socket.lanCandidates.keys()) {
           if (!socket.peers.has(id)) void socket.dial(id).catch(() => {
             if (!socket.openingRelay && !socket.peers.has(id) && !socket.roster.get(id)?.online) socket.presence(id, false);
@@ -755,9 +759,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   networkChanged(): void {
     if (this.closed) return;
+    this.options.client.resetMediaRoutes?.();
     this.transport?.networkChanged?.();
     if (!this.uplink) this.reconnectRelayNow(false);
     else this.uplink.probeRelay?.();
+  }
+  refreshLocalCandidates(): void {
+    if (!this.closed) this.transport?.refreshLocalCandidates?.();
   }
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;
@@ -778,6 +786,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   replaceRelayConnection(): void {
     if (this.closed) return;
     this.retryMs = 500;
+    this.options.client.resetMediaRoutes?.();
     this.transport?.networkChanged?.();
     const old = this.uplink;
     if (old) {
@@ -846,6 +855,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         const message = error instanceof Error ? error.message : '';
         if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) {
           this.options.onRelayConnectFailed?.(message, attempt, 0);
+          if (this.options.verifyUpgradeRefusal) {
+            const revoked = this.confirmRevocation();
+            this.closeWithCode(revoked.then(confirmed => confirmed ? this.identityRefusalCode('AGENT_NET_CLOSED_4410') : 1006));
+            if (await revoked) throw Object.assign(new Error('DEVICE_REVOKED'), { code: 'DEVICE_REVOKED' });
+            throw new Error('AGENT_NET_UPGRADE_UNCONFIRMED', { cause: error });
+          }
           this.closeOnIdentityRefusal(message);
         } else {
           const nextRetryMs = this.roster.size > 0 ? Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()) : 0;
@@ -1418,10 +1433,18 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!this.closed && this.ready) this.emit('message', { toString: () => JSON.stringify(frame) });
   }
   private closeOnIdentityRefusal(reason: string): void {
-    const fallback = this.options.onIdentityRefused?.(reason) === true;
-    this.close(fallback ? 1006 : 4410);
+    this.close(this.identityRefusalCode(reason));
   }
-  close(code = 1000): void {
+  private identityRefusalCode(reason: string): number {
+    return this.options.onIdentityRefused?.(reason) === true ? 1006 : 4410;
+  }
+  private async confirmRevocation(): Promise<boolean> {
+    try { await this.options.client.directory?.(AbortSignal.timeout(3_000)); }
+    catch (error) { return (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED'; }
+    return false;
+  }
+  close(code = 1000): void { this.closeWithCode(code); }
+  private closeWithCode(code: number | Promise<number>): void {
     if (this.closed) return;
     this.closed = true; this.generation++;
     this.notificationAbort.abort(); this.notifyQueue = [];
@@ -1434,7 +1457,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
     this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.initialDialFailures.clear(); this.pendingInitialRetryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
     const transportClosed = this.transport?.close().catch(() => undefined) ?? Promise.resolve();
-    void transportClosed.then(() => this.emit('close', code, ''));
+    void Promise.all([transportClosed, code]).then(([, status]) => this.emit('close', status, ''));
   }
   terminate(): void { this.close(1006); }
 }

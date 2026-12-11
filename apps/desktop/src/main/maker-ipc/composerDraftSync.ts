@@ -34,7 +34,8 @@ import {
 import { createLogger } from '../logger.js';
 import { createComposerDraftStore } from '../maker-host/composerDraftsCore.js';
 import { createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreCore.js';
-import { ownerScopedPath } from '../ownerContext.js';
+import { withOutboxMediaLock, assertOutboxMediaAvailable } from '../cindy-media/outboxProtection.js';
+import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { setDesktopComposerDraftLifecycleClearer } from './composerDraftLifecycle.js';
@@ -168,9 +169,13 @@ function getDesktopRemoteOutboxStore() {
   if (!desktopRemoteOutboxStoreInstance) {
     desktopRemoteOutboxStoreInstance = createDesktopRemoteOutboxStore({
       resolveOwnerScope: activeOwnerScopeKey,
-      resolveFilePath: () => ownerScopedPath('desktop-remote-outbox.json'),
+      resolveFilePath: () => {
+        if (!activeDataOwnerId()) throwIpcError('PRECONDITION_FAILED', 'Outbox requires an account');
+        return ownerScopedPath('desktop-remote-outbox.json');
+      },
+      withMediaLock: withOutboxMediaLock,
+      assertMediaAvailable: assertOutboxMediaAvailable,
       isBoundaryPending: isAppSessionBoundaryPending,
-      log,
     });
   }
   return desktopRemoteOutboxStoreInstance;
@@ -267,7 +272,6 @@ export function getDesktopProtectedComposerMediaUrlsSync(): string[] {
 
 export function resetDesktopComposerDraftCaches(): void {
   composerDraftStoreInstance?.resetCache();
-  desktopRemoteOutboxStoreInstance?.resetCache();
 }
 
 export { isOwnerChatAttachmentsPath };

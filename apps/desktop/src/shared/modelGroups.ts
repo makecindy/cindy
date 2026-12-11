@@ -105,21 +105,31 @@ function legacyStrategyRoute<T extends { strategy: ModelGroupStrategy }>(route: 
     : { ...route, strategy: LEGACY_STRATEGY[route.strategy], pick: route.strategy };
 }
 
+function withoutCreditsSetting<T extends { allowCredits?: true }>(source: T): T {
+  if (source.allowCredits !== true) return source;
+  const { allowCredits: _allowCredits, ...rest } = source;
+  return rest as T;
+}
+
+function legacyRemoteModelRoute(route: ModelGroupRoute): ModelGroupRoute {
+  return legacyStrategyRoute({ ...route, candidates: route.candidates.map(withoutCreditsSetting) });
+}
+
 export function modelGroupsConfigForRemote(
   config: ModelGroupsConfig,
   options?: ModelGroupGetOptions,
 ): ModelGroupsRemoteConfig {
   const routes = config.routes
     .filter((route) => !route.hidden && !route.parent)
-    .map(legacyStrategyRoute);
+    .map(legacyRemoteModelRoute);
   if (!options?.includeSourceRoutes) return { routes };
   const sourceRoutes = (config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
-    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels')) as ModelGroupSourceRoute)
-    .map(legacyStrategyRoute);
+    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder')) as ModelGroupSourceRoute)
+    .map((route) => legacyStrategyRoute({ ...route, sources: route.sources.map(withoutCreditsSetting) }));
   const expandedRoutes = config.routes
     .filter((route) => !route.hidden && !!route.parent)
-    .map(legacyStrategyRoute);
+    .map(legacyRemoteModelRoute);
   return {
     routes,
     ...(sourceRoutes.length > 0 ? { sourceRoutes } : {}),
@@ -152,6 +162,7 @@ const LEGACY_WHY: Partial<Record<ModelGroupTraceWhy, ModelGroupTraceWhy>> = {
   secondaryReserve: 'standby',
   tierFallback: 'order',
   tierReserve: 'standby',
+  creditsFallback: 'soonest',
 };
 
 type WithPickWhy<T> = T & { pickWhy?: ModelGroupTraceWhy };
@@ -169,7 +180,9 @@ function realWhy<T extends { why: ModelGroupTraceWhy }>(entry: WithPickWhy<T>): 
 
 export function modelGroupResolveResultForRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
   const trace = result.trace.map(legacyWhy);
-  return result.outcome === 'routed' ? { ...legacyWhy(result), trace } : { ...result, trace };
+  if (result.outcome === 'routed') return { ...legacyWhy(result), trace };
+  const { creditsExcludedSources: _creditsExcludedSources, ...remoteResult } = result;
+  return { ...remoteResult, trace };
 }
 
 export function modelGroupResolveResultFromRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
@@ -199,6 +212,7 @@ export interface ModelGroupCandidate {
   weight?: number;
   tier?: ModelGroupTier;
   effort?: string;
+  allowCredits?: true;
   merged?: { id: string; model: string };
   via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number; tier?: ModelGroupTier };
 }
@@ -232,7 +246,17 @@ export interface ModelGroupSource {
   off?: boolean;
   weight?: number;
   tier?: ModelGroupTier;
+  allowCredits?: true;
   sameModelsOnly?: true;
+}
+
+export interface ModelGroupAccountSettings {
+  providerId: string;
+  accountId: string;
+  off?: boolean;
+  weight?: number;
+  tier?: ModelGroupTier;
+  allowCredits?: true;
 }
 
 export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'sameModelsOnly'>): boolean {
@@ -244,6 +268,8 @@ export interface ModelGroupSourceRoute {
   name: string;
   strategy: ModelGroupStrategy;
   sources: ModelGroupSource[];
+  accountSettings?: ModelGroupAccountSettings[];
+  sourceOrder?: string[];
   effort?: string;
   autoSwitch?: false;
   exceptions?: ModelGroupException[];
@@ -252,6 +278,11 @@ export interface ModelGroupSourceRoute {
   auto?: true;
   customName?: true;
   hidden?: true;
+}
+
+export function replaceModelGroupSources(route: ModelGroupSourceRoute, sources: ModelGroupSource[]): ModelGroupSourceRoute {
+  const { accountSettings: _settings, sourceOrder: _order, ...rest } = route;
+  return { ...rest, sources };
 }
 
 export interface ModelGroupsConfig {
@@ -269,11 +300,12 @@ export interface ModelGroupsConfig {
 
 export const SOURCE_ROUTE_METADATA_FIELDS = ['name', 'strategy', 'effort', 'autoSwitch', 'exceptions', 'modelShown'] as const;
 
-export interface ModelGroupSourceRouteEdit {
-  id: string;
-  change: 'metadata' | 'members' | 'remove';
-  metadataFields?: (typeof SOURCE_ROUTE_METADATA_FIELDS[number])[];
-}
+export type ModelGroupSourceRowEdit =
+  | { id: string; change: 'order' }
+  | { id: string; change: 'setting'; key: string; field: 'off' | 'weight' | 'tier' | 'allowCredits' };
+
+export type ModelGroupSourceRouteEdit = ModelGroupSourceRowEdit
+  | { id: string; change: 'metadata' | 'members' | 'remove'; metadataFields?: (typeof SOURCE_ROUTE_METADATA_FIELDS[number])[] };
 
 export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
   sourceRouteEdits?: ModelGroupSourceRouteEdit[];
@@ -311,6 +343,7 @@ export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
+export const MODEL_GROUP_SOURCE_PREFERENCE_LIMIT = 512;
 export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, note: 300, id: 64, field: 256, effort: 32, weight: 1000 } as const;
 
 export function sanitizeModelGroupNote(value: unknown): string | undefined {
@@ -344,7 +377,7 @@ export type ModelGroupTraceState = 'picked' | 'standby' | 'skipped';
 export type ModelGroupTraceWhy =
   | 'expiring' | 'order' | 'rotate' | 'cheapest' | 'cheapestFree' | 'only' | 'soonest'
   | 'drain' | 'drainNext' | 'headroom' | 'weighted'
-  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback'
+  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback' | 'creditsFallback'
   | 'standby' | 'secondaryReserve' | 'paygReserve' | 'tierReserve'
   | 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
 
@@ -398,7 +431,22 @@ export type ModelGroupResolveResult = {
       trace: ModelGroupTraceEntry[];
       exceptions?: ModelGroupAppliedException[];
     }
-  | { outcome: 'missing' | 'unavailable'; groupName: string; trace: ModelGroupTraceEntry[] });
+  | {
+      outcome: 'missing' | 'unavailable';
+      groupName: string;
+      trace: ModelGroupTraceEntry[];
+      creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
+    });
+
+export function isCreditsExcludedFallback(
+  result: ModelGroupResolveResult | null | undefined,
+  fallback: { providerId: string | null; accountId?: string },
+): boolean {
+  return result?.outcome === 'unavailable' && result.creditsExcludedSources?.some(source =>
+    source.providerId === fallback.providerId && (fallback.accountId !== undefined
+      ? source.accountId === fallback.accountId || (source.accountId === undefined && source.soleAccount === true)
+      : source.soleAccount === true)) === true;
+}
 
 export interface ModelGroupSwitchOffer {
   groupName: string;
@@ -478,6 +526,7 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     ...(weight !== 1 ? { weight } : {}),
     ...(tier ? { tier } : {}),
     ...(effort ? { effort } : {}),
+    ...(!agentDeviceId && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
   };
 }
 
@@ -731,6 +780,7 @@ function normalizeSources(raw: unknown): ModelGroupSource[] {
       ...(entry.off === true ? { off: true } : {}),
       ...(weight !== 1 ? { weight } : {}),
       ...(tier ? { tier } : {}),
+      ...(!location && entry.allowCredits === true ? { allowCredits: true as const } : {}),
       ...(entry.sameModelsOnly === true ? { sameModelsOnly: true as const } : {}),
     }];
   }).slice(0, MODEL_GROUP_LIMITS.candidates);
@@ -749,6 +799,26 @@ function normalizeModelShown(raw: unknown): Record<string, boolean> {
     .slice(0, MODEL_GROUP_MODEL_SHOWN_LIMIT));
 }
 
+function normalizeAccountSettings(raw: unknown): ModelGroupAccountSettings[] {
+  const settings = new Map<string, ModelGroupAccountSettings>();
+  for (const row of Array.isArray(raw) ? raw : []) {
+    const providerId = text(row?.providerId, MODEL_GROUP_LIMITS.field);
+    const accountId = modelGroupAccountId(row?.accountId);
+    if (!providerId || !accountId) continue;
+    const tier = modelGroupTier(row.tier);
+    const setting = {
+      providerId, accountId,
+      ...(typeof row.off === 'boolean' ? { off: row.off } : {}),
+      ...(typeof row.weight === 'number' ? { weight: modelGroupWeight(row.weight) } : {}),
+      ...(row.allowCredits === true ? { allowCredits: true as const } : {}),
+      ...(tier ? { tier } : {}),
+    };
+    settings.set(modelGroupSourceKey(setting), setting);
+    if (settings.size >= MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) break;
+  }
+  return [...settings.values()];
+}
+
 function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
@@ -756,6 +826,10 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const name = text(value.name, MODEL_GROUP_LIMITS.name);
   if (!id || !name || isExpandedModelGroupId(id)) return null;
   const sources = normalizeSources(value.sources);
+  const accountSettings = normalizeAccountSettings(value.accountSettings);
+  const sourceOrder = Array.isArray(value.sourceOrder)
+    ? [...new Set(value.sourceOrder.filter((key): key is string => typeof key === 'string' && key.length <= MODEL_GROUP_LIMITS.field * 3 + 2))].slice(0, MODEL_GROUP_SOURCE_PREFERENCE_LIMIT)
+    : [];
   const strategy = MODEL_GROUP_STRATEGIES.find((item) => item === value.pick)
     ?? MODEL_GROUP_STRATEGIES.find((item) => item === value.strategy) ?? 'expiring';
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
@@ -763,7 +837,10 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const exceptions = normalizeExceptions(value.exceptions);
   const modelShown = normalizeModelShown(value.modelShown);
   return {
-    id, name, strategy, sources, ...(effort ? { effort } : {}),
+    id, name, strategy, sources,
+    ...(accountSettings.length ? { accountSettings } : {}),
+    ...(sourceOrder.length ? { sourceOrder } : {}),
+    ...(effort ? { effort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
     ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(Object.keys(modelShown).length > 0 ? { modelShown } : {}),

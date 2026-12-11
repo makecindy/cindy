@@ -106,7 +106,7 @@ export function useProviderAccountUsage(
   }) => Promise<ProviderAccountUsageResult>,
 ): ProviderAccountUsageState {
   const live = options.live === true;
-  const active = !live || options.active !== false;
+  const active = options.active !== false;
   const refreshEpoch = live ? options.refreshEpoch : undefined;
   const fallbackAgents = options.credentialFallbackAgents ?? NO_FALLBACK_AGENTS;
   const owner = getDataOwnerGeneration();
@@ -116,12 +116,12 @@ export function useProviderAccountUsage(
   const commandCode = isCommandCodeProviderView(provider, agent);
   const deepSeek = hasDeepSeekOfficialRouteView(provider);
   const qianfan = !deviceId && !reader && isQianfanPersonalProviderView(provider, agent);
-  const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || isBailianCodingProviderView(provider, agent));
+  const bailianCoding = isBailianCodingProviderView(provider, agent);
+  const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || bailianCoding);
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
   const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
-  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
@@ -146,6 +146,14 @@ export function useProviderAccountUsage(
     result: ProviderAccountUsageResult | null;
     busy: boolean;
   }>({ identity, result: null, busy: false });
+  const currentResult = state.identity === identity ? state.result : null;
+  const usageKind = currentResult?.status === 'ready' ? currentResult.snapshot.kind
+    : currentResult?.status === 'unavailable' ? currentResult.usageKind : undefined;
+  const watchDeepSeek = supported && !deviceId && !reader
+    && (usageKind === undefined || usageKind === 'deepseek-balance')
+    && (!agent || !provider?.routing[agent]?.disabled) && hasDeepSeekOfficialRouteView(provider, agent);
+  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || qianfan
+    || (commandCode && !deviceId) || watchDeepSeek;
   const requestId = useRef(0);
   const lifecycle = useMemo(() => ({
     mounted: false,
@@ -215,7 +223,9 @@ export function useProviderAccountUsage(
             result:
               previous.identity === identity && previous.result?.status === 'ready'
                 ? { ...previous.result, stale: true, error: 'unknown' }
-                : { status: 'unavailable', error: 'unknown' },
+                : previous.identity === identity && previous.result?.status === 'unavailable' && previous.result.usageKind
+                  ? { status: 'unavailable', error: 'unknown', usageKind: previous.result.usageKind, dashboardUrl: previous.result.dashboardUrl }
+                  : { status: 'unavailable', error: 'unknown' },
             busy: false,
           }));
       } finally {
@@ -251,10 +261,12 @@ export function useProviderAccountUsage(
     };
     if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, changed);
     const stop = window.electronAPI?.maker?.onProvidersChanged?.(changed);
-    const stopBailian = bailian ? window.electronAPI?.maker?.onBailianQuotaChanged?.(changed) : undefined;
+    const stopBailian = bailian ? window.electronAPI?.maker?.onBailianQuotaChanged?.(event => {
+      if (!event?.providerId || event.providerId === provider?.id || bailianCoding) changed();
+    }) : undefined;
     const stopQianfan = qianfan ? window.electronAPI?.maker?.onQianfanQuotaChanged?.(changed) : undefined;
     return () => { stop?.(); stopBailian?.(); stopQianfan?.(); };
-  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan]);
+  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan, provider?.id, bailianCoding]);
 
   useEffect(() => {
     if (!supported || !active) return;
@@ -274,7 +286,7 @@ export function useProviderAccountUsage(
 
   return {
     supported: supported && active,
-    result: supported && active && state.identity === identity ? state.result : null,
+    result: supported && active ? currentResult : null,
     busy: supported && active && state.identity === identity && state.busy,
     refresh: () => { if (active) void load(true); },
   };
