@@ -202,12 +202,11 @@ export class ScriptScheduleRunner {
         !!schedule.workingDir?.trim() &&
         isSameOrChildPath(schedule.workingDir, owner.workingDir);
       if (restore) {
-        await this.targets.restoreScheduledTarget(
-          schedule.targetSessionId,
-          owner,
-          ctx.signal,
-          ...(scriptUsesOwnerWorktree ? [{ allowUnrestoredWorktreeFallback: false }] : []),
-        );
+        const targetSessionId = schedule.targetSessionId;
+        await this.targets.restoreScheduledTarget(targetSessionId, owner, ctx.signal, {
+          ...(scriptUsesOwnerWorktree ? { allowUnrestoredWorktreeFallback: false } : {}),
+          onRestoredFromArchive: (archivedAt) => ctx.onTargetRestoredFromArchive?.(targetSessionId, archivedAt),
+        });
       }
     }
 

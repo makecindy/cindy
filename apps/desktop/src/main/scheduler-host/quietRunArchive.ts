@@ -22,12 +22,19 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
     fire: async (schedule, ctx) => {
       const target = ctx.resumeSessionId ? undefined : schedule.targetSessionId;
       const isPerRound = !schedule.targetSessionId && !schedule.persistentSession && !ctx.resumeSessionId;
-      const wasArchived = target
+      let wasArchived = target
         ? (await deps.targetStatus(target).catch(() => null)) === 'archived'
         : false;
-      const priorArchivedAt = target && wasArchived && deps.targetArchivedAt
+      let priorArchivedAt = target && wasArchived && deps.targetArchivedAt
         ? await deps.targetArchivedAt(target).catch(() => null)
         : null;
+      const onTargetRestoredFromArchive = (sessionId: string, archivedAt: number | null) => {
+        if (sessionId === target && !wasArchived) {
+          wasArchived = true;
+          priorArchivedAt = archivedAt;
+        }
+        ctx.onTargetRestoredFromArchive?.(sessionId, archivedAt);
+      };
       let boundSessionId: string | undefined;
       const discardUnused = async (sessionId: string | undefined) => {
         if (!sessionId || !deps.deleteUnusedIfUntouched) return;
@@ -50,7 +57,9 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
               await ctx.onSessionBound?.(sessionId);
             },
           }
-        : ctx;
+        : target
+          ? { ...ctx, onTargetRestoredFromArchive }
+          : ctx;
       let result;
       try {
         result = await runner.fire(schedule, fireCtx);

@@ -1172,7 +1172,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         throw refusal;
       }
       if (restore && target && target.status !== 'deleted') {
-        await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+        const targetSessionId = schedule.targetSessionId;
+        await this.runtime.restoreScheduledTarget(targetSessionId, target, ctx.signal, {
+          onRestoredFromArchive: (archivedAt) => ctx.onTargetRestoredFromArchive?.(targetSessionId, archivedAt),
+        });
       }
       return { outcome: null, target, confirmedSessionId };
     };

@@ -76,6 +76,47 @@ it('keeps the round result when re-archiving fails, and lets runner failures pro
   expect(quietArchive).toHaveBeenCalledWith('task', 1000, 500);
 });
 
+it('returns a target archived after the round started to archived once a quiet round ends', async () => {
+  const run = async (opts: {
+    status: string;
+    priorArchivedAt?: number | null;
+    result?: FireResult;
+    silenced?: boolean;
+    fail?: boolean;
+  }) => {
+    const archiveIfUntouched = vi.fn(async () => {});
+    const outer = vi.fn();
+    const wrapped = withQuietRunArchive({
+      fire: async (_schedule, runCtx) => {
+        runCtx.onTargetRestoredFromArchive?.('other-task', 1);
+        runCtx.onTargetRestoredFromArchive?.('task', 700);
+        if (opts.fail) throw new Error('pre-run hook failed: rate limit');
+        return opts.result ?? { sessionId: 'task' };
+      },
+    }, {
+      targetStatus: async () => opts.status,
+      targetArchivedAt: async () => opts.priorArchivedAt ?? null,
+      isRunSilenced: () => opts.silenced ?? true,
+      isRunQuietFailure: () => true,
+      archiveIfUntouched,
+      warn: vi.fn(),
+    });
+    const fired = wrapped.fire(schedule, ctx({ onTargetRestoredFromArchive: outer }));
+    if (opts.fail) await expect(fired).rejects.toThrow('rate limit');
+    else await fired;
+    expect(outer).toHaveBeenCalledWith('task', 700);
+    return archiveIfUntouched;
+  };
+
+  expect(await run({ status: 'active' })).toHaveBeenCalledWith('task', 1000, 700);
+  expect(await run({ status: 'active', result: { sessionId: '', skipped: true }, silenced: false }))
+    .toHaveBeenCalledWith('task', 1000, 700);
+  expect(await run({ status: 'active', fail: true })).toHaveBeenCalledWith('task', 1000, 700);
+  expect(await run({ status: 'archived', priorArchivedAt: 500 })).toHaveBeenCalledWith('task', 1000, 500);
+  const archiveIfUntouched = await run({ status: 'active', silenced: false });
+  expect(archiveIfUntouched).not.toHaveBeenCalled();
+});
+
 it('archives the task a quiet round of an unbound automation created, but keeps notified rounds', async () => {
   const unbound = { id: 's2' } as unknown as Schedule;
   const silent = setup(null, { sessionId: 'run-task' }, true);

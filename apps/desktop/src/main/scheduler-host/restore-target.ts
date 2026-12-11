@@ -17,6 +17,7 @@ export function isManagedScheduledTarget(target: ScheduledTargetLifecycle): bool
 
 export interface RestoreScheduledTargetOptions {
   allowUnrestoredWorktreeFallback?: boolean;
+  onRestoredFromArchive?: (archivedAt: number | null) => void;
 }
 
 function isMissingDirectoryError(error: unknown): boolean {
@@ -85,13 +86,16 @@ return async function restoreScheduledTarget(
       throw new Error('Scheduled target became unavailable during preparation');
     }
     if (isManagedScheduledTarget(current)) return;
-    if (target.status === 'archived' && current.status === 'archived') {
+    let restoredArchivedAt: number | null | undefined;
+    if (current.status === 'archived') {
+      restoredArchivedAt = current.archivedAt ?? null;
       await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
       current = await runtime.getSessionRowSnapshotStrict(sessionId);
     }
     if (!current || current.status === 'archived' || current.status === 'deleted') {
       throw new Error('Scheduled target became unavailable during preparation');
     }
+    if (restoredArchivedAt !== undefined) options?.onRestoredFromArchive?.(restoredArchivedAt);
     if (isManagedScheduledTarget(current)) return;
     const effectiveDir = current.workingDir ?? null;
     const effectiveWorktreePath = current.worktreePath ?? null;
