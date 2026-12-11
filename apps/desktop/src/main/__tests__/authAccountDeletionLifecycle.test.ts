@@ -81,9 +81,13 @@ describe('desktop auth account-deletion lifecycle', () => {
       'export async function getAccountDeletionStatus()',
       '\n}\n\nexport function clearAccountDeletionReceipt',
     );
-    expect(statusBody).not.toContain('loadClientEndpointsForRealm(');
-    expect(statusBody).toContain(
-      'createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken)',
+    const query = statusBody.indexOf('createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken)');
+    const discover = statusBody.indexOf('await loadClientEndpointsForRealm(receipt.realm)');
+    expect(discover).toBeGreaterThan(-1);
+    expect(query).toBeGreaterThan(discover);
+    expect(statusBody.indexOf('requireLifecycleSession(isCurrent)', discover)).toBeGreaterThan(discover);
+    expect(query).toBeGreaterThan(
+      statusBody.indexOf('requireLifecycleSession(isCurrent)', discover),
     );
   });
 
@@ -176,7 +180,7 @@ describe('desktop auth account-deletion lifecycle', () => {
     );
 
     expect(helperBody).toContain("error.code === 'ACCOUNT_UNAVAILABLE'");
-    expect(helperBody).toContain("void invalidateSession('account-unavailable')");
+    expect(helperBody).toContain("void withoutLifecycleWriteCheck(() => invalidateSession('account-unavailable'))");
     const availabilityBody = sliceBetween(
       'export function getAccountDeletionAvailability()',
       '\n}\n\nexport async function requestAccountDeletionChallenge()',

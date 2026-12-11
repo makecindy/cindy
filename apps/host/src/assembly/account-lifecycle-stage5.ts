@@ -26,9 +26,10 @@ export function bindAccountLifecycleDocument(ports: AccountLifecyclePorts) {
   const document = ports.document();
   const checkDocument = captureLifecycleDocument(document);
   const owner = { ...ports.owner() };
-  const check = () => {
+  const check = (localSessionCleared = false) => {
     checkDocument();
     const now = ports.owner();
+    if (localSessionCleared && owner.id !== null && now.id === null && now.epoch === owner.epoch + 1) return;
     if (now.id !== owner.id || now.epoch !== owner.epoch || now.realm !== owner.realm) {
       throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Account changed');
     }
@@ -39,13 +40,14 @@ export function bindAccountLifecycleDocument(ports: AccountLifecyclePorts) {
   const slot = document.generation;
   const teardown = () => { contact.cancel(slot); handoffs.clear(); };
   document.signal.addEventListener('abort', teardown, { once: true });
-  function action<T>(write: boolean, operation: () => T) {
+  function action<T>(write: boolean, operation: () => T, localSessionCleared?: (value: Awaited<T>) => boolean) {
     return async (): Promise<Awaited<T>> => {
       check();
       const lease = write ? captureDomainAdmission(ports.profileDir, ports.currentLease()) : undefined;
       const assertCurrent = () => { check(); lease?.(); };
       const value = await (write ? withLifecycleWriteCheck(assertCurrent, operation) : withLifecycleRead(operation));
-      assertCurrent();
+      check(localSessionCleared?.(value));
+      lease?.();
       return value;
     };
   }
@@ -57,7 +59,10 @@ export function bindAccountLifecycleDocument(ports: AccountLifecyclePorts) {
   return {
     'auth:account-deletion:get-availability': action(true, deletion.getAvailability),
     'auth:account-deletion:request-challenge': action(true, deletion.requestChallenge),
-    'auth:account-deletion:confirm': (input: unknown) => action(true, () => deletion.confirm(input))(),
+    'auth:account-deletion:confirm': async (input: unknown) => {
+      const { result } = await action(true, () => deletion.confirmWithCleanup(input), value => value.localSessionCleared)();
+      return result;
+    },
     'auth:account-deletion:get-status': action(false, deletion.getStatus),
     'auth:account-deletion:clear-receipt': action(true, deletion.clearReceipt),
     'auth:account-deletion:consume-restored-notice': action(true, deletion.consumeRestoredNotice),

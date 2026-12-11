@@ -149,7 +149,7 @@ import {
 } from './authBoundaryQuarantine.js';
 import { buildFocusDeepLink } from './deepLink';
 import { getResolvedMainLocale, t } from './i18n.desktop';
-import { assertLifecycleWriteCurrent, commitLifecycleMutation, withLifecycleWriteCheck, createLifecycleQrDecisions } from './accountLifecycleMutationCore.js';
+import { assertLifecycleWriteCurrent, commitLifecycleMutation, withLifecycleWriteCheck, withoutLifecycleWriteCheck, createLifecycleQrDecisions } from './accountLifecycleMutationCore.js';
 import { readLifecycleContactSession, readLifecycleDeletionReceipt, queryLifecycleDeletionStatus } from './accountLifecycleReadCore.js';
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
 import {
@@ -4331,7 +4331,7 @@ async function runProtectedAuthRequest<T>(
       error.code === 'ACCOUNT_UNAVAILABLE' &&
       ownsCurrentSession()
     ) {
-      void invalidateSession('account-unavailable');
+      void withoutLifecycleWriteCheck(() => invalidateSession('account-unavailable'));
     }
     throw error;
   }
@@ -4544,12 +4544,17 @@ export async function confirmAccountDeletion(input: {
 }
 
 export async function getAccountDeletionStatus(): Promise<AccountDeletionStatus | null> {
+  const isCurrent = captureLifecycleSession();
   return queryLifecycleDeletionStatus({
     readReceipt: readPersistedAccountDeletionReceipt,
     identity: currentAccountDeletionAuthIdentity(),
     realm: activeAuthRealm,
-    isCurrent: captureLifecycleSession(),
-    query: receipt => createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken),
+    isCurrent,
+    query: async receipt => {
+      await loadClientEndpointsForRealm(receipt.realm);
+      requireLifecycleSession(isCurrent);
+      return createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken);
+    },
   });
 }
 

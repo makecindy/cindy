@@ -10,7 +10,7 @@ import { readLifecycleDeletionReceipt } from '../accountLifecycleReadCore.js';
 import { expect, it, vi } from 'vitest';
 import {
   assertLifecycleWriteCurrent, commitLifecycleMutation, createLifecycleFlight,
-  createLifecycleQrDecisions, withLifecycleWriteCheck,
+  createLifecycleQrDecisions, withLifecycleWriteCheck, withoutLifecycleWriteCheck,
 } from '../accountLifecycleMutationCore.js';
 
 function gate() {
@@ -89,6 +89,30 @@ function productionFunction(file: 'authManager' | 'authBoundaryQuarantine', name
   });
   return new Function(...Object.keys(ports), compiled.outputText + '\nreturn ' + name)(...Object.values(ports));
 }
+
+it.each([true, false])('invalidates only the rejected auth session even after caller authority is revoked, current=%s', async current => {
+  let lease = true;
+  const cleanup = vi.fn();
+  const invalidateSession = vi.fn(async () => {
+    assertLifecycleWriteCurrent();
+    await Promise.resolve();
+    assertLifecycleWriteCurrent();
+    cleanup();
+  });
+  const request = productionFunction('authManager', 'runProtectedAuthRequest', {
+    AuthApiError, invalidateSession, withoutLifecycleWriteCheck,
+  });
+  const unavailable = new AuthApiError('ACCOUNT_UNAVAILABLE', 401, 'Account unavailable');
+  await withLifecycleWriteCheck(() => { if (!lease) throw Error('revoked lease'); }, async () => {
+    await expect(request(async () => {
+      lease = false;
+      throw unavailable;
+    }, () => current)).rejects.toBe(unavailable);
+    expect(assertLifecycleWriteCurrent).toThrow('revoked lease');
+  });
+  expect(invalidateSession).toHaveBeenCalledTimes(current ? 1 : 0);
+  expect(cleanup).toHaveBeenCalledTimes(current ? 1 : 0);
+});
 
 it('rechecks deletion authority inside the projection lock before publishing or tearing down', async () => {
   const locked = gate();

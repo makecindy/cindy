@@ -333,6 +333,10 @@ export function withLifecycleWriteCheck<T>(check: () => void, operation: () => T
   return writeCheck.run(current, operation);
 }
 
+export function withoutLifecycleWriteCheck<T>(operation: () => T): T {
+  return writeCheck.exit(operation);
+}
+
 export function createLifecycleFlight<T>() {
   const flights = new Map<string, Promise<T>>();
   return (key: string, start: () => Promise<T>): Promise<T> => {
@@ -402,13 +406,48 @@ export interface AccountDeletionIpcHandlers {
   consumeRestoredNotice(): boolean;
 }
 
+interface AccountDeletionConfirmation {
+  result: DesktopAccountDeletionConfirmResult;
+  localSessionCleared: boolean;
+}
+
 export function createLifecycleDeletionHandlers(
   deps: AccountDeletionIpcDeps,
-): AccountDeletionIpcHandlers {
+): AccountDeletionIpcHandlers & { confirmWithCleanup(input: unknown): Promise<AccountDeletionConfirmation> } {
   const challenge = createLifecycleFlight<DesktopAccountDeletionChallengeResult>();
-  const confirm = createLifecycleFlight<DesktopAccountDeletionConfirmResult>();
+  const confirm = createLifecycleFlight<AccountDeletionConfirmation>();
+
+  async function confirmWithCleanup(rawInput: unknown): Promise<AccountDeletionConfirmation> {
+    const input = parseDesktopAccountDeletionConfirmInput(rawInput);
+    if (!input) return { result: { success: false, code: 'INVALID_PARAMS' }, localSessionCleared: false };
+    return confirm(JSON.stringify([deps.scopeKey(), input.challengeId]), async () => {
+      let status: AccountDeletionStatus;
+      try {
+        status = await deps.confirm(input);
+      } catch (error) {
+        return { result: { success: false, code: lifecycleFailureCode(error) }, localSessionCleared: false };
+      }
+
+      let localSessionCleared = false;
+      if (!deps.isConfirmedLocalSessionCurrent()) {
+        deps.logWarn('account deletion confirmed after local auth identity changed; skip teardown');
+      } else {
+        try {
+          assertLifecycleWriteCurrent();
+          localSessionCleared = await deps.clearLocalSession();
+          if (!localSessionCleared) {
+            deps.logWarn('local auth identity changed during account deletion teardown; skip clear');
+          }
+        } catch (error) {
+          deps.logWarn('account boundary cleanup after deletion is incomplete; local auth remains fail closed', error);
+        }
+      }
+      return { result: { success: true, value: status }, localSessionCleared };
+    });
+  }
 
   return {
+    confirmWithCleanup,
     async getAvailability() {
       try {
         return { success: true, value: await deps.getAvailability() };
@@ -428,37 +467,7 @@ export function createLifecycleDeletionHandlers(
     },
 
     async confirm(rawInput) {
-      const input = parseDesktopAccountDeletionConfirmInput(rawInput);
-      if (!input) return { success: false, code: 'INVALID_PARAMS' };
-      return confirm(JSON.stringify([deps.scopeKey(), input.challengeId]), async (): Promise<DesktopAccountDeletionConfirmResult> => {
-        let status: AccountDeletionStatus;
-        try {
-          status = await deps.confirm(input);
-        } catch (error) {
-          return { success: false, code: lifecycleFailureCode(error) };
-        }
-
-        if (!deps.isConfirmedLocalSessionCurrent()) {
-          deps.logWarn(
-            'account deletion confirmed after local auth identity changed; skip teardown',
-          );
-          return { success: true, value: status };
-        }
-
-        try {
-          assertLifecycleWriteCurrent();
-          if (!(await deps.clearLocalSession())) {
-            deps.logWarn('local auth identity changed during account deletion teardown; skip clear');
-          }
-        } catch (error) {
-          deps.logWarn(
-            'account boundary cleanup after deletion is incomplete; local auth remains fail closed',
-            error,
-          );
-          return { success: true, value: status };
-        }
-        return { success: true, value: status };
-      });
+      return (await confirmWithCleanup(rawInput)).result;
     },
 
     async getStatus() {

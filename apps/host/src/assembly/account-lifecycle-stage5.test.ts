@@ -16,7 +16,7 @@ async function fixture(t: TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lifecycle-host-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const profileDir = await fs.realpath(root);
-  const owner = { id: 'A', realm: 'cn' as const, epoch: 3 };
+  const owner = { id: 'A' as string | null, realm: 'cn' as const, epoch: 3 };
   const doc = new AbortController();
   const state = { generation: 1, lease: true, notice: true, confirmed: false, cleanups: 0, messages: 0, status: 0 };
   const receipt = { status: 'pending' as const, requestedAt: '2026-01-01T00:00:00Z', deleteAfter: '2026-02-01T00:00:00Z' };
@@ -114,6 +114,33 @@ test('skips local cleanup when the remote confirmation crosses accounts', async 
   assert.equal(state.confirmed, true);
   assert.equal(state.cleanups, 0);
 });
+
+for (const boundary of ['signed out', 'document', 'lease', 'replacement', 'extra generation'] as const) {
+  test('rechecks the confirmation response after deletion teardown: ' + boundary, async t => {
+    const { ports, owner, state, receipt } = await fixture(t);
+    ports.deletion.clearLocalSession = async () => {
+      assertLifecycleWriteCurrent();
+      state.cleanups++;
+      owner.id = boundary === 'replacement' ? 'B' : null;
+      owner.epoch += boundary === 'extra generation' ? 2 : 1;
+      if (boundary === 'document') state.generation++;
+      if (boundary === 'lease') state.lease = false;
+      return true;
+    };
+    const confirm = bindAccountLifecycleDocument(ports)['auth:account-deletion:confirm'];
+    const first = confirm({ challengeId: 'c', code: '123456' });
+    const second = confirm({ challengeId: 'c', code: '123456' });
+    if (boundary === 'signed out') {
+      assert.deepEqual(await Promise.all([first, second]), [
+        { success: true, value: receipt }, { success: true, value: receipt },
+      ]);
+    } else {
+      await Promise.all([assert.rejects(first), assert.rejects(second)]);
+    }
+    assert.equal(state.cleanups, 1);
+    await assert.rejects(confirm({ challengeId: 'c', code: '123456' }));
+  });
+}
 
 test('a different document cannot use another document handoff', async t => {
   const { ports, state } = await fixture(t);
