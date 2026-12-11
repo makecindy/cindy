@@ -446,7 +446,7 @@ import { composeForkOriginHandoff, createAgentHandoffPendingRegistry, extractPla
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import { readAccountBinding } from '../store.js';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
-import { resolveSubscriptionPoolProvider } from '../placement.js';
+import { createSubscriptionProvider, resolveSubscriptionPoolProvider } from '../placement.js';
 import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexImageAuthBinding } from '../../cindy-brain/codexImageAuthBinding.js';
 import { subscriptionPoolSources } from '../../menubar/collect.js';
 import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
@@ -7990,6 +7990,26 @@ describe('unbound Codex history account recovery', () => {
 });
 
 describe('Desktop handoff to a Claude pool without default', () => {
+  it('keeps the old account binding on an ordinary cold start after the named pool owner is removed', async () => {
+    const task = 'named-pool-task';
+    const oldNative = 'named-pool-native';
+    const original = 'former-owner';
+    h.pools.anthropic = { strategy: 'order', accounts: [account('second')] };
+    const providerId = await createSubscriptionProvider('anthropic', original, 'Test pool',
+      () => 'aaaaaaaa', undefined, ['second']);
+    const binding = { providerId: 'anthropic' as const, accountId: original, via: providerId };
+    h.bindings.set(`task:${task}`, binding);
+    h.bindings.set(`native:${oldNative}`, binding);
+    const nativeStart = vi.fn();
+    const agent = withSubscriptionAccounts({ kind: 'claude-code', startSession: nativeStart } as unknown as BaseAgent);
+
+    await expect(agent.startSession({ sessionId: task, providerId, workingDir: '/synthetic-project',
+      model: 'claude-sonnet-5-5' })).rejects.toThrow('Subscription account was removed');
+    expect(nativeStart).not.toHaveBeenCalled();
+    expect(readAccountBinding(`task:${task}`, 'anthropic')).toEqual(binding);
+    expect(readAccountBinding(`native:${oldNative}`, 'anthropic')).toEqual(binding);
+  });
+
   it.each([
     { initial: 'unbound', reason: 'manual', candidate: 'same-pool' },
     { initial: 'removed-default', reason: 'quota', candidate: 'same-pool' },
