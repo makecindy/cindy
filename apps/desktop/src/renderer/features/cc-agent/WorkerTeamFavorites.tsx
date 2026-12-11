@@ -1,4 +1,4 @@
-import { Pencil, Star, TriangleAlert } from 'lucide-react';
+import { Pencil, Plus, Star, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -434,7 +434,7 @@ export function useWorkerTeamFavorites({
 }
 
 export function TeamFavoriteRows({
-  favorites, canApply, unavailable, onApply, onRestore, onRemove,
+  favorites, canApply, unavailable, onApply, onRestore, onRemove, onSaveCurrent, saveCurrentDisabled,
 }: {
   favorites: ReturnType<typeof useWorkerTeamFavorites>;
   canApply: (members: number) => boolean;
@@ -442,6 +442,8 @@ export function TeamFavoriteRows({
   onApply: (favorite: OrcaTeamFavorite) => void;
   onRestore: (favorite: OrcaTeamFavorite) => void;
   onRemove: (id: string, trigger: HTMLButtonElement) => void;
+  onSaveCurrent: () => void;
+  saveCurrentDisabled: boolean;
 }) {
   const { t } = useTranslation();
   const warningId = useId();
@@ -451,6 +453,14 @@ export function TeamFavoriteRows({
       <h2 className="px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.favorites.title')}</h2>
       {!available ? <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.unavailable')}</p> : (
         <>
+          <Button type="button" size="sm" variant="secondary"
+            aria-label={t('orca.teamView.favorites.saveNew')}
+            disabled={saveCurrentDisabled}
+            className="mb-1 w-full justify-between rounded-lg border-dashed border-[var(--border-default)] px-2 [--button-face-bg:transparent] [--button-face-border:transparent]"
+            onClick={onSaveCurrent}>
+            {t('orca.teamView.favorites.new')}
+            <Plus size={13} aria-hidden />
+          </Button>
           {listReady && !entries.length && <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.empty')}</p>}
           {entries.map((favorite, index) => {
             const invalid = marked.has(favorite.id) || unavailable(favorite);
@@ -496,8 +506,10 @@ export function FavoriteStar({ disabled, saved, name, onClick, text, modified }:
     : name ? t('orca.teamView.favorites.removeNamed', { name }) : t('orca.teamView.favorites.remove');
   return (
     <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={disabled}
-      aria-label={label} title={label} className={cn(!text && 'h-8 w-8 shrink-0 px-0')} onClick={(event) => onClick(event.currentTarget)}>
-      <Star size={15} className={cn(saved && 'fill-current')} aria-hidden />
+      aria-label={label} title={label}
+      className={cn(text ? 'border-[var(--border-default)] [--button-face-bg:transparent] [--button-face-border:transparent]' : 'h-8 w-8 shrink-0 px-0')}
+      onClick={(event) => onClick(event.currentTarget)}>
+      <Star size={15} className={cn(text && 'text-[var(--favorite-star)]', saved && 'fill-current')} aria-hidden />
       {text && (saved ? t('orca.teamView.favorites.saved') : label)}
     </Button>
   );

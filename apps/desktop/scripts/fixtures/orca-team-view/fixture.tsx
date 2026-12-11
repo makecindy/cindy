@@ -267,7 +267,6 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeam
   const values = member.values;
   const local = values.executionDeviceId === null;
   const devices = fixtureDevices(ctx.case);
-  const device = devices.find(({ deviceId }) => deviceId === values.executionDeviceId);
   const currentOnChange = useRef(onChange);
   currentOnChange.current = onChange;
   const setProject = useCallback((next: SetStateAction<WorkerProjectDraft>) => {
@@ -326,7 +325,6 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeam
       },
     }}
     moreSettings={{
-      moreSettingsSummary: device?.name ?? t('orca.workerProject.current'),
       project: local ? { selection: project, disabled: false, dialogueAllowed: true } : null,
       execution: devices.length > 0 && !values.selectedBotKey ? {
         devices: devices.filter((device) => device.online),

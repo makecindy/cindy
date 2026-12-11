@@ -67,6 +67,7 @@ import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { ComposerEffortTrigger, type ComposerEffortShortcut } from './ComposerEffortTrigger';
+import { Select } from '@/components/ui/select';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
   COMPOSER_MENU_ROW,
@@ -785,6 +786,7 @@ export interface ModelSelectorBaseProps {
   visualVariant?: 'default' | 'create-agent';
   useMorphPopover?: boolean;
   showEffortShortcut?: boolean;
+  showEffortField?: boolean;
   restoreFocusTarget?: () => HTMLElement | null;
   popoverSide?: 'top' | 'bottom';
   configurationEnabled?: UnifiedModelPanelProps['configurationEnabled'];
@@ -4060,6 +4062,7 @@ export function ModelSelector({
   visualVariant = 'default',
   useMorphPopover = false,
   showEffortShortcut = false,
+  showEffortField = false,
   restoreFocusTarget,
   popoverSide = 'top',
   configurationEnabled = true,
@@ -4944,9 +4947,11 @@ export function ModelSelector({
     ) : null;
   const morphEnabled = useMorphPopover && !isFieldTrigger;
   const isDraftCustomRoute = !!shownModelGroupRow && !isManagedCustomRoute && !modelGroups?.managedMeta?.pendingSwitch;
-  const shortcutAllowed = showEffortShortcut && morphEnabled && configurationEnabled === true &&
+  const effortField = showEffortField && isFieldTrigger;
+  const fieldEngine = effortField && fieldShowsBuiltinModel ? engineMarkOption : null;
+  const shortcutAllowed = (effortField || (showEffortShortcut && morphEnabled)) && configurationEnabled === true &&
     showTriggerTailContent && !draftModelPending && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !triggerRemoteModelLoadFailed));
-  const shortcutEfforts = triggerProviderModel?.efforts ?? [];
+  const shortcutEfforts = triggerProviderModel?.efforts ?? (effortField ? efforts : []);
   const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind &&
     (typeof fastModeConfigurable === 'boolean' ? fastModeConfigurable : fastModeConfigurable.includes(currentAgentKind)) &&
     !!(currentAgentKind === 'claude-code' ? cc.capabilities?.hasFastMode
@@ -5159,7 +5164,7 @@ export function ModelSelector({
     }
     if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
     if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
-      !triggerProvider?.connected) return null;
+        (!effortField && !triggerProvider?.connected)) return null;
     const clampedRouteDefault = rawRouteDefaultEffort
       ? resolveModelGroupCandidateEffort({ effort: rawRouteDefaultEffort }, {}, shortcutEfforts)
       : undefined;
@@ -5188,7 +5193,7 @@ export function ModelSelector({
       const row = pluginEngineModelRows(engine, triggerEngine.modelId, session ? 'session' : 'new-task')
         .find((item) => item.id === triggerEngine.modelId);
       const adjust = pluginEngines?.onSelectEffort ?? pluginEngines?.onSelect;
-      if (!row || row.efforts.length < 2 || !(session || adjust)) return null;
+      if (!row || row.efforts.length < (effortField ? 1 : 2) || !(session || adjust)) return null;
       const modelId = triggerEngine.modelId;
       return {
         kind: 'engine' as const,
@@ -5256,7 +5261,7 @@ export function ModelSelector({
       };
     }
     if (modelGroups?.managedMeta?.pendingSwitch) return null;
-    if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
+    if (!effortLabel || shortcutEfforts.length < (effortField ? 1 : 2) || !shortcutEfforts.some((level) => level === effort) ||
       !triggerProvider?.connected) return null;
     return {
       kind: 'model' as const,
@@ -5418,7 +5423,8 @@ export function ModelSelector({
         !splitPillChromeActive && 'relative',
         isFieldTrigger
           ? cn(
-              'w-full rounded-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
+              'w-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
+              effortField ? 'rounded-lg' : 'rounded-full',
               'h-9',
               'hover:bg-[var(--surface-hover-soft)]',
               (error || ariaInvalid === true) &&
@@ -5723,7 +5729,7 @@ export function ModelSelector({
           {!currentModel && triggerRemoteModelLoadFailed && (
             <CircleAlert size={dense ? 12 : 13} className="shrink-0 text-[var(--error-fg)]" />
           )}
-          {markSourceId && activeRouteBadgeName ? (
+          {fieldEngine && !activeRouteBadgeName && !agentDevice ? engineMarkNode : markSourceId && activeRouteBadgeName ? (
             <span className={cn('mr-1.5 inline-flex', isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : 'text-[var(--model-trigger-text)]')}>
               <RouteSourceMark markSize={14}>
                 <ModelIconMark
@@ -5793,10 +5799,10 @@ export function ModelSelector({
             )}
             style={budgetGradientStyle}
           >
-            {modelLabelContent}
+            {fieldEngine ? `${fieldEngine.label} · ${modelLabelContent}` : modelLabelContent}
           </span>
           {followBadge}
-          {showTriggerTailContent && !splitEffortTrigger && engineMarkNode}
+          {showTriggerTailContent && !splitEffortTrigger && !fieldEngine && engineMarkNode}
           {effortLabel && showTriggerTailContent && !splitEffortTrigger && (
             <>
               {!engineMarkOption && (
@@ -6051,7 +6057,7 @@ export function ModelSelector({
     );
   }
 
-  return (
+  const modelField = (
     <ModelSelectorPopover
       open={open || keepOpenForAgentSwitch}
       onOpenChange={handleOpenChange}
@@ -6060,6 +6066,28 @@ export function ModelSelector({
     >
       {content}
     </ModelSelectorPopover>
+  );
+  if (!effortField) return modelField;
+  const effortFieldLabel = t('newChat.modelSelector.effortLabel');
+  return (
+    <div className="flex w-full min-w-0 flex-wrap items-end gap-1.5">
+      <div className="grid min-w-0 flex-[1_1_200px] gap-1.5">
+        <span className="text-12 text-[var(--text-secondary)]">{ariaContext ?? t('newChat.modelSelector.modelLabel')}</span>
+        {modelField}
+      </div>
+      <div className="grid w-[60px] shrink-0 grid-cols-[minmax(0,1fr)] gap-1.5">
+        <span className="break-words text-12 text-[var(--text-secondary)]">{effortFieldLabel}</span>
+        <Select size="compact" label={effortFieldLabel} placeholder={effortShortcut?.label ?? '—'}
+          className="gap-1 px-2"
+          disabled={switching || disabled || !effortShortcut || effortShortcut.efforts.length < 2}
+          value={effortShortcut?.effort || ''}
+          options={effortShortcut?.efforts.map((value) => ({ value, label: effortShortcut.labelOf(value) }))}
+          onValueChange={(value) => {
+            const picked = effortShortcut?.efforts.find((entry) => entry === value);
+            if (picked) void effortShortcut?.onEffortChange(picked);
+          }} />
+      </div>
+    </div>
   );
 }
 

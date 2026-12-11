@@ -15,7 +15,7 @@ export default {
     many: { about: 'Device cards wrap to three per row and the recommended limit warns' },
     limit: { about: 'Reaching the hard limit disables adding another member' },
     narrow: { about: 'The template sidebar becomes a dropdown', viewport: { width: 940, height: 760 } },
-    selected: { about: 'Only the selected member editor mounts, with More Settings initially open' },
+    selected: { about: 'Only the selected member editor mounts and exposes its settings directly' },
     'v5-add': { about: 'Entering Team opens the local computer add popover and restores focus on close' },
     'v5-canvas': { about: 'V5 canvas with a single team connector, both device protocols, and the member settings editor' },
     'add-member': { about: 'Add a Worker, a custom role, or a Buddy from the same picker' },
@@ -45,7 +45,9 @@ export default {
     const local = group.getByRole('region', { name: localLabel, exact: true });
     const canvas = dialog.getByTestId('worker-team-canvas');
     const task = settings.locator('textarea');
-    const more = settings.getByRole('button', { name: await ui.t('orca.createWorker.moreSettings'), exact: true });
+    const project = settings.getByRole('button', { name: await ui.t('orca.workerProject.label'), exact: true });
+    const worktree = settings.getByRole('button', { name: 'worktree', exact: true });
+    const executionDevice = settings.getByRole('combobox', { name: await ui.t('orca.createWorker.executionDeviceLabel'), exact: true });
     const start = async (count) => dialog.getByRole('button', { name: await ui.t('orca.teamView.start', { count }), exact: true });
     const role = (name) => ui.t('orca.createWorker.templates.' + name + '.name');
     const selectMember = async (name) => group.getByRole('button', { name: await role(name), exact: true }).click();
@@ -109,17 +111,17 @@ export default {
       await selectMember('reviewer');
       await pickModel('Fixture Model');
       await task.fill('Only use this task once.');
-      await settings.getByRole('button', { name: await ui.t('orca.workerProject.current'), exact: true }).click();
+      await project.click();
       await page.getByRole('button', { name: await ui.t('newChat.folderPicker.browseProjectFolder'), exact: true }).click();
-      await settings.getByRole('button', { name: 'design-system', exact: true }).waitFor();
+      await project.getByText('design-system', { exact: true }).waitFor();
       await dialog.getByText(await ui.t('orca.teamView.favorites.customized'), { exact: true }).waitFor();
       await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.blank'), exact: true }).waitFor();
       await ui.capture('customized-team');
 
       const autoName = await role('reviewer');
       const savedName = 'Release review';
-      await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.save'), exact: true }).click();
-      await nav.getByRole('button', { name: autoName, exact: true }).waitFor();
+      await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.saveNew'), exact: true }).click();
+      await nav.getByRole('button', { name: autoName, exact: true }).hover();
       await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.renameNamed', { name: autoName }), exact: true }).click();
       const nameInput = page.getByRole('textbox', { name: await ui.t('orca.teamView.favorites.name') });
       await nameInput.fill(savedName);
@@ -248,13 +250,24 @@ export default {
     if (ui.case === 'selected') {
       await selectMember('tester');
       await task.waitFor();
-      assert.equal(await more.getAttribute('aria-expanded'), 'true');
+      await executionDevice.waitFor();
       await ui.capture('remote-editor');
       await task.fill('Verify the release checklist.');
       await selectMember('developer');
       await task.waitFor();
       assert.equal(await task.count(), 1);
       assert.equal(await task.inputValue(), '');
+      await project.waitFor();
+      await worktree.click();
+      const branchOption = page.getByRole('option', { name: await ui.t('orca.workerProject.worktreeFrom', { ref: 'feature/team' }), exact: true });
+      await branchOption.click();
+      await branchOption.waitFor({ state: 'hidden' });
+      const worktreeHint = settings.getByText(await ui.t('orca.workerProject.worktreeFromHint'), { exact: true });
+      await worktreeHint.waitFor();
+      assert.match(await worktree.innerText(), /feature\/team/);
+      await worktree.click();
+      await page.getByRole('button', { name: await ui.t('orca.workerProject.worktreeDirect'), exact: true }).click();
+      await worktreeHint.waitFor({ state: 'hidden' });
       await ui.capture('local-editor');
       await selectMember('tester');
       assert.equal(await task.inputValue(), 'Verify the release checklist.');

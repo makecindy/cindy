@@ -15,6 +15,11 @@
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--text-tertiary) 16%, transparent);
 }
 
+.worker-team-settings [data-testid='worker-permission-mode'] button[aria-haspopup],
+.worker-team-settings button[role='combobox'] {
+  border-radius: calc(var(--radius-xl) - var(--radius-offset-sm));
+}
+
 .worker-team-device-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
