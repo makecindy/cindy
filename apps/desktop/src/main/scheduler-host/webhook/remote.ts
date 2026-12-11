@@ -48,6 +48,7 @@ export interface RemoteWebhookQuota {
 }
 
 export interface ScheduleWebhookRemoteDeps {
+  isAdmitted?(): boolean;
   onGithubAuthorized?(grant: GithubUserGrant): Promise<void>;
   onGithubDisconnected?(): Promise<void>;
   onGithubBatch?(batch: RemoteWebhookBatch, isCurrent: () => boolean): Promise<void>;
@@ -659,7 +660,7 @@ export class ScheduleWebhookRemote {
     const generation = this.generation;
     const subscription = this.githubSynced;
     let current = true;
-    return () => current && (current = this.running && this.socket === socket
+    return () => current && (current = this.deps.isAdmitted?.() !== false && this.running && this.socket === socket
       && generation === this.generation && subscription === this.githubSynced);
   }
 
@@ -895,6 +896,7 @@ export class ScheduleWebhookRemote {
       const url = `${this.deps.baseUrl().replace(/^http/, 'ws')}/ws`;
       const options = await this.deps.socketOptions(url);
       if (!this.running || generation !== this.generation) return;
+      if (this.deps.isAdmitted?.() === false) return;
       this.open(url, token, options);
     } catch (error) {
       this.deps.logger.warn?.('[schedule-webhook] connect failed', { error: String(error) });
@@ -1074,7 +1076,7 @@ export class ScheduleWebhookRemote {
     });
     receive.then(
       () => {
-        if (canAcknowledge() && socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'ack', batchId }));
+        if (canAcknowledge() && this.deps.isAdmitted?.() !== false && socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'ack', batchId }));
       },
       (error) => {
         if (canAcknowledge() && delivery.scheduleId === GITHUB_WATCH_SCHEDULE) {

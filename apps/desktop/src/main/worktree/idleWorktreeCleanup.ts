@@ -480,6 +480,7 @@ export interface IdleCleanupDeps {
   readDefaultRef?: (baseRepo: string) => Promise<string | undefined>;
   captureRecoverySnapshot?: (wtPath: string, ref: string) => Promise<void>;
   withLock?: <T>(wtPath: string, fn: () => Promise<T>) => Promise<T>;
+  assertWriteAllowed?: () => void;
   withLegacyGuard?: <T>(fn: (isHeld: () => boolean) => Promise<T>) => Promise<T>;
   listKnownBaseRepos?: () => Promise<string[]>;
   isMacOs?: boolean;
@@ -1299,7 +1300,8 @@ async function cleanupWorktrees(
   const cleanStaleStoreRecords = async (matching: ReturnType<typeof store.getAll>) => {
     try {
       for (const meta of matching) {
-        await store.del(meta.sessionId, meta);
+        if (deps?.assertWriteAllowed) await store.del(meta.sessionId, meta, undefined, deps.assertWriteAllowed);
+        else await store.del(meta.sessionId, meta);
       }
     } catch {
     }
@@ -1529,7 +1531,7 @@ async function cleanupWorktrees(
                   return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };
                 }
               }
-              await reapAbandonedWorktreeRuntimeLeases(fresh.path);
+              await reapAbandonedWorktreeRuntimeLeases(fresh.path, deps?.assertWriteAllowed);
               if (force && fresh.protectedReason === 'locked') {
                 await exec(['worktree', 'unlock', fresh.path], physicalRepo).catch(() => {});
               }
@@ -1537,10 +1539,13 @@ async function cleanupWorktrees(
               if (!currentIdentity || currentIdentity !== beforeDirectoryIdentity) {
                 return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
               }
-              await removeDirectoryWithBoundedRetries(fs.rm, fresh.path);
+              await removeDirectoryWithBoundedRetries((target, options) => {
+                deps?.assertWriteAllowed?.();
+                return fs.rm(target, options);
+              }, fresh.path);
               await exec(['worktree', 'prune'], physicalRepo).catch(() => {});
             } else if (useMultibox) {
-              await reapAbandonedWorktreeRuntimeLeases(fresh.path);
+              await reapAbandonedWorktreeRuntimeLeases(fresh.path, deps?.assertWriteAllowed);
               if (force && fresh.protectedReason === 'locked') {
                 await exec(['worktree', 'unlock', fresh.path], physicalRepo).catch(() => {});
               }
@@ -1581,7 +1586,7 @@ async function cleanupWorktrees(
                 recycleRecord.phase = 'removed';
                 recycleRecord.reason = undefined;
                 recycleRecord.nextAttemptAt = 0;
-                await writeRecycleRecord(recycleRecord);
+                await writeRecycleRecord(recycleRecord, undefined, deps?.assertWriteAllowed);
               }
             } catch {
             }

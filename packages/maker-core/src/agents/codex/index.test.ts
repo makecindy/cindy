@@ -8928,6 +8928,35 @@ describe('CodexAgent MCP thread context hooks', () => {
     }
   });
 
+  it('checks the reset lease after utility host preparation and immediately before transport dispatch', async () => {
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    const agent = new CodexAgent(createDeps({}, { prepareCodexExtraSpawnConfig: async () => {
+      started.resolve();
+      await resume.promise;
+      return { extraArgs: [], extraEnv: {} };
+    } }));
+    let current = true;
+    const check = () => { if (!current) throw new Error('reset retired'); };
+    const sent = () => createdTransports.flatMap(t => t.lines).filter(line => JSON.parse(line).method === Method.MemoryReset);
+    try {
+      const pending = agent.resetMemory(check);
+      await started.promise;
+      current = false;
+      resume.resolve();
+      await expect(pending).rejects.toThrow('reset retired');
+      current = true;
+      await expect(agent.resetMemory(() => { check(); current = false; })).rejects.toThrow('reset retired');
+      expect(sent()).toHaveLength(0);
+      current = true;
+      await agent.resetMemory(check);
+      expect(sent()).toHaveLength(1);
+    } finally {
+      resume.resolve();
+      await agent.dispose();
+    }
+  });
+
   it('keeps utility calls on the task host and account RPCs on an isolated control-plane host', async () => {
     const agent = new CodexAgent(createDeps());
 
