@@ -203,11 +203,14 @@ export function registerLocalModelHandlers(
 
   registry.handle(MAKER_INVOKE.LOCAL_MODEL_ENSURE, async (event) => {
     deps.assertTrustedSender(event);
+    const owner = deps.currentOwnerSession?.();
     const status = await service.status();
     if (status.kind !== 'ready' && status.kind !== 'pulling') {
       throwIpcError('PRECONDITION_FAILED', 'ollama is not ready');
     }
-    const owner = deps.currentOwnerSession?.();
+    if (!ownerMatches(owner)) {
+      throwIpcError('PRECONDITION_FAILED', 'active account changed during local model write');
+    }
     const result = throwManagedResult(
       await service.ensureProvider({
         owner,
@@ -230,12 +233,15 @@ export function registerLocalModelHandlers(
   registry.handle(MAKER_INVOKE.LOCAL_MODEL_DELETE, async (event, name: unknown) => {
     deps.assertTrustedSender(event);
     const pullName = requirePullName(name);
+    const owner = deps.currentOwnerSession?.();
     const status = await service.status();
     if (status.kind !== 'ready' && status.kind !== 'pulling') {
       throwIpcError('PRECONDITION_FAILED', 'ollama is not ready');
     }
+    if (!ownerMatches(owner)) {
+      throwIpcError('PRECONDITION_FAILED', 'active account changed during local model write');
+    }
     try {
-      const owner = deps.currentOwnerSession?.();
       const result = throwManagedResult(
         await service.deleteInstalled(pullName, {
           owner,
