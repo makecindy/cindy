@@ -330,7 +330,9 @@ vi.mock('../awayGuardService', async (original) => {
   const actual = await original<typeof import('../awayGuardService')>();
   return {
     ...actual,
-    privacyScreenEnabled: () => actual.privacyScreenAvailable() && h.awayEnabled,
+    supportsRemoteExitPrivacy: () => process.platform === 'darwin',
+    privacyScreenAvailable: () => process.platform === 'darwin',
+    privacyScreenEnabled: () => process.platform === 'darwin' && h.awayEnabled,
     coverRemoteDesktopExit: (...args: Parameters<typeof actual.coverRemoteDesktopExit>) =>
       h.coverRemoteDesktopExit(...args),
     coverDesktopLockFailure: (...args: Parameters<typeof actual.coverDesktopLockFailure>) =>
@@ -2888,7 +2890,7 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
   expect(h.lockState).not.toHaveBeenCalled();
 });
 
-it.skipIf(process.platform !== 'darwin')(
+it(
   'locks instead of covering on remote exit when host privacy screen is disabled',
   async () => {
     h.lockDesktopScreen.mockClear();
