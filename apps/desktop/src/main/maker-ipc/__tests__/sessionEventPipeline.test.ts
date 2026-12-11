@@ -2973,6 +2973,78 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  it('falls back to bundled model registry reference pricing for unquoted ACP turns while preserving explicit usagePrice', async () => {
+    const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
+    const h = harness(undefined, 'acp');
+    effects.fn('getActiveCatalog').mockReturnValue(BUNDLED_CATALOG);
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-catalog-row');
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'gemini-4-neon',
+        usage: { inputTokens: 1_000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+
+      const catalogMoney = expect.objectContaining({
+        amount: expect.closeTo(0.00573, 10),
+        currency: 'USD',
+        approximate: true,
+        kind: 'value-estimate',
+      });
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        money: catalogMoney,
+      }));
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenLastCalledWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'acp-catalog-row',
+        money: catalogMoney,
+        estimatedAmounts: [catalogMoney],
+        turnUsageDetails: expect.objectContaining({
+          model: 'gemini-4-neon',
+          perModelCost: [expect.objectContaining({ model: 'gemini-4-neon', money: catalogMoney })],
+        }),
+      }));
+
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-override-row');
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'gemini-4-neon',
+        usagePrice: { currency: 'USD', inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 },
+        usage: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 2 }));
+      await microtasks();
+
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenLastCalledWith(expect.objectContaining({
+        clientId: 'acp-override-row',
+        money: expect.objectContaining({ amount: expect.closeTo(0.0012, 10), currency: 'USD', kind: 'value-estimate' }),
+      }));
+
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-unknown-row');
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'private-unlisted-model',
+        usage: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 3 }));
+      await microtasks();
+
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        model: 'private-unlisted-model',
+        money: undefined,
+      }));
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        clientId: 'acp-unknown-row',
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
   const tokens = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 };
   const segment = { ...tokens, model: 'test-model', priceVariant: 'standard' };
   function usage(source: 'codex' | 'pi') {

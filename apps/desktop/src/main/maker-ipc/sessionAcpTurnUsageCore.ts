@@ -1,7 +1,9 @@
 import { acpHostProviderIdFromProviderId, isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
-import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { computeReferencePriceTokensMoney, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
+import { sumMoneyByCurrency } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
 import {
@@ -14,22 +16,6 @@ import {
 import type { UsageAttribution } from '../localDb/worker/opHandlers/modelUsageTx.js';
 import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
 import { OTHER_PLUGIN } from '../product-token-usage/dimensions.js';
-
-function referenceValue(raw: unknown, tokens: number[]): RegionalMoney | undefined {
-  if (!raw || typeof raw !== 'object') return;
-  const price = raw as Record<string, unknown>;
-  if (price.currency !== 'USD' && price.currency !== 'CNY') return;
-  const rates = [price.inputPerMtok, price.outputPerMtok, price.cacheReadPerMtok, price.cacheWritePerMtok];
-  let amount = 0;
-  for (const [index, count] of tokens.entries()) {
-    if (count === 0) continue;
-    const rate = rates[index];
-    if (!isTokenCount(rate)) return;
-    amount += count / 1_000_000 * rate;
-  }
-  if (!Number.isFinite(amount)) return;
-  return { amount, currency: price.currency, approximate: true, kind: 'value-estimate', estimateReasons: ['reference-price'] };
-}
 
 const lastRecordedGeneration = new WeakMap<Session, number>();
 
@@ -48,9 +34,17 @@ function usageDelta(raw: unknown) {
   if (!isTokenCount(inputTokens) || !isTokenCount(outputTokens) ||
       !isTokenCount(cacheReadTokens) || !isTokenCount(cacheCreationTokens)) return;
   const model = typeof data.usageModel === 'string' ? data.usageModel.trim() : '';
+  const priceSource =
+    data.usagePrice !== undefined
+      ? data.usagePrice
+      : model
+        ? resolveCatalogModelReferencePrice(model, getActiveCatalog().modelRegistry)
+        : undefined;
   return {
     model: model || 'unknown',
-    money: model ? referenceValue(data.usagePrice, [inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens]) : undefined,
+    money: model
+      ? computeReferencePriceTokensMoney(priceSource, [inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens])
+      : undefined,
     inputTokensDelta: inputTokens,
     outputTokensDelta: outputTokens,
     cacheReadTokensDelta: cacheReadTokens,
@@ -144,16 +138,23 @@ export function recordSessionAcpTurnUsage(
   const models = deltas.map(delta => delta.model).filter(model => model !== 'unknown');
   const acpProviderId = pluginEngine?.providerId ?? getSessionProvider(session.id) ?? undefined;
   const acpProviderName = pluginEngine?.engineName?.trim() || undefined;
-  const turnUsageDetails = buildTurnUsageDetails({
+  const acpBilling = {
     ...(acpProviderId ? { providerId: acpProviderId } : {}),
     ...(acpProviderName ? { providerName: acpProviderName } : {}),
-    billingSource: 'subscription',
+    billingSource: 'subscription' as const,
+  };
+  const perModelCost = deltas
+    .filter(delta => delta.money && delta.money.amount >= 1e-10)
+    .map(delta => ({ model: delta.model, money: delta.money!, ...acpBilling }));
+  const turnUsageDetails = buildTurnUsageDetails({
+    ...acpBilling,
     inputTokens: total.inputTokensDelta,
     outputTokens: total.outputTokensDelta,
     cacheReadTokens: total.cacheReadTokensDelta,
     cacheCreateTokens: total.cacheCreateTokensDelta,
     model: models.length === 1 ? models[0] : undefined,
     models: models.length > 0 ? models : undefined,
+    ...(perModelCost.length > 0 ? { perModelCost } : {}),
     durationMs: positiveDuration(data.durationMs),
     turnDurationMs: positiveDuration(data.turnDurationMs),
     trace: data.generationTrace,

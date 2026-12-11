@@ -820,7 +820,11 @@ export function estimateClaudeSubscriptionTurnValue(
     if (!isAnthropicModel(item.model) || item.money?.amount) continue;
     const quote = getModelPriceQuote(pricing, 'anthropic', item.model, 'claude-code');
     if (!quote) continue;
-    const value = computePriceQuoteTurnMoney(item.deltas, quote);
+    const value = computePriceQuoteTurnMoney(
+      item.deltas,
+      quote,
+      item.segments && item.segments.length > 0 ? item.segments : undefined,
+    );
     if (value && value.amount > 0) values.push(value);
   }
   return sumMoneyByCurrency(values)[0] ?? null;

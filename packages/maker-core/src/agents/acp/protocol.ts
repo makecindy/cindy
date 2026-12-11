@@ -402,26 +402,57 @@ function tokenCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
-  const usage = asRecord(asRecord(raw).usage);
+function classifyAcpUsageAccounting(usage: Record<string, unknown>): {
+  input: number;
+  output: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  thoughtTokens: number;
+  inputIncludesCache: boolean;
+  outputExcludesThought: boolean;
+} | null {
   const input = tokenCount(usage.inputTokens);
-  const outputTokens = tokenCount(usage.outputTokens);
-  if (input === null || outputTokens === null) return undefined;
+  const output = tokenCount(usage.outputTokens);
+  if (input === null || output === null) return null;
   const cacheReadTokens = tokenCount(usage.cachedReadTokens) ?? 0;
   const cacheCreationTokens = tokenCount(usage.cachedWriteTokens) ?? 0;
   const cached = cacheReadTokens + cacheCreationTokens;
   const thoughtTokens = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens) ?? 0;
   const totalTokens = tokenCount(usage.totalTokens);
-  const inputIncludesCache =
+  const inputIncludesCacheWithoutThought =
+    cached > 0 && totalTokens !== null && totalTokens === input + output;
+  const inputIncludesCacheWithSeparateThought =
     cached > 0 &&
+    thoughtTokens > 0 &&
     totalTokens !== null &&
-    (totalTokens === input + outputTokens ||
-      (thoughtTokens > 0 && totalTokens === input + outputTokens + thoughtTokens));
+    totalTokens === input + output + thoughtTokens;
+  const inputIncludesCache =
+    inputIncludesCacheWithoutThought || inputIncludesCacheWithSeparateThought;
+  const outputExcludesThought =
+    thoughtTokens > 0 &&
+    totalTokens !== null &&
+    (inputIncludesCacheWithSeparateThought ||
+      (!inputIncludesCache && totalTokens === input + cached + output + thoughtTokens));
   return {
-    inputTokens: inputIncludesCache ? Math.max(0, input - cached) : input,
-    outputTokens,
+    input,
+    output,
     cacheReadTokens,
     cacheCreationTokens,
+    thoughtTokens,
+    inputIncludesCache,
+    outputExcludesThought,
+  };
+}
+
+export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
+  const classified = classifyAcpUsageAccounting(asRecord(asRecord(raw).usage));
+  if (!classified) return undefined;
+  const cached = classified.cacheReadTokens + classified.cacheCreationTokens;
+  return {
+    inputTokens: classified.inputIncludesCache ? Math.max(0, classified.input - cached) : classified.input,
+    outputTokens: classified.outputExcludesThought ? classified.output + classified.thoughtTokens : classified.output,
+    cacheReadTokens: classified.cacheReadTokens,
+    cacheCreationTokens: classified.cacheCreationTokens,
   };
 }
 
@@ -429,6 +460,13 @@ export function normalizeTurnThoughtTokens(raw: unknown): number | undefined {
   const usage = asRecord(asRecord(raw).usage);
   const thought = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens);
   if (thought === null) return undefined;
+  const classified = classifyAcpUsageAccounting(usage);
+  if (classified) {
+    const effectiveOutput = classified.outputExcludesThought
+      ? classified.output + classified.thoughtTokens
+      : classified.output;
+    return Math.min(effectiveOutput, thought);
+  }
   const output = tokenCount(usage.outputTokens);
   return output !== null ? Math.min(output, thought) : thought;
 }
