@@ -21,7 +21,7 @@ import { createOrcaUiAssignmentDispatchClaims, createOrcaUiAssignmentHistoryGate
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
 import { CCAgentSessionView } from '../CCAgentSessionView';
-import { setDeferredUiAssignmentOwner } from '../deferredUiAssignment';
+import { getRecoverableDeferredUiAssignment, setDeferredUiAssignmentOwner } from '../deferredUiAssignment';
 import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
 
@@ -108,7 +108,8 @@ const newTaskRoutes: Array<{
   editSource?: boolean;
   appendedTasks?: boolean;
   reloadAssignments?: boolean;
-  retryRejectedInput?: 'same-view' | 'reloaded' | 'unknown';
+  retryRejectedInput?: 'same-view' | 'reloaded' | 'unknown' | 'remote-media' | 'remote-unknown';
+  remoteClockSkew?: boolean;
   desktopCommand?: boolean;
   legacyHost?: boolean;
 }> = [
@@ -125,6 +126,9 @@ const newTaskRoutes: Array<{
   { route: 'goal', retry: false, workerSnapshotDelay: 0, editSource: true },
   { route: 'remote', retry: false, workerSnapshotDelay: 255, appendedTasks: true },
   { route: 'remote', retry: false, workerSnapshotDelay: 255, appendedTasks: true, reloadAssignments: true },
+  { route: 'remote', retry: false, workerSnapshotDelay: 255, appendedTasks: true, remoteClockSkew: true },
+  { route: 'remote', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'remote-media' },
+  { route: 'remote', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'remote-unknown' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, rejectInput: true },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'same-view' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'reloaded' },
@@ -136,11 +140,11 @@ const newTaskRoutes: Array<{
   { route: 'remote', retry: false, workerSnapshotDelay: 255, appendedTasks: true, legacyHost: true },
 ];
 
-it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, desktop command: $desktopCommand, legacy Host: $legacyHost)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, desktopCommand, legacyHost }) => {
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost }) => {
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
   const localSlash = route === 'local-slash';
-  const hostClockLagMs = route === 'remote-goal' ? 5_000 : 0;
+  const hostClockLagMs = route === 'remote-goal' || remoteClockSkew ? 5_000 : 0;
   const leadText = desktopCommand ? '/review inspect' : localSlash ? '/fixture-skill inspect' : 'Hello Lead';
   vi.stubEnv('DEV', true);
   vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
@@ -214,7 +218,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       case 'maker:provider:list': return { providers: hostCatalogue.providers };
       case 'maker:create-session': {
         session.id = (args[0] as { id: string }).id;
-        if (goal) session.createdAt = new Date(Date.now() - hostClockLagMs).toISOString();
+        session.createdAt = new Date(Date.now() - hostClockLagMs).toISOString();
         if (!goal) {
           const preview = remoteProjectsStore.getCreationPreview(session.id)!;
           leadIdentity = { clientId: preview.message.clientId, createdAt: preview.row.createdAt };
@@ -249,9 +253,11 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
             leadIdentity = { clientId: input.clientId, createdAt };
             await inputReply.promise;
             const code = localSlash ? 'PERMISSION_DENIED' : 'INVALID_PARAMS';
-            throw new Error(retryRejectedInput === 'unknown'
-              ? 'Host disconnected before returning an enqueue response'
-              : `[${code}] Lead input rejected before enqueue`);
+            if (retryRejectedInput === 'remote-media') throw new Error('[DEVICE_LINK_MEDIA_ACCESS_DENIED] Media access denied');
+            if (retryRejectedInput === 'unknown' || retryRejectedInput === 'remote-unknown') {
+              throw new Error('Host disconnected before returning an enqueue response');
+            }
+            throw new Error(`[${code}] Lead input rejected before enqueue`);
           }
           await manualRetryReply.promise;
           durableInput = input;
@@ -259,6 +265,11 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
         }
         await inputReply.promise;
         durableInput = args[1] as AgentInputQueuedMessage;
+        if (remoteClockSkew) {
+          durableInput = { ...durableInput, chatMessage: { ...durableInput.chatMessage,
+            createdAt: new Date(Date.parse(session.createdAt) + 100).toISOString(),
+          } };
+        }
         return inputProjection();
       case 'maker:worker:dispatch-ui-assignment': {
         const [leadSessionId, workerSessionId, task, snapshotBeforeMs, wait] = args as [string, string, string, number, boolean];
@@ -546,27 +557,59 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await waitFor(() => expect(workers).toHaveLength(retryRejectedInput === 'same-view' ? 2 : total));
     expect(assign).not.toHaveBeenCalled();
     if (!desktopCommand) await act(async () => inputReply.resolve());
+    if (retryRejectedInput === 'remote-unknown') {
+      await waitFor(() => expect(makerChatStore.getSnapshot(session.id).pendingQueue).toEqual(expect.arrayContaining([
+        expect.objectContaining({ clientId: leadIdentity.clientId, remoteDelivery: expect.objectContaining({ state: 'unconfirmed' }) }),
+      ])));
+      durableInput = { clientId: 'other-durable-input', text: 'An unrelated input',
+        chatMessage: { createdAt: new Date().toISOString() } } as AgentInputQueuedMessage;
+      await act(async () => makerChatStore.reloadMessages(session.id));
+      expect(makerChatStore.getSnapshot(session.id).messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ clientId: durableInput.clientId, role: 'user' }),
+      ]));
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([]);
+      return;
+    }
     const restoredEditor = await getLeadEditor();
-    await waitFor(() => expect(restoredEditor.textContent).toBe(desktopCommand ? '' : leadText));
+    if (retryRejectedInput === 'remote-media') {
+      await waitFor(() => expect(makerChatStore.getSnapshot(session.id).pendingQueue).toHaveLength(0));
+    } else {
+      await waitFor(() => expect(restoredEditor.textContent).toBe(desktopCommand ? '' : leadText));
+    }
     if (retryRejectedInput === 'reloaded') {
       unmount();
       setDataOwnerGeneration(ownerId);
       mountAt(`/cc-agent/${session.id}`);
     }
-    const resendEditor = await getLeadEditor();
-    await user.clear(resendEditor);
-    await user.type(resendEditor, 'Manual Lead input');
-    await user.click(await screen.findByRole('button', { name: i18n.t('newChat.sendButton.send') }));
+    if (retryRejectedInput === 'remote-media') {
+      await act(async () => {
+        expect(await makerChatStore.sendMessage(session.id, 'Manual Lead input', modelId, 'medium', 'auto', projectDir)).toBe(true);
+      });
+    } else {
+      const resendEditor = await getLeadEditor();
+      await user.clear(resendEditor);
+      await user.type(resendEditor, 'Manual Lead input');
+      await user.click(await screen.findByRole('button', { name: i18n.t('newChat.sendButton.send') }));
+    }
     await waitFor(() => expect(leadWrites).toEqual(desktopCommand ? ['Manual Lead input'] : [leadText, 'Manual Lead input']));
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([]);
     await act(async () => manualRetryReply.resolve());
-    expect(durableInput?.text).toBe('Manual Lead input');
+    await waitFor(() => expect(durableInput?.text).toBe('Manual Lead input'));
     if (!desktopCommand) expect(durableInput?.clientId).not.toBe(leadIdentity!.clientId);
+    if (retryRejectedInput === 'remote-media') unmount();
     await act(async () => makerChatStore.reloadMessages(session.id));
     await waitFor(() => expect(makerChatStore.getSnapshot(session.id)).toMatchObject({
       historyLoaded: true,
       messages: expect.arrayContaining([expect.objectContaining({ clientId: durableInput!.clientId, role: 'user' })]),
     }));
+    if (retryRejectedInput === 'remote-media') {
+      expect(getRecoverableDeferredUiAssignment({
+        leadSessionId: session.id, deviceId, remoteRouteUnavailable: false,
+        messages: makerChatStore.getSnapshot(session.id).messages,
+      })).toMatchObject({ workerSessionId: workers[0].sessionId });
+      remoteProjectsStore.setDeviceSessions(deviceId, 'Team Host', [session]);
+      mountAt(`/cc-agent/${session.id}`);
+    }
     if (retryRejectedInput === 'unknown') {
       expect(assign).not.toHaveBeenCalled();
       expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([]);
@@ -680,9 +723,12 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   }
   if (!reloadAssignments) await act(async () => inputReply.resolve());
   if (!retry && !reloadAssignments) await within(progress).findByText(i18n.t('orca.newTaskTeam.firstMessageSent'));
-  expect(durableInput).toMatchObject({ clientId: leadIdentity!.clientId, chatMessage: { createdAt: leadIdentity!.createdAt } });
+  const durableInputCreatedAt = remoteClockSkew
+    ? new Date(Date.parse(session.createdAt) + 100).toISOString()
+    : leadIdentity!.createdAt;
+  expect(durableInput).toMatchObject({ clientId: leadIdentity!.clientId, chatMessage: { createdAt: durableInputCreatedAt } });
   const taskedWorkers = appendedTasks ? workers : workers.slice(0, 1);
-  const cutoff = Date.parse(leadIdentity!.createdAt);
+  const cutoff = remoteClockSkew ? Date.parse(session.createdAt) : Date.parse(leadIdentity!.createdAt);
   const expectedAssignments = taskedWorkers.map(worker => [
     session.id, worker.sessionId, initialTasksByRole[worker.label as keyof typeof initialTasksByRole], cutoff,
   ]);

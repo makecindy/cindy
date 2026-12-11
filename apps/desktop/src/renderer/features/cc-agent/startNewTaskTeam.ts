@@ -34,8 +34,7 @@ export async function startNewTaskTeam(
   const hasFirstMessageTime = Number.isFinite(firstMessageAtMs);
   let leadInputBeforeMs = goalInputBeforeMs ?? firstMessageAtMs;
   const fallbackAppendedInputBeforeMs = Number.isFinite(leadInputBeforeMs) ? leadInputBeforeMs : Date.now();
-  const goalHasInitialTasks = goalInputBeforeMs !== undefined
-    && team.members.some(({ form }) => form.initialTask.trim());
+  const hasInitialTasks = team.members.some(({ form }) => form.initialTask.trim());
   let leadInputAccepted = false;
   let leadInputRejected = false;
   let supportsDeferredAssignment = !deviceId;
@@ -73,7 +72,7 @@ export async function startNewTaskTeam(
         deferredLeadInput: leadInput,
         onRemoteDeferredAssignmentSupport: (supported) => { supportsDeferredAssignment = supported; },
       });
-      if (result.status === 'created' && deviceId && goalHasInitialTasks
+      if (result.status === 'created' && deviceId && hasInitialTasks
         && supportsDeferredAssignment && isDataOwnerGenerationCurrent(owner)) {
         try {
           const lead = await window.electronAPI.deviceLink.invoke(
@@ -81,10 +80,12 @@ export async function startNewTaskTeam(
           ) as { id?: string; createdAt?: string } | null;
           const createdAtMs = Date.parse(lead?.createdAt ?? '');
           if (lead?.id === leadSessionId && Number.isFinite(createdAtMs) && createdAtMs >= 0) {
-            leadInputBeforeMs = createdAtMs;
+            leadInputBeforeMs = goalInputBeforeMs === undefined && hasFirstMessageTime
+              ? Math.min(firstMessageAtMs, createdAtMs)
+              : createdAtMs;
           }
         } catch (err) {
-          log.warn('Could not read the new Goal Lead creation time', err);
+          log.warn('Could not read the new remote Lead creation time', err);
         }
       }
       return result;

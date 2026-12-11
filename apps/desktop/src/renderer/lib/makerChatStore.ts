@@ -886,6 +886,7 @@ interface RemoteOptimisticSendRecord {
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
   onRemoteAccepted?: SendMessageOpts['onRemoteAccepted'];
+  onRemoteInputRejected?: SendMessageOpts['onRemoteInputRejected'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
   attachmentUrls: string[];
   onMaterializationReady?: (queued: QueuedMessage) => void;
@@ -1418,6 +1419,7 @@ function registerRemoteOptimisticSend(
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
     onRemoteAccepted: opts?.onRemoteAccepted,
+    onRemoteInputRejected: opts?.onRemoteInputRejected,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
     attachmentUrls: [
       ...new Set([
@@ -11242,6 +11244,11 @@ async function dispatchRemoteOptimisticSend(
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
+    && isDataOwnerGenerationCurrent(record.dataOwner)
+    && extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') {
+    record.onRemoteInputRejected();
+  }
   if (record?.composerResolvedOptimistically && isDataOwnerGenerationCurrent(record.dataOwner)) {
     try {
       record.onRemoteOptimisticFailure?.(clientId, error);
@@ -14312,6 +14319,7 @@ type SendMessageOpts = {
   onInputCreated?: (clientId: string) => void;
   onLocalInputRejected?: () => void;
   onRemoteAccepted?: () => void;
+  onRemoteInputRejected?: () => void;
   onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
   annotationBurnFailure?: 'abort';
 };

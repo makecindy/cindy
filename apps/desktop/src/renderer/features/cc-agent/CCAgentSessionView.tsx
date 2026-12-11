@@ -5754,7 +5754,7 @@ function CCAgentSessionContent({
         const followStartGeneration = readSendFollowCancelGeneration(sessionId);
         requestFollowLatest(sessionId, followStartGeneration);
         const acceptTeamLeadInput = newTaskTeam ? orcaTeamEnableRuns.captureLeadInputAcceptance(sessionId) : undefined;
-        const rejectTeamLeadInput = localTeamHandoff
+        const rejectTeamLeadInput = newTaskTeam
           ? orcaTeamEnableRuns.captureLeadInputRejection(sessionId)
           : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, () =>
@@ -5774,7 +5774,8 @@ function CCAgentSessionContent({
               pendingSlashCommandRanges !== undefined
               ? {
                   ...(acceptTeamLeadInput && remoteDeviceId ? { onRemoteAccepted: acceptTeamLeadInput } : {}),
-                  ...(rejectTeamLeadInput ? { onLocalInputRejected: rejectTeamLeadInput } : {}),
+                  ...(rejectTeamLeadInput && localTeamHandoff ? { onLocalInputRejected: rejectTeamLeadInput } : {}),
+                  ...(rejectTeamLeadInput && remoteDeviceId ? { onRemoteInputRejected: rejectTeamLeadInput } : {}),
                   ...(firstMessageIdentity ? { firstMessageIdentity } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -5809,11 +5810,11 @@ function CCAgentSessionContent({
         await restoreBuiltInHandoff();
         throw err;
       } finally {
+        if (holdComposer) setRemoteHandoffPreparing(false);
         releaseLocalTeamHandoff?.();
         if (localTeamHandoff && !sentFirstMessage && isDataOwnerGenerationCurrent(handoffOwner)) {
           restoreRecoverableHandoff('message');
         }
-        if (holdComposer) setRemoteHandoffPreparing(false);
         if (creationPreview?.handedOff && isDataOwnerGenerationCurrent(handoffOwner)) {
           if (!sentFirstMessage) {
             remoteProjectsStore.clearPendingTitlePreview(sessionId);
