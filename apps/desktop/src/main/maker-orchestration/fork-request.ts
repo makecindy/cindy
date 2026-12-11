@@ -1,6 +1,6 @@
 import { bindHistoryDirectory } from './sessionBranchCreationCore.js';
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { DeviceLinkError } from '@cindy/device-link';
 import {
@@ -96,20 +96,39 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
   const operation = (async (): Promise<ForkReceipt<Session>> => {
     let record: ForkRequestRecord = existing ?? { version: 1, fingerprint, childId: randomUUID(), phase: 'preparing' };
     let remoteNativeWriteDispatched = false;
+    const discardRecord = (destination: string, written: BigIntStats) => {
+      try {
+        checkRoot();
+        checkDirectory?.();
+        const entry = lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+        if (entry?.isFile() && written.ino && entry.dev === written.dev && entry.ino === written.ino
+          && entry.ctimeNs === written.ctimeNs && entry.nlink === 1n) unlinkSync(destination);
+      } catch {}
+    };
     const createRecord = (destination: string) => {
       checkWriter();
       const fd = openSync(destination, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
+      let written: BigIntStats | undefined;
+      let closing = false;
       try {
         checkWriter();
         writeFileSync(fd, JSON.stringify(record));
         fsyncSync(fd);
-        return fstatSync(fd, { bigint: true });
-      } finally {
+        written = fstatSync(fd, { bigint: true });
+        closing = true;
         closeSync(fd);
+        return written;
+      } catch (error) {
+        if (!closing) {
+          try { written = fstatSync(fd, { bigint: true }); } catch {}
+          try { closeSync(fd); } catch {}
+        }
+        if (written) discardRecord(destination, written);
+        throw error;
       }
     };
     const write = async () => {
-      const temporary = `${file}.${randomUUID()}.tmp`;
+      const temporary = file + '.' + randomUUID() + '.tmp';
       await assertCurrent();
       const written = createRecord(temporary);
       try {
@@ -117,13 +136,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
         checkWriter();
         renameSync(temporary, file);
       } finally {
-        try {
-          checkRoot();
-          checkDirectory?.();
-          const entry = lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
-          if (entry?.isFile() && written.ino && entry.dev === written.dev && entry.ino === written.ino
-            && entry.ctimeNs === written.ctimeNs && entry.nlink === 1n) unlinkSync(temporary);
-        } catch {}
+        discardRecord(temporary, written);
       }
     };
     if (!existing) {

@@ -6,6 +6,7 @@ import type { Session } from '../../renderer/lib/ccAgent.types';
 import { forkRequestCapabilities, runForkRequest } from '../maker-orchestration/fork-request';
 
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending } from '../ownerContext.js';
+import { createSideChatWithWriter } from '../maker-orchestration/sessionBranchCreationCore.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import { createSideChat, listSideChats, forkSessionAtMessage, forkSessionStripEncrypted } from '../maker-orchestration/fork.desktop.js';
@@ -80,34 +81,23 @@ export function registerMakerForkIpc(): void {
     if (childId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(childId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid side chat ID');
     }
-    const owner = activeDataOwnerId();
-    const generation = ownerGeneration();
-    const client = getDbClient();
-    const assertOwner = () => {
-      if (activeDataOwnerId() !== owner || ownerGeneration() !== generation || isOwnerBoundaryPending() || getDbClient() !== client)
-        throwIpcError('PERMISSION_DENIED', 'The side chat owner changed');
-    };
-    try {
-      assertOwner();
-      const session = await createSideChat(sid, childId, assertOwner);
-      assertOwner();
-      broadcastSessionCreated(session.id);
-      return session;
-    } catch (error) {
-      if (isIpcError(error)) throw error;
-      const code = (error as { code?: string }).code;
-      const message = error instanceof Error ? error.message : String(error);
-      log.warn('side chat creation failed', { sourceSessionId: sid, code, error: message });
-      if (code === 'SOURCE_NOT_FOUND') throwIpcError('NOT_FOUND', 'Source task is unavailable');
-      if (code === 'REMOTE_NOT_SUPPORTED') throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
-      if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {
-        throwIpcError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
-      }
-      const remoteCode = remoteAgentErrorCode(message);
-      throwIpcError('PRECONDITION_FAILED', remoteCode
-        ? `[${remoteCode}] Could not create a side chat from this history`
-        : 'Could not create a side chat from this history');
-    }
+    return createSideChatWithWriter(sid, childId, {
+      activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, getDbClient, createSideChat, broadcastSessionCreated,
+      onFailure(error) {
+        const code = (error as { code?: string }).code;
+        const message = error instanceof Error ? error.message : String(error);
+        log.warn('side chat creation failed', { sourceSessionId: sid, code, error: message });
+        if (code === 'SOURCE_NOT_FOUND') throwIpcError('NOT_FOUND', 'Source task is unavailable');
+        if (code === 'REMOTE_NOT_SUPPORTED') throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
+        if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {
+          throwIpcError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
+        }
+        const remoteCode = remoteAgentErrorCode(message);
+        throwIpcError('PRECONDITION_FAILED', remoteCode
+          ? `[${remoteCode}] Could not create a side chat from this history`
+          : 'Could not create a side chat from this history');
+      },
+    });
   });
   ipcMain.handle(
     MAKER_INVOKE.FORK,

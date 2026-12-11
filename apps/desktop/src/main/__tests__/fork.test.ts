@@ -1,5 +1,6 @@
 import syncFs, { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -434,6 +435,70 @@ describe('recoverable fork requests', () => {
       await expect(createSideChat('src-session', randomUUID())).rejects.toThrow('owner');
       expect(forkSdkSessionMock).not.toHaveBeenCalled();
       await expect(fs.stat(fallback)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+
+  it.each([
+    ['initial receipt', 'fsync'], ['temporary update', 'fsync'],
+    ['initial receipt', 'writer'], ['temporary update', 'writer'],
+  ] as const)('rolls back the %s when %s fails after exclusive creation', async (phase, fault) => {
+    await withForkReceiptDb(async db => {
+      const directory = ownerScopedPath('fork-requests');
+      const request = receiptRequest();
+      const failure = Object.assign(new Error('no space for fork receipt'), { code: 'ENOSPC' });
+      const openSync = syncFs.openSync;
+      const fsyncSync = syncFs.fsyncSync;
+      let failedFd: number | undefined;
+      let readsUntilRevocation = 0;
+      configureOwnerContext({
+        read: () => {
+          const generation = readsUntilRevocation > 0 && --readsUntilRevocation === 0 ? 2 : 1;
+          return { dataOwnerId: 'fixture-owner', generation, boundaryPending: false };
+        },
+        fallbackBaseDir: () => userDataDirRef.current,
+      });
+      const open = vi.spyOn(syncFs, 'openSync').mockImplementation((destination, flags, mode) => {
+        const fd = openSync(destination, flags, mode);
+        if (failedFd === undefined && typeof destination === 'string' && path.dirname(destination) === directory
+          && typeof flags === 'number' && (flags & syncFs.constants.O_EXCL) !== 0
+          && destination.endsWith(phase === 'initial receipt' ? '.json' : '.tmp')) {
+          failedFd = fd;
+          if (fault === 'writer') readsUntilRevocation = 2;
+        }
+        return fd;
+      });
+      let syncFailed = false;
+      const sync = vi.spyOn(syncFs, 'fsyncSync').mockImplementation(fd => {
+        if (fault === 'fsync' && fd === failedFd && !syncFailed) {
+          syncFailed = true;
+          throw failure;
+        }
+        fsyncSync(fd);
+      });
+      syncBuiltinESMExports();
+      try {
+        const operation = runForkRequest(request);
+        if (fault === 'fsync') await expect(operation).rejects.toBe(failure);
+        else await expect(operation).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      } finally {
+        sync.mockRestore();
+        open.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect(failedFd).toBeDefined();
+      const entries = await fs.readdir(directory);
+      if (phase === 'initial receipt') expect(entries).toEqual([]);
+      else {
+        expect(entries).toEqual([expect.stringMatching(/^[a-f0-9]{64}\.json$/)]);
+        await expect(runForkRequest({ ...request, action: 'status' })).resolves.toEqual({ state: 'failed' });
+      }
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      forkSdkSessionMock.mockResolvedValueOnce({ newSdkSessionId: 'native-child', uuidMap: new Map() });
+      await expect(runForkRequest(request)).resolves.toMatchObject({ state: 'complete', outcome: 'native' });
+      expect(forkSdkSessionMock).toHaveBeenCalledOnce();
+      expect(db.select().from(sessions).all()).toHaveLength(2);
     });
   });
 

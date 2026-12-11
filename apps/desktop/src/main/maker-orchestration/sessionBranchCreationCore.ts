@@ -1,7 +1,38 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+
+export async function createSideChatWithWriter<Session extends { id: string }>(sourceSessionId: string, childId: string | undefined, ports: {
+  activeDataOwnerId(): string | null;
+  ownerGeneration(): number;
+  isOwnerBoundaryPending(): boolean;
+  getDbClient(): unknown;
+  createSideChat(sourceSessionId: string, childId: string | undefined, assertOwner: () => void): Promise<Session>;
+  broadcastSessionCreated(sessionId: string): void;
+  onFailure(error: unknown): never;
+}): Promise<Session> {
+  const owner = ports.activeDataOwnerId();
+  const generation = ports.ownerGeneration();
+  const client = ports.getDbClient();
+  const assertOwner = () => {
+    if (ports.activeDataOwnerId() !== owner || ports.ownerGeneration() !== generation
+      || ports.isOwnerBoundaryPending() || ports.getDbClient() !== client) {
+      throwIpcError('PERMISSION_DENIED', 'The side chat owner changed');
+    }
+  };
+  try {
+    assertOwner();
+    const session = await ports.createSideChat(sourceSessionId, childId, assertOwner);
+    assertOwner();
+    ports.broadcastSessionCreated(session.id);
+    return session;
+  } catch (error) {
+    if (isIpcError(error)) throw error;
+    return ports.onFailure(error);
+  }
+}
 
 export function bindHistoryDirectory(directory: string, beforeCreate?: () => void, profileRoot?: string): () => void {
   const absolute = path.resolve(directory);
