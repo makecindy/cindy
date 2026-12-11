@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  ChatOperationReceipts, createChatRoomOperations,
+  ChatOperationReceipts, createChatRoomOperations, createScopedAvatarResolver,
   type ChatRoomPorts, type RoomAuthority,
 } from '../chatRoomOperationsCore.js';
 
@@ -54,7 +54,8 @@ function fixture() {
   };
   const receipts = new ChatOperationReceipts();
   const make = () => createChatRoomOperations(ports as unknown as ChatRoomPorts, auth, receipts);
-  return { api: make(), make, ports, auth, receipt, revoke: () => { allowed = false; }, switchOwner: () => generation++ };
+  return { api: make(), make, ports, auth, receipt, revoke: () => { allowed = false; },
+    resume: () => { allowed = true; }, switchOwner: () => generation++ };
 }
 
 describe('chat room effects', () => {
@@ -75,7 +76,8 @@ describe('chat room effects', () => {
 
   it.each(['current', 'hold', 'owner'])('rechecks the original authority at HTTP retry with %s', async mode => {
     const f = fixture(), gate = barrier(), sent: string[] = [];
-    f.ports.registerForeground.mockImplementation(e => e.request('register', 'write', async () => {
+    f.ports.registerForeground.mockImplementation(e => e.request('register', 'write', async beforeSend => {
+      beforeSend();
       sent.push('A');
       if (sent.length === 1) throw Error('401');
     }, error => error instanceof Error && error.message === '401', async () => { await gate.block(); return true; }));
@@ -87,6 +89,26 @@ describe('chat room effects', () => {
     if (mode === 'current') await expect(pending).resolves.toEqual({ bots: [] });
     else await expect(pending).rejects.toThrow(mode === 'owner' ? 'OWNER_CHANGED' : 'LEASE_EXPIRED');
     expect(sent).toHaveLength(mode === 'current' ? 2 : 1);
+  });
+
+  it('retries a queued HTTP write only if it never reached dispatch', async () => {
+    const f = fixture(), gate = barrier(), sent = vi.fn();
+    f.ports.registerForeground.mockImplementation(e => e.request('register', 'write', async beforeSend => {
+      await gate.block();
+      beforeSend();
+      sent();
+      throw Error('UNKNOWN_OUTCOME');
+    }, () => false, async () => false));
+    const pending = f.api.ownedBots();
+    await gate.entered;
+    f.revoke();
+    gate.release();
+    await expect(pending).rejects.toThrow('LEASE_EXPIRED');
+    expect(sent).not.toHaveBeenCalled();
+    f.resume();
+    await expect(f.make().ownedBots()).rejects.toThrow('UNKNOWN_OUTCOME');
+    await expect(f.make().ownedBots()).rejects.toThrow('UNKNOWN_OUTCOME');
+    expect(sent).toHaveBeenCalledOnce();
   });
 
   it('preserves status, pagination, read markers, rate limits and queries', async () => {
@@ -176,6 +198,19 @@ describe('chat room effects', () => {
     expect(f.ports.joined).not.toHaveBeenCalled();
   });
 
+  it('retries a subscription denied before dispatch without joining the room again', async () => {
+    const f = fixture();
+    const readable = vi.spyOn(f.auth, 'assertReadable');
+    readable.mockImplementation(room => { if (room === 'r') throw Error('ROOM_NOT_READY'); });
+    const input = { link: 'private', clientId: 'join-once' };
+    await expect(f.api.acceptInvite(input)).rejects.toThrow('ROOM_NOT_READY');
+    expect(f.ports.joined).not.toHaveBeenCalled();
+    readable.mockRestore();
+    await expect(f.make().acceptInvite(input)).resolves.toEqual({ groupId: 'r' });
+    expect(f.ports.accept).toHaveBeenCalledOnce();
+    expect(f.ports.joined).toHaveBeenCalledExactlyOnceWith('r');
+  });
+
   it.each(['hit', 'save', 'forget'])('rejects stale group %s after owner generation changes', async stage => {
     const f = fixture(), gate = barrier();
     if (stage === 'hit') f.ports.group.cached.mockImplementation(async () => { await gate.block(); return { id: 'A' }; });
@@ -189,4 +224,32 @@ describe('chat room effects', () => {
     expect(f.ports.group.forget).not.toHaveBeenCalled();
     expect(f.ports.group.save).not.toHaveBeenCalled();
   });
+});
+
+it.each(['public fetch', 'device fetch', 'cache write'] as const)('does not back off after authority rejects an avatar %s', async stage => {
+  const f = fixture(), gate = barrier();
+  const input = stage === 'device fetch'
+    ? { avatar: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png', deviceId: 'device', fetch: true }
+    : { avatar: 'https://example.test/avatar.png', fetch: true };
+  const download = async () => ({ buffer: new Uint8Array([1]) });
+  const files = {
+    scopeKey: 'files', localBlob: async () => null, get: async () => null,
+    fetchPublic: vi.fn(download), fetchFromDevice: vi.fn(download),
+    put: vi.fn(async () => 'cache-url'), sniff: () => 'image/png',
+  };
+  const get = vi.spyOn(files, 'get');
+  if (stage === 'cache write') {
+    files.fetchPublic.mockImplementationOnce(async () => { await gate.block(); return download(); });
+  } else {
+    get.mockImplementationOnce(async () => { await gate.block(); return null; });
+  }
+  const resolve = createScopedAvatarResolver(() => 0);
+  const pending = resolve(f.auth, files, input);
+  await gate.entered;
+  f.revoke();
+  gate.release();
+  await expect(pending).resolves.toBeNull();
+  expect(files.put).not.toHaveBeenCalled();
+  f.resume();
+  await expect(resolve(f.auth, files, input)).resolves.toBe('cache-url');
 });

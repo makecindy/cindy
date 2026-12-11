@@ -170,6 +170,23 @@ it('cancels only the issued attempt when its acknowledgement arrives after the d
   expect((await next.poll()).handle).toBe(next.handle);
 });
 
+it.each(['close', 'end'] as const)('cancels a navigated login attempt on %s without retiring its successor', async action => {
+  const f = setup(), old = await f.start();
+  const stop = async (doc = old.doc) => action === 'close'
+    ? f.core.close(doc, old.generation) : f.core.end(doc, old.generation, old.handle);
+  await old.browser();
+  await expect(stop({ ...old.doc, revision: old.doc.revision + 1 })).rejects.toThrow('CLOUD_SETTINGS_SCOPE_CHANGED');
+  expect(f.cancel).not.toHaveBeenCalled();
+  f.window.navigate();
+  await stop(f.window.capture());
+  expect(f.cancel).toHaveBeenCalledOnce();
+  expect(f.hide).toHaveBeenCalledOnce();
+  const next = await f.start();
+  await stop();
+  expect((await next.poll()).handle).toBe(next.handle);
+  expect(f.cancel).toHaveBeenCalledOnce();
+});
+
 it('reopening the same target preserves its live handle and only a workspace can open it', async () => {
   const f = setup(), login = await f.start();
   await f.open();

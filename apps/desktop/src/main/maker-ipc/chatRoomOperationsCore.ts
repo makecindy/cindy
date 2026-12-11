@@ -27,15 +27,15 @@ export interface RoomEffects {
   once<T>(stage: string, dispatch: (beforeSend: Check) => Promise<T>): Promise<T>;
 }
 
-async function authorizedChatRequest<T>(check: Check, send: (beforeSend: Check) => Promise<T>,
-  refreshable: (error: unknown) => boolean, refresh: (beforeSend: Check) => Promise<boolean>): Promise<T> {
-  check();
-  try { return await send(check); } catch (error) {
+async function authorizedChatRequest<T>(checkAccess: Check, beforeSend: Check, send: (beforeSend: Check) => Promise<T>,
+  refreshable: (error: unknown) => boolean, refresh: (beforeRefresh: Check) => Promise<boolean>, beforeRefresh: Check): Promise<T> {
+  checkAccess();
+  try { return await send(beforeSend); } catch (error) {
     if (!refreshable(error)) throw error;
-    check();
-    if (!await refresh(check)) throw error;
-    check();
-    return send(check);
+    beforeRefresh();
+    if (!await refresh(beforeRefresh)) throw error;
+    checkAccess();
+    return send(beforeSend);
   }
 }
 
@@ -113,9 +113,9 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
     const scoped: RoomEffects = {
       read, write,
       request: (stage, access, send, refreshable, refresh) => {
-        const request = (check: Check) => authorizedChatRequest(check, send, refreshable,
-          beforeRefresh => { write(); return refresh(() => { beforeRefresh(); write(); }); });
-        return access === 'write' ? scoped.once('request:' + stage, request) : request(read);
+        const checkAccess = access === 'write' ? write : read;
+        const request = (beforeSend: Check) => authorizedChatRequest(checkAccess, beforeSend, send, refreshable, refresh, write);
+        return access === 'write' ? scoped.once('request:' + stage, request) : request(checkAccess);
       },
       async once<T>(stage: string, dispatch: (beforeSend: Check) => Promise<T>) {
         read();
@@ -245,7 +245,7 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
       const e = effects('acceptInvite', i, undefined, i.clientId);
       const invite = await target(i.link, e);
       const room = await e.once('join', check => ports.accept(invite, i.clientId, check));
-      await e.once('subscribe', async check => { check(); auth.assertReadable(room.groupId); ports.joined(room.groupId); });
+      await e.once('subscribe', async check => { auth.assertReadable(room.groupId); check(); ports.joined(room.groupId); });
       return room;
     },
     async previewInvite(i: Input<'previewInvite'>) {
@@ -298,20 +298,26 @@ export interface ScopedAvatarPorts {
   sniff(bytes: Uint8Array): string | null;
 }
 
+class AvatarAuthorityUnavailable extends Error {}
+
 export function createScopedAvatarResolver(now?: () => number) {
   const execution = new AsyncLocalStorage<{ auth: RoomAuthority; files: ScopedAvatarPorts; device?: string | null }>();
+  function checkAuthority(check: Check) {
+    try { check(); } catch (cause) { throw new AvatarAuthorityUnavailable('AVATAR_AUTHORITY_UNAVAILABLE', { cause }); }
+  }
   function bound() {
     const ctx = execution.getStore();
-    if (!ctx) throw new Error('OWNER_CHANGED');
-    ctx.auth.assertReadable();
+    if (!ctx) throw new AvatarAuthorityUnavailable('OWNER_CHANGED');
+    checkAuthority(() => ctx.auth.assertReadable());
     return ctx;
   }
   const cache = createCompanionAvatarCache({
     now,
+    shouldBackoff: error => !(error instanceof AvatarAuthorityUnavailable),
     localBlob: url => bound().files.localBlob(url),
     scope() {
       const { files, auth, device } = bound();
-      const check = () => { auth.assertReadable(); auth.assertWritable(); };
+      const check = () => checkAuthority(() => { auth.assertReadable(); auth.assertWritable(); });
       return {
         key: JSON.stringify([auth.principal, files.scopeKey, device]),
         get: key => { auth.assertReadable(); return files.get(key); },
@@ -320,12 +326,12 @@ export function createScopedAvatarResolver(now?: () => number) {
     },
     fetchPublic: url => {
       const { auth, files } = bound();
-      const check = () => auth.assertWritable();
+      const check = () => checkAuthority(() => { auth.assertReadable(); auth.assertWritable(); });
       check(); return files.fetchPublic(url, check);
     },
     fetchFromDevice: (id, url) => {
       const { auth, files } = bound();
-      const check = () => auth.assertWritable();
+      const check = () => checkAuthority(() => { auth.assertReadable(); auth.assertWritable(); });
       check(); return files.fetchFromDevice(id, url, check);
     },
     sniff: bytes => bound().files.sniff(bytes),

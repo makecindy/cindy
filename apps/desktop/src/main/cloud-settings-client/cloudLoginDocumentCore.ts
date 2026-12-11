@@ -114,6 +114,17 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
     engine.invalidate();
     ports.hide(b.window);
   }
+  function cleanupBinding(doc: LoginDocument, epoch: number) {
+    const b = active;
+    if (!b || epoch < generation) return;
+    if (b.epoch !== epoch || b.window.id !== doc.id) return changed();
+    if (!live(b)) {
+      retire(b);
+      return;
+    }
+    check(b, doc, epoch);
+    return b;
+  }
   async function advance(doc: LoginDocument, epoch: number, handle: string, action?: CloudLoginAction) {
     const b = binding(doc, epoch);
     const authority = ports.captureAuthority();
@@ -177,8 +188,8 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
       return { generation: b.epoch, target: { ...b.target } };
     },
     close(doc: LoginDocument, epoch: number) {
-      if (epoch < generation || !active) return;
-      retire(binding(doc, epoch));
+      const b = cleanupBinding(doc, epoch);
+      if (b) retire(b);
     },
     async start(doc: LoginDocument, epoch: number): Promise<CloudInstanceLoginView> {
       const b = binding(doc, epoch);
@@ -189,8 +200,8 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
       return view;
     },
     async end(doc: LoginDocument, epoch: number, handle: string) {
-      if (epoch < generation || !active) return;
-      const b = binding(doc, epoch);
+      const b = cleanupBinding(doc, epoch);
+      if (!b) return;
       for (const op of running) if (op.handle === handle) running.delete(op);
       await engine.close({ id: doc.id, assertCurrent: () => check(b, doc, epoch) }, handle);
     },
