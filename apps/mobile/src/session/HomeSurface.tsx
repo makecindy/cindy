@@ -3103,7 +3103,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     teammatesSectionVisible &&
     !searchQuery.trim() &&
     contentFilterCount === 0 &&
-    effectiveTeammateFilter === 'none' &&
+    effectiveTeammateFilter === 'all' &&
     (visibleTeammateRows.length > 0 || visibleGroupRows.length > 0);
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
