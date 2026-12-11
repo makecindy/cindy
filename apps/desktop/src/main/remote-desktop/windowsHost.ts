@@ -312,11 +312,16 @@ export async function openWindowsDesktopConnection(
     | { mode: 'capture'; rect: number[]; cursorOverlay?: boolean; bitrate?: number },
 ): Promise<WindowsDesktopConnection> {
   if (process.platform !== 'win32') throw new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
-  const { binary, addon } = await resolveArtifacts();
-  const native = requireNative(addon) as {
-    DesktopConnection: { open(binary: string, init: string): Promise<WindowsDesktopConnection> };
-  };
-  const options =
-    init.mode === 'capture' && init.cursorOverlay ? { ...init, cursorPng: true } : init;
-  return native.DesktopConnection.open(binary, JSON.stringify(options));
+  try {
+    const { binary, addon } = await resolveArtifacts();
+    const native = requireNative(addon) as {
+      DesktopConnection: { open(binary: string, init: string): Promise<WindowsDesktopConnection> };
+    };
+    const options =
+      init.mode === 'capture' && init.cursorOverlay ? { ...init, cursorPng: true } : init;
+    return await native.DesktopConnection.open(binary, JSON.stringify(options));
+  } catch (error) {
+    if (init.mode !== 'probe') resetWindowsDesktopSupportCache();
+    throw error;
+  }
 }

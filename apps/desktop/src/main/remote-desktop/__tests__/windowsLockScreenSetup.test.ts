@@ -43,6 +43,7 @@ vi.mock('../../logger', () => ({
 
 import {
   configureWindowsDesktopSupport,
+  openWindowsDesktopConnection,
   readWindowsDesktopDetail,
   readWindowsDesktopSupport,
   resetWindowsDesktopSupportCache,
@@ -75,6 +76,16 @@ Object.defineProperty(process, 'resourcesPath', {
 });
 
 describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnostics', () => {
+  it.each(['input', 'capture'] as const)('rechecks support after a %s connection fails', async (mode) => {
+    helperPrints('ready');
+    desktopOpen.mockResolvedValue({ request: vi.fn(), close: vi.fn() });
+    expect(await readWindowsDesktopSupport()).toBe('ready');
+    desktopOpen.mockRejectedValueOnce(new Error('connection failed'));
+    const init = mode === 'input' ? { mode } : { mode, rect: [0, 0, 1920, 1080] };
+    await expect(openWindowsDesktopConnection(init)).rejects.toThrow('connection failed');
+    helperPrints('missing');
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+  });
   it('builds source helpers for the running Electron architecture', () => {
     expect(windowsCargoTarget('x64')).toBe('x86_64-pc-windows-msvc');
     expect(windowsCargoTarget('arm64')).toBe('aarch64-pc-windows-msvc');
@@ -172,6 +183,21 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     expect(execFile).toHaveBeenCalledTimes(3);
   });
 
+  it('does not cache an in-flight probe after a connection fails', async () => {
+    let answer!: (stdout: string) => void;
+    execFile.mockImplementation((_binary, _args, _options, callback) => {
+      answer = (stdout) => callback(null, { stdout, stderr: '' });
+    });
+    const stale = readWindowsDesktopSupport();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    desktopOpen.mockRejectedValueOnce(new Error('connection failed'));
+    await expect(openWindowsDesktopConnection({ mode: 'input' })).rejects.toThrow('connection failed');
+    answer('ready');
+    expect(await stale).toBe('ready');
+    helperPrints('missing');
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+  });
+
   it('does not retry a probe that already burned its time budget', async () => {
     helperPrints('ready');
     let now = 1_000;
@@ -183,6 +209,15 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     expect(await readWindowsDesktopSupport()).toBe('missing');
     expect(desktopOpen).toHaveBeenCalledTimes(1);
     clock.mockRestore();
+  });
+
+  it('caches a successful probe after a transient connection failure', async () => {
+    helperPrints('ready');
+    desktopOpen.mockRejectedValueOnce(new Error('temporary failure'));
+    expect(await readWindowsDesktopSupport()).toBe('ready');
+    expect(await readWindowsDesktopSupport()).toBe('ready');
+    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(desktopOpen).toHaveBeenCalledTimes(2);
   });
 
   it('verifies a fresh install instead of joining a read that started during it', async () => {
