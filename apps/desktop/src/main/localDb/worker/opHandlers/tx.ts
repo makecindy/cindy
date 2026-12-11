@@ -102,7 +102,14 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     case 'authorization.readProjection':
       return readAutoReviewProjectionTransaction(db, txArgs);
     case 'rewind.commit':
-      return rewindCommit(db, txArgs);
+      return db.transaction(() => {
+        const guarded = asRecord(txArgs, 'rewind.commit args').requireHistoryWriter === true;
+        if (guarded && !assertCommit) throw new Error('History writer is unavailable');
+        assertCommit?.();
+        const result = rewindCommit(db, txArgs);
+        assertCommit?.();
+        return result;
+      }).immediate();
     case 'session.treeRehydrate':
       return sessionTreeRehydrate(db, txArgs);
     case 'fork.session':
@@ -2622,6 +2629,11 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
         AND rewind_at IS NULL`,
     )
     .all(sessionId) as RewindMessageRow[];
+  if (payload.requireHistoryWriter === true && !rows.some(row =>
+    row.id === targetMessageId && row.client_id === targetClientId &&
+    row.role === 'user' && row.created_at === targetCreatedAt)) {
+    throw new Error('Rewind anchor changed');
+  }
   if (requireLatestUser) {
     for (const row of rows) {
       if (
