@@ -32,6 +32,7 @@ import {
   createAcpMcpResultBackfiller,
   expandPluginEngineSkillInvocation,
   isolatedBotProfile,
+  isTerminalAgentErrorEvent,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
 import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -889,14 +890,12 @@ async function prepareAndStartRemoteAgentSession(
       onEvent: (event) => {
         if (!isCurrent()) return;
         touch();
-        if (offeredTrace && (event as AgentEvent | null)?.type === 'error') {
-          const data = (event as AgentEvent).data;
-          if (data && typeof data === 'object') {
-            offeredTrace.reason = relaySwitchReason(data);
-            offeredTrace.record('rejection', 'classified');
-          }
+        const typed = event as AgentEvent | null;
+        if (offeredTrace && typed && typed.turnScope !== 'background' && !typed.agentMeta?.parentUuid
+          && isTerminalAgentErrorEvent(typed) && typed.data && typeof typed.data === 'object') {
+          offeredTrace.record('rejection', 'classified', relaySwitchReason(typed.data));
         }
-        if ((event as { type?: unknown } | null)?.type === 'done') {
+        if (typed?.type === 'done') {
           oneShotPending = false;
           hasHistory = true;
         }
@@ -1126,8 +1125,7 @@ async function prepareAndStartRemoteAgentSession(
         const reason = relaySwitchReason(error.info);
         if (accountStartupStopped || reason === 'member-unavailable') {
           const trace = offeredTrace ?? new RelaySwitchTrace('visitor', runId, reason, deps.relaySwitchLog);
-          trace.reason = reason;
-          trace.record('rejection', accountStartupStopped ? 'classified' : 'ignored');
+          trace.record('rejection', accountStartupStopped ? 'classified' : 'ignored', reason);
           if (!offeredTrace) trace.record('credential', 'abandoned');
         }
       }

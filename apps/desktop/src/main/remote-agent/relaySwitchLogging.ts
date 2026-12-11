@@ -52,12 +52,16 @@ export class RelaySwitchTrace {
   constructor(
     private readonly role: SwitchRole,
     runId: string,
-    public reason: SwitchReason,
+    private reasonCode: SwitchReason,
     private readonly write: RelaySwitchLog = (message, fields) => localLog.info(message, JSON.stringify(fields)),
     private readonly origin?: { ref: string; start: number },
   ) {
     this.ref = runRef(runId);
     this.start = origin?.start ?? performance.now();
+  }
+
+  get reason(): SwitchReason {
+    return this.reasonCode;
   }
 
   forOpen(runId: string): RelaySwitchTrace | undefined {
@@ -82,6 +86,7 @@ export class RelaySwitchTrace {
   record(stage: SwitchStage, outcome: SwitchOutcome, reason: SwitchReason = this.reason): void {
     if (!this.ref || this.emitted.has(stage)) return;
     this.emitted.add(stage);
+    if (stage === 'rejection') this.reasonCode = reason;
     try {
       this.write(RELAY_SWITCH_LOG_EVENT, {
         role: this.role, stage, reason, outcome, target: this.target,

@@ -2160,6 +2160,82 @@ describe('remote agent round trip', () => {
     } finally { host.dispose(); }
   });
 
+  it.each(['background', 'turn'] as const)(
+    'preserves the foreground refusal reason after a later %s error before replacement', async scope => {
+      const eventQueues: Array<ReturnType<typeof queue>> = [];
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        controllerTrust: () => 'guest',
+        startHosted: async (input) => {
+          const events = queue();
+          eventQueues.push(events);
+          return { ...fakeHostedAgent(input), id: `switch-log-native-${eventQueues.length}`,
+            events: () => events, close: async () => events.end() };
+        },
+        groupRelay: {
+          plan: async () => ({ kind: 'local' }),
+          connect: () => { throw new Error('local-only group fixture'); },
+          noteStartFailure: () => true,
+          noteRunFailure: (_providerId, _member, failure) => failure.usageLimit === true,
+          trackRun: () => ({ setRunning() {}, release() {} }),
+          forget: async () => {},
+        },
+        canSwitchLocalAccount: async () => true,
+        providerAccess: { resolve: async () => 'claude-subscription', isAllowed: () => true },
+        bindGuestProviderRoute: async () => ({ providerId: 'claude-subscription', routeToken: 'fixture', modelIds: ['m'], release() {} }),
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+      const switchState = createProviderGroupGuestSwitch();
+      const task = 'switch-log-reason';
+      const rows: Record<string, unknown>[] = [];
+      const laterErrorSeen = Promise.withResolvers<void>();
+      const opts = { sessionId: task, workingDir: project, model: 'm', providerId: 'claude-subscription' };
+      const deps: StartRemoteAgentDeps = {
+        ...makeDeps(host),
+        mapEvent: () => event => {
+          if (event.type === 'error' && event.turnScope === scope) laterErrorSeen.resolve();
+          return event;
+        },
+        relaySwitchLog: (_message, row) => rows.push(row),
+      };
+      try {
+        const first = await startRemoteAgentSession('claude-code', opts, {
+          ...deps, groupSwitch: { offer: (token, trace) => switchState.offer(task, token, trace) },
+        });
+        eventQueues[0].push({ type: 'error', source: 'claude-code', data: {
+          message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset',
+          isTerminal: true, usageLimit: true,
+        } });
+        await vi.waitFor(() => expect(rows).toContainEqual(expect.objectContaining({
+          role: 'visitor', stage: 'rejection', reason: 'quota',
+        })));
+        eventQueues[0].push({ type: 'error', source: 'claude-code', turnScope: scope, data: {
+          message: 'a later task error', isTerminal: true,
+        } });
+        await laterErrorSeen.promise;
+        expect(switchState.claim(task)).toBe(true);
+        const token = switchState.takeForOpen(task);
+        expect(token).toBeTypeOf('string');
+        const trace = switchState.traceForOpen(task, token!);
+        await first.close({ reason: 'navigation' });
+        const replacement = await startRemoteAgentSession('claude-code', opts, {
+          ...deps, groupSwitch: { token, trace, offer: () => {} },
+        });
+        try {
+          expect(rows.filter(row => row.stage === 'credential')).toHaveLength(1);
+          expect(rows.filter(row => row.stage === 'rejection').map(row => row.reason)).toEqual(['quota']);
+          expect(rows.filter(row => row.stage === 'handoff' || row.stage === 'startup')).toEqual([
+            expect.objectContaining({ stage: 'handoff', reason: 'quota' }),
+            expect.objectContaining({ stage: 'startup', reason: 'quota' }),
+          ]);
+        } finally { await replacement.close({ reason: 'navigation' }); }
+      } finally { await host.dispose(); }
+    },
+  );
+
   it('declares provider group switch support and brings back the token after a handoff', async () => {
     const host = createHost();
     const base = makeDeps(host);
