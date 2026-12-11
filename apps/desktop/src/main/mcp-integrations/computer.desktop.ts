@@ -22,7 +22,11 @@ const computerRuntime = createComputerRuntime({
   downloadEdition: CURRENT_CINDY_REGION,
   isSecureTarget: async target => (await import('../input-handoff/macDriver.js')).isSecureInputTarget(target),
   getPath: name => app.getPath(name),
-  prepareIdleSample: () => (isKdeWaylandSession() ? idleReader.refresh().then(() => undefined) : undefined),
+  prepareIdleSample: (options) => {
+    if (!isKdeWaylandSession()) return undefined;
+    const pending = options?.ifExpired ? idleReader.ensureFresh() : idleReader.refresh();
+    return pending ? pending.then(() => undefined) : undefined;
+  },
   powerMonitor: {
     on: (event, listener) => sharedPowerMonitor.on(event, listener),
     removeListener: (event, listener) => sharedPowerMonitor.removeListener(event, listener),

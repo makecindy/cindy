@@ -151,6 +151,44 @@ describe('kdeWaylandIdle async Plasma ScreenSaver probe', () => {
     reader.close();
   });
 
+  it('skips probing in ensureFresh while cache is fresh and awaits refresh once expired', async () => {
+    const reader = createComputerIdleReader(
+      () => 99,
+      () => locked,
+      () => workerPath,
+      { plasmaCacheTtlMs: 1_000, now: () => nowMs },
+    );
+
+    const initial = reader.ensureFresh();
+    expect(initial).toBeInstanceOf(Promise);
+    expect(pendingCalls).toHaveLength(1);
+    pendingCalls[0].resolve(null, '(false,)');
+    await expect(initial).resolves.toBe(true);
+    expect(reader.sample()).toBe(12);
+
+    nowMs += 999;
+    expect(reader.ensureFresh()).toBeUndefined();
+    expect(pendingCalls).toHaveLength(1);
+
+    nowMs += 2;
+    const refreshed = reader.ensureFresh();
+    expect(refreshed).toBeInstanceOf(Promise);
+    expect(pendingCalls).toHaveLength(2);
+    pendingCalls[1].resolve(null, '(false,)');
+    await expect(refreshed).resolves.toBe(true);
+    expect(reader.sample()).toBe(12);
+
+    nowMs += 1_001;
+    const lockedRefresh = reader.ensureFresh();
+    expect(lockedRefresh).toBeInstanceOf(Promise);
+    pendingCalls[2].resolve(null, '(true,)');
+    await expect(lockedRefresh).resolves.toBe(false);
+    expect(workerState.closes).toBe(1);
+    expect(Number.isNaN(reader.sample())).toBe(true);
+
+    reader.close();
+  });
+
   it('deduplicates concurrent refresh and sample calls with single-flight probing', async () => {
     const reader = createComputerIdleReader(
       () => 99,

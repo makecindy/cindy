@@ -53,7 +53,7 @@ export function createComputerIdleReader(
   options: ComputerIdleReaderOptions = {},
 ) {
   const plasmaCacheTtlMs = options.plasmaCacheTtlMs ?? DEFAULT_PLASMA_CACHE_TTL_MS;
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => Date.now());
 
   let monitor: IdleMonitor | undefined;
   let monitoredSocket: string | undefined;
@@ -229,6 +229,22 @@ export function createComputerIdleReader(
     }
   }
 
+  function ensureFresh(): Promise<boolean> | undefined {
+    if (!isKdeWaylandSession()) return undefined;
+    try {
+      if (screenLocked()) {
+        unknown();
+        return undefined;
+      }
+      syncMonitoredSocket();
+      if (hasFreshUnlockedCache()) return undefined;
+      return probePlasmaUnlocked();
+    } catch {
+      unknown();
+      return undefined;
+    }
+  }
+
   return {
     start() {
       if (!isKdeWaylandSession()) return;
@@ -236,6 +252,7 @@ export function createComputerIdleReader(
       void refresh();
     },
     refresh,
+    ensureFresh,
     close() {
       cancelInFlight();
       plasmaCache = undefined;
