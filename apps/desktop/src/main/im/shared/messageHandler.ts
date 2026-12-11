@@ -412,7 +412,7 @@ export function createMessageHandler(
       event.assertCurrent?.();
       const channelToolScope: ChannelToolScope | undefined =
         adapter.channelToolScopeFor?.(event) ??
-        (isLaneTurnScopeChannel(channel) && turnRunner.companionBotIdFor?.(event.contextId)
+        (isLaneTurnScopeChannel(channel)
           ? {
               channel,
               botId: event.contextId,
@@ -420,7 +420,7 @@ export function createMessageHandler(
               chatId: event.chatId?.trim() || event.senderId,
               chatKind: channelNoteSource?.chatKind ?? (event.speaker ? 'group' : 'direct'),
               requesterIsOwner,
-              companion: true,
+              companion: Boolean(turnRunner.companionBotIdFor?.(event.contextId)),
             }
           : undefined);
       const fallbackReplyPrefix = !adapter.prepareAgentTurnText && event.replyContext

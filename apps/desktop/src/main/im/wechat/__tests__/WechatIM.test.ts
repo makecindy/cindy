@@ -253,6 +253,7 @@ describe('WechatIM host boundary', () => {
     { companion: true, peer: 'guest' },
     { companion: true, peer: '' },
     { companion: false, peer: 'owner' },
+    { companion: false, peer: 'guest' },
   ])('preserves the permission boundary: %j', async ({ companion, peer }) => {
     const { im, db } = restoredConnection(() => 0);
     let leased = false;
@@ -271,6 +272,15 @@ describe('WechatIM host boundary', () => {
       turnPermissionPolicy?: { confirmationSurface: string }; requesterIsOwner?: boolean;
       inheritCompanionOwnerPermissions?: boolean;
       groupHistoryAccess?: { access: string; lane: { chatId: string; threadId: string } };
+      channelToolScope?: {
+        channel: string;
+        botId: string;
+        laneUserId: string;
+        chatId: string;
+        chatKind: string;
+        requesterIsOwner: boolean;
+        companion: boolean;
+      };
     }) => {
       void _input;
       return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
@@ -287,6 +297,15 @@ describe('WechatIM host boundary', () => {
       expect(input.requesterIsOwner).toBe(companion ? peer === 'owner' : undefined);
       expect(input.turnPermissionPolicy?.confirmationSurface).toBe('channel');
       expect(input.groupHistoryAccess).toMatchObject({ access: 'lane', lane: { chatId: peer, threadId: '' } });
+      expect(input.channelToolScope).toEqual({
+        channel: 'wechat',
+        botId: 'wechat-bot',
+        laneUserId: peer,
+        chatId: peer,
+        chatKind: 'direct',
+        requesterIsOwner: peer === 'owner',
+        companion,
+      });
     } finally { await im.dispose(); }
   });
 

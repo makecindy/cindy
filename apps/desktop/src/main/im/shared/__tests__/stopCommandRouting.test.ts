@@ -254,11 +254,24 @@ describe('messageHandler !stop routing', () => {
     });
   });
 
-  it('gives a WeCom turn that is not handed to a teammate no tool scope', async () => {
-    wire(false, undefined, undefined, undefined, { channel: 'wecom', companionBotIdFor: () => null });
-    deliver(makeEvent({ text: '你好' }));
+  it.each([
+    ['wecom', 'personal direct message', { senderId: 'u1', chatId: 'u1' }, 'direct', true],
+    ['wecom', 'personal group member', { senderId: 'group/Y2hhdA', chatId: 'chat-1', speaker: { id: 'guest', name: 'Guest', isOwner: false } }, 'group', false],
+    ['dingtalk', 'personal group owner', { senderId: 'g/cid', chatId: 'cid', speaker: { id: 'owner', name: 'Owner', isOwner: true } }, 'group', true],
+    ['discord', 'personal guild member without tools', { senderId: 'g/1/2/3', chatId: '3', speaker: { id: 'guest', name: 'Guest', isOwner: false } }, 'group', false],
+  ])('gives a personal %s %s turn a non-companion lane tool scope', async (channel, _label, patch, chatKind, owner) => {
+    wire(false, undefined, undefined, undefined, { channel, companionBotIdFor: () => null });
+    deliver(makeEvent({ text: '你好', ...patch } as Partial<IMMessageEvent>));
     await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
-    expect(runAgentTurn.mock.calls[0][0]).not.toHaveProperty('channelToolScope');
+    expect(runAgentTurn.mock.calls[0][0].channelToolScope).toEqual({
+      channel,
+      botId: 'bot-ctx',
+      laneUserId: patch.senderId,
+      chatId: patch.chatId,
+      chatKind,
+      requesterIsOwner: owner,
+      companion: false,
+    });
   });
 
   it('still drops an empty event without a summon, quote or attachment', async () => {
