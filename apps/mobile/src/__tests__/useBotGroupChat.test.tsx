@@ -70,7 +70,7 @@ async function render() { root ??= createRoot(document.createElement('div')); aw
 const reads = () => h.link.invoke.mock.calls.filter((call) => call[1] === 'maker:remote-resources:get');
 const readWrites = () => h.link.invoke.mock.calls.filter(call => call[1] === 'maker:remote-resources:invoke' && call[2][0].actionId === 'read');
 function RecoveryProbe() {
-  useMobileRemoteReadRecovery(h.link.invoke, readyGeneration, `${h.accountGeneration}:${h.link.connectionEpoch}`);
+  useMobileRemoteReadRecovery(h.link.invoke, readyGeneration, `${h.accountGeneration}:${h.link.connectionEpoch}`, h.link.openLink);
   return null;
 }
 function readyGeneration(deviceId: string) {
@@ -316,6 +316,38 @@ it.each(['receipt', 'local'])('replays a %s read after leaving the group without
   h.link.connectionEpoch++;
   await renderRecovery();
   expect(readWrites()).toHaveLength(2);
+});
+
+it('reopens a restarted host link before replaying a read after leaving the group', async () => {
+  const snapshot = resource('Room');
+  Object.assign(snapshot.blocks[0]!.data, {
+    supportsReadReceipts: true,
+    messages: [{ id: 'seen', sequence: 1, kind: 'message', authorKind: 'user', content: 'seen', createdAt: 10 }],
+  });
+  let available = false;
+  let linked = true;
+  const sent: unknown[] = [];
+  h.link.openLink.mockImplementation(async () => { if (available) linked = true; });
+  h.link.invoke.mockImplementation(async (_device, channel, args, options) => {
+    options?.preSend?.();
+    if (channel === 'maker:remote-resources:get') return snapshot;
+    if (!available) throw new Error('[NOT_CONNECTED] host restarting');
+    if (!linked) throw new Error('[LINK_NOT_OPEN] host closed the link');
+    sent.push(args[0].input);
+    return { effects: [] };
+  });
+  await render();
+  await act(async () => { await result.markRead!(['seen']); });
+  act(() => root!.unmount()); root = undefined;
+  linked = false;
+  h.link.getPresenceAvailability.mockReturnValue(false);
+  await renderRecovery();
+  available = true;
+  h.link.getPresenceAvailability.mockReturnValue(true);
+  h.link.connectionEpoch++;
+  await renderRecovery();
+  expect(sent).toEqual([{ messageId: 'seen' }]);
+  expect(reads()).toHaveLength(1);
 });
 
 async function pushRecovery() {

@@ -15,11 +15,13 @@ const invoke = vi.fn(async <T,>(_device: string, _channel: string, _args?: unkno
 const queue = (sequence: number, groupId = 'g1', deviceId = 'mac') => queuePendingHostGroupRead(
   captureHostGroupReadScope(deviceId), { ...host, deviceId }, groupId, 'zh-CN', { kind: 'receipt', messageId: `m${sequence}`, sequence },
 );
-const replay = (current = () => true) => replayPendingHostGroupReads('mac', invoke as ReadInvoke, current);
+const openLink = vi.fn(async (_deviceId: string): Promise<void> => undefined);
+const replay = (current = () => true) => replayPendingHostGroupReads('mac', invoke as ReadInvoke, current, openLink);
 
 beforeEach(() => {
   resetPendingHostGroupReadsForTests(); revokedDevicesStore.clearAll(); setMobileAuthOwner('owner');
   invoke.mockClear();
+  openLink.mockReset().mockResolvedValue(undefined);
   invoke.mockImplementation(async (_device, _channel, _args, options) => {
     options?.preSend?.(); return { effects: [] } as never;
   });
@@ -102,6 +104,7 @@ it('rejects an old generation at preSend and lets a reconnect recover without wa
   });
   queue(1);
   const old = replay(() => live);
+  await Promise.resolve();
   live = false;
   await replay();
   finish(); await old;
@@ -115,4 +118,38 @@ it('bounds the queue at 128 groups and clears an explicitly removed group', asyn
   await replay();
   expect(invoke).toHaveBeenCalledTimes(127);
   expect(invoke.mock.calls.map(call => (call[2]![0] as { resourceRef: { id: string } }).resourceRef.id)).not.toContain('g0');
+});
+
+it.each(['owner', 'revocation', 'generation'])('does not send after %s changes during the link handshake', async boundary => {
+  let finish!: () => void;
+  let live = true;
+  openLink.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  queue(1);
+  const pending = replay(() => live);
+  expect(openLink).toHaveBeenCalledWith('mac');
+  expect(invoke).not.toHaveBeenCalled();
+  if (boundary === 'owner') setMobileAuthOwner('next');
+  else if (boundary === 'revocation') {
+    revokedDevicesStore.markRevoked('mac');
+    revokedDevicesStore.clearRevoked('mac');
+  } else live = false;
+  finish(); await pending;
+  expect(invoke).not.toHaveBeenCalled();
+  if (boundary === 'generation') {
+    expect(getPendingHostGroupReadDevices()).toEqual(['mac']);
+    await replay();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } else expect(getPendingHostGroupReadDevices()).toEqual([]);
+});
+
+it('retains the read after a transient handshake failure and sends it on the next recovery', async () => {
+  queue(1);
+  openLink.mockRejectedValueOnce(new Error('[NOT_CONNECTED] handshake failed'));
+  await replay();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(getPendingHostGroupReadDevices()).toEqual(['mac']);
+  await replay();
+  expect(openLink).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(getPendingHostGroupReadDevices()).toEqual([]);
 });

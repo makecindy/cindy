@@ -75,6 +75,7 @@ export async function replayPendingHostGroupReads(
   deviceId: string,
   invoke: ReadInvoke,
   isStillCurrent: () => boolean,
+  openLink: (deviceId: string) => Promise<unknown>,
 ): Promise<void> {
   for (const [key, entry] of pending) {
     if (entry.host.deviceId !== deviceId) continue;
@@ -84,6 +85,8 @@ export async function replayPendingHostGroupReads(
     if (previous?.current()) continue;
     const run = (async () => {
       try {
+        await openLink(deviceId);
+        if (!current()) return;
         await invokeRemoteResourceAction(<T,>(target: string, channel: string, args?: unknown[]) => {
           if (!current()) throw new Error('OWNER_CHANGED');
           return invoke<T>(target, channel, args, { preSend: () => { if (!current()) throw new Error('OWNER_CHANGED'); } });

@@ -14,6 +14,7 @@ export function useMobileRemoteReadRecovery(
   invoke: Parameters<typeof replayMobilePendingRemoteReadsForDevice>[0]['invoke'],
   getReadyGeneration: (deviceId: string) => string | undefined,
   connectionVersion: string,
+  openLink: (deviceId: string) => Promise<unknown>,
 ): void {
   useEffect(() => {
     let disposed = false;
@@ -22,7 +23,7 @@ export function useMobileRemoteReadRecovery(
       if (disposed || generation === undefined || AppState.currentState !== 'active') return;
       const isStillCurrent = () => !disposed && AppState.currentState === 'active'
         && getReadyGeneration(deviceId) === generation;
-      void replayPendingHostGroupReads(deviceId, invoke, isStillCurrent);
+      void replayPendingHostGroupReads(deviceId, invoke, isStillCurrent, openLink);
       void replayMobilePendingRemoteReadsForDevice({
         deviceId,
         invoke: (target, channel, args, options) => invoke(target, channel, args, {
@@ -64,5 +65,5 @@ export function useMobileRemoteReadRecovery(
       removeGroupQueuedListener();
       removeUnresponsiveListener();
     };
-  }, [connectionVersion, getReadyGeneration, invoke]);
+  }, [connectionVersion, getReadyGeneration, invoke, openLink]);
 }
