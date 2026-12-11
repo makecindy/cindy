@@ -379,6 +379,15 @@ export interface MakerShutdownReport {
   sessionFailures: Array<{ sessionId: string; agentKind: EngineKind; error: unknown }>;
 }
 
+export interface McpHotMountSummary {
+  generation: number;
+  syncedSessionIds: string[];
+  unchangedSessionIds: string[];
+  recycledSessionIds: string[];
+  deferredSessionIds: string[];
+  skippedSessionIds: string[];
+}
+
 interface FailedHandleCleanup {
   handle: Pick<AgentSessionHandle, 'close'>;
   promise: Promise<void> | null;
@@ -422,6 +431,7 @@ export class Maker {
   private readonly localAgentSessions = new Set<Session>();
   private shutdownStarted = false;
   private localPiPackageRuntimeGeneration = 0;
+  private mcpHotMountGeneration = 0;
   private readonly failedHandleCleanups = new Map<string, FailedHandleCleanup>();
   private readonly activeCodexThreadClaims = new Map<string, CodexThreadClaimOwner>();
   private readonly sdkSessionPersistenceTails = new Map<string, Promise<void>>();
@@ -1067,6 +1077,15 @@ export class Maker {
       handle,
       hostStartupPreferences: opts.hostStartupPreferences,
       beforeTurn: this.lifecycleHooks.beforeTurn,
+      onMcpRequiresRecycle: (targetSession) => {
+        if (!targetSession.canResumeAfterClose()) return;
+        void this.closeSessionIfCurrent(targetSession, 'runtime-refresh', { afterCurrentTurn: true }).catch((error) => {
+          this.logger.warn('MCP hot-mount recycle close failed', {
+            sessionId: targetSession.id,
+            error: String(error),
+          });
+        });
+      },
       capabilities: capabilitiesForSession(
         meta.agentKind,
         handle.negotiatedCapabilities ?? agent?.capabilities ?? applicationHandleCapabilities(handle),
@@ -1268,6 +1287,93 @@ export class Maker {
 
   advanceLocalPiPackageRuntimeGeneration(): void {
     this.localPiPackageRuntimeGeneration += 1;
+  }
+
+  async syncLiveSessionsMcp(opts?: { reason?: string }): Promise<McpHotMountSummary> {
+    const generation = ++this.mcpHotMountGeneration;
+    const syncedSessionIds: string[] = [];
+    const unchangedSessionIds: string[] = [];
+    const recycledSessionIds: string[] = [];
+    const deferredSessionIds: string[] = [];
+    const skippedSessionIds: string[] = [];
+    if (this.shutdownStarted) {
+      return {
+        generation,
+        syncedSessionIds,
+        unchangedSessionIds,
+        recycledSessionIds,
+        deferredSessionIds,
+        skippedSessionIds,
+      };
+    }
+    const candidates = this.listActiveSessions();
+    await Promise.all(candidates.map(async (session) => {
+      if (this.localAgentSessions.has(session) || session.remoteHostId || session.agentDeviceId) {
+        skippedSessionIds.push(session.id);
+        return;
+      }
+      try {
+        const meta = await this.getSessionMeta(session.id);
+        if (meta?.reviewMode || meta?.remoteHostId) {
+          skippedSessionIds.push(session.id);
+          return;
+        }
+      } catch {
+        skippedSessionIds.push(session.id);
+        return;
+      }
+      const result = await session.syncMcpServers(generation, { autoRecycle: true });
+      if (result.status === 'synced') {
+        syncedSessionIds.push(session.id);
+        this.logger.info('hot-mounted MCP configuration on live session', {
+          sessionId: session.id,
+          agentKind: session.agentKind,
+          reason: opts?.reason ?? 'mcp-change',
+          added: result.added,
+          removed: result.removed,
+          updated: result.updated ?? [],
+        });
+        return;
+      }
+      if (result.status === 'unchanged') {
+        unchangedSessionIds.push(session.id);
+        return;
+      }
+      if (result.status === 'deferred') {
+        deferredSessionIds.push(session.id);
+        return;
+      }
+      if (result.status === 'requires-recycle' && session.canResumeAfterClose()) {
+        try {
+          const outcome = await this.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true });
+          if (outcome === 'deferred') deferredSessionIds.push(session.id);
+          else recycledSessionIds.push(session.id);
+          this.logger.info('recycled live session for MCP hot-mount', {
+            sessionId: session.id,
+            agentKind: session.agentKind,
+            reason: opts?.reason ?? 'mcp-change',
+            outcome: outcome ?? 'closed',
+          });
+        } catch (error) {
+          this.logger.warn('failed to recycle live session for MCP hot-mount', {
+            sessionId: session.id,
+            agentKind: session.agentKind,
+            error: String(error),
+          });
+          skippedSessionIds.push(session.id);
+        }
+        return;
+      }
+      skippedSessionIds.push(session.id);
+    }));
+    return {
+      generation,
+      syncedSessionIds,
+      unchangedSessionIds,
+      recycledSessionIds,
+      deferredSessionIds,
+      skippedSessionIds,
+    };
   }
 
   listActiveSessions(): Session[] {

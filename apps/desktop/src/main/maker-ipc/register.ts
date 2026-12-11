@@ -9626,6 +9626,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         logger: log,
       });
       invalidatePiEnvironment();
+      await maker.syncLiveSessionsMcp({ reason: 'custom-mcp' }).catch((error) => {
+        log.warn('Custom MCP hot-mount sync failed', { error: String(error) });
+      });
     };
   registerMcpHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
     listDuplicates: () => listMcpDuplicates(),
@@ -27609,9 +27612,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deferredCodexRestartHolder?.schedule('Codex Browser capability routing changed'),
       logger: log,
     }),
+    syncLiveSessionsMcp: () => maker.syncLiveSessionsMcp({ reason: 'builtin-plugin' }),
   });
 
-  registerProjectPluginPolicyHandlers(createElectronIpcHandlerRegistry(), { getPluginRegistry });
+  registerProjectPluginPolicyHandlers(createElectronIpcHandlerRegistry(), {
+    getPluginRegistry,
+    syncLiveSessionsMcp: () => maker.syncLiveSessionsMcp({ reason: 'project-plugin-policy' }),
+  });
 
   registerAndroidAutomationHandlers(createElectronIpcHandlerRegistry());
 

@@ -22,6 +22,11 @@ import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
+import {
+  canonicalMcpFingerprint,
+  diffMcpFingerprints,
+  extractCodexSessionMcpFingerprints,
+} from '../../mcp-hot-mount.js';
 import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh } from './app-server/account-rate-limits.js';
 
 import {
@@ -6703,7 +6708,26 @@ assertRouteCurrent();
       userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
     };
     const developerInstructions = buildCodexDeveloperInstructions(developerInstructionParts);
+    const computeCodexHostProvidersFingerprint = (): string => {
+      const providers = this.deps.mcpProviders ?? [];
+      const ctx = {
+        agentKind: 'codex' as const,
+        workingDir: opts.workingDir,
+        vendorOptions: vo,
+        sessionId: opts.sessionId,
+      };
+      return canonicalMcpFingerprint(
+        providers.map((provider) => ({
+          name: provider.name,
+          fingerprint: provider.getConfigFingerprint?.(ctx) ?? null,
+          codexConfig: provider.toCodexMcpConfig?.(ctx) ?? null,
+        })),
+      );
+    };
+    const startupHostMcpProvidersFingerprint = computeCodexHostProvidersFingerprint();
+    let appliedSessionMcpFingerprints = new Map<string, string>();
     const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
+      appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(config ?? {});
       const mcpServerNames = Object.keys(config ?? {}).flatMap((key) => {
         const match = /^mcp_servers\.([A-Za-z0-9_-]+)\.(?:url|command)$/.exec(key);
         if (!match || config?.[`mcp_servers.${match[1]}.enabled`] === false) return [];
@@ -7567,6 +7591,7 @@ assertRouteCurrent();
             if (closed || signal?.aborted || resp.thread.id !== threadId) {
               throw new Error('Codex context settings resume was not confirmed');
             }
+            appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(workspaceConfig.config ?? {});
             subscription = host.subscribeThread(threadId, handlers, threadOwner);
             registerRootCodexMcpContext();
             resetAcceptedUsageCursors('context settings refresh');
@@ -13712,6 +13737,51 @@ assertRouteCurrent();
         threadId,
         serverName,
       ),
+
+      syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
+        if (closed || hardReadOnly || reviewMode || hosted || opts.remoteHostId || opts[LOCAL_AGENT_CLIENT]) {
+          return { status: 'unsupported' };
+        }
+        if (!isCurrentHost()) {
+          return { status: 'requires-recycle' };
+        }
+        if (computeCodexHostProvidersFingerprint() !== startupHostMcpProvidersFingerprint) {
+          return { status: 'requires-recycle' };
+        }
+        const restoreDisabledPolicy = !isolatedBotProfile(opts.botRuntimeProfile)
+          && !Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
+          && Object.prototype.hasOwnProperty.call(vo, '__cindyDisabledBuiltinPluginIds')
+          ? vo.__cindyDisabledBuiltinPluginIds
+          : undefined;
+        if (restoreDisabledPolicy !== undefined) {
+          delete vo.__cindyDisabledBuiltinPluginIds;
+        }
+        const nextConfig = currentThreadWorkspaceConfig().config ?? {};
+        const nextFingerprints = extractCodexSessionMcpFingerprints(nextConfig);
+        const diff = diffMcpFingerprints(appliedSessionMcpFingerprints, nextFingerprints);
+        if (!diff.changed) {
+          if (restoreDisabledPolicy !== undefined) {
+            vo.__cindyDisabledBuiltinPluginIds = restoreDisabledPolicy;
+          }
+          return { status: 'unchanged' };
+        }
+        if (manualCompact || !threadMayHaveRollout) {
+          return { status: 'requires-recycle' };
+        }
+        try {
+          const refresh = ensureContextLimitForNextTurn(syncOpts?.signal, true, false);
+          if (refresh) await refresh;
+        } catch {
+          return { status: 'requires-recycle' };
+        }
+        appliedSessionMcpFingerprints = nextFingerprints;
+        return {
+          status: 'synced',
+          added: diff.added,
+          removed: diff.removed,
+          updated: diff.updated,
+        };
+      },
 
       getUsageSnapshot(): UsageSnapshot {
         return liveUsageSnapshot();

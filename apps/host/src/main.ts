@@ -3518,6 +3518,9 @@ const ipcRoute = createSkillhubHostIpcRoute({
         return graph ? reason => graph.refreshCodexMcpEnvironment(reason) : null;
       },
       getMcpRuntime: () => mcpRuntime,
+      syncLiveSessionsMcp: reason => agentGraph
+        ? agentGraph.maker.syncLiveSessionsMcp({ reason })
+        : Promise.resolve(),
       isOwnerCurrent: ingress => {
         if (isAppSessionBoundaryPending()) return false;
         const current = getActiveDataOwnerPushStamp();
@@ -3534,6 +3537,9 @@ const ipcRoute = createSkillhubHostIpcRoute({
     invalidatePiEnvironment: () => mcpRuntime?.invalidatePiEnvironment(),
     refreshCodexMcpEnvironment: reason =>
       agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
+    syncLiveSessionsMcp: reason => agentGraph
+      ? agentGraph.maker.syncLiveSessionsMcp({ reason })
+      : Promise.resolve(),
     getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
     getWorkerPermissionSeed: () => orca,
   }, hostAssemblyContext),

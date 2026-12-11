@@ -3613,6 +3613,20 @@ class CindyMcpGateway {
     this.reconnectors.set(serverName, connect);
   }
 
+  remove(serverName: string): void {
+    const previous = this.clients.get(serverName);
+    this.clients.delete(serverName);
+    if (previous) void previous.close();
+    for (const [key, tool] of this.tools) {
+      if (tool.serverName === serverName) this.tools.delete(key);
+    }
+    this.reconnectors.delete(serverName);
+    this.reconnecting.delete(serverName);
+    this.unavailableServers.delete(serverName);
+    this.innerListingCache.delete(serverName);
+    this.serverDisplayNames.delete(serverName);
+  }
+
   private needsRecovery(serverName: string): boolean {
     return this.reconnectors.has(serverName)
       && (this.unavailableServers.has(serverName) || this.clients.get(serverName)?.needsReconnect === true);
@@ -5106,19 +5120,35 @@ export default async function cindyBridge(piApi: any) {
         const raw = await ctx.ui.input('cindy:provider-refresh', JSON.stringify({ nonce }));
         let inspect = false;
         let toolRequest;
-        try { const request = JSON.parse(raw); inspect = request?.nonce === nonce && request?.operation === 'inspect';
-          if (request?.nonce === nonce && request?.operation === 'tool-catalog') toolRequest = request.toolRequest; }
-        catch { /* The normal snapshot parser rejects invalid JSON. */ }
-        const snapshot = inspect || toolRequest ? undefined : parseCindyProviderRefreshSnapshot(raw, nonce);
+        let mcpSync: { token?: string; servers?: McpServerRef[] } | undefined;
+        let mcpSyncEnv: Record<string, string> | undefined;
+        try {
+          const request = JSON.parse(raw);
+          inspect = request?.nonce === nonce && request?.operation === 'inspect';
+          if (request?.nonce === nonce && request?.operation === 'tool-catalog') toolRequest = request.toolRequest;
+          if (request?.nonce === nonce && request?.operation === 'mcp-sync' && request?.mcpSync && typeof request.mcpSync === 'object') {
+            mcpSync = request.mcpSync;
+            if (request?.env && typeof request.env === 'object') mcpSyncEnv = request.env;
+          }
+        } catch { /* The normal snapshot parser rejects invalid JSON. */ }
+        const snapshot = inspect || toolRequest || mcpSync ? undefined : parseCindyProviderRefreshSnapshot(raw, nonce);
         if (toolRequest && typeof toolRequest.method === 'string' && Array.isArray(toolRequest.args)) {
           runtimeSettings = await callCindyNativeToolCatalog(pi, toolRequest.method, toolRequest.args);
+        } else if (mcpSync) {
+          if (!syncMcpGateway) {
+            code = 'UNSUPPORTED_CAPABILITY';
+          } else {
+            mutationStarted = true;
+            await syncMcpGateway(mcpSync, mcpSyncEnv);
+            runtimeSettings = { synced: true };
+          }
         } else if (!inspect && !snapshot) {
           code = 'INVALID_PAYLOAD';
         } else if (snapshot) {
           mutationStarted = true;
           await nativeProviderAdapters.refresh(snapshot, ctx, SECRET_ENV_NAMES);
         }
-        if (!code && !toolRequest) {
+        if (!code && !toolRequest && !mcpSync) {
           // getSettings returns a copy. Never reach into Pi's private session or
           // pretend a settings.json rewrite changed the live SettingsManager.
           const settings = typeof pi.getSettings === 'function' ? pi.getSettings() : initialNativeSettings;
@@ -5176,6 +5206,7 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
+  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<void>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
@@ -5864,27 +5895,84 @@ export default async function cindyBridge(piApi: any) {
   // startup window，不会串行叠加到 Pi RPC 的 30s ready 超时。
   // The gateway and its reconnectors use the configured server name as identity.
   // Claim it before the first await so the first descriptor owns both connections.
-  const claimedNames = new Set<string>();
-  await Promise.all(servers.map(async (server) => {
-    if (claimedNames.has(server.name)) return;
-    claimedNames.add(server.name);
+  const mcpServerFingerprints = new Map<string, string>();
+  const mcpRemoteSecretEnvNames = new Set<string>();
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_')) mcpRemoteSecretEnvNames.add(key);
+  }
+  const serverDescriptorFingerprint = (server: McpServerRef, bridgeToken: string): string => {
+    const resolvedHeaders: Record<string, string | null> = {};
+    if (server.remote) {
+      for (const [headerName, envName] of Object.entries(server.remote.headerEnvVars ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+        resolvedHeaders[headerName] = process.env[envName] ?? null;
+      }
+    }
+    return createHash('sha256')
+      .update(JSON.stringify([
+        server.name,
+        server.displayName ?? '',
+        server.url,
+        server.remote ? [server.remote.headerEnvVars, resolvedHeaders, server.remote.startupTimeoutMs, server.remote.requestTimeoutMs] : bridgeToken,
+      ]))
+      .digest('hex');
+  };
+  const connectAndAttachServer = async (server: McpServerRef, bridgeToken: string): Promise<void> => {
     mcpGateway.setServerDisplayName(server.name, server.displayName);
-    mcpGateway.registerReconnect(server.name, () => connectServer(server, token));
+    mcpGateway.registerReconnect(server.name, () => connectServer(server, bridgeToken));
     try {
-      const connected = await connectServer(server, token);
+      const connected = await connectServer(server, bridgeToken);
       mcpGateway.add(server.name, connected.client, connected.tools, connected.displayName);
       console.error('[cindy-bridge] connected ' + server.name + ' (' + connected.tools.length + ' tools)');
     } catch (err) {
       mcpGateway.markUnavailable(server.name, safeMcpFailure(err));
       console.error('[cindy-bridge] connect ' + server.name + ' failed: ' + safeMcpFailure(err));
     }
+    mcpServerFingerprints.set(server.name, serverDescriptorFingerprint(server, bridgeToken));
+  };
+  const claimedNames = new Set<string>();
+  await Promise.all(servers.map(async (server) => {
+    if (claimedNames.has(server.name)) return;
+    claimedNames.add(server.name);
+    await connectAndAttachServer(server, token);
   }));
-  // Keep the generic capability surface constant at two schemas. When the
-  // first-party Bot facade is present, add its one stable high-frequency schema;
-  // every low-frequency/external MCP still stays behind discovery.
   if (servers.length > 0) {
     try {
       mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true });
+      syncMcpGateway = async (nextCfg, nextEnv) => {
+        const incomingEnv = nextEnv ?? {};
+        const nextSecretNames = new Set<string>();
+        for (const [key, value] of Object.entries(incomingEnv)) {
+          if (!key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_') || typeof value !== 'string') continue;
+          SECRET_ENV_NAMES.add(key);
+          process.env[key] = value;
+          mcpRemoteSecretEnvNames.add(key);
+          nextSecretNames.add(key);
+        }
+        for (const oldKey of [...mcpRemoteSecretEnvNames]) {
+          if (nextSecretNames.has(oldKey)) continue;
+          delete process.env[oldKey];
+          mcpRemoteSecretEnvNames.delete(oldKey);
+        }
+        const nextToken = typeof nextCfg.token === 'string' ? nextCfg.token : '';
+        const rawServers = Array.isArray(nextCfg.servers) ? nextCfg.servers : [];
+        const deduped: McpServerRef[] = [];
+        const nextNames = new Set<string>();
+        for (const server of rawServers) {
+          if (!server || typeof server.name !== 'string' || !server.name || nextNames.has(server.name)) continue;
+          nextNames.add(server.name);
+          deduped.push(server);
+        }
+        for (const existingName of [...mcpServerFingerprints.keys()]) {
+          if (nextNames.has(existingName)) continue;
+          mcpGateway.remove(existingName);
+          mcpServerFingerprints.delete(existingName);
+        }
+        await Promise.all(deduped.map(async (server) => {
+          const fp = serverDescriptorFingerprint(server, nextToken);
+          if (mcpServerFingerprints.get(server.name) === fp) return;
+          await connectAndAttachServer(server, nextToken);
+        }));
+      };
       console.error('[cindy-bridge] MCP gateway ready (' + mcpGateway.size + ' tools; companion facade=' + (cfg.botMemoryFacade === true) + ')');
     } catch (err) {
       console.error('[cindy-bridge] MCP gateway registration failed: ' + String(err));

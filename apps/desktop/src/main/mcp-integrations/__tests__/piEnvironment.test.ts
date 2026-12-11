@@ -1706,4 +1706,101 @@ describe('piEnvironment per-session identity', () => {
     await expect(inFlight).resolves.toBeNull();
     expect(startCodexHttpBridge).toHaveBeenCalledTimes(1);
   });
+
+  it('previewOnly computes bridge config without mutating vendorOptions or touching live bridge registrations', async () => {
+    const registerSessionCtx = vi.fn();
+    const unregisterSessionCtx = vi.fn();
+    const registerSessionToken = vi.fn(() => 1);
+    const unregisterSessionToken = vi.fn();
+    const closeSessionInstance = vi.fn();
+    const shutdown = vi.fn(async () => {});
+    const fakeBridge: CodexHttpBridge = {
+      port: 62010,
+      token: 'bridge-token-62010',
+      instanceId: 'bridge-inst-62010',
+      url: (name: string) => `http://127.0.0.1:62010/mcp/${name}`,
+      withDiscoveryContext: async (_ctx, run) => run(),
+      prepareToolCancellation: () => () => {},
+      registerThreadContext: vi.fn(),
+      unregisterThreadContext: vi.fn(),
+      registerSessionCtx,
+      unregisterSessionCtx,
+      registerSessionToken,
+      unregisterSessionToken,
+      closeSessionInstance,
+      mcpSessionCount: () => 0,
+      shutdown,
+    };
+    const env = createPiEnvironment({
+      startCodexHttpBridge: vi.fn(async () => fakeBridge),
+      withMcpRouteIdentity,
+    });
+    const provider = makeProvider('cindy_orca');
+    const vendorOptions: Record<string, unknown> = { untouched: true };
+
+    const preview = await env.getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'preview-sess',
+      sessionInstanceId: 'inst-1',
+      workingDir: '/repo',
+      vendorOptions,
+      previewOnly: true,
+    });
+    expect(preview?.mcpBridge?.servers.map((s) => s.name)).toEqual(['cindy_orca']);
+    expect(vendorOptions).toEqual({ untouched: true });
+    expect(registerSessionCtx).not.toHaveBeenCalled();
+    expect(registerSessionToken).not.toHaveBeenCalled();
+
+    preview?.disposeSessionCtx?.();
+    expect(closeSessionInstance).not.toHaveBeenCalled();
+    expect(unregisterSessionCtx).not.toHaveBeenCalled();
+    await env.shutdownPiEnvironment();
+  });
+
+  it('keeps the active session instance open when a superseded registration on the same bridge disposes', async () => {
+    const closeSessionInstance = vi.fn();
+    const fakeBridge: CodexHttpBridge = {
+      port: 62011,
+      token: 'bridge-token-62011',
+      instanceId: 'bridge-inst-62011',
+      url: (name: string) => `http://127.0.0.1:62011/mcp/${name}`,
+      withDiscoveryContext: async (_ctx, run) => run(),
+      prepareToolCancellation: () => () => {},
+      registerThreadContext: vi.fn(),
+      unregisterThreadContext: vi.fn(),
+      registerSessionCtx: vi.fn(),
+      unregisterSessionCtx: vi.fn(),
+      registerSessionToken: vi.fn(() => 1),
+      unregisterSessionToken: vi.fn(),
+      closeSessionInstance,
+      mcpSessionCount: () => 0,
+      shutdown: vi.fn(async () => {}),
+    };
+    const env = createPiEnvironment({
+      startCodexHttpBridge: vi.fn(async () => fakeBridge),
+      withMcpRouteIdentity,
+    });
+    const provider = makeProvider('cindy_orca');
+
+    const first = await env.getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'hot-swap-sess',
+      sessionInstanceId: 'inst-shared',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    const second = await env.getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'hot-swap-sess',
+      sessionInstanceId: 'inst-shared',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+
+    first?.closeSessionInstance?.();
+    first?.disposeSessionCtx?.();
+    expect(closeSessionInstance).not.toHaveBeenCalled();
+
+    second?.disposeSessionCtx?.();
+    expect(closeSessionInstance).toHaveBeenCalledTimes(1);
+    expect(closeSessionInstance).toHaveBeenCalledWith('inst-shared');
+    await env.shutdownPiEnvironment();
+  });
 });

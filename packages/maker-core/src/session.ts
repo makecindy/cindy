@@ -61,6 +61,7 @@ import type { ContextUsageData } from './types/context-usage.js';
 import type { PiRuntimeCapabilityManifest } from './types/pi-runtime-capabilities.js';
 import type {
   AgentMcpServerToolsReport,
+  AgentMcpSyncResult,
   AgentSessionHandle,
   PiModelSwitchPreview,
   AgentSessionTeardownOptions,
@@ -138,6 +139,7 @@ export type SessionStartupPreferences = Readonly<Pick<StartSessionOptions,
 
 export interface SessionOptions {
   beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  onMcpRequiresRecycle?: (session: Session) => void;
   hostStartupPreferences?: SessionStartupPreferences;
   id: string;
   sessionInstanceId?: string;
@@ -506,9 +508,16 @@ export class Session {
   private readonly asyncUserQuestions: AsyncUserQuestions;
 
   private readonly beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  private readonly onMcpRequiresRecycle?: (session: Session) => void;
+  private pendingMcpSyncGeneration: number | null = null;
+  private appliedMcpSyncGeneration = 0;
+  private mcpSyncInFlight = false;
+  private mcpSyncChain: Promise<void> = Promise.resolve();
+  private lastMcpSyncResult: AgentMcpSyncResult = { status: 'unchanged' };
 
   constructor(opts: SessionOptions) {
     this.beforeTurn = opts.beforeTurn;
+    this.onMcpRequiresRecycle = opts.onMcpRequiresRecycle;
     this.hostStartupPreferences = opts.hostStartupPreferences
       ? Object.freeze({ ...opts.hostStartupPreferences }) : undefined;
     this.id = opts.id;
@@ -918,6 +927,40 @@ export class Session {
       const cancelledBeforePreparation = finishCancelledBeforeDispatch();
       if (cancelledBeforePreparation !== null) return cancelledBeforePreparation;
       if (afterTurnReserved) await afterTurnReserved();
+      if (
+        this.pendingMcpSyncGeneration !== null
+        && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
+      ) {
+        const targetGeneration = this.pendingMcpSyncGeneration;
+        let syncResult: AgentMcpSyncResult;
+        try {
+          syncResult = this.handle.syncMcpServers
+            ? await this.handle.syncMcpServers({ signal: reservation.abortController.signal })
+            : (this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' });
+        } catch (error) {
+          const cancelled = finishCancelledBeforeDispatch();
+          if (cancelled !== null) return cancelled;
+          this.logger.warn('pre-turn MCP hot-mount sync failed; continuing with existing tools', {
+            generation: targetGeneration,
+            error: String(error),
+          });
+          syncResult = { status: 'unsupported' };
+        }
+        this.appliedMcpSyncGeneration = Math.max(this.appliedMcpSyncGeneration, targetGeneration);
+        if (this.pendingMcpSyncGeneration !== null && this.pendingMcpSyncGeneration <= this.appliedMcpSyncGeneration) {
+          this.pendingMcpSyncGeneration = null;
+        }
+        this.lastMcpSyncResult = syncResult;
+        const cancelledAfterMcpSync = finishCancelledBeforeDispatch();
+        if (cancelledAfterMcpSync !== null) return cancelledAfterMcpSync;
+        if (syncResult.status === 'requires-recycle' && this.canResumeAfterClose()) {
+          this.onMcpRequiresRecycle?.(this);
+          throw createSessionUnavailableError(
+            'SESSION_CLOSING',
+            `Session ${this.id} is recycling to apply updated MCP configuration`,
+          );
+        }
+      }
       if (this.beforeTurn) {
         try {
           await this.beforeTurn(this, reservation.abortController.signal);
@@ -1487,12 +1530,109 @@ export class Session {
   }
 
   private finishRetirementIfSettled(): void {
-    if (this.terminationStarted || !this.retirementRequested || this.hasUnsettledTurn()
-      || this.sendReservation !== null || this.hostTurnLeases.size > 0
-      || this.retirementContinuationGeneration === this.turnGeneration) return;
-    void this.close().catch((error) => {
-      this.logger.warn('runtime retirement close failed', { error: String(error) });
+    if (this.terminationStarted) return;
+    if (this.retirementRequested) {
+      if (this.hasUnsettledTurn()
+        || this.sendReservation !== null || this.hostTurnLeases.size > 0
+        || this.retirementContinuationGeneration === this.turnGeneration) return;
+      void this.close().catch((error) => {
+        this.logger.warn('runtime retirement close failed', { error: String(error) });
+      });
+      return;
+    }
+    this.flushPendingMcpSyncIfSettled();
+  }
+
+  private isSettledForMcpSync(): boolean {
+    return this.status === 'active'
+      && !this.terminationStarted
+      && !this.closePromise
+      && !this.retirementRequested
+      && !this.isTurnRunning()
+      && !this.hasUnsettledTurn()
+      && this.sendReservation === null
+      && this.hostTurnLeases.size === 0
+      && this.retirementContinuationGeneration !== this.turnGeneration
+      && !this.hasPendingHostOperation();
+  }
+
+  private flushPendingMcpSyncIfSettled(): void {
+    if (
+      this.mcpSyncInFlight
+      || this.pendingMcpSyncGeneration === null
+      || this.pendingMcpSyncGeneration <= this.appliedMcpSyncGeneration
+      || !this.isSettledForMcpSync()
+    ) return;
+    const generation = this.pendingMcpSyncGeneration;
+    void this.syncMcpServers(generation, { autoRecycle: true }).catch((error) => {
+      this.logger.warn('deferred MCP hot-mount sync failed', {
+        generation,
+        error: String(error),
+      });
     });
+  }
+
+  async syncMcpServers(
+    generation: number,
+    opts?: { signal?: AbortSignal; autoRecycle?: boolean },
+  ): Promise<AgentMcpSyncResult | { status: 'deferred' }> {
+    if (this.status !== 'active' || this.terminationStarted || this.closePromise || this.retirementRequested) {
+      return { status: 'unsupported' };
+    }
+    this.pendingMcpSyncGeneration = Math.max(this.pendingMcpSyncGeneration ?? 0, generation);
+    if (this.mcpSyncInFlight) {
+      await this.mcpSyncChain;
+      if (this.appliedMcpSyncGeneration >= generation) return this.lastMcpSyncResult;
+      if (this.status !== 'active' || this.terminationStarted || this.closePromise || this.retirementRequested) {
+        return { status: 'unsupported' };
+      }
+    }
+    if (!this.isSettledForMcpSync()) {
+      return { status: 'deferred' };
+    }
+    const releaseLease = this.acquireTurnLease();
+    this.mcpSyncInFlight = true;
+    let resolveChain!: () => void;
+    this.mcpSyncChain = new Promise<void>((resolve) => {
+      resolveChain = resolve;
+    });
+    let result: AgentMcpSyncResult = { status: 'unchanged' };
+    try {
+      while (
+        this.pendingMcpSyncGeneration !== null
+        && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
+        && this.status === 'active'
+        && !this.terminationStarted
+        && !this.retirementRequested
+      ) {
+        const target = this.pendingMcpSyncGeneration;
+        try {
+          result = this.handle.syncMcpServers
+            ? await this.handle.syncMcpServers(opts?.signal ? { signal: opts.signal } : undefined)
+            : (this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' });
+        } catch (error) {
+          this.logger.warn('MCP hot-mount sync threw', {
+            generation: target,
+            error: String(error),
+          });
+          result = this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+        }
+        this.appliedMcpSyncGeneration = Math.max(this.appliedMcpSyncGeneration, target);
+        this.lastMcpSyncResult = result;
+        if (this.pendingMcpSyncGeneration !== null && this.pendingMcpSyncGeneration <= this.appliedMcpSyncGeneration) {
+          this.pendingMcpSyncGeneration = null;
+        }
+        if (result.status === 'requires-recycle') break;
+      }
+      if (result.status === 'requires-recycle' && opts?.autoRecycle && this.canResumeAfterClose()) {
+        this.onMcpRequiresRecycle?.(this);
+      }
+      return result;
+    } finally {
+      this.mcpSyncInFlight = false;
+      resolveChain();
+      releaseLease();
+    }
   }
 
   closeIfIdle(): Promise<boolean> {

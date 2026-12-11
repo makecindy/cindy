@@ -67,6 +67,7 @@ function providersChanged(providers: McpProvider[]): boolean {
       || (provider instanceof CustomMcpProvider && provider !== providers[index])));
 }
 const generations = new Set<StartedPiBridge>();
+const activeInstanceTokens = new WeakMap<CodexHttpBridge, Map<string, symbol>>();
 let environmentShuttingDown = false;
 const PI_BRIDGE_SESSION_KEY = randomBytes(32);
 const REMOTE_MCP_STARTUP_TIMEOUT_MS = 10_000;
@@ -130,7 +131,12 @@ async function getPiExtraSpawnConfig(
   const observedShutdownEpoch = shutdownEpoch;
   await ports.ensureMcpProvidersReady?.();
   if (environmentShuttingDown || observedShutdownEpoch !== shutdownEpoch) return null;
-  const vendorOptions = sessionCtx ? (sessionCtx.vendorOptions ??= {}) : {};
+  const previewOnly = sessionCtx?.previewOnly === true;
+  const vendorOptions = previewOnly
+    ? { ...(sessionCtx?.vendorOptions ?? {}) }
+    : sessionCtx
+      ? (sessionCtx.vendorOptions ??= {})
+      : {};
   vendorOptions[RUNTIME_MCP_NAMES_KEY] = [];
   const started = await ensureBridge(providers, logger);
   if (!started) return null;
@@ -249,6 +255,28 @@ async function getPiExtraSpawnConfig(
     };
   }
 
+  const sessionToken = createHmac('sha256', PI_BRIDGE_SESSION_KEY).update(sessionId).digest('hex');
+  if (previewOnly) {
+    const servers = capabilityGated([
+      ...serverNames.map((name) => ({
+        name,
+        ...(serverDisplayNames[name] ? { displayName: serverDisplayNames[name] } : {}),
+        url: withMcpRouteIdentity(bridge.url(name), {
+          sessionId,
+          sessionInstanceId: sessionCtx?.sessionInstanceId,
+        }),
+      })),
+      ...cloneRemoteServers(remoteServers),
+    ]);
+    return {
+      mcpBridge: {
+        ...buildSessionBridge(servers),
+        token: sessionToken,
+      },
+      mcpEnv: selectMcpEnvForServers(servers, mcpEnv),
+      disposeSessionCtx: disposeLease,
+    };
+  }
   vendorOptions[CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY] = disabledPluginIds;
   if (allowedPluginIds) {
     vendorOptions[CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY] = allowedPluginIds;
@@ -264,17 +292,37 @@ async function getPiExtraSpawnConfig(
     mcpCallerKind: sessionCtx?.mcpCallerKind ?? 'unknown',
     mcpCallerAttested: sessionCtx?.mcpCallerAttested === true,
   };
+  let instanceTokens = activeInstanceTokens.get(bridge);
+  if (!instanceTokens) {
+    instanceTokens = new Map<string, symbol>();
+    activeInstanceTokens.set(bridge, instanceTokens);
+  }
+  const instanceRegistrationToken = sessionCtx?.sessionInstanceId ? Symbol('pi-instance') : undefined;
+  if (sessionCtx?.sessionInstanceId && instanceRegistrationToken) {
+    instanceTokens.set(sessionCtx.sessionInstanceId, instanceRegistrationToken);
+  }
+  const closeOwnedSessionInstance = (): void => {
+    if (!sessionCtx?.sessionInstanceId || !instanceRegistrationToken) return;
+    if (instanceTokens!.get(sessionCtx.sessionInstanceId) !== instanceRegistrationToken) return;
+    instanceTokens!.delete(sessionCtx.sessionInstanceId);
+    bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
+  };
   try {
     bridge.registerSessionCtx(sessionId, liziCtx);
   } catch (error) {
+    if (sessionCtx?.sessionInstanceId && instanceTokens.get(sessionCtx.sessionInstanceId) === instanceRegistrationToken) {
+      instanceTokens.delete(sessionCtx.sessionInstanceId);
+    }
     disposeLease();
     throw error;
   }
-  const sessionToken = createHmac('sha256', PI_BRIDGE_SESSION_KEY).update(sessionId).digest('hex');
   let tokenGeneration: number | undefined;
   try {
     tokenGeneration = bridge.registerSessionToken(sessionId, sessionToken);
   } catch (error) {
+    if (sessionCtx?.sessionInstanceId && instanceTokens.get(sessionCtx.sessionInstanceId) === instanceRegistrationToken) {
+      instanceTokens.delete(sessionCtx.sessionInstanceId);
+    }
     bridge.unregisterSessionCtx(sessionId, liziCtx);
     disposeLease();
     throw error;
@@ -310,9 +358,7 @@ async function getPiExtraSpawnConfig(
           receiptRecorder?.dispose();
         } finally {
           try {
-            if (sessionCtx?.sessionInstanceId) {
-              bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
-            }
+            closeOwnedSessionInstance();
           } finally {
             try {
               bridge.unregisterSessionCtx(sessionId, liziCtx);
@@ -330,7 +376,7 @@ async function getPiExtraSpawnConfig(
         ? {
             closeSessionInstance: () => {
               receiptRecorder?.clear();
-              bridge.closeSessionInstance(sessionCtx.sessionInstanceId!);
+              closeOwnedSessionInstance();
             },
           }
         : {}),
@@ -338,6 +384,9 @@ async function getPiExtraSpawnConfig(
     };
   } catch (err) {
     receiptRecorder?.dispose();
+    if (sessionCtx?.sessionInstanceId && instanceTokens.get(sessionCtx.sessionInstanceId) === instanceRegistrationToken) {
+      instanceTokens.delete(sessionCtx.sessionInstanceId);
+    }
     bridge.unregisterSessionCtx(sessionId, liziCtx);
     bridge.unregisterSessionToken(sessionId, sessionToken, tokenGeneration);
     disposeLease();
