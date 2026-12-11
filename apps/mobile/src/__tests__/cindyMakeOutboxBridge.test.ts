@@ -48,10 +48,12 @@ function harness(sessions: Array<{ id: string; source?: string; deviceLinkDevice
 }
 
 describe('Cindy Make outbox bridge guards', () => {
-  it('continues only the tapped message in background and releases the connection on receipt or timeout', async () => {
+  it.each([undefined, { collectionId: 'teammates', kind: 'bot', id: 'writer' }])(
+    'continues only the tapped message in background and releases the connection on receipt or timeout (resource=%j)', async (resourceRef) => {
     vi.useFakeTimers();
     try {
-      const { record, callbacks, owner } = harness([]);
+      const { record: original, callbacks, owner } = harness([]);
+      const record = { ...original, resourceRef };
       const release = vi.fn();
       expect(isPendingPlainText(record)).toBe(true);
       expect(isPendingPlainText({ ...record, item: {
@@ -62,6 +64,7 @@ describe('Cindy Make outbox bridge guards', () => {
       owner.foreground = false;
       expect(callbacks.canRun(record)).toBe(true);
       expect(callbacks.canRun({ ...record, accountId: 'other' })).toBe(false);
+      expect(callbacks.canRun({ ...record, item: { ...record.item, clientId: 'untapped' } })).toBe(false);
       expect(callbacks.canRun({ ...record, cancelRequested: true })).toBe(false);
       endOutboxBackgroundSend(record);
       expect(release).toHaveBeenCalledTimes(1);

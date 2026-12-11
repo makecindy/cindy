@@ -793,9 +793,17 @@ describe('password fields', () => {
       expect(dispatch).toHaveBeenCalledTimes(observe ? 2 : 1);
       expect(await h.call('type_text', { pid: 1, window_id: 2, element_token: 'w:0', text: 'someone@example.test' }))
         .toMatchObject({ ok: true });
+      expect(await h.call('hotkey', { pid: 1, window_id: 2, keys: ['cmd', 'v'] })).toMatchObject({ ok: true });
       focusedSecure = true;
       expect(await h.call('type_text', { pid: 1, text: 'synthetic' })).toMatchObject({ errorCode: 'SECURE_FIELD' });
       expect(isSecureTarget).toHaveBeenLastCalledWith({ pid: 1 });
+      for (const paste of [
+        ['hotkey', { keys: ['cmd', 'v'] }], ['hotkey', { keys: ['Control', 'V'] }], ['hotkey', { keys: ['shift', 'insert'] }],
+        ['press_key', { key: 'v', modifiers: ['command'] }],
+      ] as const) {
+        expect(await h.call(paste[0], { pid: 1, window_id: 2, ...paste[1] })).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      }
+      expect(await h.call('hotkey', { pid: 1, window_id: 2, keys: ['cmd', 'c'] })).toMatchObject({ ok: true });
     } finally {
       await h.cleanup();
     }
@@ -840,6 +848,10 @@ describe('password fields', () => {
         errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
       });
       expect(await hostGuard.call('press_key', { pid: 1, key: 's' })).toMatchObject({
+        ok: false,
+        errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
+      });
+      expect(await hostGuard.call('hotkey', { pid: 1, keys: ['cmd', 'v'] })).toMatchObject({
         ok: false,
         errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
       });

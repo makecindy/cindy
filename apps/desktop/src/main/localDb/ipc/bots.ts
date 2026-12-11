@@ -114,8 +114,8 @@ import { SUPPORTED_LOCALES, type SupportedLocale } from '../../../shared/locale.
 import { normalizeBotWelcomeContext, type BotWelcomeContext } from '../../../shared/botWelcomeContext';
 import { broadcastBotRemoteResourceChanged } from '../../maker-ipc/botRemoteResourceInvalidation.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
-import { privateBotWorkspace, readTeammateProjectMode } from '../../maker-ipc/botWorkspaceRuntime.js';
-import { resolveMemoryScopeKey } from '@cindy/maker-core';
+import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
+import { readBotMemoryOwner } from '../../maker-ipc/botMemoryOwnerCore.js';
 
 const log = createLogger('bots');
 
@@ -155,18 +155,8 @@ export function getBotMemoryService(): ReturnType<typeof createBotMemoryService>
     },
     async readBot(botId) {
       const owner = captureBotOperationOwner();
-      const [row] = await getDbClient()
-        .drizzle.select({ status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId })
-        .from(botProfiles)
-        .where(eq(botProfiles.id, botId))
-        .limit(1);
-      owner.assertCurrent();
-      if (!row || row.status === 'deleting') return null;
-      const scopeKey = await readTeammateProjectMode(botId)
-        ? await resolveMemoryScopeKey(path.join(botProfileDir(owner.userDataDir, botId), 'workspace'))
-        : undefined;
-      owner.assertCurrent();
-      return { canonicalSessionId: row.canonicalSessionId, assertCurrent: owner.assertCurrent, ...(scopeKey ? { scopeKey } : {}) };
+      return readBotMemoryOwner(botId, getDbClient(), owner.assertCurrent,
+        () => path.join(botProfileDir(owner.userDataDir, botId), 'workspace'));
     },
     requestRefresh: (sessionId) => requestBotRuntimeEpochRefresh(sessionId, 'resource'),
   });

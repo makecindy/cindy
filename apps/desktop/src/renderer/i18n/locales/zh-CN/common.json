@@ -15115,6 +15115,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」无法接收技能「{{slug}}」，正文为 {{bodyBytes, number}} 字节，超过 64 KB。「{{name}}」仍在原电脑上运行。请先更新那台电脑上的 Cindy，或选择另一台电脑。",
       "shadowTitle": "这个伙伴已在「{{device}}」上运行",
       "shadowHint": "这里保留着这台电脑的只读对话记录。请在主电脑上查看后续消息。",
+      "localRestorePendingTitle": "这个伙伴的本机恢复尚未完成",
+      "localRestorePendingHint": "这里保留着这台电脑的只读对话记录。点击右侧按钮继续在这台电脑恢复。",
       "openOnHome": "打开「{{device}}」上的伙伴",
       "runsOn": "在「{{device}}」上运行",
       "runsHere": "在这台电脑上运行",
@@ -23956,6 +23958,17 @@
       "team": "团队",
       "newHint": "新功能：一次编排多个成员，分到多台电脑"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "写给 Lead 的话",
+      "createTogether": "发送第一句话时，任务和团队一起创建",
+      "recheckTeam": "任务电脑已更换，请先核对团队成员的设置。",
+      "recheckMember": "请在任务电脑上核对这位成员的设置。",
+      "teamCount_other": "团队 · {{count}} 人",
+      "members": "已配置成员：{{names}}",
+      "sendAndEnable": "发送并开启协同",
+      "firstMessageSent": "第一句话已发给 Lead"
+    },
     "teamProgress": {
       "title": "团队创建进度",
       "summary": "已创建 {{created}} 位，共 {{total}} 位",
@@ -27180,6 +27193,8 @@
       "only": "现在只有它能用",
       "soonest": "所有来源的配额都用完了，它最早恢复",
       "soonestUntil": "所有来源的配额都用完了，它最早恢复（{{reset}}）",
+      "creditsFallback": "订阅配额都用完了，改用 credits 继续",
+      "creditsFallbackSource": "订阅配额都用完了，用 {{source}} 的 credits 继续",
       "standby": "这次没轮到",
       "standbyQuota": "还剩 {{left}}% 配额，{{reset}} 才重置，先留着",
       "off": "已在这个路由里停用",
@@ -27401,6 +27416,7 @@
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "sourceDisabled": "你在智能路由里关掉了 {{source}}，已自动换来源",
+      "sourceDisabledCredits": "你在智能路由里关掉了 {{source}}，已自动换来源，这次用的是 credits",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     },
