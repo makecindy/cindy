@@ -1168,6 +1168,7 @@ function translateInputCommand(
     __cindyRsbInputTranslationState?: {
       mousePress?: { button: unknown; moved: boolean; x: number; y: number } | null;
       keyObservers?: Map<string, Promise<{ observed: boolean; defaultPrevented: boolean }>>;
+      keyObserverTargets?: Map<string, Element>;
     };
   };
   const state = (stateRoot.__cindyRsbInputTranslationState ??= {});
@@ -1278,16 +1279,23 @@ function translateInputCommand(
           composed: init.composed,
         });
   };
-  const insertText = (element: Element | null, text: string, inputType = 'insertText'): void => {
+  const insertText = (
+    element: Element | null,
+    text: string,
+    inputType = 'insertText',
+    beforeInputDispatched = false,
+  ): void => {
     if (!element) throw new Error('no editable element is focused');
-    const beforeInput = createInputEvent(element, 'beforeinput', {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      data: text,
-      inputType,
-    });
-    if (!element.dispatchEvent(beforeInput)) return;
+    if (!beforeInputDispatched) {
+      const beforeInput = createInputEvent(element, 'beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        data: text,
+        inputType,
+      });
+      if (!element.dispatchEvent(beforeInput)) return;
+    }
     if (isDirectTextControl(element)) {
       const start = element.selectionStart ?? element.value.length;
       const end = element.selectionEnd ?? element.value.length;
@@ -1384,6 +1392,10 @@ function translateInputCommand(
     const targetDoc = target.ownerDocument;
     const view = eventWindow(target);
     if (commandName === 'selectAll') {
+      requireTicket(target);
+      if (deepestActiveElement(target.ownerDocument) !== target) {
+        throw new Error('page changed the action target before input was dispatched');
+      }
       if (targetDoc.execCommand?.('selectAll')) return;
       const activeEditable = editableElement();
       if (
@@ -1439,20 +1451,43 @@ function translateInputCommand(
         }
         if (!target.dispatchEvent(pasteEvent)) return;
         if (pasteText.length === 0) return;
+        if (
+          (target instanceof view.HTMLInputElement || target instanceof view.HTMLTextAreaElement) &&
+          (target.readOnly || target.disabled)
+        ) return;
+        requireTicket(target);
+        if (deepestActiveElement(target.ownerDocument) !== target) {
+          throw new Error('page changed the action target before input was dispatched');
+        }
+        const beforeInput = createInputEvent(target, 'beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          data: pasteText,
+          inputType: 'insertFromPaste',
+        });
+        if (!target.dispatchEvent(beforeInput)) return;
+        requireTicket(target);
+        if (deepestActiveElement(target.ownerDocument) !== target) {
+          throw new Error('page changed the action target before input was dispatched');
+        }
         if (typeof targetDoc.execCommand === 'function') {
           targetDoc.execCommand('insertText', false, pasteText);
           return;
         }
-        const activeEditable = editableElement();
+        const activeEditable = target;
         if (
           activeEditable &&
-          !(
+          (isDirectTextControl(activeEditable) ||
+            isValueTextControl(activeEditable) ||
+            isContentEditable(activeEditable))
+        ) {
+          if (
             (activeEditable instanceof view.HTMLInputElement ||
               activeEditable instanceof view.HTMLTextAreaElement) &&
             (activeEditable.readOnly || activeEditable.disabled)
-          )
-        ) {
-          insertText(activeEditable, pasteText, 'insertFromPaste');
+          ) return;
+          insertText(activeEditable, pasteText, 'insertFromPaste', true);
         }
         return;
       }
@@ -1479,6 +1514,7 @@ function translateInputCommand(
     const expectedLower = expectedKey.toLowerCase();
     const expectedCode = `Key${expectedKey.toUpperCase()}`;
     const observers = (state.keyObservers ??= new Map());
+    const observerTargets = (state.keyObserverTargets ??= new Map());
     let resolveObserver!: (value: { observed: boolean; defaultPrevented: boolean }) => void;
     const pending = new Promise<{ observed: boolean; defaultPrevented: boolean }>((resolve) => {
       resolveObserver = resolve;
@@ -1497,6 +1533,7 @@ function translateInputCommand(
       globalThis.setTimeout(() => {
         if (observers.get(observeKeyId) === pending) {
           observers.delete(observeKeyId);
+          if (!value.observed) observerTargets.delete(observeKeyId);
         }
       }, 1_000);
     };
@@ -1523,6 +1560,7 @@ function translateInputCommand(
       settle({ observed: false, defaultPrevented: false });
     }, 200);
     observers.set(observeKeyId, pending);
+    observerTargets.set(observeKeyId, target);
     targetWin.addEventListener('keydown', onKeyDown, true);
   };
   const translateKey = (): TranslatedInputResult | Promise<TranslatedInputResult> => {
@@ -1533,9 +1571,17 @@ function translateInputCommand(
       const pending = state.keyObservers?.get(observeKeyId);
       state.keyObservers?.delete(observeKeyId);
       if (!pending) return { ok: true, observed: false, defaultPrevented: false };
-      return pending.then((result) => ({ ok: true, ...result }));
+      return pending.then((result) => {
+        if (!result.observed) state.keyObserverTargets?.delete(observeKeyId);
+        return { ok: true, ...result };
+      });
     }
-    const target = deepestActiveElement(document) ?? document.body ?? document.documentElement;
+    const observeKeyId = typeof params.observeKeyId === 'string' ? params.observeKeyId : undefined;
+    const target =
+      (observeKeyId ? state.keyObserverTargets?.get(observeKeyId) : undefined) ??
+      deepestActiveElement(document) ??
+      document.body ??
+      document.documentElement;
     requireTicket(target);
     if (type === 'validate') {
       if (typeof params.observeKeyId === 'string') {
@@ -1545,11 +1591,15 @@ function translateInputCommand(
     }
     if (type === 'editCommand') {
       const commandName = stringParam(params.command, 'command');
-      runEditCommand(
-        target,
-        commandName,
-        typeof params.pasteText === 'string' ? params.pasteText : undefined,
-      );
+      try {
+        runEditCommand(
+          target,
+          commandName,
+          typeof params.pasteText === 'string' ? params.pasteText : undefined,
+        );
+      } finally {
+        if (observeKeyId) state.keyObserverTargets?.delete(observeKeyId);
+      }
       return { ok: true };
     }
     const code = keyCode(key);
@@ -1839,6 +1889,7 @@ async function dispatchKey(
               key,
               command: macEditCommand,
               ...(typeof pasteText === 'string' ? { pasteText } : {}),
+              observeKeyId,
             },
             targetTicket,
           );

@@ -494,7 +494,7 @@ describe('native key validation through the actual page translator', () => {
       );
       expect(execCommand).toHaveBeenCalledWith('insertText', false, 'injected');
       expect(editableInput.value).toBe('original');
-      expect(beforeInputEvents).toEqual([]);
+      expect(beforeInputEvents).toEqual(['insertFromPaste']);
     } finally {
       automation.dispose();
       if (originalExecCommand === undefined) {
@@ -507,6 +507,52 @@ describe('native key validation through the actual page translator', () => {
       }
       readOnlyInput.remove();
       editableInput.remove();
+    }
+  });
+
+  it('rejects paste when the page moves focus after the paste event', async () => {
+    const primary = document.createElement('textarea');
+    primary.value = 'primary';
+    const decoy = document.createElement('textarea');
+    decoy.value = 'decoy';
+    document.body.append(primary, decoy);
+    primary.focus();
+    primary.addEventListener('paste', () => {
+      decoy.focus();
+    });
+
+    const readClipboardText = vi.fn(() => 'injected');
+    const executeJavaScript = vi.fn(async (source: string) => window.eval(source));
+    const nativeKeyDispatch = vi.fn(
+      async (type: 'keyDown' | 'keyUp' | 'char', keyCode: string, modifiers: string[]) => {
+        const active = document.activeElement;
+        if (active) dispatchSyntheticNativeKey(active, type, keyCode, modifiers);
+      },
+    );
+    const wc = {
+      executeJavaScript,
+      debugger: { isAttached: () => true, sendCommand: vi.fn() },
+    } as unknown as WebContents;
+    const automation = new RsbWebviewAutomation({ warn: vi.fn() });
+    try {
+      await expect(
+        automation.act(
+          'anonymous-tab',
+          wc,
+          { kind: 'press', key: 'Meta+V' },
+          { nativeKeyDispatch, platform: 'darwin', readClipboardText },
+        ),
+      ).rejects.toThrow('page changed the action target before input was dispatched');
+      expect(primary.value).toBe('primary');
+      expect(decoy.value).toBe('decoy');
+      expect(nativeKeyDispatch.mock.calls).toEqual([
+        ['keyDown', 'V', ['meta']],
+        ['keyUp', 'V', ['meta']],
+      ]);
+    } finally {
+      automation.dispose();
+      primary.remove();
+      decoy.remove();
     }
   });
 
