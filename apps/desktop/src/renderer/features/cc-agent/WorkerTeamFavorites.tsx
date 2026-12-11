@@ -374,7 +374,21 @@ export function useWorkerTeamFavorites({
         setFailure(result.reason);
         return false;
       }
-      if (discardDraft) {
+      if (result.value) {
+        const nextRevision = result.value.revision;
+        updateMemory((memory) => {
+          const selection = memory.selection;
+          const parked = memory.favoriteDrafts?.get(id);
+          const activeMatches = selection?.favoriteId === id && selection.revision === revision;
+          if (!activeMatches && parked?.revision !== revision) return memory;
+          return {
+            ...memory,
+            selection: activeMatches ? { ...selection, revision: nextRevision } : selection,
+            favoriteDrafts: parked?.revision === revision
+              ? new Map(memory.favoriteDrafts).set(id, { ...parked, revision: nextRevision }) : memory.favoriteDrafts,
+          };
+        });
+      } else if (discardDraft) {
         if (activeId === id) updateMembers(() => []);
         updateMemory((memory) => ({
           ...memory,
