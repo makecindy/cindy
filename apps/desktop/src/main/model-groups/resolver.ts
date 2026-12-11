@@ -594,7 +594,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        ...(candidate.allowCredits === true && !payAsYouGo && !agentDeviceId && !sshHostId
+        ...(!payAsYouGo && !agentDeviceId && !sshHostId
           && (subscriptionQuota?.credits === true || accountFact?.credits === true)
           ? { credits: true as const }
           : {}),

@@ -1435,14 +1435,42 @@ describe('subscription accounts that can go on with credits', () => {
     expect(soonest.trace[1]).toMatchObject({ state: 'picked', why: 'soonest' });
   });
 
-  it('treats credits without an opt-in like any other subscription in the original recovery order', () => {
-    const legacy = { ...acct('spent'), allowCredits: undefined };
-    const route = creditRoute('order', [legacy, acct('plain'), acct('later')]);
+  it('skips an unapproved credits source in the recovery order even if it resets first', () => {
+    const candidates = [acct('spent'), acct('plain'), acct('later')];
+    const route = creditRoute('order', [{ ...candidates[0], allowCredits: undefined }, ...candidates.slice(1)]);
     const facts = [spent(1), fact([week(100, 2)]), fact([week(100, 3)])];
     const result = pickModelGroupCandidate(route, facts, { now: NOW });
-    expect(result.index).toBe(0);
-    expect(result.trace[0]).toMatchObject({ state: 'picked', why: 'soonest' });
-    expect(pickModelGroupCandidate(route, [fact([week(100, 1)]), ...facts.slice(1)], { now: NOW })).toEqual(result);
+    expect(result.index).toBe(1);
+    expect(result.trace[0]).toMatchObject({ state: 'skipped', why: 'limited', limitedUntilMs: NOW + HOUR });
+    expect(result.trace[1]).toMatchObject({ state: 'picked', why: 'soonest' });
+
+    const optedIn = pickModelGroupCandidate(creditRoute('order', candidates), facts, { now: NOW });
+    expect(optedIn.index).toBe(0);
+    expect(optedIn.trace[0]).toMatchObject({ state: 'picked', why: 'creditsFallback' });
+
+    const withoutCredits = pickModelGroupCandidate(route, [fact([week(100, 1)]), ...facts.slice(1)], { now: NOW });
+    expect(withoutCredits.index).toBe(0);
+    expect(withoutCredits.trace[0]).toMatchObject({ state: 'picked', why: 'soonest' });
+  });
+
+  it('skips an unapproved credits member of a combined source in the recovery order', () => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'order' as const };
+    const route = creditRoute('order', [
+      { ...acct('spent'), allowCredits: undefined, via },
+      { ...acct('plain'), allowCredits: undefined, via },
+      { ...acct('later'), allowCredits: undefined },
+    ]);
+    const result = pickModelGroupCandidate(route, [spent(1), fact([week(100, 2)]), fact([week(100, 3)])], { now: NOW });
+    expect(result.index).toBe(1);
+    expect(result.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
+    expect(result.trace[1]).toMatchObject({ state: 'picked', why: 'soonest' });
+  });
+
+  it('returns no pick when every exhausted source has unapproved credits', () => {
+    const route = creditRoute('order', [{ ...acct('spent'), allowCredits: undefined }]);
+    const result = pickModelGroupCandidate(route, [spent(1)], { now: NOW });
+    expect(result.index).toBeNull();
+    expect(result.trace).toMatchObject([{ state: 'skipped', why: 'limited', limitedUntilMs: NOW + HOUR }]);
   });
 
   it('keeps a pay-as-you-go key set as fallback ahead of credits', () => {

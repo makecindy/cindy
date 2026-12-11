@@ -40,11 +40,11 @@ export default {
         .evaluate(node => getComputedStyle(node).opacity);
       assert.equal(await titleOpacity(first), '0.6');
       assert.equal(await titleOpacity(second), '1');
-      await ui.capture('credits-opt-in');
       const previewButton = page.locator('[data-settings-search-action="Previews which source a route would pick; changes no setting"]');
       const preview = page.getByTestId('model-group-preview');
       await previewButton.click();
       await preview.getByText(await ui.t('modelGroups.why.creditsFallbackSource', { source: 'OpenAI · account-b@example.com' })).waitFor();
+      await ui.capture('credits-authorized');
       const initialRouting = await page.evaluate(async () => ({
         retry: window.inspectCreditsRouting(),
         disabled: await window.inspectTurnRouting('disabled'),
@@ -57,21 +57,23 @@ export default {
       assert.equal(initialRouting.disabled.usesCredits, true);
       await secondBox.uncheck();
       await previewButton.click();
-      await preview.locator('[data-model-group-trace="picked"]').filter({ hasText: 'account-a@example.com' }).waitFor();
+      await preview.getByText(await ui.t('modelGroups.settings.try.unavailable')).waitFor();
+      assert.equal(await preview.locator('[data-model-group-trace="picked"]').count(), 0);
+      assert.equal(await preview.locator('[data-model-group-trace="skipped"]').count(), 4);
       const routing = await page.evaluate(async () => ({
         retry: window.inspectCreditsRouting(),
         disabled: await window.inspectTurnRouting('disabled'),
         unavailable: await window.inspectTurnRouting('unavailable'),
         ready: await window.inspectTurnRouting('ready'),
       }));
-      assert.equal(routing.retry.selected.accountId, 'default');
+      assert.equal(routing.retry.selected.providerId, 'byok-1');
       assert.equal(routing.retry.selected.why, 'soonest');
       assert.deepEqual(routing.disabled, { action: 'keep', reason: 'no-alternative' });
       assert.deepEqual(routing.unavailable, { action: 'keep', reason: 'no-alternative' });
       assert.equal(routing.ready.action, 'switch');
       assert.equal(routing.ready.cause, 'preflight-unavailable');
       assert.equal(routing.ready.target.accountId, 'second');
-      await ui.capture('credits-recovery');
+      await ui.capture('credits-not-authorized');
       return;
     }
     if (ui.case === 'source-tasks') {

@@ -510,11 +510,13 @@ test('Host smart routing always reads subscription quota and uses credits fallba
 
     h.groups.handlers.set({ routes: [{ ...route, candidates: candidates.filter(candidate => candidate.providerId === 'openai') }] });
     const fallback = await h.groups.handlers.resolve(req);
-    assert.equal(fallback.outcome, 'routed');
+    assert.equal(fallback.outcome, allowCredits ? 'routed' : 'unavailable');
     if (fallback.outcome === 'routed') {
       assert.equal(fallback.route.providerId, 'openai');
-      assert.equal(fallback.why, allowCredits ? 'creditsFallback' : 'only');
+      assert.equal(fallback.why, 'creditsFallback');
       assert.equal(fallback.trace.find(entry => entry.state === 'picked')?.limitedUntilMs, primary.resetsAt * 1000);
+    } else {
+      assert.equal(fallback.trace.find(entry => entry.providerId === 'openai')?.why, 'limited');
     }
   }
 });

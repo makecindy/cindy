@@ -458,10 +458,13 @@ export function pickModelGroupCandidate(
   } else if (credited.length > 0) {
     ({ picked, weightStep } = pickAmong(credited));
     why = 'creditsFallback';
-  } else if (usable.length > 0) {
-    picked = usable.reduce((best, row) =>
-      (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
-    why = usable.length === 1 ? 'only' : 'soonest';
+  } else {
+    const recovering = usable.filter((row) => facts[row.index]?.credits !== true || row.candidate.allowCredits === true);
+    if (recovering.length > 0) {
+      picked = recovering.reduce((best, row) =>
+        (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
+      why = usable.length === 1 ? 'only' : 'soonest';
+    }
   }
 
   if (picked?.group && why === 'only' && (groupSize.get(picked.group) ?? 0) > 1) why = innerWhy.get(picked.group) ?? why;

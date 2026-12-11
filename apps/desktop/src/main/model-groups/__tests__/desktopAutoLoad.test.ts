@@ -260,8 +260,8 @@ it('goes on with credits that the local Codex usage shows once every source is o
   };
   const request = { selection: { type: 'route', id: route.id }, dryRun: true } as const;
 
-  setQuota([spent(sources[0], 86_400_000, 32_884.07), spent(sources[1], 3_600_000, 0)]);
-  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
+  setQuota([spent(sources[0], 3_600_000, 32_884.07), spent(sources[1], 86_400_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
 
   host.route = { ...host.route, candidates: host.route.candidates.map(candidate =>
     candidate.providerId === sources[0] ? { ...candidate, allowCredits: true } : candidate) };
