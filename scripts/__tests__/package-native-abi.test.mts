@@ -511,7 +511,8 @@ test('ordinary Desktop startup stays on its original path without both packaged 
     }
   }
   const ordinaryStages = [
-    'initializeInstanceConfig', 'prepareCindyVersionStartup', 'configureUserDataDir',
+    'initializeInstanceConfig', 'prepareCindyVersionStartup', 'acquireStartupProfile',
+    'initLogger', 'configureUserDataDir',
     'configureGpuRenderingPolicy', 'dispatchCindyVersionStartup', 'beginDesktopDevInstance',
     'bootstrap-electron', 'bootstrapElectron', 'dispatch',
   ];
@@ -528,6 +529,41 @@ test('ordinary Desktop startup stays on its original path without both packaged 
   }
   visit(branch.elseStatement);
   assert.deepEqual(calls.filter(call => ordinaryStages.includes(call)), ordinaryStages);
+});
+
+test('packaged Windows taskbar relay exits before initializing ordinary Desktop startup', () => {
+  const file = path.join(repo, 'apps/desktop/src/main/index.ts');
+  const entry = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true);
+  const branch = entry.statements.find(ts.isIfStatement);
+  assert.ok(branch?.elseStatement && ts.isBlock(branch.elseStatement));
+  const startup = ts.transpileModule(branch.elseStatement.getText(entry), {
+    compilerOptions: { target: ts.ScriptTarget.ESNext },
+  }).outputText;
+  const flag = '--cindy-version-taskbar-activation';
+  const executable = 'C:/profile/cindy-versions/versions/id/Cindy.exe';
+  for (const [profile, ack, expected] of [['C:/profile', true, 42], ['C:/profile', false, 1], [null, false, 1]] as const) {
+    const finished = new Error('relay exited');
+    const sent: string[] = [];
+    assert.throws(() => runInNewContext(startup, {
+      app: { isPackaged: true },
+      process: { platform: 'win32', argv: [executable, flag], execPath: executable },
+      WINDOWS_PERSONAL_ACTIVATION_FLAG: flag,
+      WINDOWS_PERSONAL_ACTIVATION_ACK: 42,
+      DEEP_LINK_URL_PREFIX: 'cindy://',
+      loadPackagedWindowsShellNative: () => null,
+      resolveWindowsPersonalActivationProfile: () => profile,
+      forwardWindowsLaunchActivation: ({ lockScopeDir, argv }: { lockScopeDir: string; argv: string[] }) => {
+        assert.deepEqual([...argv], [executable]);
+        sent.push(lockScopeDir);
+        return ack;
+      },
+      exit: (code: number) => {
+        assert.equal(code, expected);
+        throw finished;
+      },
+    }), error => error === finished);
+    assert.deepEqual(sent, profile ? [profile] : []);
+  }
 });
 
 test('Desktop ABI runner prints the trace even if the smoke child is killed without output', { skip: process.platform === 'win32' && 'POSIX shell stands in for the packaged app' }, async () => {

@@ -1,0 +1,5 @@
+{
+  "extends": "../../apps/host/tsconfig.json",
+  "compilerOptions": { "types": ["node"], "rootDir": "../.." },
+  "include": ["*.mts", "../../apps/desktop/env.d.ts", "../../apps/desktop/src/main/types/md-raw.d.ts", "../../apps/desktop/src/renderer/vite-env.d.ts"]
+}

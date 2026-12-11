@@ -228,7 +228,39 @@ function resolveTaskbarRelayProfile(executableProfile: string, versionDir: strin
     throw versionError('unavailable');
   return recordedProfile;
 }
-export function prepareCindyVersionStartup(taskbarActivationRelay = false): void {
+function readPackagedPersonalVersion(taskbarActivationRelay = false): { id: string; profile: VersionProfile } | null {
+  if (!app.isPackaged) return null;
+  let directory = path.dirname(process.execPath);
+  for (let depth = 0; depth < 7; depth++, directory = path.dirname(directory)) {
+    const id = path.basename(directory);
+    if (
+      !VERSION_ID.test(id) ||
+      path.basename(path.dirname(directory)) !== 'versions' ||
+      path.basename(path.dirname(path.dirname(directory))) !== 'cindy-versions'
+    )
+      continue;
+    const executableProfile = path.dirname(path.dirname(path.dirname(directory)));
+    const profile = taskbarActivationRelay
+      ? resolveTaskbarRelayProfile(executableProfile, directory)
+      : executableProfile;
+    const item = readPersonalVersion(profile, id);
+    if (!sameVersionPath(path.join(directory, item.executable), process.execPath))
+      throw versionError('unavailable');
+    const profileIdentity = readOriginalVersion(profile)?.profile ?? item.profile;
+    assertProfile(profileIdentity);
+    return { id: item.id, profile: profileIdentity };
+  }
+  return null;
+}
+
+export function resolveWindowsPersonalActivationProfile(): string | null {
+  const personal = readPackagedPersonalVersion(true);
+  if (!personal) return null;
+  if (personal.profile.region !== CURRENT_CINDY_REGION) throw versionError('incompatible');
+  return personal.profile.userData;
+}
+
+export function prepareCindyVersionStartup(beforeClaim?: (profile: string) => void): void {
   const profilePath = argvValue(FLAGS.profile) ?? process.env.CINDY_VERSION_PROFILE;
   const id =
     argvValue(FLAGS.helper) ?? argvValue(FLAGS.request) ?? process.env.CINDY_VERSION_LAUNCH;
@@ -264,6 +296,7 @@ export function prepareCindyVersionStartup(taskbarActivationRelay = false): void
       if (!expectedApp || !sameVersionPath(app.getAppPath(), expectedApp))
         throw versionError('unavailable');
     }
+    beforeClaim?.(item.profile.userData);
     request = devRestart ? undefined : item;
     if (devRestart) applyProfile(item.profile);
     if (helper) {
@@ -276,29 +309,12 @@ export function prepareCindyVersionStartup(taskbarActivationRelay = false): void
       item.claimedPid = process.pid;
       writeVersionJson(versionRequestPath(profilePath, id), item);
     }
-  } else if (app.isPackaged) {
-    let directory = path.dirname(process.execPath);
-    for (let depth = 0; depth < 7; depth++, directory = path.dirname(directory)) {
-      const id = path.basename(directory);
-      if (
-        !VERSION_ID.test(id) ||
-        path.basename(path.dirname(directory)) !== 'versions' ||
-        path.basename(path.dirname(path.dirname(directory))) !== 'cindy-versions'
-      )
-        continue;
-      const executableProfile = path.dirname(path.dirname(path.dirname(directory)));
-      const profile = taskbarActivationRelay
-        ? resolveTaskbarRelayProfile(executableProfile, directory)
-        : executableProfile;
-      const item = readPersonalVersion(profile, id);
-      if (!sameVersionPath(path.join(directory, item.executable), process.execPath))
-        throw versionError('unavailable');
-      const profileIdentity = readOriginalVersion(profile)?.profile ?? item.profile;
-      assertProfile(profileIdentity);
-      currentId = item.id;
-      applyProfile(profileIdentity);
+  } else {
+    const personal = readPackagedPersonalVersion();
+    if (personal) {
+      currentId = personal.id;
+      applyProfile(personal.profile);
       setCindyPersonalRuntime(true);
-      break;
     }
   }
   if (request) applyProfile(request.profile);

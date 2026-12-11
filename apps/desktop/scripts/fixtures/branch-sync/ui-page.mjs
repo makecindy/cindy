@@ -27,6 +27,7 @@ export default {
     guide: {
       about: 'Inline 30-second visual guide for branches and worktrees',
     },
+    'cleanup-branches': { about: '20 local branches and no linked worktrees, from the reminder to direct cleanup' },
     'cleanup-urgent': {
       about: 'L2 severe clutter red dot on capsule, AI cleanup confirmation pane, and 7-day snooze',
     },
@@ -45,6 +46,21 @@ export default {
     });
     await trigger.waitFor();
     await ui.capture('capsule');
+
+    if (ui.case === 'cleanup-branches') {
+      await page.getByTestId('workspace-clutter-red-dot').waitFor();
+      await trigger.click();
+      const entry = page.getByTestId('workspace-cleanup-entry');
+      await entry.waitFor();
+      await ui.capture('branch-reminder');
+      await entry.click();
+      await page.getByText(await ui.t('newChat.workspaceCleanup.tabDirect'), { exact: true }).click();
+      const action = page.getByTestId('run-direct-cleanup-btn');
+      await action.waitFor();
+      assert.equal(await action.isDisabled(), true);
+      await ui.capture('direct-empty');
+      return;
+    }
 
     if (ui.case === 'cleanup-urgent') {
       await page.getByTestId('workspace-clutter-red-dot').waitFor();

@@ -24,6 +24,7 @@ import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { registerOfficialBoundTasks, registerScheduledOfficial } from '../../../desktop/src/main/hook-control/taskCards.ts';
+import { saveGroupRunDelivery } from '../../../desktop/src/main/scheduler-host/cindyGroupDeliveryStore.ts';
 import { deliveryFingerprint, readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
@@ -936,10 +937,14 @@ test('maker-schedule: list-runs carries the optional Feishu confirmation flag wi
   h.wrapOperations(base => ({
     ...base,
     'maker:schedule:list-runs': async (...args) => (await base['maker:schedule:list-runs'](...args))
-      .map(row => ({ ...row, feishuNeedsConfirmation: true })),
+      .map(row => ({ ...row, feishuNeedsConfirmation: true, groupNeedsConfirmation: true })),
   }));
   const runs = await h.invoke('maker:schedule:list-runs', created.id, 10);
   assert.equal(runs[0].feishuNeedsConfirmation, true);
+  assert.equal(runs[0].groupNeedsConfirmation, true);
+  const legacy = await h.invokeRaw('maker:schedule:list-runs', [created.id, 10]);
+  assert.equal(legacy.status, 200);
+  assert.equal(Object.hasOwn(legacy.body.result[0], 'groupNeedsConfirmation'), false);
   h.assertNoResultMismatch();
 });
 
@@ -954,10 +959,15 @@ test('maker-schedule: production Feishu storage reports CONFIRM as true and sent
   await saveRunDelivery('run-confirm', { text: 'CONFIRM', card: 'CONFIRM' }, () => {});
   await saveRunDelivery('run-sent', { text: 'sent', card: 'sent' }, () => {});
 
+  await saveGroupRunDelivery('run-confirm', { text: 'CONFIRM' }, () => {});
+  await saveGroupRunDelivery('run-sent', { text: 'sent' }, () => {});
   const runs = await production.runtime.localWriteOperations['maker:schedule:list-runs'](created.id, 10);
   const byId = new Map(runs.map(run => [run.id, run]));
   assert.equal(byId.get('run-confirm').feishuNeedsConfirmation, true);
   assert.equal(byId.get('run-sent').feishuNeedsConfirmation, false);
+  assert.equal(byId.get('run-confirm').groupNeedsConfirmation, true);
+  assert.equal(byId.get('run-confirm').status, 'success');
+  assert.equal(byId.get('run-sent').groupNeedsConfirmation, false);
 });
 
 test('maker-schedule: explicit undefined and null clear nullable fields over real HTTP', { timeout: TEST_TIMEOUT_MS }, async t => {

@@ -59,6 +59,10 @@ it('reads indexed thread pages through the detached sidebar preload', async () =
   bridge.invoke.mockClear().mockResolvedValueOnce(page);
   await expect(api.maker.chatServer.listThreads(input)).resolves.toBe(page);
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:listThreads', input);
+  const editInput = { groupId: 'group-1', messageId: 'm-1', text: 'edited', expectedRevision: 1, clientId: 'op-1' };
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true, revision: 2 });
+  await expect(api.maker.chatServer.editMessage(editInput)).resolves.toEqual({ ok: true, revision: 2 });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:editMessage', editInput);
 });
 
 it('lets the sidebar retry a shared model catalog without exposing share mutations', async () => {

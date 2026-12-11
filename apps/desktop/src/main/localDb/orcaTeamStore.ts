@@ -206,6 +206,7 @@ export async function getTeamByLeadSession(
     .select()
     .from(orcaTeams)
     .where(eq(orcaTeams.leadSessionId, leadSessionId))
+    .orderBy(desc(sql`${orcaTeams.status} = 'active'`), desc(orcaTeams.updatedAt), desc(orcaTeams.createdAt))
     .limit(1);
   return row ? teamToRecord(row) : null;
 }
@@ -490,54 +491,27 @@ export type OrcaWorkerIdentityUpdateResult =
   | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' };
 
 export async function updateWorkerIdentity(input: {
+  leadSessionId?: string;
   workerId: string;
   role: string;
   label: string | null;
   previousRole: string;
   previousLabel: string | null;
-}): Promise<OrcaWorkerIdentityUpdateResult> {
-  const db = getDbClient().drizzle;
-  const now = Date.now();
-  const [existing] = await db
-    .select({ id: orcaWorkers.id, sessionId: orcaWorkers.sessionId, teamId: orcaWorkers.teamId })
-    .from(orcaWorkers)
-    .where(eq(orcaWorkers.id, input.workerId))
-    .limit(1);
-  if (!existing) return { ok: false, errorCode: 'NOT_FOUND' };
-
-  if (input.label !== null) {
-    await db
-      .update(orcaWorkers)
-      .set({ label: sql`${orcaWorkers.label} || '~' || ${orcaWorkers.id}`, updatedAt: now })
-      .where(and(
-        eq(orcaWorkers.teamId, existing.teamId),
-        ne(orcaWorkers.id, input.workerId),
-        sql`lower(${orcaWorkers.label}) = ${input.label.toLowerCase()}`,
-        sql`${orcaWorkers.sessionId} IN (SELECT id FROM sessions WHERE status != 'active')`,
-      ));
-  }
-
+}, assertCurrent?: () => void): Promise<OrcaWorkerIdentityUpdateResult> {
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) throwIpcError('PRECONDITION_FAILED', 'Account database is unavailable');
+  const nextTitle = input.label === null ? null : orcaWorkerSessionTitle(input.role, input.label);
+  const previousTitle = input.previousLabel === null ? null : orcaWorkerSessionTitle(input.previousRole, input.previousLabel);
   try {
-    await db
-      .update(orcaWorkers)
-      .set({ role: input.role, label: input.label, updatedAt: now })
-      .where(eq(orcaWorkers.id, input.workerId));
-  } catch (err) {
-    if (isWorkerLabelConstraintError(err)) return { ok: false, errorCode: 'DUPLICATE_LABEL' };
-    throw err;
+    const result = await owner.client.tx('orca.updateWorkerIdentity', { ...input, previousTitle, nextTitle, now: Date.now() }, [], assertCurrent);
+    if (!result.ok) return result;
+    if (result.renamedSessionId && nextTitle && getCurrentDbClientSnapshot() === owner)
+      output?.broadcastSessionPatch(result.renamedSessionId, { title: nextTitle });
+    return { ok: true };
+  } catch (error) {
+    if (isWorkerLabelConstraintError(error)) return { ok: false, errorCode: 'DUPLICATE_LABEL' };
+    throw error;
   }
-
-  if (input.label !== null && input.previousLabel !== null) {
-    const previousTitle = orcaWorkerSessionTitle(input.previousRole, input.previousLabel);
-    const nextTitle = orcaWorkerSessionTitle(input.role, input.label);
-    const updated = await db
-      .update(sessions)
-      .set({ title: nextTitle, updatedAt: now })
-      .where(and(eq(sessions.id, existing.sessionId), eq(sessions.title, previousTitle)))
-      .returning({ id: sessions.id });
-    if (updated.length > 0) output?.broadcastSessionPatch(existing.sessionId, { title: nextTitle });
-  }
-  return { ok: true };
 }
 
 export async function listWorkersByLead(
@@ -751,8 +725,8 @@ export async function removeWorker(workerId: string): Promise<void> {
   }
 }
 
-export async function setWorkerFocus(teamId: string, workerId: string): Promise<void> {
-  await getDbClient().tx('orca.setWorkerFocus', { teamId, workerId, now: Date.now() });
+export async function setWorkerFocus(teamId: string, workerId: string, leadSessionId?: string, assertCurrent?: () => void): Promise<void> {
+  await getDbClient().tx('orca.setWorkerFocus', { teamId, workerId, leadSessionId, now: Date.now() }, [], assertCurrent);
 }
 
 export async function archiveSingleWorkerSession(sessionId: string, beforeMutation?: () => Promise<void>): Promise<void> {

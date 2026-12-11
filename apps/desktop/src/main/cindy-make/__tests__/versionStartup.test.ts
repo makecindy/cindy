@@ -290,7 +290,11 @@ describe('one original version type for Dev and installed Cindy', () => {
       '--cindy-version-profile=' + h.profile,
       '--cindy-version-launch=' + request.id,
     );
-    startup.prepareCindyVersionStartup();
+    const beforeClaim = vi.fn(() => {
+      expect(store.readVersionJson(startup.versionRequestPath(h.profile, request.id))).toEqual(request);
+    });
+    startup.prepareCindyVersionStartup(beforeClaim);
+    expect(beforeClaim).toHaveBeenCalledExactlyOnceWith(original.profile.userData);
     expect(h.profile).toBe(original.profile.userData);
     expect(startup.getCurrentCindyVersionId()).toBe('original');
     expect(process.argv.some((arg) => arg.startsWith('--cindy-version-'))).toBe(false);
@@ -301,6 +305,17 @@ describe('one original version type for Dev and installed Cindy', () => {
     expect(store.readVersionJson(startup.versionRequestPath(h.profile, request.id))).toMatchObject({
       state: 'ready',
     });
+  });
+  it.each(['helper', 'launch'])('does not record a version %s PID if profile admission fails', (flag) => {
+    saveOriginal();
+    const request = launchRequest();
+    const requestPath = startup.versionRequestPath(h.profile, request.id);
+    process.argv.push(`--cindy-version-profile=${h.profile}`, `--cindy-version-${flag}=${request.id}`);
+    const denied = new Error('profile not writable');
+    const beforeClaim = vi.fn(() => { throw denied; });
+    expect(() => startup.prepareCindyVersionStartup(beforeClaim)).toThrow(denied);
+    expect(beforeClaim).toHaveBeenCalledExactlyOnceWith(original.profile.userData);
+    expect(store.readVersionJson(requestPath)).toEqual(request);
   });
   it('allows Forge hot reload to reuse its running Dev supervisor without replaying the switch', async () => {
     saveOriginal();
@@ -378,8 +393,8 @@ describe('one original version type for Dev and installed Cindy', () => {
       expect(h.spawn).not.toHaveBeenCalled();
     },
   );
-  it.each(['same directory', 'different directory'])(
-    'uses the recorded taskbar relay profile only for the %s',
+  it.each(['same directory', 'different directory', 'inherited launch request'])(
+    'resolves a read-only taskbar relay profile for %s',
     async (target) => {
       const physicalProfile = h.profile;
       const profileAlias = path.join(root, 'profile-alias');
@@ -391,6 +406,11 @@ describe('one original version type for Dev and installed Cindy', () => {
       saveOriginal();
       const personal = await savePersonalVersion();
       const executable = fs.realpathSync(personal.executable);
+      const inherited = target === 'inherited launch request' ? launchRequest({ targetId: personal.id }) : null;
+      if (inherited) {
+        vi.stubEnv('CINDY_VERSION_PROFILE', profileAlias);
+        vi.stubEnv('CINDY_VERSION_LAUNCH', inherited.id);
+      }
       if (target === 'different directory') {
         const otherProfile = path.join(root, 'other-profile');
         await mkdir(otherProfile);
@@ -402,13 +422,13 @@ describe('one original version type for Dev and installed Cindy', () => {
       process.execPath = executable;
       process.argv = [executable, '--cindy-version-taskbar-activation'];
       if (target === 'different directory') {
-        expect(() => startup.prepareCindyVersionStartup(true)).toThrow('unavailable');
-        expect(h.profile).toBe(path.join(root, 'default-profile'));
+        expect(() => startup.resolveWindowsPersonalActivationProfile()).toThrow('unavailable');
       } else {
-        startup.prepareCindyVersionStartup(true);
-        expect(startup.getCurrentCindyVersionId()).toBe(personal.id);
-        expect(h.profile).toBe(profileAlias);
+        expect(startup.resolveWindowsPersonalActivationProfile()).toBe(profileAlias);
       }
+      expect(startup.getCurrentCindyVersionId()).toBe('original');
+      expect(h.profile).toBe(path.join(root, 'default-profile'));
+      if (inherited) expect(store.readVersionJson(startup.versionRequestPath(profileAlias, inherited.id))).toEqual(inherited);
     },
   );
   it.each(['older version', 'argument', 'explicit restore', 'no acknowledgement', 'bad digest'])(
