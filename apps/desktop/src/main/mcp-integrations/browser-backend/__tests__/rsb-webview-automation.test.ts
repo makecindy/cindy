@@ -782,7 +782,7 @@ describe('RsbWebviewAutomation act', () => {
     );
   });
 
-  it('dispatches same-origin drag through translated guest input without raw CDP mouse events', async () => {
+  it('preserves native guest CDP drag sequence in act drag while saving and restoring host focus', async () => {
     const harness = debuggerHarness(async (method) => {
       if (method === 'Accessibility.getFullAXTree') {
         return {
@@ -809,6 +809,16 @@ describe('RsbWebviewAutomation act', () => {
       }
       return {};
     });
+    const hostScripts: string[] = [];
+    Object.assign(harness.wc, {
+      hostWebContents: {
+        isDestroyed: () => false,
+        executeJavaScript: vi.fn(async (source: string) => {
+          hostScripts.push(source);
+          return true;
+        }),
+      },
+    });
 
     const auto = automation();
     await auto.snapshot('tab-1', harness.wc, { action: 'snapshot' });
@@ -817,10 +827,16 @@ describe('RsbWebviewAutomation act', () => {
 
     const result = await auto.act('tab-1', harness.wc, { kind: 'drag', startRef: 'e1', endRef: 'e2' });
     expect(result).toMatchObject({ tabId: 'tab-1', kind: 'drag' });
-    expect(harness.sendCommand).not.toHaveBeenCalledWith(
-      'Input.dispatchMouseEvent',
-      expect.anything(),
+    const mouseCalls = harness.sendCommand.mock.calls.filter(
+      ([method]) => method === 'Input.dispatchMouseEvent',
     );
-    expect(harness.executeJavaScript).toHaveBeenCalledTimes(11);
+    expect(mouseCalls).toHaveLength(11);
+    expect(mouseCalls[0]?.[1]).toMatchObject({ type: 'mouseMoved' });
+    expect(mouseCalls[1]?.[1]).toMatchObject({ type: 'mousePressed', button: 'left', clickCount: 1 });
+    expect(mouseCalls[2]?.[1]).toMatchObject({ type: 'mouseMoved', button: 'left', buttons: 1 });
+    expect(mouseCalls[10]?.[1]).toMatchObject({ type: 'mouseReleased', button: 'left', clickCount: 1 });
+    expect(hostScripts).toHaveLength(2);
+    expect(hostScripts[0]).toContain('cindy.rsb.saved-host-focus');
+    expect(hostScripts[1]).toContain('el.focus');
   });
 });

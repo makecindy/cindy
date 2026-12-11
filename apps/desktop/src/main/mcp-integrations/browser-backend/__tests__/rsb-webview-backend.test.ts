@@ -219,6 +219,84 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
       expect(hostScripts).toHaveLength(2);
       expect(hostScripts[0]).toContain('cindy.rsb.saved-host-focus');
       expect(hostScripts[1]).toContain('el.focus');
+
+      const crossOriginText = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.insertText', sessionId, params: { text: 'iframe-value' } },
+      });
+      expect(crossOriginText.ok).toBe(true);
+      expect(sent.filter(([method]) => method === 'Input.insertText')).toEqual([
+        ['Input.insertText', { text: 'iframe-value' }],
+      ]);
+      expect(hostScripts).toHaveLength(4);
+      expect(hostScripts[2]).toContain('cindy.rsb.saved-host-focus');
+      expect(hostScripts[3]).toContain('el.focus');
+    } finally { await backend.dispose(); }
+  });
+
+  it('rejects mutating readOnly inputs when Input.insertText is invoked through recipeCommand', async () => {
+    const wc = fakeWc();
+    const sent: Array<[string, Record<string, unknown> | undefined]> = [];
+    const send = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      sent.push([method, params]);
+      return {};
+    });
+    const fakeInput = {
+      type: 'text',
+      readOnly: true,
+      disabled: false,
+      value: 'readonly-original',
+      selectionStart: 0,
+      selectionEnd: 0,
+      setRangeText: vi.fn(),
+      dispatchEvent: vi.fn(() => true),
+      ownerDocument: null as unknown,
+    };
+    class FakeHTMLInputElement {}
+    class FakeHTMLTextAreaElement {}
+    class FakeHTMLElement {}
+    class FakeHTMLIFrameElement {}
+    Object.setPrototypeOf(fakeInput, FakeHTMLInputElement.prototype);
+    const fakeWindow = {
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      HTMLElement: FakeHTMLElement,
+      HTMLIFrameElement: FakeHTMLIFrameElement,
+      Event: class { constructor(public type: string) {} },
+      InputEvent: class { constructor(public type: string) {} },
+    };
+    const fakeDocument = {
+      activeElement: fakeInput,
+      defaultView: fakeWindow,
+    };
+    fakeInput.ownerDocument = fakeDocument;
+    const executeJavaScript = vi.fn(async (source: string) =>
+      new Function('window', 'document', `return ${source.replace(/;\s*$/, '')};`)(fakeWindow, fakeDocument),
+    );
+    Object.assign(wc, {
+      executeJavaScript,
+      removeListener: vi.fn(),
+      debugger: { isAttached: () => true, sendCommand: send, on: vi.fn(), removeListener: vi.fn() },
+    });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't', webContentsId: 1 }], new Map([['t', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => null, logger: logger() }, logger: logger(),
+    });
+    try {
+      const begin = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method: 'Cindy.begin' } });
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      const res = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.insertText', sessionId, params: { text: 'overwrite' } },
+      });
+      expect(res.ok).toBe(true);
+      expect(fakeInput.value).toBe('readonly-original');
+      expect(fakeInput.setRangeText).not.toHaveBeenCalled();
+      expect(fakeInput.dispatchEvent).not.toHaveBeenCalled();
+      expect(sent.some(([method]) => method === 'Input.insertText')).toBe(false);
     } finally { await backend.dispose(); }
   });
 

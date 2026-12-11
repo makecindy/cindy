@@ -1224,7 +1224,10 @@ function translateInputCommand(
     requireTicket(target);
     const init = mouseInit(target, x, y);
     if (type === 'mouseMoved') {
-      if (Number(params.buttons ?? 0) !== 0 && state.mousePress) {
+      if (Number(params.buttons ?? 0) !== 0) {
+        if (!state.mousePress) {
+          throw new Error('native drag input requires CDP');
+        }
         state.mousePress.moved = true;
       }
       dispatchMouse(target, 'pointermove', init);
@@ -1232,6 +1235,13 @@ function translateInputCommand(
       return;
     }
     if (type === 'mousePressed') {
+      if (
+        (params.button ?? 'left') === 'left' &&
+        typeof target.closest === 'function' &&
+        target.closest('[draggable="true"]') !== null
+      ) {
+        throw new Error('native drag input requires CDP');
+      }
       state.mousePress = {
         button: params.button ?? 'left',
         moved: false,
@@ -1324,6 +1334,13 @@ function translateInputCommand(
           composed: init.composed,
         });
   };
+  const isReadOnlyOrDisabledControl = (element: Element): boolean => {
+    const view = eventWindow(element);
+    return (
+      (element instanceof view.HTMLInputElement || element instanceof view.HTMLTextAreaElement) &&
+      (element.readOnly || element.disabled)
+    );
+  };
   const insertText = (
     element: Element | null,
     text: string,
@@ -1331,6 +1348,7 @@ function translateInputCommand(
     beforeInputDispatched = false,
   ): void => {
     if (!element) throw new Error('no editable element is focused');
+    if (isReadOnlyOrDisabledControl(element)) return;
     if (!beforeInputDispatched) {
       const beforeInput = createInputEvent(element, 'beforeinput', {
         bubbles: true,
@@ -1380,6 +1398,7 @@ function translateInputCommand(
   };
   const deleteText = (element: Element | null, direction: 'backward' | 'forward'): void => {
     if (!element) return;
+    if (isReadOnlyOrDisabledControl(element)) return;
     const inputType = direction === 'forward' ? 'deleteContentForward' : 'deleteContentBackward';
     const beforeInput = createInputEvent(element, 'beforeinput', {
       bubbles: true,
@@ -1806,6 +1825,10 @@ function isCrossOriginIframeInputError(err: unknown): boolean {
   return err instanceof Error && err.message === 'cross-origin iframe input is not supported';
 }
 
+function isNativeDragFallbackError(err: unknown): boolean {
+  return err instanceof Error && err.message === 'native drag input requires CDP';
+}
+
 function isNoEditableFocusedError(err: unknown): boolean {
   return err instanceof Error && err.message === 'no editable element is focused';
 }
@@ -1830,18 +1853,16 @@ type WebContentsWithGuestInput = WebContents & {
   };
 };
 
-async function withHostFocusPreserved<T>(
-  wc: WebContents,
-  run: () => Promise<T>,
-): Promise<T> {
+const nativeMouseDragSessions = new WeakMap<WebContents, { savedHostToken: string | null }>();
+
+async function saveHostFocus(wc: WebContents): Promise<string | null> {
   const hostWc = (wc as WebContentsWithGuestInput).hostWebContents;
   if (!hostWc || hostWc.isDestroyed?.() || typeof hostWc.executeJavaScript !== 'function') {
-    return run();
+    return null;
   }
   const token = `rsb-focus-${(hostFocusSequence += 1).toString(36)}`;
-  let saved = false;
   try {
-    saved =
+    const saved =
       (await hostWc.executeJavaScript(`(() => {
         const active = document.activeElement;
         if (!active || active === document.body || active === document.documentElement || active.tagName === 'WEBVIEW') {
@@ -1852,41 +1873,63 @@ async function withHostFocusPreserved<T>(
         map.set(${JSON.stringify(token)}, active);
         return true;
       })()`)) === true;
+    return saved ? token : null;
   } catch {
-    saved = false;
+    return null;
   }
+}
+
+async function restoreHostFocus(wc: WebContents, token: string | null): Promise<void> {
+  if (!token) return;
+  const hostWc = (wc as WebContentsWithGuestInput).hostWebContents;
+  if (!hostWc || hostWc.isDestroyed?.() || typeof hostWc.executeJavaScript !== 'function') {
+    return;
+  }
+  try {
+    await hostWc.executeJavaScript(`(() => {
+      const key = Symbol.for('cindy.rsb.saved-host-focus');
+      const map = window[key];
+      const el = map?.get(${JSON.stringify(token)});
+      map?.delete(${JSON.stringify(token)});
+      if (el && el.isConnected && document.activeElement !== el && typeof el.focus === 'function') {
+        try {
+          el.focus({ preventScroll: true });
+        } catch {
+          el.focus();
+        }
+      }
+    })()`);
+  } catch {
+  }
+}
+
+async function withHostFocusPreserved<T>(
+  wc: WebContents,
+  run: () => Promise<T>,
+): Promise<T> {
+  const token = await saveHostFocus(wc);
   try {
     return await run();
   } finally {
-    if (saved && !hostWc.isDestroyed?.()) {
-      try {
-        await hostWc.executeJavaScript(`(() => {
-          const key = Symbol.for('cindy.rsb.saved-host-focus');
-          const map = window[key];
-          const el = map?.get(${JSON.stringify(token)});
-          map?.delete(${JSON.stringify(token)});
-          if (el && el.isConnected && document.activeElement !== el && typeof el.focus === 'function') {
-            try {
-              el.focus({ preventScroll: true });
-            } catch {
-              el.focus();
-            }
-          }
-        })()`);
-      } catch {
-      }
-    }
+    await restoreHostFocus(wc, token);
   }
 }
 
 async function dispatchTranslatedInsertTextBestEffort(
   wc: WebContents,
   text: string,
+  sendDebuggerCommand: DebuggerTransport['sendCommand'],
 ): Promise<void> {
   try {
     await dispatchTranslatedInput(wc, 'Input.insertText', { text });
   } catch (err) {
     if (isNoEditableFocusedError(err)) return;
+    if (isCrossOriginIframeInputError(err)) {
+      await withHostFocusPreserved(wc, () =>
+        sendDebuggerCommand('Input.insertText', { text }),
+      );
+      return;
+    }
     throw err;
   }
 }
@@ -1902,7 +1945,7 @@ export async function dispatchGuestCdpInput(
   if (method === 'Input.insertText') {
     const text = params?.text;
     if (typeof text !== 'string') throw new Error('text must be a string');
-    await dispatchTranslatedInsertTextBestEffort(wc, text);
+    await dispatchTranslatedInsertTextBestEffort(wc, text, sendDebuggerCommand);
     assertActive();
     return {};
   }
@@ -1935,7 +1978,7 @@ export async function dispatchGuestCdpInput(
           return {};
         }
         if (text.length > 0) {
-          await dispatchTranslatedInsertTextBestEffort(wc, text);
+          await dispatchTranslatedInsertTextBestEffort(wc, text, sendDebuggerCommand);
           assertActive();
         }
         return {};
@@ -1961,7 +2004,7 @@ export async function dispatchGuestCdpInput(
               ...(mods.length > 0 ? { modifiers: mods } : {}),
             });
           } else {
-            await dispatchTranslatedInsertTextBestEffort(wc, text);
+            await dispatchTranslatedInsertTextBestEffort(wc, text, sendDebuggerCommand);
           }
         }
         assertActive();
@@ -1975,7 +2018,11 @@ export async function dispatchGuestCdpInput(
         key: rawKey || text || 'Unidentified',
       });
     } catch (err) {
-      if (!isNoEditableFocusedError(err)) throw err;
+      if (isCrossOriginIframeInputError(err)) {
+        await withHostFocusPreserved(wc, () => sendDebuggerCommand(method, params));
+      } else if (!isNoEditableFocusedError(err)) {
+        throw err;
+      }
     }
     assertActive();
     return {};
@@ -1985,6 +2032,27 @@ export async function dispatchGuestCdpInput(
     await assertNonZeroGuestViewport(sendDebuggerCommand);
     assertActive();
     const type = typeof params?.type === 'string' ? params.type : '';
+    const activeDrag = nativeMouseDragSessions.get(wc);
+    if (activeDrag && type === 'mousePressed') {
+      nativeMouseDragSessions.delete(wc);
+      await restoreHostFocus(wc, activeDrag.savedHostToken);
+    } else if (activeDrag && (type === 'mouseMoved' || type === 'mouseReleased')) {
+      try {
+        const result = await sendDebuggerCommand(method, params);
+        assertActive();
+        return result;
+      } catch (err) {
+        nativeMouseDragSessions.delete(wc);
+        await restoreHostFocus(wc, activeDrag.savedHostToken);
+        throw err;
+      } finally {
+        if (type === 'mouseReleased' && nativeMouseDragSessions.get(wc) === activeDrag) {
+          nativeMouseDragSessions.delete(wc);
+          await restoreHostFocus(wc, activeDrag.savedHostToken);
+        }
+      }
+    }
+
     const isTranslatableMouse =
       type === 'mouseMoved' || type === 'mousePressed' || type === 'mouseReleased';
     if (isTranslatableMouse && typeof wc.executeJavaScript === 'function') {
@@ -1993,7 +2061,23 @@ export async function dispatchGuestCdpInput(
         assertActive();
         return {};
       } catch (err) {
-        if (!isCrossOriginIframeInputError(err)) throw err;
+        if (isNativeDragFallbackError(err) && type === 'mousePressed') {
+          const savedHostToken = await saveHostFocus(wc);
+          const session = { savedHostToken };
+          nativeMouseDragSessions.set(wc, session);
+          try {
+            const result = await sendDebuggerCommand(method, params);
+            assertActive();
+            return result;
+          } catch (cdpErr) {
+            if (nativeMouseDragSessions.get(wc) === session) {
+              nativeMouseDragSessions.delete(wc);
+            }
+            await restoreHostFocus(wc, savedHostToken);
+            throw cdpErr;
+          }
+        }
+        if (!isCrossOriginIframeInputError(err) && !isNativeDragFallbackError(err)) throw err;
       }
     }
     const result = await withHostFocusPreserved(wc, () =>
@@ -2795,21 +2879,11 @@ export class RsbWebviewAutomation {
               button: 'left',
               clickCount: 1,
             });
-            let useNativeCdpDrag = false;
-            for (const eventParams of dragEvents) {
-              if (!useNativeCdpDrag) {
-                try {
-                  await dispatchInput('Input.dispatchMouseEvent', eventParams);
-                  continue;
-                } catch (err) {
-                  if (!isCrossOriginIframeInputError(err)) throw err;
-                  useNativeCdpDrag = true;
-                }
+            await withHostFocusPreserved(wc, async () => {
+              for (const eventParams of dragEvents) {
+                await send('Input.dispatchMouseEvent', eventParams);
               }
-              await withHostFocusPreserved(wc, () =>
-                send('Input.dispatchMouseEvent', eventParams),
-              );
-            }
+            });
             return { tabId, kind: request.kind, start, end };
           } finally {
             await releaseObject(send, startTarget?.objectId);
