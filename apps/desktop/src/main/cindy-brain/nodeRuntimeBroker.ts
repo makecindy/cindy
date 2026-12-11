@@ -81,6 +81,7 @@ export interface NodeWorkerProcess {
   stderr: NodeWorkerReadable;
   redactStderr?: boolean;
   hostStopReason?: 'plugin-update' | 'byok-model-relay-revoked';
+  byokBindingRemoved?: true;
   pid?: number;
   killed?: boolean;
   reconcileExit?(): boolean;
@@ -1471,6 +1472,7 @@ export class GhostNodeRuntimeBroker {
     const byokRelay = options?.hostModelProxy?.byokRelay;
     const revokedStartup = () => new AcpConnectionClosedError({
       reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+      ...(byokRelay?.bindingRemoved?.() ? { byokBindingRemoved: true } as const : {}),
     });
     const rejectRevokedStartup = (): never => {
       const error = revokedStartup();
@@ -1543,7 +1545,7 @@ export class GhostNodeRuntimeBroker {
         };
       }
       if (byokRelay && (!isLocalWorkspace || !stillApproved() || !byokRelay.current()
-        || !ghost.approvedByokModelRelay?.includes(harnessId))) {
+        || (!ghost.approvedByokModelRelay?.includes(harnessId) && !byokRelay.administratorAuthorized?.()))) {
         throw revokedStartup();
       }
       const hostModelProxy = options?.hostModelProxy;
@@ -1728,7 +1730,7 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  async stopAndWait(ghostId: string, reason?: 'plugin-update', update?: LocalUpdateProcessWait): Promise<void> {
+  async stopAndWait(ghostId: string, reason?: 'plugin-update', update?: LocalUpdateProcessWait, onSettledLate?: () => void): Promise<void> {
     this.stoppedGhosts.add(ghostId);
     this.reconcileProcessExits(ghostId);
     const processes = new Set(this.liveProcesses.get(ghostId) ?? []);
@@ -1742,6 +1744,9 @@ export class GhostNodeRuntimeBroker {
     try {
       await Promise.all(exited);
     } catch (error) {
+      if (onSettledLate && this.stopGeneration.get(ghostId)?.value === generation) {
+        this.whenProcessesExited(ghostId, onSettledLate);
+      }
       if (!update) this.notifyWhenStopSettlesLate(ghostId, processes, generation);
       throw error;
     }

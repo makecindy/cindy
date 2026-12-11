@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.8.0/ghost.schema.json",
+  "$schema": "https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.10.0/ghost.schema.json",
   "schemaVersion": 3,
   "id": "forge-simulation-example",
   "name": "Forge simulation example",

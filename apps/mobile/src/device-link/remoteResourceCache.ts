@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { resolveRemoteText } from '@cindy/device-link';
-import { deviceDisplayName } from './deviceName';
+import { deviceDisplayName, knownMobileDeviceName } from './deviceName';
 import { isMobileRemoteCollectionSupported, normalizeRemoteCollectionItems, type HostedRemoteCollectionItem, type RemoteHomeCollection, type RemoteResourceHostTarget } from './remoteResources';
 
 const PREFIX = 'cindy.remoteResources.v1.';
@@ -63,7 +63,12 @@ function normalizeCloudHome(raw: unknown): CachedCloudHome | null {
     supported: home.supported,
     ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.externalId === id)) } : {}),
     actors,
-    deviceNames: home.deviceNames.filter(pair => Array.isArray(pair) && pair.length === 2 && pair.every(part => typeof part === 'string')),
+    deviceNames: home.deviceNames.flatMap(pair => {
+      if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(part => typeof part === 'string')) return [];
+      const [id, name] = pair as [string, string];
+      const known = knownMobileDeviceName(id, name);
+      return known ? [[id, known] as [string, string]] : [];
+    }),
   };
 }
 

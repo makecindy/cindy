@@ -26,6 +26,7 @@ import {
   type ReactNode,
 } from 'react';
 import { PausableSubscriptions } from './pausableSubscriptions';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import {
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
@@ -92,7 +93,7 @@ import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRe
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
-import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
+import type { InputProjection, QueueProjectionSource, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
@@ -1912,7 +1913,13 @@ function settleInputProjectionClientIds(
   );
   const projectionChanged = Boolean(current && pendingQueue?.length !== current.pendingQueue.length);
   if (!projectionChanged || !current || !pendingQueue) return false;
-  inputProjections.set(sessionId, { ...current, pendingQueue });
+  const { queueReceipt, ...rest } = current;
+  const next: InputProjection = { ...rest, pendingQueue };
+  if (queueReceipt) {
+    const clientIds = queueReceipt.clientIds.filter(id => !settledClientIds.has(id));
+    if (clientIds.length) next.queueReceipt = { ...queueReceipt, clientIds };
+  }
+  inputProjections.set(sessionId, next);
   bumpInputProjectionAuthorityEpoch(sessionId);
   return true;
 }
@@ -1934,7 +1941,18 @@ function invalidateInputProjectionForOffline(sessionId: string): boolean {
   return inputProjections.delete(sessionId);
 }
 
-function commitInputProjection(sessionId: string, next: InputProjection): boolean {
+function commitInputProjection(sessionId: string, next: InputProjection, source?: QueueProjectionSource): boolean {
+  const previous = inputProjections.get(sessionId);
+  if (next.sessionId === sessionId && next.pendingQueue.length) {
+    const ids = next.pendingQueue.map(item => item.clientId);
+    if (source) {
+      next.queueReceipt = { ...source, clientIds: ids };
+    } else if (previous?.queueReceipt) {
+      const retained = new Set(previous.queueReceipt.clientIds);
+      const clientIds = ids.filter(id => retained.has(id));
+      if (clientIds.length) next.queueReceipt = { ...previous.queueReceipt, clientIds };
+    }
+  }
   if (deepValueEqual(inputProjections.get(sessionId) ?? EMPTY_INPUT_PROJECTION, next)) {
     if (next.pendingQueue.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     return false;
@@ -2054,6 +2072,15 @@ function reconcileVisibleSessions(): void {
 
 function stamp(session: RemoteSession, deviceId: string, deviceName: string): RemoteSession {
   return { ...session, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName };
+}
+
+function resolveStoredDeviceName(deviceId: string, incoming: string, existing?: string): string {
+  const incomingKnown = knownMobileDeviceName(deviceId, incoming);
+  if (incomingKnown) return incomingKnown;
+  return knownMobileDeviceName(deviceId, existing)
+    ?? knownMobileDeviceName(deviceId, deviceDirectory?.devices.find((device) => device.deviceId === deviceId)?.name)
+    ?? knownMobileDeviceName(deviceId, deviceList?.find((device) => device.deviceId === deviceId)?.name)
+    ?? '';
 }
 
 function dropPendingTitlePreview(sessionId: string): void {
@@ -3175,11 +3202,7 @@ function mergeRemoteTextEvent(
       : data?.isFullText === true
         ? text
         : existing && currentText
-        ? (text.startsWith(currentText)
-          ? text
-          : currentText.startsWith(text)
-            ? currentText
-            : `${currentText}${text}`)
+        ? (text.startsWith(currentText) ? text : currentText)
         : text)
     : reconcileRemoteText(currentText, text, { snapshot: isFullText, durable: matchedExistingIsPersisted,
       truncated: hasDeviceLinkTruncationMarker(event) || hasDeviceLinkTruncationMarker(data) });
@@ -3742,8 +3765,9 @@ export const remoteSessionStore = {
       sessionListRefreshArmed.delete(deviceId);
       for (const listener of sessionListRefreshListeners) listener(deviceId);
     }
-    let nextSessions = rawSessions.map((s) => stamp(s, deviceId, deviceName));
     const existing = shards.get(deviceId);
+    const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, existing?.deviceName);
+    let nextSessions = rawSessions.map((s) => stamp(s, deviceId, resolvedDeviceName));
     if (existing) {
       const localById = new Map(existing.sessions.map((session) => [session.id, session]));
       nextSessions = nextSessions.map((session) => preserveSessionRuntimeFields(
@@ -3786,12 +3810,12 @@ export const remoteSessionStore = {
     }
     if (
       existing
-      && existing.deviceName === deviceName
+      && existing.deviceName === resolvedDeviceName
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName, sessions: nextSessions });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
     recomputeSessions();
   },
 
@@ -3803,7 +3827,7 @@ export const remoteSessionStore = {
     const missing = rawSessions.filter((session) => !existingIds.has(session.id)
       && sessionPendingWrites.pendingFields(session.id).length === 0);
     if (missing.length === 0) return;
-    const currentDeviceName = existing?.deviceName ?? deviceName;
+    const currentDeviceName = resolveStoredDeviceName(deviceId, existing?.deviceName ?? '', deviceName);
     shards.set(deviceId, {
       deviceId,
       deviceName: currentDeviceName,
@@ -3814,8 +3838,9 @@ export const remoteSessionStore = {
   },
 
   upsertDeviceSession(deviceId: string, deviceName: string, rawSession: RemoteSession): void {
-    let stamped = stamp(rawSession, deviceId, deviceName);
     const shard = shards.get(deviceId);
+    const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, shard?.deviceName);
+    let stamped = stamp(rawSession, deviceId, resolvedDeviceName);
     const existing = shard?.sessions.find((s) => s.id === rawSession.id);
     const pendingFields = sessionPendingWrites.pendingFields(rawSession.id);
     if (pendingFields.length > 0) {
@@ -3837,7 +3862,7 @@ export const remoteSessionStore = {
       }
     }
     if (!shard) {
-      shards.set(deviceId, { deviceId, deviceName, sessions: [stamped] });
+      shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: [stamped] });
       recomputeSessions();
       return;
     }
@@ -3845,35 +3870,41 @@ export const remoteSessionStore = {
     stamped = preserveSessionRuntimeFields(stamped, existing);
     if (
       existing
-      && shard.deviceName === deviceName
+      && shard.deviceName === resolvedDeviceName
       && remoteSessionEqual(existing, stamped)
       && shard.sessions[0]?.id === rawSession.id
     ) {
       return;
     }
-    shard.deviceName = deviceName;
-    shard.sessions = [stamped, ...next];
+    const nameChanged = shard.deviceName !== resolvedDeviceName;
+    shard.deviceName = resolvedDeviceName;
+    shard.sessions = [
+      stamped,
+      ...(nameChanged ? next.map((session) => stamp(session, deviceId, resolvedDeviceName)) : next),
+    ];
     recomputeSessions();
   },
 
   renameDevice(deviceId: string, deviceName: string): void {
+    const normalizedName = knownMobileDeviceName(deviceId, deviceName);
+    if (!normalizedName) return;
     let directoryChanged = false;
-    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId && device.name !== deviceName)) {
+    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId && device.name !== normalizedName)) {
       deviceDirectory = {
         ...deviceDirectory,
         devices: deviceDirectory.devices.map((device) =>
-          device.deviceId === deviceId ? { ...device, name: deviceName } : device,
+          device.deviceId === deviceId ? { ...device, name: normalizedName } : device,
         ),
       };
       directoryChanged = true;
     }
     const shard = shards.get(deviceId);
-    if (!shard || shard.deviceName === deviceName) {
+    if (!shard || shard.deviceName === normalizedName) {
       if (directoryChanged) emit();
       return;
     }
-    shard.deviceName = deviceName;
-    shard.sessions = shard.sessions.map((session) => stamp(session, deviceId, deviceName));
+    shard.deviceName = normalizedName;
+    shard.sessions = shard.sessions.map((session) => stamp(session, deviceId, normalizedName));
     recomputeSessions();
   },
 
@@ -4692,11 +4723,11 @@ export const remoteSessionStore = {
     emit();
   },
 
-  setInputProjection(sessionId: string, projection: unknown): void {
+  setInputProjection(sessionId: string, projection: unknown, source?: QueueProjectionSource): void {
     const next = normalizeInputProjection(projection, sessionId);
     bumpInputProjectionAuthorityEpoch(sessionId);
     recordInputProjectionRemoteEvidence(sessionId, next.pendingQueue.map((item) => item.clientId));
-    commitInputProjection(sessionId, next);
+    commitInputProjection(sessionId, next, source);
   },
 
   setInputProjectionOptimistically(sessionId: string, projection: unknown): void {
@@ -4722,9 +4753,9 @@ export const remoteSessionStore = {
     sessionId: string,
     projection: unknown,
     expectedEpoch: number,
-    expectedRemoteEpoch?: number,
-    acceptedClientId?: string,
+    options: { expectedRemoteEpoch?: number; acceptedClientId?: string; source?: QueueProjectionSource } = {},
   ): boolean {
+    const { expectedRemoteEpoch, acceptedClientId, source } = options;
     const remoteEpoch = inputProjectionRemoteEpochs.get(sessionId) ?? inputProjectionRemoteEpochFloor;
     const currentEpoch = inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
     const authorityStale = currentEpoch !== expectedEpoch;
@@ -4740,7 +4771,7 @@ export const remoteSessionStore = {
     if (acceptedClientId) queuedClientIds.add(acceptedClientId);
     recordInputProjectionRemoteEvidence(sessionId, queuedClientIds);
     bumpInputProjectionAuthorityEpoch(sessionId);
-    commitInputProjection(sessionId, next);
+    commitInputProjection(sessionId, next, source);
     return true;
   },
 
@@ -5046,7 +5077,7 @@ export const remoteSessionStore = {
     if (sessionId && event) this.applyMakerEvent(sessionId, event, persistId, deviceId, fromList);
   },
 
-  applyRemotePush(deviceId: string, channel: string, payload: unknown): void {
+  applyRemotePush(deviceId: string, channel: string, payload: unknown, connectionEpoch?: number): void {
     if (channel === SESSION_SYNC_CHANNEL) {
       consumeRemoteSessionSync(payload, {
         applyEvent: (event) => this.applyRemotePush(deviceId, 'maker:event', {
@@ -5329,7 +5360,8 @@ export const remoteSessionStore = {
     }
     if (channel === 'maker:input:projection' && isRecord(payload)) {
       const sessionId = readString(payload, 'sessionId');
-      if (sessionId) this.setInputProjection(sessionId, payload);
+      if (sessionId) this.setInputProjection(sessionId, payload,
+        connectionEpoch === undefined ? undefined : { deviceId, connectionEpoch });
       return;
     }
     if (channel === 'maker:goal:status-changed' && isRecord(payload)) {

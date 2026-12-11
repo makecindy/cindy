@@ -14948,11 +14948,12 @@ assertRouteCurrent();
     }
   }
 
-  async resetMemory(): Promise<MemoryResetResult> {
+  async resetMemory(assertCurrent?: () => void): Promise<MemoryResetResult> {
     const log = this.deps.logger.child('codex/resetMemory');
     log.info('resetMemory ▶');
     return this.withHostOperation(() => this.getUtilityHost(), async (host) => {
-      await host.request(Method.MemoryReset, {});
+      assertCurrent?.();
+      await host.request(Method.MemoryReset, {}, { beforeDispatch: assertCurrent });
       log.info('resetMemory ◀ ok');
       return {};
     });

@@ -1565,6 +1565,7 @@ interface ElectronAPI {
         expectedPackageSha256: string;
         expectedInstalledApproval: string;
         expectedInstalledInstanceId: string;
+        alwaysConfirm?: boolean;
       },
     ) => Promise<{ ghost: import('../shared/ghost').InstalledGhost }>;
     /**
@@ -1860,6 +1861,7 @@ interface ElectronAPI {
         iconDataUrl?: string;
         title?: string;
         body: string;
+        download?: import('../shared/ghost').GhostDownloadConfirmDetails;
         confirmText: string | null;
         cancelText: string | null;
         danger: boolean;
@@ -1927,7 +1929,6 @@ interface ElectronAPI {
     recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation) => Promise<void>;
     usageHistory: () => Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]>;
     usageHistorySummary: (subjectId: string) => Promise<import('../shared/pluginUsage').PluginUsageSummary | null>;
-    clearUsage: (subjectId: string | null) => Promise<void>;
     readme: (id: string, locale?: string) => Promise<import('@cindy/plugin-protocol').GhostReadmeContent | null>;
     libraryOverview: (id: string) => Promise<import('../shared/ghost').GhostLibraryOverview>;
     reusableAccounts: (id: string) => Promise<import('../shared/pluginAccountReuse').GhostAccountReuseGroup[]>;
@@ -2544,7 +2545,7 @@ interface ElectronAPI {
   /** 网关凭据自动下发(model-access,类型见 shared/modelAccess.ts)。 */
   modelAccess: {
     getByokStatus: () => Promise<import('../shared/modelAccess').ByokStatus>;
-    retryByok: () => Promise<import('../shared/modelAccess').ByokStatus>;
+    retryByok: (pluginId?: string) => Promise<import('../shared/modelAccess').ByokRetryStatus>;
     getStatus: () => Promise<ModelAccessStatusPayload>;
     retry: () => Promise<ModelAccessStatusPayload>;
     /** 轮换密钥;失败 reject(IPC 错误经 extractIpcError 解码)。 */
@@ -5340,7 +5341,6 @@ interface ElectronAPI {
       provider: 'telegram' | 'x' | 'feishu' | 'discord',
       alias: string | null,
     ) => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
-    bindStart: () => Promise<{ ok: true }>;
     bindRevoke: () => Promise<{ ok: true }>;
     // (multi-team)多 workspace 绑定动作
     addBinding: () => Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
@@ -6711,10 +6711,6 @@ interface ElectronAPI {
     localModelPull: (name: string) => Promise<{ ok: true; stopped?: 'pause' | 'cancel' }>;
     localModelAbort: (reason: 'pause' | 'cancel', name: string) => Promise<{ ok: true }>;
     localModelEnsure: () => Promise<{ ok: true; created: boolean }>;
-    localModelSetInPicker: (
-      name: string,
-      enabled: boolean,
-    ) => Promise<{ ok: true; created: boolean }>;
     localModelDelete: (name: string) => Promise<{ ok: true; created: boolean }>;
     localModelDiscardPaused: (name: string) => Promise<{ ok: true }>;
     localModelInstall: (input: { consent: true }) => Promise<{
@@ -6748,7 +6744,7 @@ interface ElectronAPI {
     onQianfanQuotaChanged?: (callback: () => void) => () => void;
     setQianfanQuotaConnection?: (input: { providerId: string; action: 'connect' | 'disconnect' }) =>
       Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
-    onBailianQuotaChanged?: (callback: () => void) => () => void;
+    onBailianQuotaChanged?: (callback: (event?: { providerId?: string }) => void) => () => void;
     setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'confirm' | 'disconnect'; confirmationId?: string }) =>
       Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
     fetchProviderAccountUsage: (input: {

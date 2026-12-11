@@ -31,3 +31,5 @@ export function assembleMakerMemorySettings(ports: {
     },
   };
 }
+
+export { createMemoryMaintenanceCore as assembleMemoryMaintenance } from '../agent/maintenance/memoryMaintenanceCore.js';
