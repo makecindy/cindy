@@ -1545,6 +1545,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Model not switched: Cindy is already preparing this session’s context. Wait for it to finish, then try again.",
     "SESSION_RUNNING": "This session is still running. Try again after it finishes.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi session.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "Image input is not enabled for the current model. Switch to a model that supports images, or enable “Supports image input” in model settings and retry.",
     "CREDENTIAL_SWITCH_BUSY": "Another Codex session is still running, so this provider switch was not applied (the session keeps its previous provider). Try again after those sessions finish.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Model catalog reload was not confirmed, so this session was stopped. Reopen the session and switch models again.",
     "REMOTE_WORKDIR_INVALID": "The remote project path is invalid. Choose the project directory again.",

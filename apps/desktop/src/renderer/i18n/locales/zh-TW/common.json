@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "模型未切換：正在整理目前任務的上下文。請等待完成後再試",
     "SESSION_RUNNING": "目前任務正在執行，請稍後再試。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "目前 Pi 模型未啟用圖片輸入。請切換到支援圖片的模型；如果這是自訂模型，請在供應商設定中開啟「支援圖片輸入」，然後新建 Pi 任務。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "目前模型不支援圖片輸入。請切換到支援圖片的模型，或在模型設定中開啟「支援圖片輸入」後重試。",
     "CREDENTIAL_SWITCH_BUSY": "Codex 正在其他任務中執行，本次來源切換未生效（本任務仍使用原來源）。等它結束後再試。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目錄重新載入未確認，已終止本任務。請重新開啟任務後再切換模型。",
     "REMOTE_MODEL_SWITCH_ROUTE_CHANGE": "目標模型或來源需要不同的遠端路由，請關閉並重新建立遠端任務後生效。",

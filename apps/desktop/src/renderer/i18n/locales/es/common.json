@@ -1564,6 +1564,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modelo no cambiado: Cindy ya está preparando el contexto de esta tarea. Espera a que termine y vuelve a intentarlo.",
     "SESSION_RUNNING": "Esta tarea está en ejecución. Inténtalo de nuevo en breve.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "La entrada de imágenes no está habilitada para el modelo Pi actual. Cambia a un modelo que admita imágenes. Si es un modelo personalizado, activa “Admite entrada de imágenes” en la configuración del proveedor y luego inicia una nueva tarea Pi.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "La entrada de imágenes no está habilitada para el modelo actual. Cambia a un modelo que admita imágenes o activa “Admite entrada de imágenes” en la configuración del modelo y vuelve a intentarlo.",
     "CREDENTIAL_SWITCH_BUSY": "Otra tarea Codex todavía se está ejecutando, por lo que este cambio de proveedor no se aplicó (la tarea mantiene su proveedor anterior). Inténtalo de nuevo después de que finalicen esas tareas.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "No se confirmó la recarga del catálogo de modelos, por lo que se detuvo esta tarea. Vuelve a abrir la tarea y cambia de modelo de nuevo.",
     "REMOTE_WORKDIR_INVALID": "La ruta del proyecto remoto no es válida. Vuelve a elegir el directorio del proyecto.",
