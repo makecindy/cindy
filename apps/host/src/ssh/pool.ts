@@ -208,7 +208,9 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   return {
     get: (id: string) => pool.get(id),
     directory: {
+      configFiles: ports.configFiles,
       list: () => pool.list(),
+      onStatus: pool.onAnyStatus.bind(pool),
       hydrate: (configs: HostConfig[], check: () => void) => pool.hydrate(configs, check),
       reloadTrust: () => trust.reload(),
       pinned: async (alias: string) => (await trust.get(alias)) !== null,

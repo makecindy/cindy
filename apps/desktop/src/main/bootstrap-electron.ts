@@ -2310,7 +2310,8 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
-      if (channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
+      if (channel === 'maker:remote-ssh:status-changed' || channel === 'maker:remote-ssh:cc-mgr-upgrade-available'
+        || channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
         const current = projectWindowOwnerStamp();
         if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
           && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {

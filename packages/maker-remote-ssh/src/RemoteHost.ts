@@ -110,6 +110,7 @@ export interface RemoteForwardSpec {
   localPort: number;
   preferredRemotePort?: number;
   exactRemotePort?: boolean;
+  admission?: { assertCurrent(): void; signal: AbortSignal };
   onRearmed?: (remotePort: number) => void;
 }
 
@@ -720,9 +721,11 @@ export class RemoteHost {
     if (spec.exactRemotePort && spec.preferredRemotePort === undefined) {
       throw new Error('ensureRemoteForward: exactRemotePort requires preferredRemotePort');
     }
+    spec.admission?.assertCurrent();
     const key = forwardKey(spec);
     const existing = this.forwards.get(key);
     if (existing) {
+      if (existing.spec.admission !== spec.admission) throw new Error('SSH forward belongs to a different operation');
       if (!existing.armed && this.status === 'ready') {
         await this.armWithStaleRetry(existing);
       }
@@ -740,7 +743,11 @@ export class RemoteHost {
     };
     this.forwards.set(key, record);
     if (this.status === 'ready') {
-      await this.armWithStaleRetry(record);
+      try { await this.armWithStaleRetry(record); }
+      catch (error) {
+        if (spec.admission) await this.closeForwardRecord(key, record);
+        throw error;
+      }
     }
     return this.forwardHandle(key, record);
   }
@@ -802,7 +809,8 @@ export class RemoteHost {
   }
 
   private async closeForwardRecord(key: string, record: ForwardRecord): Promise<void> {
-    if (!this.forwards.delete(key)) return;
+    if (this.forwards.get(key) !== record) return;
+    this.forwards.delete(key);
     record.armed = false;
     if (this.status === 'ready' && this.client) {
       await new Promise<void>((resolve) => {
@@ -840,6 +848,7 @@ export class RemoteHost {
     }
     const errors: string[] = [];
     for (const port of candidates) {
+      record.spec.admission?.assertCurrent();
       const bound = await new Promise<number | null>((resolve) => {
         let settled = false;
         const timer = setTimeout(() => {
@@ -1013,8 +1022,13 @@ export class RemoteHost {
       return;
     }
     const rec = record;
+    try { rec.spec.admission?.assertCurrent(); } catch { reject(); return; }
     const channel = accept();
     const sock = net.connect({ host: rec.spec.localHost, port: rec.spec.localPort });
+
+    const retired = () => { sock.destroy(); channel.destroy(); };
+    rec.spec.admission?.signal.addEventListener('abort', retired, { once: true });
+    sock.once('close', () => rec.spec.admission?.signal.removeEventListener('abort', retired));
 
     sock.on('error', (err) => {
       rec.localErrorCount += 1;

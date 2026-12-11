@@ -738,9 +738,15 @@ importers:
       '@cindy/file-browser-core':
         specifier: workspace:*
         version: link:../../packages/file-browser-core
+      '@cindy/maker-cc-manager':
+        specifier: workspace:*
+        version: link:../../packages/maker-cc-manager
       '@cindy/maker-core':
         specifier: workspace:*
         version: link:../../packages/maker-core
+      '@cindy/maker-pi-manager':
+        specifier: workspace:*
+        version: link:../../packages/maker-pi-manager
       '@cindy/maker-remote-ssh':
         specifier: workspace:*
         version: link:../../packages/maker-remote-ssh
