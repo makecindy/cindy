@@ -89,6 +89,7 @@ it('closes the DingTalk stream without overwriting or restoring credentials afte
     await expect(commands.get('dingtalkBot:save')!({ appKey: 'new-key', appSecret: 'test-secret' })).rejects.toThrow();
     expect(stream.connect).toHaveBeenCalledTimes(1);
     expect(stream.disconnect).toHaveBeenCalledTimes(1);
+    expect(im.getStatus()).toEqual({ kind: 'idle' });
     expect(imHost.secrets.write).not.toHaveBeenCalled();
     expect(imHost.secrets.remove).not.toHaveBeenCalled();
     expect(keys.map(key => fs.readFileSync(path.join(directory, key), 'utf8'))).toEqual(keys.map(() => 'original'));
@@ -120,14 +121,32 @@ it('drops late WeChat credentials after hold revocation and only opens the origi
   } finally { await im.dispose(); }
 });
 
-it('preserves the active SQLite epoch and attachment when unbind loses its lease after notifyStop', async () => {
-  const { scope, state } = grant('wechat');
+it.each(['unbind', 'poll'])('preserves the active SQLite epoch when %s loses its lease', async operation => {
+  const { scope, state, controller } = grant('wechat');
   const file = path.join(root, 'A', 'wechat.sqlite');
   const sql = new Database(file);
   const attachment = path.join(root, 'A', 'im-attachments', 'wechat', 'sessions', 'existing');
   fs.mkdirSync(path.dirname(attachment), { recursive: true });
   fs.writeFileSync(attachment, 'retained');
   const live = blockingLiveTransport();
+  const readCursor = () => sql.prepare('SELECT sync_cursor FROM wechat_sync_state WHERE is_active=1').pluck().get();
+  const guardedScope = {
+    ...scope,
+    forBot: () => guardedScope,
+    assertCurrent() {
+      if (operation === 'poll' && sql.inTransaction && readCursor() === 'late') controller.abort();
+      scope.assertCurrent();
+    },
+  };
+  const pollCursors: string[] = [];
+  let releasePoll!: () => void;
+  if (operation === 'poll') {
+    vi.mocked(live.poll).mockImplementation(async cursor => {
+      pollCursors.push(cursor);
+      if (cursor === '') await new Promise<void>(resolve => { releasePoll = resolve; });
+      return { cursor: 'late', messages: [] };
+    });
+  }
   vi.mocked(live.notifyStop).mockImplementation(async () => { state.hold++; });
   const secrets = new Map<string, string>();
   const testHost = host({ secretRead: key => secrets.get(key) ?? null });
@@ -167,7 +186,7 @@ it('preserves the active SQLite epoch and attachment when unbind loses its lease
     );
   `);
     sql.exec(fs.readFileSync(path.resolve(__dirname, '../../../../drizzle/0082_daffy_calypso.sql'), 'utf8'));
-    await im.authorize(undefined, { scope, openUrl: async () => {} });
+    await im.authorize(undefined, { scope: guardedScope, openUrl: async () => {} });
     await vi.waitFor(() => expect(im.getState().phase).toBe('connected'));
     const row = sql.prepare('SELECT binding_epoch AS epoch FROM wechat_sync_state WHERE is_active=1').get() as { epoch: string };
     const batch = { bindingEpoch: row.epoch, expectedCursor: '', nextCursor: 'next', now: 100, messages: [],
@@ -177,6 +196,15 @@ it('preserves the active SQLite epoch and attachment when unbind loses its lease
       expect(wechatCommitPollBatch(sql, batch).committed).toBe(true);
       expect(wechatCommitPollBatch(other, batch)).toMatchObject({ committed: false, reason: 'stale-cursor' });
     } finally { other.close(); }
+    if (operation === 'poll') {
+      releasePoll();
+      await vi.waitFor(() => expect(im.getState()).toMatchObject({ bound: true, phase: 'disconnected' }));
+      expect(pollCursors).toEqual(['', 'next']);
+      expect(readCursor()).toBe('next');
+      expect(db.tx).not.toHaveBeenCalledWith('wechatCommitPollBatch', expect.anything());
+      expect(live.notifyStop).not.toHaveBeenCalled();
+      return;
+    }
     sql.prepare(`INSERT INTO wechat_inbox
       (id,binding_epoch,platform_message_id,platform_seq,peer_id,received_at,platform_created_at,expires_at,
        status,payload_json,context_nonce,context_ciphertext,context_tag)

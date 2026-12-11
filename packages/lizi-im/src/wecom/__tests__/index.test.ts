@@ -51,9 +51,23 @@ class FakeClient {
     return this;
   }
 
+  once(event: string, handler: Handler) {
+    const wrapped: Handler = payload => {
+      this.off(event, wrapped);
+      handler(payload);
+    };
+    return this.on(event, wrapped);
+  }
+
+  off(event: string, handler: Handler) {
+    this.handlers.set(event, (this.handlers.get(event) ?? []).filter(entry => entry !== handler));
+    return this;
+  }
+
   connect() {
     if (this.connectError) throw this.connectError;
     this.isConnected = true;
+    this.emit("connected");
     this.emit("authenticated");
     return this;
   }
@@ -99,6 +113,46 @@ function createHost() {
   };
   return { host, secrets, broadcasts, ipcHandlers };
 }
+
+it("restores the prior leased connection when saving new credentials fails, then clears status on revocation", async () => {
+  const { host, secrets } = createHost();
+  const write = host.secrets.write;
+  host.secrets.write = (name, value) => value !== "secret-2" && write(name, value);
+  const clients: FakeClient[] = [];
+  const previous = new AbortController();
+  const candidate = new AbortController();
+  const clientFactory = vi.fn(() => {
+    const client = new FakeClient();
+    clients.push(client);
+    return client as never;
+  });
+  const im = new WecomIM(host, {
+    clientFactory,
+    captureOwnership(botId) {
+      const { signal } = botId === "bot-1" ? previous : candidate;
+      return { signal, assertCurrent: () => signal.throwIfAborted() };
+    },
+  });
+  try {
+    await im.init();
+    const failed = await im.setConfig({ botId: "bot-2", secret: "secret-2" });
+    expect(failed).toMatchObject({
+      status: { kind: "connected", appId: "bot-1" },
+      saveErrorStatus: { kind: "error" },
+      botId: "bot-1",
+    });
+    expect(secrets.get("wecom-bot-secret")).toBe("secret-1");
+    expect(clientFactory).toHaveBeenCalledTimes(3);
+    expect(clients.map(client => client.isConnected)).toEqual([false, false, true]);
+    candidate.abort();
+    expect(im.getStatus()).toEqual({ kind: "connected", appId: "bot-1" });
+    previous.abort();
+    expect(im.getStatus()).toEqual({ kind: "idle" });
+    expect(clients.map(client => client.isConnected)).toEqual([false, false, false]);
+  } finally {
+    await im.dispose();
+  }
+});
 
 function message(args: {
   id: string;

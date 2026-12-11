@@ -1,7 +1,7 @@
 import type { DomesticWechatPorts } from '../domesticImOperationsCore.js';
 import { readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding } from './channelSettings.js';
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
-import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
+import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
 import type Database from 'better-sqlite3';
 import { findImQuestionReply } from '../shared/questionPresentation';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -216,6 +216,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     drain: Promise<void>;
     scope?: DomesticImScope;
     generation: number;
+    releaseLeaseListener?: () => void;
   } | null = null;
   #authorizationAbort: AbortController | null = null;
   #authorizationScope?: DomesticImScope;
@@ -985,8 +986,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     try {
       await transport.notifyStart(signal);
     } catch (error) {
-      if (signal.aborted) return;
-      this.log.warn('WeChat start notification failed; continuing with polling', {
+      if (!signal.aborted) this.log.warn('WeChat start notification failed; continuing with polling', {
         code: machineErrorCode(error),
       });
     }
@@ -995,6 +995,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       !this.#isGenerationCurrent(generation) ||
       !this.#isCompatibilityRevisionAllowed(compatibilityRevision)
     ) {
+      if (scope?.signal.aborted && this.#isGenerationCurrent(generation) && !this.#compatibilityDisabled) {
+        this.#setState({ phase: 'disconnected', queuedTasks: this.#state.queuedTasks });
+      }
       return;
     }
     scope?.assertCurrent();
@@ -1004,7 +1007,20 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       this.#taskPump(binding, signal, generation, scope),
       this.#outboxLoop(binding, transport, signal, generation, scope),
     ]).then(() => undefined);
-    this.#epoch = { binding, credentials, transport, abort, signal, drain, generation, scope };
+    const epoch = { binding, credentials, transport, abort, signal, drain, generation, scope,
+      releaseLeaseListener: scope ? () => scope.signal.removeEventListener('abort', revoke) : undefined };
+    const revoke = (): void => {
+      void this.#queueLifecycle(async () => {
+        if (this.#epoch !== epoch) return;
+        if (this.#isGenerationCurrent(generation) && !this.#compatibilityDisabled) {
+          this.#setState({ phase: 'disconnected', queuedTasks: this.#state.queuedTasks });
+        }
+        await this.#stopEpoch(undefined, false);
+      }).catch(error => this.log.warn('WeChat revoked epoch cleanup failed', { code: machineErrorCode(error) }));
+    };
+    this.#epoch = epoch;
+    scope?.signal.addEventListener('abort', revoke, { once: true });
+    if (scope?.signal.aborted) revoke();
     const queuedTasks = await this.#requireStore().countQueuedTasks(binding.bindingEpoch);
     scope?.assertCurrent();
     if (!this.#isCompatibilityRevisionAllowed(compatibilityRevision)) {
@@ -1018,10 +1034,11 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     });
   }
 
-  async #stopEpoch(scope?: DomesticImScope): Promise<void> {
+  async #stopEpoch(scope?: DomesticImScope, notifyRemote = true): Promise<void> {
     const epoch = this.#epoch;
     if (!epoch) return;
     scope?.assertCurrent();
+    epoch.releaseLeaseListener?.();
     epoch.abort.abort();
     for (const [peerId, pending] of this.#pendingInteractions) {
       clearTimeout(pending.timer);
@@ -1035,6 +1052,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     );
     await epoch.drain;
     this.#epoch = null;
+    this.#activeTasks.clear();
+    if (!notifyRemote) return;
     try {
       scope?.assertCurrent();
       epoch.scope?.assertCurrent();
@@ -1044,7 +1063,6 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         code: machineErrorCode(error),
       });
     }
-    this.#activeTasks.clear();
   }
 
   async #pollLoop(
@@ -1104,7 +1122,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             mediaBlobs,
             mediaRefs,
             fileAttachments,
-          });
+          }, scope
+            ? args => runWechatBindingWrite(this.#deps.getDbClient(), scope, db => wechatCommitPollBatch(db, args))
+            : undefined);
           scope?.assertCurrent();
           if (committed.committed) this.#publishExpiryHistory(committed.history, generation);
           await removeUncommittedWechatFiles(
@@ -1156,18 +1176,26 @@ export class WechatIM extends BaseIM implements RichChannelIM {
               }
             }
           }
-          for (const index of interactionIndexes) {
-            const message = result.messages[index];
-            if (message) {
-              const answer = committed.committed && findImQuestionReply(this, message);
-              if (answer) { await answer(); continue; }
-              await this.#handleInteractionReplyMessage(message, transport, signal);
+          if (committed.committed) {
+            for (const index of interactionIndexes) {
+              const message = result.messages[index];
+              if (message) {
+                scope?.assertCurrent();
+                const answer = findImQuestionReply(this, message);
+                if (answer) { await answer(); continue; }
+                await this.#handleInteractionReplyMessage(message, transport, signal);
+              }
             }
           }
         } finally {
           releasePollBarrier();
         }
-        if (!committed.committed) return;
+        if (!committed.committed) {
+          if (committed.reason !== 'stale-cursor' || committed.activeBindingEpoch !== binding.bindingEpoch
+            || typeof committed.currentCursor !== 'string' || committed.currentCursor === cursor) return;
+          cursor = committed.currentCursor;
+          continue;
+        }
         cursor = result.cursor;
         failures = 0;
         if (this.#state.phase === 'reconnecting') {

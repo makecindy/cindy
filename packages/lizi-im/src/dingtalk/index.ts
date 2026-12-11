@@ -511,6 +511,13 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const version = this.connectionVersion + (retrying ? 0 : 1);
     await this.stopConnection(!retrying);
     if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    const revoke = () => {
+      if (version !== this.connectionVersion) return;
+      void this.stopConnection();
+      this.setStatus({ kind: "idle" });
+    };
+    lease?.signal.addEventListener("abort", revoke, { once: true });
+    this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
     try {
       lease?.assertCurrent();
       await this.openConnection(credentials, version, lease);
@@ -519,7 +526,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       this.connectionRetry.reset();
     } catch (error) {
       if (version !== this.connectionVersion) throw error;
-      lease?.assertCurrent();
+      try { lease?.assertCurrent(); } catch (revoked) { revoke(); throw revoked; }
       const reason = safeConnectionError(error);
       this.setStatus({ kind: "error", reason });
       const saved = this.readCredentials();
@@ -567,18 +574,12 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.api = api;
     this.connectionLease = lease;
     const closeAttempt = () => {
-      this.releaseLeaseListener?.();
       if (this.client === client) this.client = null;
       if (this.api === api) this.api = null;
       this.connectionLease = undefined;
       client.disconnect();
       api.close();
     };
-    const revoke = () => {
-      if (this.client === client) void this.stopConnection();
-    };
-    lease?.signal.addEventListener("abort", revoke, { once: true });
-    this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
     client.config.autoReconnect = false;
     client.registerCallbackListener(TOPIC_ROBOT, (message) => {
       try { lease?.assertCurrent(); } catch { return; }
@@ -634,7 +635,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.stopStatusMonitor();
     this.statusTimer = setInterval(() => {
       if (version !== this.connectionVersion || !this.client) return;
-      try { lease?.assertCurrent(); } catch { void this.stopConnection(); return; }
+      try { lease?.assertCurrent(); } catch {
+        void this.stopConnection();
+        this.setStatus({ kind: "idle" });
+        return;
+      }
       if (this.client.connected) {
         if (this.status.kind !== "connected") {
           this.setStatus({ kind: "connected", appId: this.appKey });
