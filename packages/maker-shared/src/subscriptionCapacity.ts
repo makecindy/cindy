@@ -545,10 +545,23 @@ export function percentileSorted(sortedAscending: readonly number[], p: number):
   return sortedAscending[lo]! * (1 - weight) + sortedAscending[hi]! * weight;
 }
 
-function cappedDeltaWeightedQuantile(
+function deltaWeightedQuantile(
+  points: readonly { value: number; weight: number }[],
+  percentile: number,
+  maxWeight = Infinity,
+): number {
+  const totalWeight = points.reduce((sum, point) => sum + Math.min(point.weight, maxWeight), 0);
+  let cumulative = 0;
+  for (const point of points) {
+    cumulative += Math.min(point.weight, maxWeight);
+    if (cumulative >= totalWeight * percentile) return point.value;
+  }
+  return points[points.length - 1]!.value;
+}
+
+function capacitySampleReference(
   samples: readonly SubscriptionCapacitySample[],
   full: (sample: SubscriptionCapacitySample) => number,
-  p: number,
 ): number | null {
   const points = samples
     .map((sample) => ({ value: full(sample), weight: sample.deltaPercent }))
@@ -557,13 +570,9 @@ function cappedDeltaWeightedQuantile(
   if (points.length === 0) return null;
   const sortedDeltas = points.map((point) => point.weight).sort((a, b) => a - b);
   const typicalDelta = sortedDeltas[Math.floor((sortedDeltas.length - 1) / 2)]!;
-  const totalWeight = points.reduce((sum, point) => sum + Math.min(point.weight, typicalDelta), 0);
-  let cumulative = 0;
-  for (const point of points) {
-    cumulative += Math.min(point.weight, typicalDelta);
-    if (cumulative >= totalWeight * p) return point.value;
-  }
-  return points[points.length - 1]!.value;
+  const cappedReference = deltaWeightedQuantile(points, CAPACITY_REFERENCE_DELTA_QUANTILE, typicalDelta);
+  const coverageMedian = deltaWeightedQuantile(points, 0.5);
+  return coverageMedian > cappedReference * CAPACITY_SAMPLE_TRIM_RATIO ? coverageMedian : cappedReference;
 }
 
 function robustSampleCapacity(
@@ -571,7 +580,7 @@ function robustSampleCapacity(
   full: (sample: SubscriptionCapacitySample) => number,
   part: (sample: SubscriptionCapacitySample) => number,
 ): { full: number; kept: SubscriptionCapacitySample[]; deltaPercent: number; ready: boolean } | null {
-  const reference = cappedDeltaWeightedQuantile(samples, full, CAPACITY_REFERENCE_DELTA_QUANTILE);
+  const reference = capacitySampleReference(samples, full);
   if (reference === null) return null;
   const kept = samples.filter((sample) => {
     const value = full(sample);

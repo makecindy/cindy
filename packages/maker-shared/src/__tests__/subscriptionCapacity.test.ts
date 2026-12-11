@@ -610,6 +610,8 @@ describe('subscriptionCapacity', () => {
   it.each([
     { label: 'one sample reads far above the rest', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [5, 1_000]], expected: { status: 'ready', sampleCount: 4, fullUsd: 100 } },
     { label: 'one contaminated sample spans most of the quota', samples: [[5, 1_000], [5, 1_000], [5, 1_000], [70, 100]], expected: { status: 'ready', sampleCount: 3, observedDeltaPercent: 15, fullUsd: 1_000 } },
+    { label: 'a cleaner interval covers more quota than several small low samples combined', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [60, 1_000]], expected: { status: 'ready', sampleCount: 1, observedDeltaPercent: 60, fullUsd: 1_000 } },
+    { label: 'one high outlier is large but does not cover most of the quota', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [20, 1_000]], expected: { status: 'ready', sampleCount: 4, observedDeltaPercent: 20, fullUsd: 100 } },
     { label: 'trimming leaves too little quota to trust', samples: [[5, 400], [5, 150]], expected: { status: 'warming', sampleCount: 1, fullUsd: null } },
   ])('keeps the estimate honest when $label', ({ samples, expected }) => {
     const record = parseSubscriptionCapacityFile({
@@ -629,13 +631,17 @@ describe('subscriptionCapacity', () => {
             cacheReadTokens: 0,
             fullUsd,
             fullTokens: 100_000_000,
+            weightedTokens: fullUsd! * deltaPercent! * 1_000,
+            fullWeightedTokens: fullUsd! * 100_000,
             turnCount: 1,
             observedAtMs: BASE_MS - (samples.length - index) * 1_000,
           })),
         },
       },
     }).pools['openai:a|weekly']!;
-    expect(computeCapacityEstimate(record, { nowMs: BASE_MS })).toMatchObject(expected);
+    const estimate = computeCapacityEstimate(record, { nowMs: BASE_MS });
+    expect(estimate).toMatchObject(expected);
+    expect(estimate.fullWeightedTokens).toBe(expected.fullUsd === null ? undefined : expected.fullUsd * 100_000);
   });
 
   it.each([
