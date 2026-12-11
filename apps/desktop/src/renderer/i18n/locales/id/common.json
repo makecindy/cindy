@@ -14936,6 +14936,7 @@
         "description": "Saat Rekan ini menemui info login, kata sandi, atau kode verifikasi yang harus kamu isi sendiri, ia boleh memintamu mengisinya di perangkat mana pun. Isianmu tidak diberikan kepadanya."
       },
       "intro": "Pilih Skill, alat, dan MCP yang bisa dipakai Rekan ini; berlaku mulai pesan berikutnya.",
+      "projectIntro": "Rekan ini mewarisi Skill dari Plugin lokal yang tersedia di proyeknya.",
       "alwaysOn": "Selalu aktif",
       "core": {
         "group": "Skill inti",
