@@ -4190,6 +4190,8 @@
         "close": "闔",
         "title": "方用 {{provider}} 之差事",
         "routeTitle": "此路由中方用 {{provider}} 之差事",
+        "routeTotalTitle": "「{{provider}}」之路由諸務",
+        "otherRouteSources": "其餘來源",
         "total_other": "凡 {{count}} 件",
         "menu": "在用之差事",
         "activeGroup_other": "方動 <qty>{{count}}</qty>",

@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { listedSourceFolds, type ProviderView } from '@cindy/model-providers';
 import { collectRemoteProviderGroups } from '@/lib/remoteProviderGroups';
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
+import { modelGroupSourceKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionProviderSource } from '../../../../shared/sessionProviderSource';
-import { providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, localProviderTaskIndex, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
+import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, localProviderTaskIndex, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}) => ({
   id, name: id, connected: true, source: 'builtin', agents: ['codex'],
@@ -298,6 +299,43 @@ describe('provider tasks in use', () => {
       { agentDeviceId:'share:missing', providerId:'shared' }, { agentDeviceId:'share:plain',providerId:'wrong' },
       { deviceLinkDeviceId:'other' }, { remoteHostId:'ssh' }, { status:'archived' }, { hiddenAt:'2026-12-04' },
     ] as Partial<Session>[]) expect(attributeProviderTask(task('excluded',extra),index)).toBeNull();
+  });
+
+  it('assigns route tasks to the explicitly listed member, plugin or account before falling back to its provider', () => {
+    const providerGroup = provider('group');
+    const member = provider('member', { remoteInvocationEnabled: true });
+    const indexed = localProviderTaskIndex([...providers, providerGroup], providerTaskKey(null, 'group'), 'self');
+    const index: ProviderTaskRouteIndex = {
+      ...indexed,
+      remote: new Map([['peer', { providers: [member] }]]),
+      groupMembers: new Map([[providerTaskKey('peer', 'member'), { providerId: 'group', deviceId: null }]]),
+      engineIdentities: [{ deviceId: null, engine: {
+        providerId: 'acp-plugin:plugin:demo', name: 'Plugin', models: [{ id: 'gpt-5.5', displayName: 'Plugin model' }],
+      } }],
+    };
+    const account = { providerId: 'openai', accountId: 'account-a' };
+    const whole = { providerId: 'openai' };
+    const group = { providerId: 'group' };
+    const listedMember = { providerId: 'member', agentDeviceId: 'peer' };
+    const plugin = { providerId: 'acp-plugin:plugin:demo' };
+    const routeKeys = new Set([account, whole, group, listedMember, plugin].map(modelGroupSourceKey));
+    const bound = task('account', { modelGroupBinding: {
+      selection: { type: 'route', id: 'src:route-model' }, routeName: 'Preview', parentId: 'auto:preview',
+      autoSwitch: true, currentAccountId: account.accountId,
+    } });
+    expect(attributeProviderTask(bound, index, routeKeys)?.key).toBe(modelGroupSourceKey(account));
+    expect(attributeProviderTask(task('unbound-account'), index, routeKeys)?.key).toBe(modelGroupSourceKey(whole));
+
+    const remoteMember = task('member', { providerId: member.id, agentDeviceId: 'peer' });
+    expect(attributeProviderTask(remoteMember, index)?.key).toBe(providerTaskKey(null, 'group'));
+    expect(attributeProviderTask(remoteMember, index, routeKeys)?.key).toBe(modelGroupSourceKey(listedMember));
+    expect(attributeProviderTask(remoteMember, index, new Set([modelGroupSourceKey(group)]))?.key).toBe(modelGroupSourceKey(group));
+
+    expect(attributeProviderTask(task('plugin', { ...plugin, agentKind: 'acp' as Session['agentKind'] }), index, routeKeys)).toMatchObject({
+      key: modelGroupSourceKey(plugin), modelName: 'Plugin model', pluginEngine: { name: 'Plugin' },
+    });
+    expect(attributeProviderTask(task('removed', { providerId: 'removed' }), index, routeKeys)?.key).toBe(OTHER_ROUTE_TASK_SOURCE);
+    expect(attributeProviderTask(task('archived', { status: 'archived' }), index, routeKeys)).toBeNull();
   });
 
   it('ranks active work before attention and idle using actual activity time within each tier', () => {

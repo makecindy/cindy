@@ -4243,6 +4243,8 @@
         "close": "Close",
         "title": "Sessions using {{provider}}",
         "routeTitle": "Sessions in this route using {{provider}}",
+        "routeTotalTitle": "Sessions in the {{provider}} route",
+        "otherRouteSources": "Other sources",
         "total_one": "{{count}} total",
         "total_other": "{{count}} total",
         "menu": "Sessions in use",

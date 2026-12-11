@@ -7,7 +7,7 @@ import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { sessionProviderSource } from '../../../shared/sessionProviderSource';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
-import { findModelGroupRoute, isAutoModelGroupId, type ModelGroupsConfig, type ModelGroupAgentKind, type ModelGroupCandidate } from '../../../shared/modelGroups';
+import { findModelGroupRoute, isAutoModelGroupId, modelGroupSourceKey, type ModelGroupsConfig, type ModelGroupAgentKind, type ModelGroupCandidate, type ModelGroupSource } from '../../../shared/modelGroups';
 import { modelGroupRouteFor } from '../../../shared/modelGroupRouteFor';
 import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
@@ -36,6 +36,7 @@ export interface ProviderTaskRow {
   currentModel: ProviderTaskModel;
   filterModel: ProviderTaskModel;
   pluginEngine?: PluginEngineIdentity;
+  routeSourceKey?: string;
   nextTurn?: ProviderTaskNextTurn & ProviderTaskModel;
 }
 export interface ProviderTaskUsage { rows: readonly ProviderTaskRow[]; summary: ReturnType<typeof providerTaskSummary> }
@@ -132,7 +133,11 @@ function describeProviderTaskTarget(
   return { modelName, provider, engine };
 }
 
-export function attributeProviderTask(session: Session, index: ProviderTaskRouteIndex): ProviderTaskAttribution | null {
+export const OTHER_ROUTE_TASK_SOURCE = 'other';
+
+export function attributeProviderTask(
+  session: Session, index: ProviderTaskRouteIndex, routeSourceKeys?: ReadonlySet<string>,
+): ProviderTaskAttribution | null {
   if (session.status !== 'active' || session.hiddenAt || session.deviceLinkDeviceId
     || (session.remoteHostId && session.agentKind === 'codex')) return null;
   const route = session.runtimeEffective ?? session;
@@ -140,7 +145,7 @@ export function attributeProviderTask(session: Session, index: ProviderTaskRoute
   const deviceId = providerTaskDeviceId(session.agentDeviceId, index);
   const shareId = providerShareIdOfAgentDeviceId(deviceId);
   const share = shareId ? index.shares.find(item => item.shareId === shareId) : undefined;
-  if (shareId && !share) return null;
+  if (shareId && !share && !routeSourceKeys) return null;
   const engine = isPluginEngineKind(route.agentKind);
   const catalog = deviceId ? index.remote.get(deviceId)?.providers : index.local;
   let source: string | null = null;
@@ -161,9 +166,10 @@ export function attributeProviderTask(session: Session, index: ProviderTaskRoute
       source = alias ?? hostProviderId;
     } else {
       const entry = index.engines.find(item => item.deviceId === deviceId && item.engine.providerId === explicit);
-      if (!entry) return null;
-      source = entry.engine.providerId;
-      modelName = entry.engine.models.find(model => model.id === route.model)?.displayName;
+      if (!entry && !routeSourceKeys) return null;
+      source = entry?.engine.providerId ?? explicit;
+      const modelEngine = entry?.engine ?? (routeSourceKeys ? taskEngine(index, source, deviceId) : undefined);
+      modelName = modelEngine?.models.find(model => model.id === route.model)?.displayName;
     }
   } else if (catalog || (deviceId && explicit)) {
     const available = catalog ?? [];
@@ -183,18 +189,32 @@ export function attributeProviderTask(session: Session, index: ProviderTaskRoute
       ?? findCatalogModel(available.find(item => item.id === alias), route.model, agent)?.name;
     source = alias ?? source;
   }
-  if (!source) return null;
-  let key = providerTaskKey(deviceId, source);
+  if (!source && !routeSourceKeys) return null;
+  const accountId = session.modelGroupBinding?.currentAccountId;
+  const routeKeyOf = (providerId: string, agentDeviceId: string | null): string | undefined => {
+    if (!routeSourceKeys) return undefined;
+    const member: ModelGroupSource = { providerId, agentDeviceId: agentDeviceId ?? undefined };
+    const accountKey = accountId && !agentDeviceId ? modelGroupSourceKey({ ...member, accountId }) : undefined;
+    if (accountKey && routeSourceKeys.has(accountKey)) return accountKey;
+    const key = modelGroupSourceKey(member);
+    return routeSourceKeys.has(key) ? key : undefined;
+  };
+  let key = source ? providerTaskKey(deviceId, source) : '';
+  let routeKey = engine && explicit ? routeKeyOf(explicit, deviceId) : undefined;
+  if (!routeKey && source) routeKey = routeKeyOf(source, deviceId);
   const seen = new Set<string>();
-  while (!index.visible.has(key)) {
-    if (seen.has(key)) return null;
-    seen.add(key);
+  while (key && (routeSourceKeys ? !routeKey : !index.visible.has(key))) {
     const next = index.groupMembers.get(key) ?? index.foldedInto.get(key);
-    if (!next) return null;
+    if (!next || seen.has(key)) {
+      if (!routeSourceKeys) return null;
+      break;
+    }
+    seen.add(key);
     key = providerTaskKey(next.deviceId, next.providerId);
+    routeKey = routeKeyOf(next.providerId, next.deviceId);
   }
   return {
-    key,
+    key: routeSourceKeys ? routeKey ?? OTHER_ROUTE_TASK_SOURCE : key,
     modelName: modelName || displayNameOfStoredModelId(route.model),
     ...(engine ? { pluginEngine: engineIdentity(index, explicit, deviceId) } : {}),
   };

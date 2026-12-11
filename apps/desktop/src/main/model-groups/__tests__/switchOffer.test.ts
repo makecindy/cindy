@@ -840,9 +840,9 @@ describe('model group session bindings', () => {
     expect(isModelGroupSessionDetached('s1')).toBe(false);
   });
 
-  it('projects the current local account for a managed automatic route, falling back to the recorded account', () => {
+  it.each(['auto:openai', 'manual-openai'])('projects the current local account for a managed source route (%s)', parentId => {
     const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
-    const selected = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const selected = { ...route('order'), parent: { id: parentId, name: 'OpenAI' } };
     const binding = {
       selection: { type: 'route' as const, id: selected.id },
       pickedKey: modelGroupCandidateKey({ ...current, accountId: 'recorded' }),

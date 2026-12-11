@@ -83,10 +83,9 @@ import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, s
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
-import { remoteProviderGroupOf } from '../../../shared/remoteProviderGroups';
 import { useProvidersPageApi } from './providersPageApi';
 import { useProviderTaskHeader } from './ProviderTasksInUse';
-import { providerTaskKey, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 import { useRouteProviderTasks } from './useProviderTasksInUse';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
@@ -758,30 +757,32 @@ interface SourceRouteDetailProps {
 }
 
 export function SourceRouteDetail(props: SourceRouteDetailProps) {
-  return props.route.auto && props.taskRouteIndex
+  return props.taskRouteIndex
     ? <SourceRouteDetailWithTasks {...props} taskRouteIndex={props.taskRouteIndex} />
     : <SourceRouteDetailBody {...props} />;
 }
 
 function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
-  const tasksByProvider = useRouteProviderTasks(props.route.id, props.taskRouteIndex);
-  return <SourceRouteDetailBody {...props} tasksByProvider={tasksByProvider} />;
+  const { usages, total } = useRouteProviderTasks(props.route, props.taskRouteIndex);
+  return <SourceRouteDetailBody {...props} tasksBySource={usages} routeTasks={total} />;
 }
 
 const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
 
-function SourceRouteProviderTasks({ name, usage }: {
+function SourceRouteProviderTasks({ name, usage, sourceGroups }: {
   name: string;
   usage?: ProviderTaskUsage;
+  sourceGroups?: ReadonlyMap<string, string>;
 }) {
   const { rootRef, usageStatus, dialog } = useProviderTaskHeader(usage ?? EMPTY_PROVIDER_TASK_USAGE, {
-    providerName: name, routeScoped: true,
+    providerName: name, routeScoped: true, sourceGroups,
   });
-  return <div ref={rootRef} className="contents">{usageStatus}{dialog}</div>;
+  return <span ref={rootRef} className="contents" data-route-tasks-total={sourceGroups ? true : undefined}>{usageStatus}{dialog}</span>;
 }
 
-function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksByProvider, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
-  tasksByProvider?: ReadonlyMap<string, ProviderTaskUsage>;
+function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, tasksBySource, routeTasks, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
+  tasksBySource?: ReadonlyMap<string, ProviderTaskUsage>;
+  routeTasks?: ProviderTaskUsage;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -858,6 +859,10 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
   const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))
     ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
   const sourceLabel = (source: ModelGroupSource) => optionOf(source)?.label ?? source.providerId;
+  const sourceGroups = routeTasks && new Map<string, string>([
+    ...route.sources.map(source => [optionKey(source), optionOf(source)?.displayTitle ?? sourceLabel(source)] as const),
+    [OTHER_ROUTE_TASK_SOURCE, t('settings.providers.tasksInUse.otherRouteSources')],
+  ]);
   const moveSource = (key: string, delta: number) => setSources((sources) => {
     const index = sources.findIndex((item) => optionKey(item) === key);
     const to = index + delta;
@@ -881,6 +886,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
               onCommit={setName}
             />
           }
+          adornment={sourceGroups && <SourceRouteProviderTasks name={route.name} usage={routeTasks} sourceGroups={sourceGroups} />}
           description={route.auto && !route.hidden ? t('modelGroups.sources.note') : undefined}
           action={route.auto && route.customName ? (
             <Button
@@ -983,11 +989,6 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     : t('modelGroups.settings.sourceOffHintNoAlternative');
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
-                const taskKey = providerTaskKey(source.agentDeviceId ?? null, source.providerId);
-                const showTasks = !source.accountId && !option?.pluginEngine
-                  && !pluginEngineKeyFromProviderId(source.providerId)
-                  && !taskRouteIndex?.groupMembers.has(taskKey) && !localGroup
-                  && !(source.agentDeviceId && option?.provider && remoteProviderGroupOf(option.provider));
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
                   : null;
@@ -1030,8 +1031,8 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     className={sourceRowClassName(source.off, !!reason || credits?.blocked === true)}
                     trailing={
                       <div className="flex shrink-0 items-center gap-1">
-                        {tasksByProvider && showTasks && (
-                          <SourceRouteProviderTasks name={rowTitle} usage={tasksByProvider.get(taskKey)} />
+                        {tasksBySource && (
+                          <SourceRouteProviderTasks name={rowTitle} usage={tasksBySource.get(key)} />
                         )}
                         {route.strategy === 'expiring' && (
                           <span className="mr-2 flex items-center" data-model-group-source-tier={tier}>
