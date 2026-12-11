@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { buildLinuxUpdateScript } from '../../apps/desktop/src/main/updateScriptLinux.ts';
 import { serveMeasurements, unixSocketChannel, type GuestSources } from '../packaged-attach/upgrade/guest-measure-core.ts';
 import { instrumentation } from '../packaged-attach/upgrade/mac-driver.ts';
-import { canonical, findRelaunch, linuxRound, roundGate, scan, subreaper, w0Launch } from '../packaged-attach/upgrade/linux-driver.ts';
+import { canonical, findRelaunch, linuxRound, roundGate, scan, seedHostToken, subreaper, w0Launch } from '../packaged-attach/upgrade/linux-driver.ts';
 import { holdSingleton, probeSingleton } from '../packaged-attach/upgrade/linux-singleton-probe.ts';
 import { corruptStaged, inside, installState, linuxPreflight, linuxProfile, oldExit, readProc, sessionBus, verifyInstallFailure, verifySuccessor,
   type Proc } from '../packaged-attach/upgrade/linux-sources.ts';
@@ -215,6 +215,18 @@ test('W0 runs with a parseable update-log clock and the basic password store', p
   const { stdout } = await promisify(execFile)('bash', ['-c', 'echo "[$(date)] Update script started, waiting for PID 7"'], { env: w.env });
   const [line] = parseLinuxLog(stdout);
   assert.ok(line?.at && Math.abs(line.at - Date.now() / 1000) < 120, stdout);
+});
+
+test('old window finds the Host token in the profile its region resolves to', posix, async t => {
+  const base = await mkdtemp(path.join(await realpath(os.tmpdir()), 'linux-token-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const profile = path.join(base, 'attach', 'profile'), home = path.join(base, 'attach', 'home');
+  await mkdir(profile, { recursive: true });
+  await writeFile(path.join(profile, 'host-api-token'), 'token-1\n');
+  assert.equal(await seedHostToken(home, profile, 'global'), path.join(home, 'config', 'CindyGlobal'));
+  assert.equal(await seedHostToken(home, profile, 'cn'), path.join(home, 'config', 'Cindy'));
+  for (const dir of ['CindyGlobal', 'Cindy']) assert.equal(await readFile(path.join(home, 'config', dir, 'host-api-token'), 'utf8'), 'token-1\n');
+  await assert.rejects(seedHostToken(home, profile, 'moon'), /Invalid Cindy region/);
 });
 
 test('driver compares canonical paths, binds the only old session leader and gates rounds honestly', posix, async t => {

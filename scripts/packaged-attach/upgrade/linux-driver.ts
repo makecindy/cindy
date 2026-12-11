@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { brandUserDataDirName, resolveCindyRegion } from '@cindy/maker-shared/brand-identity';
 import { chromium } from 'playwright-core';
 import { isolatedEnv } from '../../shared/packaged-env.mts';
 import { control } from '../driver.mts';
@@ -29,6 +30,13 @@ export function w0Launch(home: string, base: NodeJS.ProcessEnv, port: number) {
     XDG_CACHE_HOME: path.join(home, 'cache'), XDG_STATE_HOME: path.join(home, 'state'), XDG_RUNTIME_DIR: path.join(home, 'runtime'), LC_TIME: 'C', TZ: 'UTC' };
   return { env, args: ['--password-store=basic', '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=localhost;127.0.0.1;[::1]',
     ...(port ? ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port] : [])] };
+}
+
+export async function seedHostToken(home: string, profile: string, region: string) {
+  const userData = path.join(home, 'config', brandUserDataDirName(resolveCindyRegion(region)));
+  await mkdir(userData, { recursive: true, mode: 0o700 });
+  await copyFile(path.join(profile, 'host-api-token'), path.join(userData, 'host-api-token'));
+  return userData;
 }
 
 export async function canonical(prefix: string, observers: string[]) {
@@ -90,6 +98,7 @@ export async function linuxRound(o: { round: string; pins: string; host: string;
   await execute(process.execPath, [...process.execArgv, path.join(self, '../../driver.mts'), 'start', '--run-dir', attach, '--host', o.host, '--desktop', o.next,
     '--commit', pins.next.commit, '--region', pins.next.region, '--deadline-s', '1500']);
   const children: ChildProcess[] = [];
+  let stray: Proc | undefined;
   try {
     const summary = JSON.parse(await readFile(path.join(attach, 'driver.json'), 'utf8')).summary;
     await Promise.all([mkdir(scratch, { mode: 0o700 }), mkdir(path.join(home, 'runtime'), { mode: 0o700 })]);
@@ -104,6 +113,7 @@ export async function linuxRound(o: { round: string; pins: string; host: string;
       path.join(o.old, oldDeb.name), oldDeb.sha256, prefix], { env: w0Launch(home, base, 0).env });
     const [oldRelease, oldExe] = await Promise.all([realpath(path.join(prefix, 'current')), realpath(executable)]), probe = path.join(scratch, path.basename(oldExe));
     await copyFile(await realpath((await execute('sh', ['-c', 'command -v python3'])).stdout.trim()), probe).then(() => chmod(probe, 0o700));
+    const profile = await realpath(await seedHostToken(home, path.join(attach, 'profile'), pins.old.region));
     const ready = check(await canonical(prefix, [process.execPath, process.cwd(), o.host, scratch, probe]));
     if (ready.status === 'blocked') return ready;
     const launch = (port: number) => {
@@ -129,6 +139,7 @@ export async function linuxRound(o: { round: string; pins: string; host: string;
       try {
         assert.equal(await page.evaluate(() => window.electronAPI.appVersion), pins.old.version, 'W0 runs another version');
         const userData = await lockScope(path.join(home, 'config'), w0.pid!, deadline);
+        assert.equal(userData, profile, 'W0 uses another profile');
         const lines = await linuxUpdateLog(path.join(userData, 'logs', 'cindy-update.log'));
         await page.evaluate(() => window.electronAPI.checkForUpdate());
         await until('staged update', deadline, async () => {
@@ -150,6 +161,7 @@ export async function linuxRound(o: { round: string; pins: string; host: string;
           if (outcome?.kind === 'installed') throw Error('install-did-not-fail');
           return outcome && findRelaunch(table, oldExe, w0.pid!);
         }, 100);
+        stray = relaunch;
         const result = verifyInstallFailure({ outcome: outcome!, staged: fault.size, stagedAfter: (await stat(staged)).size, old: relaunch,
           parents: [...parents], oldRelease, before, after: await installState(prefix) });
         process.kill(relaunch.pid, 'SIGTERM');
@@ -162,6 +174,11 @@ export async function linuxRound(o: { round: string; pins: string; host: string;
     } finally { await feed.close(); }
   } finally {
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    const left = stray && (await readProc(stray.pid).catch(() => undefined))?.start === stray.start ? stray.pid : undefined;
+    if (left) {
+      try { process.kill(left, 'SIGKILL'); } catch {}
+      await until('old relaunch exit', Date.now() + 10_000, async () => (await readProc(left)) ? undefined : true, 200).catch(() => {});
+    }
     await control(attach, { op: 'stop' }).catch(() => {});
   }
 }
