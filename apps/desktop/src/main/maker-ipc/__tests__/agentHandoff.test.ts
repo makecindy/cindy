@@ -2017,4 +2017,43 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(built.handoff).toContain('git status');
     expect(built.handoff).not.toContain('Partial refused continuation.');
   });
+
+  it('strips earlier suppressed refused hops recorded on agent_switch boundaries without touching completed turns', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm typecheck' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'ok', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Build config looks healthy.', createdAt: 4 },
+      { role: 'user', clientId: 'u2', content: 'Audit the firewall rules.', createdAt: 5 },
+      { role: 'assistant', content: 'Suppressed refusal partial A.', createdAt: 6 },
+      {
+        role: 'agent_switch',
+        content: {
+          fromAgentKind: 'codex',
+          toAgentKind: 'cc',
+          refusedTurnClientId: 'u2',
+        },
+        createdAt: 7,
+      },
+      {
+        role: 'user',
+        clientId: 'u2-retry',
+        content: 'Audit the firewall rules.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 8,
+      },
+      { role: 'assistant', content: 'Suppressed refusal partial B.', createdAt: 9 },
+    ];
+    const built = buildHandoff(history, {
+      fromLabel: 'Claude Code',
+      toLabel: 'Pi',
+      fromAgentKind: 'claude-code',
+      toAgentKind: 'pi',
+      stripAfterRefusedUserClientId: 'u2-retry',
+    });
+    expect(built.handoff).toContain('Build config looks healthy.');
+    expect(built.handoff).toContain('pnpm typecheck');
+    expect(built.handoff).not.toContain('Suppressed refusal partial A.');
+    expect(built.handoff).not.toContain('Suppressed refusal partial B.');
+  });
 });

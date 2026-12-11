@@ -785,7 +785,18 @@ function refusedTurnFragmentSet(
       dropped.add(row);
     }
   }
-  for (const targetClientId of normalizeRefusedUserClientIds(stripAfterRefusedUserClientId)) {
+  const explicitIds = normalizeRefusedUserClientIds(stripAfterRefusedUserClientId);
+  for (const row of messages) {
+    if (row.role !== 'agent_switch') continue;
+    const content = asRecord(parseJsonObjectString(row.content));
+    const boundaryRefusedId = typeof content?.refusedTurnClientId === 'string'
+      ? content.refusedTurnClientId.trim()
+      : '';
+    if (boundaryRefusedId && !explicitIds.includes(boundaryRefusedId)) {
+      explicitIds.push(boundaryRefusedId);
+    }
+  }
+  for (const targetClientId of explicitIds) {
     let userIndex = -1;
     for (let i = messages.length - 1; i >= 0; i--) {
       const row = messages[i]!;

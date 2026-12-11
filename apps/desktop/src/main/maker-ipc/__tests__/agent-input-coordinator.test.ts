@@ -25467,4 +25467,52 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
     expect(String((thirdMessage as { content?: unknown }).content)).toContain(CONTINUE_AFTER_ERROR_PROMPT);
     expect(thirdOpts?.cleanSafetyRebuild).toBeUndefined();
   });
+
+  it('scopes cleanSafetyRebuild to the refused continuation turn instead of the earlier completed user turn', async () => {
+    const progressSpy = vi.fn(async () => true);
+    const h = createHarness();
+    h.setHasAssistantProgressAfter(progressSpy);
+    h.onResumableTurnError
+      .mockReturnValueOnce({
+        attempt: 1,
+        maxAttempts: 3,
+        sessionTotal: 1,
+        reason: 'upstream-overload',
+        error: '529 overloaded',
+        recoveryAction: 'retry-source',
+      })
+      .mockReturnValueOnce({
+        attempt: 2,
+        maxAttempts: 3,
+        sessionTotal: 2,
+        reason: 'provider-safety-refusal',
+        error: 'Blocked by policy',
+        recoveryAction: 'switch-source',
+      });
+    const sid = 'overload-continue-then-safety-refusal';
+
+    h.coordinator.enqueue(sid, makeItem('u-initial-work', 'Refactor auth module and run tests.'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', '529 overloaded', { reason: 'upstream-overload' });
+    await flush();
+
+    expect(await h.coordinator.autoRetryLastError(sid, 1)).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    const continuationClientId = h.sendToAgent.mock.calls[1]![3]?.persistUserMessage?.clientId;
+    expect(typeof continuationClientId).toBe('string');
+    expect(continuationClientId).not.toBe('u-initial-work');
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Blocked by policy', { reason: 'provider-safety-refusal' });
+    await flush();
+
+    expect(await h.coordinator.autoRetryLastError(sid, 2)).toBe('resumed');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(3));
+    expect(h.sendToAgent.mock.calls[2]![3]?.cleanSafetyRebuild).toEqual({
+      retryClientId: continuationClientId,
+      refusedTurnClientId: continuationClientId,
+    });
+  });
 });

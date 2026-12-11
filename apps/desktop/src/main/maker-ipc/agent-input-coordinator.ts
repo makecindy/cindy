@@ -3995,8 +3995,11 @@ export class AgentInputCoordinator {
         this.ownerManualCompanionFailoverItems.delete(head);
       }
       if (isSafetyRefusalRetry) {
+        const retryClientId = head.originalSyntheticTrigger === 'continue'
+          ? head.clientId
+          : (head.retrySourceClientId ?? head.clientId);
         this.safetyRefusalRetryMeta.set(head, {
-          retryClientId: head.retrySourceClientId ?? head.clientId,
+          retryClientId,
           refusedTurnClientId: head.clientId,
         });
       }
@@ -4087,8 +4090,11 @@ export class AgentInputCoordinator {
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
       if (isSafetyRefusalRetry) {
+        const retryClientId = item.originalSyntheticTrigger === 'continue'
+          ? (item.supersedesUserClientId ?? recovery.item.clientId)
+          : (item.retrySourceClientId ?? item.supersedesUserClientId);
         this.safetyRefusalRetryMeta.set(item, {
-          retryClientId: item.retrySourceClientId ?? item.supersedesUserClientId,
+          ...(retryClientId ? { retryClientId } : {}),
           refusedTurnClientId: recovery.item.clientId,
         });
       }

@@ -26,7 +26,6 @@ import {
   modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
 import {
-  PROVIDER_SAFETY_REFUSAL_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isProviderSafetyRefusalError,
 } from '@cindy/maker-shared/error-redaction';
@@ -194,11 +193,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       const startupAdmission = isStartupTakeoverReason(signals.reason);
-      const rawResumeReason = autoResumeReasonForSignals(signals);
-      const resumeReason =
-        groupScope === 'safety-refusal' && !isProviderSafetyRefusalError('', rawResumeReason)
-          ? PROVIDER_SAFETY_REFUSAL_REASON
-          : rawResumeReason;
+      const resumeReason = autoResumeReasonForSignals(signals);
       const acpTransientRebuild =
         resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON ||
         resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
@@ -326,7 +321,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                     accountUnavailable: groupScope === 'connection',
                     ...(groupScope === 'safety-refusal' ? {
                       excludeCurrentModel: true as const,
-                      retryClientId: item.retrySourceClientId ?? item.clientId,
+                      retryClientId: item.originalSyntheticTrigger === 'continue'
+                        ? item.clientId
+                        : (item.retrySourceClientId ?? item.clientId),
                       refusedTurnClientId: item.clientId,
                     } : {}),
                     ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),

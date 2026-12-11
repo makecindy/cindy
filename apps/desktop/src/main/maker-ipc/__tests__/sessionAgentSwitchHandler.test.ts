@@ -981,6 +981,55 @@ describe('same-harness native relocation', () => {
     expect(await prepareCleanSafetyRebuildForSession(deps, 's1', { retryClientId: 'u2' })).toBe(false);
   });
 
+  it('preserves completed work from an earlier user turn when a safety refusal occurs on an auto-resume continuation', async () => {
+    const history = [
+      { role: 'user', clientId: 'u1', content: 'Refactor auth module and run tests.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm test auth' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'all auth tests passed', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Refactored auth module cleanly.', createdAt: 4 },
+      {
+        role: 'user',
+        clientId: 'u-cont',
+        content: '[UI_ACTION_TRIGGER] Please continue from where you left off.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 5,
+      },
+      { role: 'assistant', content: 'Blocked partial continuation output.', createdAt: 6 },
+    ];
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.3',
+        providerId: 'openai',
+        sdkSessionId: 'codex-thread-cont',
+      })),
+      listMessagesForHandoff: vi.fn(async () => history),
+    });
+
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      applyNow: true,
+      cleanSafetyRebuild: true,
+      retryClientId: 'u1',
+      refusedTurnClientId: 'u-cont',
+      routeChangeAttribution: { by: 'model-group', reason: 'provider_safety_refusal' },
+    });
+
+    expect(result.switched).toBe(true);
+    const handoffCall = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(handoffCall[1]).toContain('Refactor auth module and run tests.');
+    expect(handoffCall[1]).toContain('Refactored auth module cleanly.');
+    expect(handoffCall[1]).toContain('pnpm test auth');
+    expect(handoffCall[1]).not.toContain('Blocked partial continuation output.');
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ refusedTurnClientId: 'u-cont' }),
+    );
+  });
+
   it('strips refused turn fragments while preserving normal history for later independent work', async () => {
     const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Earlier fixture input', createdAt: 1 },

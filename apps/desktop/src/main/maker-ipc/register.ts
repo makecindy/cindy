@@ -20602,7 +20602,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ? agentInputCoordinatorHolder?.getProjection(sessionId).recovery
       : undefined;
     const retryClientId = recoveryState?.kind === 'active-turn'
-      ? recoveryState.item.retrySourceClientId ?? recoveryState.item.clientId
+      ? (recoveryState.item.originalSyntheticTrigger === 'continue'
+        ? recoveryState.item.clientId
+        : (recoveryState.item.retrySourceClientId ?? recoveryState.item.clientId))
       : recoveryState?.kind === 'queue-head'
         ? recoveryState.clientId
         : undefined;

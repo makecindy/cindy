@@ -194,6 +194,7 @@ export interface AgentSwitchBoundaryContent {
   nativeHistory?: 'restored' | 'fallback';
   fromEngineName?: string;
   toEngineName?: string;
+  refusedTurnClientId?: string;
   attribution?: {
     at: string;
     by: SessionRuntimeRouteChangeActor;
@@ -1417,7 +1418,7 @@ export async function performSessionAgentSwitch(
   const compactMode = params.scheduledModelSwitch === true || params.routeChangeAttribution?.by === 'scheduler';
   const stripAfterRefusedUserClientId =
     cleanSafetyRebuild || params.routeChangeAttribution?.reason === 'provider_safety_refusal'
-      ? [effectiveReplayClientId, params.refusedTurnClientId].filter(
+      ? [params.refusedTurnClientId ?? effectiveReplayClientId].filter(
           (id): id is string => typeof id === 'string' && id.trim().length > 0,
         )
       : [];
@@ -1807,6 +1808,7 @@ export async function performSessionAgentSwitch(
         : {}),
       ...(fromDbKind === 'acp' ? { fromEngineName: deps.describePluginEngine?.(row.providerId) ?? undefined } : {}),
       ...(pluginTarget ? { toEngineName: pluginTarget.engineName } : {}),
+      ...(stripAfterRefusedUserClientId[0] ? { refusedTurnClientId: stripAfterRefusedUserClientId[0] } : {}),
       attribution: switchAttribution,
     };
     let boundaryClientId: string | null = null;
