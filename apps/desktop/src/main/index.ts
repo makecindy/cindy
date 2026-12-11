@@ -120,7 +120,12 @@ async function startDesktop(): Promise<void> {
     userDataDir,
     appVersion: app.getVersion(),
   });
-  app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+  app.commandLine.appendSwitch(
+    'enable-features',
+    process.platform === 'win32'
+      ? 'SharedArrayBuffer,AllowWgcScreenCapturer'
+      : 'SharedArrayBuffer',
+  );
   const source = app.getPath('userData');
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
