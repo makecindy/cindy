@@ -520,10 +520,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
       : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
     if (entry.kind === 'group') {
+      if (entry.group.notificationMode === 'none') return false;
       const status = mergeTeammateTaskStatus(baseStatus, nestedTasksByGroup.get(entry.group.id), 'group');
       if (status === 'awaiting' || status === 'done') return true;
       if (!unread) return false;
-      if (entry.group.notificationMode === 'none') return false;
       if (entry.group.notificationMode === 'mentions') return entry.group.serverUnread?.mentioned === true;
       return true;
     }

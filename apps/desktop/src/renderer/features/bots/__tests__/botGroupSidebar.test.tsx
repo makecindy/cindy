@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { toast } from '@/lib/toast';
+import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttentionStore';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { clearBotGroupDetails } from '../botGroupDetailCache';
@@ -872,6 +873,33 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-bot-group-id="g-muted"]')).toBeNull();
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-plain"]')).toBeNull();
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-hit"]')).not.toBeNull();
+  });
+
+  it('keeps a muted group with a completed task out of the collapsed sidebar', async () => {
+    mocks.profiles = [];
+    mocks.groups = [group({ notificationMode: 'none', assistantSessionIds: ['group-task'] })];
+    mocks.sessions = [{
+      id: 'group-task', title: 'Group task', userId: 'owner', workingDir: null, workspaceKind: 'dialogue',
+      model: 'test', effort: 'medium', permissionMode: 'default', sdkSessionId: null, totalTokenUsage: 0,
+      totalCostUsd: 0, contextTokens: 0, contextWindow: 0, fastMode: false, clearedAt: null, pinnedAt: null,
+      userSendAt: null, status: 'active', agentKind: 'codex', extraDirs: [],
+      createdAt: '2026-12-10T17:00:00Z', updatedAt: '2026-12-10T17:00:00Z',
+    }];
+    addSessionAttention('group-task', 'done');
+    try {
+      const view = await renderSidebar();
+      const row = () => view.container.querySelector('[data-bot-group-id="g1"]');
+      expect(row()?.querySelector('[data-teammate-status="done"]')).not.toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
+      expect(row()).toBeNull();
+
+      mocks.groups = [{ ...mocks.groups[0]!, notificationMode: 'mentions' }];
+      view.rerender(<TeammatesSection />);
+      expect(row()).not.toBeNull();
+    } finally {
+      act(() => { clearSessionAttention('group-task'); });
+    }
   });
 
   it('drops the mark once the mention is no longer unread', async () => {
