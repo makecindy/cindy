@@ -1272,6 +1272,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const tooltipMeta = {
     session,
     sourceLabel,
+    workingDir: infoPieces.find((piece) => piece.key === 'workingDir')?.title,
     hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
     followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
   };

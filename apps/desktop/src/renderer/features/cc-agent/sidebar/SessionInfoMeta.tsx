@@ -14,6 +14,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { SessionPrRef } from '@/lib/gitContext.types';
 import { createLogger } from '@/lib/logger';
 import { formatMoney, formatUsd } from '@/lib/usageFormat';
+import { normalizeWorkingDirForStorage } from '@/../shared/workingDir';
 import { prStatusKey } from '@/lib/prStatus';
 import {
   PR_STATUS_ICON,
@@ -47,6 +48,18 @@ export function buildSessionInfoPieces(
 ): SessionInfoPiece[] {
   const pieces: SessionInfoPiece[] = [];
   for (const field of fields) {
+    if (field === 'workingDir') {
+      const path = normalizeWorkingDirForStorage(session.workingDir);
+      if (path && session.workingDir) {
+        const parts = path.split('/').filter(Boolean);
+        pieces.push({
+          key: 'workingDir',
+          text: parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : path,
+          title: session.workingDir,
+        });
+      }
+      continue;
+    }
     if (field === 'tokens') {
       if (session.totalTokenUsage > 0) {
         pieces.push({
@@ -297,7 +310,11 @@ export function SessionInfoMeta({
         <WorktreePiece info={worktree} />
       )}
       {pieces.map((piece, index) => (
-        <span key={piece.key} className="flex shrink-0 items-center gap-1" title={piece.title}>
+        <span
+          key={piece.key}
+          className={cn('flex items-center gap-1', piece.key === 'workingDir' ? 'min-w-0 max-w-40' : 'shrink-0')}
+          title={piece.title}
+        >
           {(index > 0 ||
             (prRef && !pieces.some((p) => p.key === 'pr')) ||
             (worktree && !pieces.some((p) => p.key === 'worktree'))) && (
@@ -313,6 +330,8 @@ export function SessionInfoMeta({
             worktree ? (
               <WorktreePiece info={worktree} />
             ) : null
+          ) : piece.key === 'workingDir' ? (
+            <span className="truncate font-mono">{piece.text}</span>
           ) : piece.dateTime ? (
             <SidebarRelativeTime dateTime={piece.dateTime} fallback={piece.text} />
           ) : (

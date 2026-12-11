@@ -61,6 +61,7 @@ export type TaskInfoField =
   | 'time'
   | 'pr'
   | 'worktree'
+  | 'workingDir'
   | 'tokens'
   | 'cost'
   | 'harness'
@@ -842,6 +843,7 @@ const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'time',
   'pr',
   'worktree',
+  'workingDir',
   'tokens',
   'cost',
   ...ROW_IDENTITY_FIELDS,

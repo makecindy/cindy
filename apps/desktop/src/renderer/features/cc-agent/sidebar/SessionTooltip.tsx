@@ -43,6 +43,7 @@ function closeRequestOnly(onOpenChange?: (open: boolean) => void) {
 export interface SessionTooltipMeta {
   session: Session;
   sourceLabel?: string;
+  workingDir?: string;
   hasAutomation?: boolean;
   followerNames?: readonly string[];
 }
@@ -72,7 +73,12 @@ export function SessionTooltip({
 }: SessionTooltipProps) {
   if (hoverText) {
     return (
-      <SourceTooltip sourceLabel={hoverText} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
+      <SourceTooltip
+        sourceLabel={hoverText}
+        workingDir={meta?.workingDir}
+        controlledOpen={controlledOpen}
+        onOpenChange={onOpenChange}
+      >
         {children}
       </SourceTooltip>
     );
@@ -106,6 +112,7 @@ export function SessionTooltip({
     return (
       <SourceTooltip
         sourceLabel={sourceLabel}
+        workingDir={meta?.workingDir}
         controlledOpen={controlledOpen}
         onOpenChange={onOpenChange}
       >
@@ -373,7 +380,7 @@ function SessionMetaTooltipBody({
   subtle?: boolean;
 }) {
   const { t } = useTranslation();
-  const { session, sourceLabel, hasAutomation, followerNames } = meta;
+  const { session, sourceLabel, workingDir, hasAutomation, followerNames } = meta;
   const vendor = engineIconKindOf(session.agentKind);
   const agentDeviceId =
     session.agentDeviceId && !session.remoteHostId ? session.agentDeviceId : null;
@@ -445,17 +452,24 @@ function SessionMetaTooltipBody({
           {segment}
         </span>
       ))}
+      {workingDir && <WorkingDirTooltipLine path={workingDir} />}
     </div>
   );
 }
 
+function WorkingDirTooltipLine({ path }: { path: string }) {
+  return <span className="block w-full whitespace-pre-wrap break-all font-mono">{path}</span>;
+}
+
 function SourceTooltip({
   sourceLabel,
+  workingDir,
   controlledOpen,
   onOpenChange,
   children,
 }: {
   sourceLabel: string;
+  workingDir?: string;
   controlledOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
@@ -489,6 +503,7 @@ function SourceTooltip({
         {contentMounted || isOpen ? (
           <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
             {sourceLabel}
+            {workingDir && <WorkingDirTooltipLine path={workingDir} />}
           </Tooltip.Content>
         ) : null}
       </Tooltip.Root>

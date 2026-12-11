@@ -393,6 +393,37 @@ describe('SessionCard visual cases', () => {
     },
   );
 
+  it('shows the full working directory in the task row hover tooltip only when selected', () => {
+    const workingDir = '/projects/Cindy/apps/desktop';
+    const props = {
+      session: { ...sessionCardVisualCases[0].session, workingDir },
+      isActive: false,
+      isRunning: false,
+      hasAttentionNotification: false,
+      onClick: vi.fn(),
+      onAction: vi.fn(),
+      onRename: vi.fn(),
+      onTogglePin: vi.fn(),
+    };
+
+    vi.useFakeTimers();
+    try {
+      for (const fields of [['workingDir'], []] as const) {
+        withTaskInfoFields(fields, () => {
+          const view = render(createElement(SessionItem, props));
+          const row = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+          fireEvent.pointerOver(row);
+          act(() => vi.advanceTimersByTime(500));
+          const tooltip = screen.getByRole('tooltip');
+          expect(tooltip.textContent?.includes(workingDir)).toBe(fields.length > 0);
+          view.unmount();
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('scrolls a text row into nearest view only when it becomes active', () => {
     const props = {
       session: sessionCardVisualCases[0].session,
