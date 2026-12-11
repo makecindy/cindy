@@ -124,6 +124,7 @@ import {
   mapDiscordLoginErrorToStatus,
 } from '../gateway.js';
 import type { DiscordGatewayOptions } from '../gateway.js';
+import { createIM } from '../../createIM.js';
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -457,6 +458,27 @@ describe('discord gateway pure logic', () => {
 
     warn.mockRestore();
     await gateway.destroy();
+  });
+
+  it('retries the same SDK client close until it succeeds before confirming retirement', async () => {
+    const { gateway } = createGatewayHarness();
+    await gateway.connect('token');
+    const client = discordMock.MockDiscordClient.instances[0];
+    client.destroy.mockImplementationOnce(() => {
+      throw new Error('socket close failed');
+    });
+    const im = createIM([{ init: async () => {}, registerIpc() {}, dispose: () => gateway.destroy() }]);
+
+    await expect(im.dispose(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+    expect(client.destroyed).toBe(false);
+    expect(gateway.client).toBeNull();
+
+    await expect(im.dispose(true)).resolves.toBeUndefined();
+    expect(client.destroy).toHaveBeenCalledTimes(2);
+    expect(client.destroyed).toBe(true);
+
+    await expect(im.dispose(true)).resolves.toBeUndefined();
+    expect(client.destroy).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a newer client when an older login rejects after reconnect', async () => {
