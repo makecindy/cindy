@@ -228,7 +228,7 @@ function captureScope(checkRequest?: () => void) {
     checkOperation: currentDeviceOperation(),
   });
 }
-type Scope = ReturnType<ReturnType<typeof captureScope>['forWaitingMove']>;
+type Scope = ReturnType<ReturnType<typeof captureScope>['forBackground']>;
 async function projects(scope: Scope): Promise<string[]> {
   const rows = await scope.db.query<{ path: string }>(
     'SELECT path FROM recent_workdirs ORDER BY last_used_at DESC LIMIT 100',
@@ -2235,10 +2235,10 @@ export async function requestTaskMigration(raw: unknown, check?: () => void): Pr
       !running.has(`${scope.root}:${record.sessionId}`)
     ) {
       if (record.waitingForTurn && record.stage === 'preparing') {
-        void settleWaitingMove(watchWaitingMove(record, scope.forWaitingMove()));
+        void settleWaitingMove(watchWaitingMove(record, scope.forBackground()));
       }
       if (record.stage === 'complete' && !record.finalized)
-        void finalizeMove(scope, record.id, record.sessionId).catch((error) =>
+        void finalizeMove(scope.forBackground(), record.id, record.sessionId).catch((error) =>
           log.warn('task move could not finish', { moveId: record.id, code: errorCode(error) }),
         );
     }
@@ -2420,12 +2420,13 @@ export async function requestTaskMigration(raw: unknown, check?: () => void): Pr
   );
   if (finishedMove) {
     const done = finishedMove;
-    await finalizeMove(scope, done.id, done.sessionId);
+    await finalizeMove(scope.forBackground(), done.id, done.sessionId);
+    scope.assertCurrent();
     return view(scope, scope.read(done.sessionId));
   }
   if (waiting) {
     scope.assertCurrent();
-    const pending = watchWaitingMove(waiting, scope.forWaitingMove());
+    const pending = watchWaitingMove(waiting, scope.forBackground());
     if (move?.whenRunning === 'stop' && moveHost) {
       const host = moveHost;
       const moveId = waiting.id;
@@ -2442,7 +2443,7 @@ export async function requestTaskMigration(raw: unknown, check?: () => void): Pr
     return view(scope, scope.read(waiting.sessionId));
   }
   if (nextCopy) {
-    launch(scope, nextCopy);
+    launch(scope.forBackground(), nextCopy);
     return view(scope, nextCopy);
   }
   return result;

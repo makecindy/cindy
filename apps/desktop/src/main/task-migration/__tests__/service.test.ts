@@ -1830,6 +1830,50 @@ describe('resumable cross-computer copy', () => {
       expect((await moved()).waitingForTurn).toBeUndefined();
     });
 
+    it('finishes a direct move when the initiating IPC frame changes during transfer', async () => {
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      state.archiveDownloadGate = vi.fn(async () => { event.senderFrame = {}; });
+
+      await handler(event as never, null, {
+        action: 'start', sessionId: 'fork', targetDeviceId: 'B', move: { autoContinue: false },
+      });
+
+      await vi.waitFor(
+        () => expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true }),
+        { timeout: process.platform === 'win32' ? 60_000 : 5_000 },
+      );
+      expect(state.archiveDownloadGate).toHaveBeenCalledOnce();
+      expect(host.bindings.settle).toHaveBeenCalledOnce();
+    });
+
+    it('finishes status-triggered settlement when the polling IPC frame changes', async () => {
+      await startMove({ autoContinue: false });
+      await moved();
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({ running: false }),
+      );
+      const journal = migrationScope();
+      const record = journal.read('fork');
+      if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      journal.save({ ...record, finalized: undefined });
+      host.bindings.settle.mockClear();
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      host.writeDivider.mockImplementation(async (sessionId) => {
+        if (sessionId === 'fork') event.senderFrame = {};
+      });
+
+      await handler(event as never, null, { action: 'status', sessionId: 'fork' });
+
+      await vi.waitFor(() => expect(journal.read('fork')).toMatchObject({ finalized: true }));
+      expect(host.bindings.settle).toHaveBeenCalledOnce();
+    });
+
     it('keeps the task here when the user writes to it before the turn ends', async () => {
       state.boundaryBusy = true;
       await startMove({ autoContinue: true });

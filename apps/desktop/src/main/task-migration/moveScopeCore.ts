@@ -52,7 +52,7 @@ export function createMoveScope<Journal extends ScopeJournal, Database, Executor
     },
   });
   assertCurrent();
-  return { ...guarded(assertCurrent), forWaitingMove: () => guarded(assertLease) };
+  return { ...guarded(assertCurrent), forBackground: () => guarded(assertLease) };
 }
 
 type WaitingMoveRecord = Extract<MigrationRecord, { kind: 'outgoing' }> & {
