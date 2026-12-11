@@ -987,4 +987,49 @@ describe('WaylandGlobalShortcutsService', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('cancels an in-flight configureShortcuts call immediately when a second configureShortcuts call arrives', async () => {
+    const fake = createFakeChild();
+    const service = new WaylandGlobalShortcutsService({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'GNOME' },
+      resolveHelperScriptPath: () => '/opt/portal.py',
+      resolveAppId: () => 'cindy',
+      resolveStateFilePath: () => null,
+      spawnProcess: () => fake.child,
+    });
+
+    const startPromise = service.start();
+    fake.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
+    await expect(startPromise).resolves.toBe(true);
+
+    const firstPromise = service.configureShortcuts([
+      { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
+    ]);
+    await Promise.resolve();
+    expect(fake.written).toHaveLength(1);
+
+    const secondPromise = service.configureShortcuts([
+      { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
+    ]);
+    await expect(firstPromise).resolves.toMatchObject({ ok: false, cancelled: true });
+    expect(fake.written).toHaveLength(2);
+
+    const req2 = JSON.parse(fake.written[1]!);
+    fake.stdout.write(
+      JSON.stringify({
+        id: req2.id,
+        ok: true,
+        shortcuts: [{ id: 'voice-input', description: 'Voice', triggerDescription: 'Press <Control><Alt>space' }],
+      }) + '\n',
+    );
+    await expect(secondPromise).resolves.toMatchObject({
+      ok: true,
+      status: {
+        triggers: { 'voice-input': 'Press <Control><Alt>space' },
+        boundShortcuts: { 'voice-input': true },
+      },
+    });
+    service.stop();
+  });
 });

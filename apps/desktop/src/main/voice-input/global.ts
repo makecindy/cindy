@@ -2398,7 +2398,7 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
 
 async function copyTextToWaylandClipboard(
   text: string,
-): Promise<'copiedToClipboard' | 'clipboardUnconfirmed'> {
+): Promise<'copiedToClipboard' | 'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
   const writeResult = await waylandVoiceClipboard.writeAndVerifyText(text);
   if (!writeResult.ok) {
     throw new PasteCommandError(
@@ -2415,6 +2415,15 @@ async function copyTextToWaylandClipboard(
     });
     return 'clipboardUnconfirmed';
   }
+  if (writeResult.backend === 'electron') {
+    await hideOverlayWindow();
+    log.info('copied global voice input text to Wayland clipboard', {
+      chars: text.length,
+      backend: writeResult.backend,
+      releasedOverlayFocus: true,
+    });
+    return 'copiedToClipboardHidden';
+  }
   log.info('copied global voice input text to Wayland clipboard', {
     chars: text.length,
     backend: writeResult.backend,
@@ -2425,7 +2434,7 @@ async function copyTextToWaylandClipboard(
 async function pasteTextToFocusedTarget(
   text: string,
   rawTranscriptText?: string,
-): Promise<'pasted' | 'copiedToClipboard' | 'clipboardUnconfirmed'> {
+): Promise<'pasted' | 'copiedToClipboard' | 'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
   const toastAnchor = captureOverlayToastAnchor();
   const pasteTarget = await resolveOverlayPasteTarget();
   log.debug(PASTE_DEBUG_TAG, 'paste start', {

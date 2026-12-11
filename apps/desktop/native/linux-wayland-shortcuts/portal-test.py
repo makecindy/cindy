@@ -196,6 +196,7 @@ class MockPortalServer:
         self.session_closed = threading.Event()
         self.closed_sessions = []
         self.request_closed = threading.Event()
+        self.closed_requests = []
         self.bind_calls = 0
         self.configure_calls = 0
         self.register_calls = []
@@ -333,8 +334,9 @@ class MockPortalServer:
             return
         invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
 
-    def _on_request_method(self, _conn, _sender, _path, _iface, method, _params, invocation):
+    def _on_request_method(self, _conn, _sender, path, _iface, method, _params, invocation):
         if method == "Close":
+            self.closed_requests.append(path)
             self.request_closed.set()
             invocation.return_value(None)
             return
@@ -431,6 +433,10 @@ class MockPortalServer:
                 if self.bind_outcomes is not None and len(self.bind_outcomes) > 0
                 else self.fail_bind_code
             )
+            if forced_code == "hang":
+                if self.consume_session_on_bind_attempt:
+                    self.bound_sessions.add(sess_handle)
+                return
             if forced_code is not None and forced_code != 0:
                 if self.consume_session_on_bind_attempt:
                     self.bound_sessions.add(sess_handle)
@@ -1471,6 +1477,173 @@ def test_gnome_empty_list_restart_autobind_and_fresh_no_bind(helper_path):
         server_cancel.stop()
 
 
+def test_gnome_hung_bind_reclick_closes_request_and_rebinds(helper_path):
+    server = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=2,
+        reject_second_bind_per_session=True,
+        consume_session_on_bind_attempt=True,
+        bind_outcomes=["hang", 0],
+    )
+    server.start()
+    proc = subprocess.Popen(
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready = read_json_line(proc)
+        assert ready["available"] is True and ready["shortcuts"] == [], ready
+
+        req1 = {
+            "id": 1,
+            "op": "bind",
+            "shortcuts": [
+                {
+                    "id": "voice-input",
+                    "description": "Voice Input",
+                    "preferredTrigger": "CTRL+ALT+space",
+                },
+            ],
+        }
+        proc.stdin.write((json.dumps(req1) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+        deadline = time.monotonic() + 3.0
+        while server.bind_calls < 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.bind_calls == 1, "first hung bind never reached portal"
+
+        req2 = dict(req1, id=2)
+        proc.stdin.write((json.dumps(req2) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+
+        first = read_json_line(proc)
+        second = read_json_line(proc)
+        assert first == {"id": 1, "ok": False, "cancelled": True}, first
+        assert second == {
+            "id": 2,
+            "ok": True,
+            "shortcuts": [
+                {
+                    "id": "voice-input",
+                    "description": "Voice Input",
+                    "triggerDescription": "Ctrl+Alt+Space",
+                },
+            ],
+        }, second
+        assert len(server.closed_requests) >= 1, "hung Request.Close() was not called on reclick"
+        assert len(server.session_handles) == 2, server.session_handles
+        assert server.session_handles[0] in server.closed_sessions, server.closed_sessions
+
+        server.emit_activation("Activated", "voice-input", 701)
+        server.emit_activation("Deactivated", "voice-input", 901)
+        assert read_json_line(proc) == {"type": "activated", "id": "voice-input", "timestamp": 701}
+        assert read_json_line(proc) == {"type": "deactivated", "id": "voice-input", "timestamp": 901}
+
+        proc.stdin.write(b'{"id":3,"op":"close"}\n')
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+        assert proc.returncode == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        server.stop()
+
+
+def test_gnome_hung_bind_timeout_cancels_and_restores_active_shortcut(helper_path):
+    server = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=1,
+        reject_second_bind_per_session=True,
+        consume_session_on_bind_attempt=True,
+        bind_outcomes=[0, "hang", 0],
+    )
+    server.start()
+    proc = subprocess.Popen(
+        [
+            "/usr/bin/python3",
+            "-I",
+            "-B",
+            helper_path,
+            "--app-id",
+            "cindy",
+            "--request-timeout-ms",
+            "300",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready = read_json_line(proc)
+        assert ready["available"] is True, ready
+
+        proc.stdin.write(
+            (
+                json.dumps(
+                    {
+                        "id": 1,
+                        "op": "bind",
+                        "shortcuts": [
+                            {
+                                "id": "voice-input",
+                                "description": "Voice Input",
+                                "preferredTrigger": "CTRL+ALT+space",
+                            },
+                        ],
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        proc.stdin.flush()
+        first = read_json_line(proc)
+        assert first["ok"] is True, first
+
+        proc.stdin.write(
+            (
+                json.dumps(
+                    {
+                        "id": 2,
+                        "op": "bind",
+                        "shortcuts": [
+                            {
+                                "id": "voice-input",
+                                "description": "Voice Input",
+                                "preferredTrigger": "ALT+SHIFT+space",
+                            },
+                        ],
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        proc.stdin.flush()
+        second = read_json_line(proc, timeout=5.0)
+        assert second == {"id": 2, "ok": False, "cancelled": True, "timedOut": True}, second
+        assert len(server.closed_requests) >= 1, "timed-out Request.Close() was not called"
+        assert len(server.session_handles) == 3, server.session_handles
+        assert server.session_handles[0] in server.closed_sessions, server.closed_sessions
+        assert server.session_handles[1] in server.closed_sessions, server.closed_sessions
+
+        server.emit_activation("Activated", "voice-input", 801)
+        server.emit_activation("Deactivated", "voice-input", 991)
+        assert read_json_line(proc) == {"type": "activated", "id": "voice-input", "timestamp": 801}
+        assert read_json_line(proc) == {"type": "deactivated", "id": "voice-input", "timestamp": 991}
+
+        proc.stdin.write(b'{"id":3,"op":"close"}\n')
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+        assert proc.returncode == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        server.stop()
+
+
 def main():
     if len(sys.argv) != 2:
         sys.stderr.write("usage: portal-test.py <path-to-global-shortcuts-portal.py>\n")
@@ -1485,6 +1658,8 @@ def main():
     test_gnome_cancel_then_rebind_recreates_session(helper_path)
     test_rebind_cancelled_or_failed_preserves_active_shortcut(helper_path)
     test_gnome_empty_list_restart_autobind_and_fresh_no_bind(helper_path)
+    test_gnome_hung_bind_reclick_closes_request_and_rebinds(helper_path)
+    test_gnome_hung_bind_timeout_cancels_and_restores_active_shortcut(helper_path)
     test_hyprland_autobind_empty_list_and_empty_trigger(helper_path)
     test_registry_register_order_and_fallbacks(helper_path)
     test_close_while_bind_inflight(helper_path)
@@ -1494,6 +1669,7 @@ def main():
         "v2 startup auto-bind + ConfigureShortcuts, startup auto-bind failure, "
         "GNOME cancel-then-rebind, cancelled/failed rebind preserves active shortcut, "
         "GNOME empty-list restart auto-bind & fresh no-bind, "
+        "GNOME hung bind reclick & timeout recovery, "
         "Hyprland auto-bind empty list/trigger, Registry.Register order & fallbacks, "
         "app-id-required, in-flight close, Session.Closed, portal owner drop)"
     )

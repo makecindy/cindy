@@ -28,7 +28,7 @@ const PYTHON_EXECUTABLE = '/usr/bin/python3';
 const DEFAULT_STARTUP_DESCRIPTION = 'Voice Input';
 const WAYLAND_SHORTCUTS_STATE_FILE_NAME = 'wayland-global-shortcuts.v1.json';
 const MAX_STDOUT_LINE_BYTES = 65_536;
-const BIND_TIMEOUT_MS = 125_000;
+const BIND_TIMEOUT_MS = 135_000;
 const READY_TIMEOUT_MS = 15_000;
 const STOP_GRACE_MS = 500;
 const FORCE_KILL_AFTER_SIGTERM_MS = 2_000;
@@ -362,6 +362,7 @@ export class WaylandGlobalShortcutsService {
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private lineBuffer = '';
   private nextRequestId = 1;
+  private activeConfigureRequestId: number | null = null;
   private readonly pending = new Map<number, PendingRequest>();
   private readonly statusListeners = new Set<StatusListener>();
   private readonly shortcutHandlers = new Map<
@@ -643,6 +644,16 @@ export class WaylandGlobalShortcutsService {
       return { ok: false, status: this.getStatus() };
     }
     this.interruptActiveShortcuts('rebind');
+    if (this.activeConfigureRequestId !== null) {
+      const previous = this.pending.get(this.activeConfigureRequestId);
+      if (previous) {
+        this.pending.delete(this.activeConfigureRequestId);
+        clearTimeout(previous.timer);
+        previous.resolve({ ok: false, cancelled: true });
+      }
+      this.activeConfigureRequestId = null;
+    }
+    let requestId: number | null = null;
     const reply = await this.sendRequest(
       {
         op: 'bind',
@@ -653,7 +664,18 @@ export class WaylandGlobalShortcutsService {
         })),
       },
       BIND_TIMEOUT_MS,
+      (assignedId) => {
+        requestId = assignedId;
+        this.activeConfigureRequestId = assignedId;
+      },
     );
+    const superseded = requestId !== null && this.activeConfigureRequestId !== requestId;
+    if (!superseded && requestId !== null) {
+      this.activeConfigureRequestId = null;
+    }
+    if (superseded) {
+      return { ok: false, cancelled: true, status: this.getStatus() };
+    }
     if (!reply) {
       return { ok: false, status: this.getStatus() };
     }
@@ -746,6 +768,7 @@ export class WaylandGlobalShortcutsService {
       pending.resolve(null);
     }
     this.pending.clear();
+    this.activeConfigureRequestId = null;
     if (reapGraceMs !== null && child.exitCode === null) {
       scheduleChildReap(child, reapGraceMs);
     }
@@ -767,12 +790,14 @@ export class WaylandGlobalShortcutsService {
   private sendRequest(
     payload: Record<string, unknown>,
     timeoutMs: number,
+    onAssignedId?: (id: number) => void,
   ): Promise<Record<string, unknown> | null> {
     const child = this.child;
     if (!child || child.exitCode !== null || child.stdin.destroyed) {
       return Promise.resolve(null);
     }
     const id = this.nextRequestId++;
+    onAssignedId?.(id);
     return new Promise<Record<string, unknown> | null>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);

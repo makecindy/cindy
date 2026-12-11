@@ -34,16 +34,22 @@ const mocks = vi.hoisted(() => ({
     portalAvailable: false,
     triggers: {},
   } as WaylandGlobalShortcutsStatus,
-  configureWaylandGlobalShortcuts: vi.fn(async () => ({
-    ok: true,
-    status: {
-      isWayland: true,
-      portalAvailable: true,
-      triggers: {
-        'voice-input': 'Alt+Space',
+  configureWaylandGlobalShortcuts: vi.fn(
+    async (): Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      status: WaylandGlobalShortcutsStatus;
+    }> => ({
+      ok: true,
+      status: {
+        isWayland: true,
+        portalAvailable: true,
+        triggers: {
+          'voice-input': 'Alt+Space',
+        },
       },
-    },
-  })),
+    }),
+  ),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -222,6 +228,56 @@ describe('Linux three-state global shortcuts settings UI', () => {
       fireEvent.click(configureBtn);
     });
     expect(mocks.configureWaylandGlobalShortcuts).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the Configure system shortcuts button clickable while a GNOME bind request is pending', async () => {
+    mocks.waylandStatus = {
+      isWayland: true,
+      portalAvailable: true,
+      triggers: {},
+      boundShortcuts: {},
+    };
+    const deferred: {
+      resolve?: (value: {
+        ok: boolean;
+        cancelled?: boolean;
+        status: WaylandGlobalShortcutsStatus;
+      }) => void;
+    } = {};
+    mocks.configureWaylandGlobalShortcuts
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            deferred.resolve = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        status: {
+          isWayland: true,
+          portalAvailable: true,
+          triggers: { 'voice-input': 'Press <Control><Alt>space' },
+        },
+      });
+
+    await act(async () => {
+      render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
+    });
+
+    const configureBtn = screen.getByRole('button', {
+      name: 'settings.shortcuts.waylandPortalConfigure',
+    }) as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(configureBtn);
+    });
+    expect(configureBtn.disabled).toBe(false);
+    expect(mocks.configureWaylandGlobalShortcuts).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(configureBtn);
+    });
+    expect(mocks.configureWaylandGlobalShortcuts).toHaveBeenCalledTimes(2);
+    deferred.resolve?.({ ok: false, cancelled: true, status: mocks.waylandStatus });
   });
 
   it('formats GNOME GTK trigger descriptions into consistent key labels and keeps unrecognized text verbatim', async () => {

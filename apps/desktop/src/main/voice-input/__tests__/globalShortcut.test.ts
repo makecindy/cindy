@@ -2594,20 +2594,31 @@ describe('voice input global shortcut registration', () => {
     it('copies recognized text via system Wayland clipboard and distinguishes verified, unverified, and mismatched readback', async () => {
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
       vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
       setPlatform('linux');
       mocks.clipboardState.text = '你好 Wayland';
       mocks.clipboardClear.mockClear();
       mocks.waylandClipboardWriteAndVerify.mockReset();
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(null);
       try {
         const { registerGlobalVoiceInputIpc } = await import('../global.js');
         registerGlobalVoiceInputIpc(mocks.ipcDeps);
         const pasteHandler = mocks.handlers.get('voice-input:global-paste');
+
+        mocks.waylandPortalHandlers.onActivated?.(10);
+        const overlayWindow = mocks.createdOverlayWindows.at(-1) as
+          | { isVisible: ReturnType<typeof vi.fn>; hide: ReturnType<typeof vi.fn> }
+          | undefined;
+        expect(overlayWindow).toBeDefined();
 
         mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
           ok: true,
           verified: true,
           backend: 'data-control',
         });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
         const verifiedResult = await pasteHandler?.({}, { text: '你好 Wayland' });
         expect(verifiedResult).toMatchObject({
           ok: false,
@@ -2615,6 +2626,18 @@ describe('voice input global shortcut registration', () => {
         });
         expect(mocks.waylandClipboardWriteAndVerify).toHaveBeenLastCalledWith('你好 Wayland');
         expect(mocks.clipboardClear).not.toHaveBeenCalled();
+        expect(overlayWindow!.hide).not.toHaveBeenCalled();
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'electron',
+        });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
+        const electronVerifiedResult = await pasteHandler?.({}, { text: '你好 GNOME 焦点归还' });
+        expect(electronVerifiedResult).toEqual({ ok: true });
+        expect(overlayWindow!.hide).toHaveBeenCalled();
 
         mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
           ok: false,
@@ -2633,12 +2656,16 @@ describe('voice input global shortcut registration', () => {
           backend: 'electron',
           reason: 'no_system_verifier',
         });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
         const unconfirmedResult = await pasteHandler?.({}, { text: '你好 GNOME' });
         expect(unconfirmedResult).toMatchObject({
           ok: false,
           errorCode: 'clipboardUnconfirmed',
         });
+        expect(overlayWindow!.hide).not.toHaveBeenCalled();
       } finally {
+        vi.unstubAllGlobals();
         vi.unstubAllEnvs();
       }
     });
