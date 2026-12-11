@@ -53,7 +53,8 @@ export function SourceCreditsControl({ status, checked, onChange }: {
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 align-middle">
       <span data-source-credits-balance className={cn('min-w-28 tabular-nums', sourceQuotaTone(left, credits))}>{balance}</span>
       <label className="inline-flex cursor-pointer items-center gap-1.5">
-        <Checkbox className="size-3" checked={checked} onChange={(event) => onChange(event.currentTarget.checked)} />
+        <Checkbox data-settings-search-action="Allows this route to use this source's credits after its subscription quota runs out"
+          className="size-3" checked={checked} onChange={(event) => onChange(event.currentTarget.checked)} />
         <span>{t('modelGroups.settings.allowCredits')}</span>
       </label>
     </span>
