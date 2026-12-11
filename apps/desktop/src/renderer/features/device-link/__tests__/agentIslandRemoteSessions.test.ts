@@ -268,6 +268,42 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     clearRemoteSessionActivity();
   });
 
+  it('keeps the island error on the host deadline when the host reports a newer round', () => {
+    clearRemoteSessionActivity();
+    const state = createAgentIslandState();
+    const sync = (now: number) => {
+      const inputs = buildAgentIslandRemoteSessionInputs([remoteSession('a-1', 'device-a')], MACHINE_ALL, getRemoteSessionActivity);
+      const parsed = parseAgentIslandRemoteSessions(inputs);
+      expect(parsed).not.toBeNull();
+      syncAgentIslandDeviceSessions(state, parsed!, now);
+    };
+    try {
+      const base = Date.now();
+      applyRemoteSessionActivity('device-a', {
+        sessionId: 'a-1',
+        phase: 'running',
+        compactDetail: 'Working',
+        attention: false,
+      });
+      sync(base);
+      reconcileRemoteSessionActivityWithHostPhase(
+        'device-a',
+        new Map([['a-1', { phase: 'error', attention: true, lastActivityAtMs: base - 60_000, startedAtMs: base - 90_000 }]]),
+      );
+      sync(base + 1_000);
+      expect(state.sessions.get('a-1')).toMatchObject({ phase: 'error', errorOccurredAt: base - 60_000 });
+
+      reconcileRemoteSessionActivityWithHostPhase(
+        'device-a',
+        new Map([['a-1', { phase: 'error', attention: true, lastActivityAtMs: base - 1_000, startedAtMs: base - 30_000 }]]),
+      );
+      sync(base + 2_000);
+      expect(state.sessions.get('a-1')).toMatchObject({ phase: 'error', errorOccurredAt: base - 1_000 });
+    } finally {
+      clearRemoteSessionActivity();
+    }
+  });
+
   it('alerts once when the authoritative completion replaces the recovered one', () => {
     clearRemoteSessionActivity();
     const state = createAgentIslandState();

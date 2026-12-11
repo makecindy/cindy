@@ -931,6 +931,7 @@ export interface AgentIslandRemoteSessionInput {
   detail: string;
   workingPhase?: string;
   interactionKind?: AgentIslandInteractionKind;
+  errorExpiresAtMs?: number;
   companion?: AgentIslandRemoteCompanionInput;
   sidebarHidden?: boolean;
 }
@@ -997,6 +998,8 @@ export function parseAgentIslandRemoteSessions(raw: unknown): AgentIslandRemoteS
       ...(record.summaryFormat === 'plain-text' ? { summaryFormat: 'plain-text' as const } : {}),
       ...(workingPhase ? { workingPhase } : {}),
       ...(interactionKind ? { interactionKind } : {}),
+      ...(typeof record.errorExpiresAtMs === 'number' && Number.isFinite(record.errorExpiresAtMs) && record.errorExpiresAtMs > 0
+        ? { errorExpiresAtMs: record.errorExpiresAtMs } : {}),
       ...(companion ? { companion } : {}),
       ...(record.sidebarHidden === true ? { sidebarHidden: true } : {}),
     });

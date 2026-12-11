@@ -1400,9 +1400,20 @@ function applyDeviceSessionPhase(
     case 'error': {
       const authoritative = input.recovered !== true;
       const replacesRecovered = previous === 'error' && session.recoveredTerminal === true && authoritative;
-      if (previous === 'error' && !replacesRecovered) return { changed: false, event: null };
+      const hostErrorOccurredAt = typeof input.errorExpiresAtMs === 'number'
+        ? input.errorExpiresAtMs - SESSION_ERROR_ATTENTION_TTL_MS
+        : undefined;
+      if (previous === 'error' && !replacesRecovered) {
+        const newerRound = hostErrorOccurredAt !== undefined
+          && (session.errorOccurredAt === null || hostErrorOccurredAt > session.errorOccurredAt);
+        if (!newerRound) return { changed: false, event: null };
+        session.errorOccurredAt = hostErrorOccurredAt;
+        touchSessionActivity(session, now);
+        return { changed: true, event: null };
+      }
       clearDeviceSessionInteraction(session);
       markSessionError(session, now);
+      if (hostErrorOccurredAt !== undefined) session.errorOccurredAt = hostErrorOccurredAt;
       session.detail = input.detail;
       session.detailSource = input.detail ? 'status' : null;
       session.completedUntil = null;
