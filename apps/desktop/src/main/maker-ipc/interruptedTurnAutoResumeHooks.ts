@@ -8,10 +8,8 @@ import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
 import { canRecoverUndeliveredOrcaReport } from '../../shared/sharedTaskRecovery.js';
 import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
-  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
+  acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
@@ -141,6 +139,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
     const signals = enrichTurnErrorSignals(rawSignals, item);
     return item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
       ? false
+      : autoResumeReasonForSignals(signals) === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON
+      ? isInterruptedTurnError(signals)
       : signals.reason === 'scheduler-snapshot-preparation'
       ? item?.origin?.kind === 'scheduler' && !!item.origin.runId
       : signals.reason === 'orca-report-preparation'
@@ -195,15 +195,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       const startupAdmission = isStartupTakeoverReason(signals.reason);
       const resumeReason = autoResumeReasonForSignals(signals);
-      const acpTransientRebuild =
-        resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON ||
-        resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
-      const acpTransientMaxAttempts =
-        resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
-          ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
-          : resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
-            ? ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS
-            : undefined;
+      const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+      const groupRecovery = groupScope !== null || (catalogRecovery && modelGroupPolicy === 'enabled');
+      const acpTransientMaxAttempts = acpTransientRebuildMaxAttemptsForReason(resumeReason);
+      const acpTransientRebuild = acpTransientMaxAttempts !== undefined;
       const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
         || groupScope === 'transient' || groupScope === 'overload';
       const erroredAt = Date.now();
@@ -217,11 +212,11 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
           : undefined);
       const maxConsecutiveAttempts = repeatReconnect
         ? 1
-        : groupScope === null && boundedReasonMaxAttempts !== undefined
+        : groupScope === null
           ? boundedReasonMaxAttempts
           : undefined;
       const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
-        ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
+        ...(groupRecovery ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
           : modelGroupPolicy !== undefined ? { enabled: modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() } : {}),
         ...(maxConsecutiveAttempts !== undefined ? { maxConsecutiveAttempts } : {}),
       });
@@ -307,7 +302,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 : groupScope !== null
                   ? modelGroupSwitchCause(signals, groupScope)
                   : sanitizeRouteChangeReason(signals.reason) ?? undefined;
-              const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation
+              const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation || catalogRecovery
                 ? { session: null, outcome: 'unchanged' }
                 : await maybeApplySessionRuntimeFallback(
                   sessionId,
@@ -454,7 +449,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const switching = groupSwitch || (requireRouteChange && !sameRouteRetryable);
       const recoveryAction = reportPreparation || localPreparation || ordinaryReconnect ? undefined
         : switching ? 'switch-source'
-        : groupScope !== null ? 'retry-source' : 'retry';
+        : groupRecovery ? 'retry-source' : 'retry';
       return {
         ...(signals.message !== undefined ? { error: signals.message } : {}),
         ...(resumeReason !== undefined ? { reason: resumeReason } : {}),

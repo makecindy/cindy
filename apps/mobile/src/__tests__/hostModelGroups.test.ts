@@ -1318,13 +1318,23 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
 
-  let stagedState: { sessionId: string; errorKey: string; model: string; source?: 'staged-model-group' } | null = null;
-  const noteSafetyRefusalModelSwitched = (modelId: string, options?: { source?: 'staged-model-group' }) => {
+  let stagedState: {
+    sessionId: string;
+    errorKey: string;
+    model: string;
+    source?: 'staged-model-group';
+    selectionKey?: string;
+  } | null = null;
+  const noteSafetyRefusalModelSwitched = (
+    modelId: string,
+    options?: { source?: 'staged-model-group'; selectionKey?: string },
+  ) => {
     stagedState = {
       sessionId: 'task',
       errorKey: 'live:err',
       model: modelId,
       ...(options?.source ? { source: options.source } : {}),
+      ...(options?.selectionKey ? { selectionKey: options.selectionKey } : {}),
     };
   };
   const clearStagedSafetyRefusalModelSwitch = () => {
@@ -1380,6 +1390,7 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     errorKey: 'live:err',
     model: 'claude-opus-4-6',
     source: 'staged-model-group',
+    selectionKey: 'route:r',
   });
 
   expect(await detachSessionModelGroup()).toBe(true);

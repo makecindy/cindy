@@ -139,11 +139,17 @@ async function mutateFavorites<T>(
 
 export async function saveOrcaTeamFavorite(
   ownerId: string | null,
-  input: { name: string; members: readonly OrcaTeamFavoriteMember[] },
+  input: { name: string; members: readonly OrcaTeamFavoriteMember[]; id?: string },
 ): Promise<OrcaTeamFavoriteWriteResult<OrcaTeamFavorite>> {
   const parsed = favoriteInputSchema.safeParse(input);
   if (!parsed.success) return { ok: false, reason: 'invalid-input' };
   return mutateFavorites(ownerId, (favorites) => {
+    if (input.id !== undefined) {
+      const favorite = favorites.find(({ id }) => id === input.id);
+      if (!favorite) return { ok: false, reason: 'not-found' };
+      favorite.members = parsed.data.members;
+      return { ok: true, value: favorite };
+    }
     if (favorites.length >= MAX_ORCA_TEAM_FAVORITES) return { ok: false, reason: 'limit' };
     const favorite = { ...parsed.data, id: crypto.randomUUID(), createdAt: Date.now() };
     favorites.unshift(favorite);

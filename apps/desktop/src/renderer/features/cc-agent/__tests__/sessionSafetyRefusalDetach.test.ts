@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { callbacksFromSessionModule } from './loadSidebarCallback';
 
@@ -8,6 +11,7 @@ type SafetySwitchState = {
   errorKey: string;
   model: string;
   source?: 'staged-model-group';
+  selectionKey?: string;
 } | null;
 
 describe('CCAgentSessionView staged model-group safety refusal detach', () => {
@@ -76,6 +80,7 @@ describe('CCAgentSessionView staged model-group safety refusal detach', () => {
       errorKey: 'live:err-1',
       model: 'claude-opus-4-6',
       source: 'staged-model-group',
+      selectionKey: 'route:expert',
     });
 
     const unbindModelGroupSession = vi.fn(async () => true);
@@ -111,5 +116,79 @@ describe('CCAgentSessionView staged model-group safety refusal detach', () => {
       errorKey: 'live:err-1',
       model: 'claude-sonnet-4-6',
     });
+  });
+
+  it('clears a staged safety-refusal route on external pendingSwitch loss only after latching and only when idle', () => {
+    const file = readFileSync(resolve('src/renderer/features/cc-agent/CCAgentSessionView.tsx'), 'utf8');
+    const anchor = file.indexOf('const sawStagedSafetyBindingRef =');
+    const effectStart = file.indexOf('useEffect(() => {', anchor);
+    const effectEnd = file.indexOf('clearStagedSafetyRefusalModelSwitch,\n  ]);', effectStart);
+    expect(anchor).toBeGreaterThan(-1);
+    expect(effectStart).toBeGreaterThan(anchor);
+    expect(effectEnd).toBeGreaterThan(effectStart);
+    const bodyStart = file.indexOf('() => {', effectStart);
+    const bodyEnd = file.lastIndexOf('}, [', effectEnd);
+    const fnJs = ts.transpileModule(
+      `const runEffect = ${file.slice(bodyStart, bodyEnd + 1)}; return runEffect;`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+
+    let safetyState: SafetySwitchState = {
+      sessionId: 's1',
+      errorKey: 'live:err-1',
+      model: 'claude-opus-4-6',
+      source: 'staged-model-group',
+      selectionKey: 'route:expert',
+    };
+    const clearStagedSafetyRefusalModelSwitch = vi.fn(() => {
+      safetyState = null;
+    });
+    const sawStagedSafetyBindingRef = { current: null as { sessionId: string; errorKey: string; selectionKey: string } | null };
+    const run = (opts: {
+      stagedSafetySelectionKey: string | null;
+      taskModelGroupSwitchBusy?: boolean;
+      isStreaming?: boolean;
+      isRunning?: boolean;
+      sendDispatch?: boolean;
+      pendingRetry?: boolean;
+    }) => {
+      const bindings = {
+        sessionId: 's1',
+        activeSafetyRefusalKey: 'live:err-1',
+        safetyRefusalSwitchedModel: safetyState,
+        stagedSafetySelectionKey: opts.stagedSafetySelectionKey,
+        sawStagedSafetyBindingRef,
+        taskModelGroupSwitchBusy: opts.taskModelGroupSwitchBusy ?? false,
+        isStreaming: opts.isStreaming ?? false,
+        agentStatus: { isRunning: opts.isRunning ?? false },
+        hasPendingAgentSendDispatch: () => opts.sendDispatch ?? false,
+        pendingSafetySwitchRetryRef: { current: opts.pendingRetry ? { sessionId: 's1' } : null },
+        clearStagedSafetyRefusalModelSwitch,
+      };
+      new Function(...Object.keys(bindings), fnJs)(...Object.values(bindings))();
+    };
+
+    run({ stagedSafetySelectionKey: null });
+    expect(clearStagedSafetyRefusalModelSwitch).not.toHaveBeenCalled();
+
+    run({ stagedSafetySelectionKey: 'route:expert' });
+    expect(sawStagedSafetyBindingRef.current).toEqual({
+      sessionId: 's1',
+      errorKey: 'live:err-1',
+      selectionKey: 'route:expert',
+    });
+
+    run({ stagedSafetySelectionKey: null, pendingRetry: true });
+    expect(clearStagedSafetyRefusalModelSwitch).not.toHaveBeenCalled();
+
+    run({ stagedSafetySelectionKey: null, sendDispatch: true });
+    expect(clearStagedSafetyRefusalModelSwitch).not.toHaveBeenCalled();
+
+    run({ stagedSafetySelectionKey: null, isStreaming: true });
+    expect(clearStagedSafetyRefusalModelSwitch).not.toHaveBeenCalled();
+
+    run({ stagedSafetySelectionKey: null });
+    expect(clearStagedSafetyRefusalModelSwitch).toHaveBeenCalledTimes(1);
+    expect(safetyState).toBeNull();
   });
 });

@@ -35,6 +35,7 @@ export type ModelGroupTurnSwitchCause =
 
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
+  usesCredits?: true;
 }
 
 export interface ModelGroupTurnCurrentRoute {
@@ -74,6 +75,7 @@ export interface ModelGroupTurnDecisionSwitch {
   fromLabel: string;
   toLabel: string;
   fromSource?: string;
+  usesCredits?: true;
   decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
@@ -304,6 +306,7 @@ export async function evaluateModelGroupBeforeSend(
       fromLabel,
       toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
       ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
+      ...(chosenTrace.why === 'creditsFallback' ? { usesCredits: true } : {}),
       ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
       target: {
         agentKind: chosen.agentKind,
@@ -332,12 +335,11 @@ export async function evaluateModelGroupBeforeSend(
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
       return eligible ? fact : { ...fact, available: false };
     });
-    const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) =>
-      !route.candidates[idx].off
-      && fact.available
-      && fact.acceptsImage === true
-      && !isLimitedInTrace(fullPick.trace[idx]),
-    );
+    const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) => {
+      const candidate = route.candidates[idx];
+      return !candidate.off && fact.available && fact.acceptsImage === true
+        && (!isLimitedInTrace(fullPick.trace[idx]) || (fact.credits === true && candidate.allowCredits === true));
+    });
     const pickInput: ModelGroupStatefulPickInput = {
       selection,
       groupName: target.groupName,
@@ -351,10 +353,12 @@ export async function evaluateModelGroupBeforeSend(
         ? await deps.pickWithRouteState(pickInput)
         : { pick: pickModelGroupCandidate(route, eligibleFacts, { now, needsImage: pickInput.needsImage }) })
       : null;
-    const picked = stateful ? usablePick(stateful.pick) : null;
-    if (!stateful || !picked) return { action: 'keep', reason: 'no-alternative' };
+    const selected = stateful && stateful.pick.index !== null ? stateful.pick.trace[stateful.pick.index] : undefined;
+    if (!stateful || !selected || ('limitedUntilMs' in selected && selected.why !== 'creditsFallback')) {
+      return { action: 'keep', reason: 'no-alternative' };
+    }
     const traceSourceName = currentTrace?.sourceName;
-    return switchTo('source-disabled', picked, {
+    return switchTo('source-disabled', stateful.pick, {
       fromSource: traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
       ...(stateful.decisionId ? { decisionId: stateful.decisionId } : {}),
     });

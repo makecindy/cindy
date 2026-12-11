@@ -250,6 +250,7 @@ import {
   planModeComposerDraftText,
   shouldPreservePlanModeComposerDraft,
 } from './planModeComposerCommand';
+import { Button } from '@/components/ui/button';
 import { SendButton } from './SendButton';
 import { FolderPickerPopover, addRecentFolder, type FolderPickerOption } from './FolderPickerPopover';
 import { SlashCommandPalette } from './SlashCommandPalette';
@@ -734,6 +735,7 @@ interface ChatInputProps {
   denseToolbar?: boolean;
   visualVariant?: 'default' | 'create-agent';
   middleToolbarSlot?: ReactNode;
+  draftTeam?: { label: string; membersLabel: string; sendLabel: string; notice?: string; onEdit: () => void };
   compactMiddleToolbarSlot?: ReactNode;
   topSlot?: React.ReactNode;
   composerHeaderTarget?: HTMLElement | null;
@@ -751,6 +753,7 @@ interface ChatInputProps {
     effort?: Effort;
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
+    fromRecent?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void;
@@ -1025,6 +1028,7 @@ export function ChatInput({
   denseToolbar = false,
   visualVariant = 'default',
   middleToolbarSlot,
+  draftTeam,
   compactMiddleToolbarSlot,
   topSlot,
   composerHeaderTarget,
@@ -1339,6 +1343,7 @@ export function ChatInput({
   const localAttachmentPickerEnabled = canUseLocalAttachmentPicker({
     sessionId,
     runtimeAgentKind,
+    isPluginEngineSession: !!pluginEngineSession,
     remoteHostId,
     deviceLinkDeviceId,
   });
@@ -6964,6 +6969,7 @@ export function ChatInput({
       fast: boolean | 'ultrafast';
       favoriteUid: string | null;
       rowModelId?: string;
+      fromRecent?: true;
       resetToRecommended?: true;
       agentDevice?: UnifiedSelectionAgentDevice;
     }) => {
@@ -6977,7 +6983,8 @@ export function ChatInput({
         : selection.agentDevice
           ? agentDeviceModelMemoryAccessors(selection.agentDevice.deviceId)
           : taskComputerModelMemory;
-      if (targetKind && selection.providerId && !selection.resetToRecommended) {
+      const localRecent = selection.fromRecent && !crossDevice && !agentDeviceId && !deviceLinkDeviceId && !remoteHostId;
+      if (targetKind && selection.providerId && !selection.resetToRecommended && !localRecent) {
         if (selection.effort) {
           targetMemory?.setEffort(
             targetKind,
@@ -6996,11 +7003,12 @@ export function ChatInput({
         ...(selection.effort ? { effort: selection.effort } : {}),
         fast: selection.fast,
         favoriteUid: selection.favoriteUid,
+        ...(localRecent ? { fromRecent: true as const } : {}),
         ...(selection.resetToRecommended ? { resetToRecommended: true as const } : {}),
         ...(selection.agentDevice !== undefined ? { agentDevice: selection.agentDevice } : {}),
       });
     },
-    [sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId],
+    [sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId, deviceLinkDeviceId, remoteHostId],
   );
 
   const showModelSwitchFailure = useCallback(
@@ -9129,6 +9137,11 @@ export function ChatInput({
                   />}
                 </div>
                 ) : null}
+                {draftTeam && (
+                  <Button size="xs" variant="secondary" className="px-2 text-12" onClick={draftTeam.onEdit}>
+                    {draftTeam.label}
+                  </Button>
+                )}
                 <div
                   className={
                     useNarrowToolbar
@@ -9254,7 +9267,7 @@ export function ChatInput({
                                       : t('settings.composer.sendShortcut.hint')
                                   : selectedSourceDisconnected && modeBlocked(defaultDeliveryMode)
                                     ? t('newChat.sourceDisconnected.sendBlocked')
-                                    : draftModelStatus ?? t('newChat.sendButton.send')
+                                    : draftModelStatus ?? draftTeam?.sendLabel ?? t('newChat.sendButton.send')
                         }
                         side="top"
                         forceOpen={voiceReleaseToSendActive}
@@ -9275,6 +9288,7 @@ export function ChatInput({
                             highlighted={!mainSlotIsStop && voiceReleaseToSendActive}
                             action={queueEditActive ? 'save' : mainSlotIsVoice ? 'voice' : 'send'}
                             visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
+                            label={!mainSlotIsStop && !mainSlotIsVoice && !queueEditActive ? draftTeam?.sendLabel : undefined}
                             ariaLabel={
                               mainSlotIsStop
                                 ? undefined
@@ -9284,7 +9298,7 @@ export function ChatInput({
                                 ? t('newChat.pendingQueue.editSaveAria')
                                 : deliveryChoiceContext
                                   ? t(`newChat.sendButton.${runningDeliveryMode}`)
-                                  : [t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
+                                  : [draftTeam?.sendLabel ?? t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
                             }
                             alternateGlyph={
                               deliveryChoiceAvailable && alternateSendPreview ? alternateDeliveryMode : null
@@ -9310,6 +9324,8 @@ export function ChatInput({
             </div>
           </ComposerCard>
         </ComposerCard>
+        {draftTeam && <p className="mt-2 px-2 text-12 text-[var(--text-secondary)]">{draftTeam.membersLabel}</p>}
+        {draftTeam?.notice && <p role="status" className="mt-1 px-2 text-12 text-[var(--warning-fg)]">{draftTeam.notice}</p>}
 
         <div
           onMouseEnter={() => setPalettePanelHover(true)}

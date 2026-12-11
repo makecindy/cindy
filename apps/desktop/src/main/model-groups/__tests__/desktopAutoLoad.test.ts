@@ -32,6 +32,7 @@ const host = vi.hoisted(() => ({
   extraLocalProviders: [] as ProviderView[],
   accounts: [] as LocalSubscriptionAccountSource[],
   coolingAccounts: new Set<string>(),
+  creditAccounts: new Set<string>(),
   coolingAccountScopes: new Map<string, Record<string, number>>(),
   cachedPoolUsage: new Map<string, SubscriptionAccountUsage>(),
   poolScheduling: vi.fn<(...args: unknown[]) => Promise<{ accounts: number; full: boolean } | null>>()
@@ -174,6 +175,8 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
   readCachedSubscriptionPoolUsage: (providerId: string, accountId: string) =>
     host.cachedPoolUsage.get(`${providerId}:${accountId}`) ?? null,
   readSessionBoundSubscriptionAccount: () => null,
+  readSubscriptionAccountCreditsAvailable: (providerId: string, accountId: string) =>
+    host.creditAccounts.has(`${providerId}:${accountId}`),
   onSubscriptionAccountsChanged: () => {},
   readSubscriptionPool: async () => null,
   readSubscriptionPoolScheduling: (...args: unknown[]) => host.poolScheduling(...args),
@@ -218,6 +221,7 @@ afterEach(() => {
   host.extraLocalProviders = [];
   host.accounts = [];
   host.coolingAccounts.clear();
+  host.creditAccounts.clear();
   host.coolingAccountScopes.clear();
   host.cachedPoolUsage.clear();
   host.poolScheduling.mockReset().mockResolvedValue(null);
@@ -240,6 +244,31 @@ afterEach(() => {
   host.providerGroups.clear();
   host.activities.mockReset().mockReturnValue([]);
   desktopModelGroupRuntime.dispose();
+});
+
+it('goes on with credits that the local Codex usage shows once every source is out of quota', async () => {
+  const now = Date.now();
+  host.route = { ...route, strategy: 'order' };
+  const spent = (providerId: string, resetInMs: number, credits: number | null): MenubarSubscriptionInput => ({
+    kind: 'subscription', id: providerId, providerId,
+    family: 'codex', brand: 'Codex', logoSvg: '', account: null, plan: null,
+    windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + resetInMs, windowMinutes: 10_080 }],
+    credits, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+  });
+  const setQuota = (inputs: MenubarSubscriptionInput[]) => {
+    host.quotaSources = inputs;
+  };
+  const request = { selection: { type: 'route', id: route.id }, dryRun: true } as const;
+
+  setQuota([spent(sources[0], 3_600_000, 32_884.07), spent(sources[1], 86_400_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
+
+  host.route = { ...host.route, candidates: host.route.candidates.map(candidate =>
+    candidate.providerId === sources[0] ? { ...candidate, allowCredits: true } : candidate) };
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'creditsFallback' });
+
+  setQuota([spent(sources[0], 86_400_000, 0), spent(sources[1], 3_600_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
 });
 
 it.each([
@@ -310,6 +339,33 @@ it('keeps flattened accounts independent and keeps a merged API key in reserve',
 
   host.accounts[1].running = 0;
   expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { accountId: 'default' } });
+});
+
+it('marks only local subscription accounts that still have credits, never a merged API key', async () => {
+  host.accounts = [
+    { id: 'paid', label: 'API Key', paused: false, usable: true, running: 0, apiConnectionId: 'test-api' },
+    { id: 'default', label: 'First subscription', paused: false, usable: true, running: 0 },
+    { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
+  ];
+  host.creditAccounts = new Set(['openai:paid', 'openai:default']);
+  host.route = {
+    ...route,
+    id: 'flat-credits-test',
+    parent: { id: 'source-route', name: 'OpenAI' },
+    candidates: host.accounts.map(({ id: accountId }) => ({
+      agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt-6', allowCredits: true,
+    })),
+  };
+  const facts = await resolver.candidateFacts(host.route);
+  expect(facts.map((fact) => fact.credits ?? false)).toEqual([false, true, false]);
+
+  const whole: ModelGroupRoute = { ...route, id: 'whole-provider-credits',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }] };
+  expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
+  whole.candidates[0].allowCredits = true;
+  expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
+  host.accounts = [host.accounts[1]];
+  expect((await resolver.candidateFacts(whole))[0].credits).toBe(true);
 });
 
 it('skips cooling flat local accounts and treats credits-only custom-route pools as limited', async () => {

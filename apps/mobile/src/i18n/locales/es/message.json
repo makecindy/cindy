@@ -407,6 +407,7 @@
     "noRetryContent": "No hay contenido disponible para reenviar. Borra el error y vuelve a escribir tu mensaje.",
     "piRestoreTimeoutQueued": "Se agotó el tiempo para que Pi reanudara la tarea. Tu mensaje sigue en la cola, pendiente de envío.",
     "piImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo Pi actual. Cambia a un modelo que admita imágenes. Para un modelo personalizado, habilita “Admite entrada de imágenes” en la configuración del proveedor y luego inicia una nueva tarea Pi.",
+    "modelImageInputUnsupported": "La entrada de imágenes no está habilitada para el modelo actual. Cambia a un modelo que admita imágenes o activa “Admite entrada de imágenes” en la configuración del modelo y vuelve a intentarlo.",
     "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
     "credentialSwitchWait": "Esperando a que finalice otra tarea Codex; se enviará automáticamente una vez hecho",
     "aborting": "Deteniendo; los mensajes en cola permanecerán aquí",

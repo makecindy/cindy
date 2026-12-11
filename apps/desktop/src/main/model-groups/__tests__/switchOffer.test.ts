@@ -23,6 +23,7 @@ import {
   buildManualSwitchOfferFallbackPlan,
   deriveSafetyRefusalRetryIds,
 } from '../switchApplyCore.js';
+import { applyModelGroupSwitchOffer } from '../switchOfferCore.js';
 
 const paths = vi.hoisted(() => ({ file: '', owner: 'owner-1' as string | null }));
 
@@ -2320,5 +2321,16 @@ describe('switchApplyCore', () => {
       logWarn,
     }, 's1', offer, {})).toBe('failed');
     expect(logWarn).toHaveBeenCalled();
+
+    const applier = vi.fn(async () => 'switched' as const);
+    expect(await applyModelGroupSwitchOffer(
+      { sessionId: 's1', offer, providerGroupExhausted: true, excludeCurrentModel: true },
+      false,
+      () => applier,
+    )).toBe('switched');
+    expect(applier).toHaveBeenCalledWith('s1', offer, {
+      providerGroupExhausted: true,
+      excludeCurrentModel: true,
+    });
   });
 });

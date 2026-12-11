@@ -536,6 +536,17 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
+  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+    const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
+    const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);
+    expect(isPreDispatchAccountSwitchError({ message: errorData.message })).toBe(false);
+    expect(decideChannelFallbackRecovery(input)).toMatchObject({ action: 'retry-same-source', requireAccountSwitch: true, forceContinuation: false });
+    expect(decideChannelFallbackRecovery({ ...input, hasOutput: true })).toMatchObject({ action: 'retry-same-source', requireAccountSwitch: true, forceContinuation: true });
+    expect(decideChannelFallbackRecovery({ ...input, canSwitchAccount: false })).toEqual({ action: 'stop' });
+    expect(decideChannelFallbackRecovery({ ...input, errorData: { ...errorData, providerGroupUsageLimit: true } })).toEqual({ action: 'stop' });
+  });
+
   it('switches Smart Routing off an offline remote computer with locationUnavailable while blocking unconfirmed/local startup errors', async () => {
     const offlineErr = new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline');
     const timeoutErr = new Error('[REMOTE_AGENT_TIMEOUT] peer did not reply in time');
@@ -892,6 +903,55 @@ describe('createChannelModelGroupOverloadFallback', () => {
       fallbackReason: 'provider_safety_refusal',
       forceContinuation: false,
     });
+  });
+
+  it.each([false, true])('rebuilds Antigravity after a stale model catalog once without switching sources (model group: %s)', (modelGroupAutoSwitch) => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const staleCatalog = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+      providerId: agyProvider,
+    };
+
+    expect(extractChannelTurnErrorSignals(staleCatalog).errorStatus).toBeUndefined();
+    expect(requiresAcpTransientRuntimeRebuild(staleCatalog)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild({ ...staleCatalog, providerId: 'acp-plugin:grok-acp:grok' })).toBe(false);
+
+    const baseInput = {
+      errorData: staleCatalog,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch,
+      botFallback: true,
+      random: () => 0.5,
+    };
+
+    const unbind = bindImRuntimeFixture({ interruptedTurnsResume: () => true });
+    try {
+      expect(isAcpTransientRetryableChannelError(staleCatalog)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: true,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasOutput: true,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 1,
+        hasRecoverableSessionContext: true,
+        maxSameSourceAttempts: 4,
+      })).toEqual({ action: 'stop' });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: false,
+      })).toEqual({ action: 'stop' });
+    } finally {
+      unbind();
+    }
   });
 
   it('retries upstream-server-error on the same source twice before switching model group in IM channels', () => {

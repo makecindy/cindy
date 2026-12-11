@@ -306,6 +306,14 @@ describe('Bot candidate recovery', () => {
     expect(isBotCandidateUnavailable(signals)).toBe(true);
   });
 
+  it('allows companion fallback on a confirmed Codex request budget error only for a configured backup', () => {
+    const signals = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
+    const companion = harness();
+    const ordinary = harness(false);
+    expect(companion.isResumableTurnErrorCandidate(signals, companion.item)).toBe(true);
+    expect(ordinary.isResumableTurnErrorCandidate(signals, ordinary.item)).toBe(false);
+  });
+
   it.each([
     { errorStatus: 429, message: 'Too Many Requests' },
     { errorStatus: 429, message: 'rate limit exceeded, retry after 3s' },
@@ -579,6 +587,8 @@ describe('model group failure handling', () => {
     ['a transient ACP upstream entity-not-found 404 with status', { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
     ['a transient ACP upstream invalid-argument 400 without status', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, 'transient'],
     ['a transient ACP upstream invalid-argument 400 with status', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, 'transient'],
+    ['an Antigravity stale model catalog is not eligible for generic model-group recovery', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found' }, null],
+    ['a non-Antigravity engine reporting the same model key text', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__other:dsh', message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found' }, 'model'],
     ['a non-Antigravity ACP 400 with the same text', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__other:dsh', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, null],
     ['a deterministic ACP invalid-argument 400 with field detail', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument: unsupported tool' }, null],
     ['an explicit invalid_request tag alongside Antigravity 400 text', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', sdkError: 'invalid_request', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, null],
@@ -841,6 +851,23 @@ describe('model group failure handling', () => {
     const h = groupHarness('disabled', false);
     expect(await h.fail({ errorStatus: 503 })).toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it.each(['switched', 'unchanged', 'exhausted'] as const)('requires a new source for a confirmed Codex request budget error when fallback is %s', async outcome => {
+    const h = groupHarness();
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome,
+      ...(outcome === 'switched' && { sourceSwitch: { from: 'A', to: 'B' } }),
+    });
+    const result = await h.fail({ reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' });
+    expect(result).toMatchObject({ requireRouteChange: true, recovery: { retrySameSource: false, accountUnavailable: true } });
+    expect(h.delays).toEqual([0]);
+    if (outcome === 'switched') {
+      expect(h.resume.mock.calls).toEqual([['s', 1, { agentSwitch: { from: 'A', to: 'B', cause: 'usage-limit' } }]]);
+    } else {
+      expect(h.resume).not.toHaveBeenCalled();
+      expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
+    }
   });
 
   it.each([

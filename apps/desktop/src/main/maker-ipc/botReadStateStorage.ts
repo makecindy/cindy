@@ -13,6 +13,7 @@ import {
   type BotReadStateResult,
 } from '../../shared/botReadStateStorage.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 const MAX_RECORD_BYTES = 16 * 1024;
@@ -75,6 +76,7 @@ export interface BotReadStateStorageDependencies {
 export function createBotReadStateStorage(deps: BotReadStateStorageDependencies) {
   const instanceId = randomUUID();
   const partitions = new Map<string, Partition>();
+  let retired = false;
   let chain: Promise<unknown> = Promise.resolve();
 
   function checkOwner(owner: BotReadOwner): void {
@@ -192,12 +194,18 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
   }
 
   function enqueue<T>(run: () => Promise<T>): Promise<T> {
+    if (retired) return Promise.reject(createIpcError('PRECONDITION_FAILED', 'BOT_READ_STORAGE_RETIRED'));
     const operation = chain.then(run);
     chain = operation.catch(() => undefined);
     return operation;
   }
 
   return {
+    async retire(): Promise<void> {
+      retired = true;
+      await chain;
+      partitions.clear();
+    },
     readPosition(owner: BotReadOwner, identity: BotReadIdentity): Promise<number | undefined> {
       return enqueue(async () => {
         const partition = partitionFor(owner);

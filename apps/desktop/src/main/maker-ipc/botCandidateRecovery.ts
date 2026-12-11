@@ -12,11 +12,12 @@ import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
   isAcpTransientInvalidArgumentError,
+  isAcpTransientModelCatalogError,
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
-import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
 const REMOTE_UNCONFIRMED_ERROR_CODES = new Set([
@@ -93,7 +94,7 @@ const PROVIDER_TURN_FAILURE_REASONS = new Set([
   'acp-agent-exited', 'acp-auth-required',
   TLS_CERTIFICATE_ERROR_REASON,
   'provider-rejected-before-dispatch',
-  'provider_auth_or_access', 'provider_quota_limit', 'provider_rate_limit',
+  'provider_auth_or_access', ...PROVIDER_QUOTA_REASONS, 'provider_rate_limit',
   'provider_server_error', 'model_unavailable', 'user_model_access_denied', 'agent-start-failed',
   BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON,
 ]);
@@ -116,6 +117,7 @@ export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals
 }
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
@@ -196,7 +198,7 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
     signals.codexErrorInfo === 'usageLimitExceeded' ||
     signals.usageResetAt !== undefined ||
     reason === 'acp-usage-limit' ||
-    reason === 'provider_quota_limit' ||
+    PROVIDER_QUOTA_REASONS.has(reason) ||
     isModelGroupConnectionOutOfCredit(signals) ||
     matchesDeterministicUsageExhaustionText(message) ||
     isAccountUsageLimitReachedText(message) ||
@@ -215,6 +217,7 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (isAcpTransientModelCatalogError(input)) return null;
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
@@ -239,7 +242,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (isModelGroupConnectionOutOfCredit(signals)
     || accountUsageLimit || signals.codexErrorInfo === 'usageLimitExceeded'
     || matchesDeterministicUsageExhaustionText(message)
-    || ['provider_quota_limit', 'provider_auth_or_access', 'acp-auth-required'].includes(reason)
+    || PROVIDER_QUOTA_REASONS.has(reason) || ['provider_auth_or_access', 'acp-auth-required'].includes(reason)
     || ['authentication_failed', 'authentication_error', 'billing_error', 'account_on_hold'].includes(tag)
     || signals.errorStatus === 401
     || MODEL_GROUP_AUTH_TEXT.test(message)
@@ -291,7 +294,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
   const text = signals.message ?? (typeof signals.sdkError === 'string' ? signals.sdkError : '');
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, text);
   if (accountUsageLimit || Boolean(signals.providerGroupUsageLimit) || signals.codexErrorInfo === 'usageLimitExceeded' || reason === 'acp-usage-limit'
-    || reason === 'provider_quota_limit' || matchesDeterministicUsageExhaustionText(signals.message ?? '')
+    || PROVIDER_QUOTA_REASONS.has(reason) || matchesDeterministicUsageExhaustionText(signals.message ?? '')
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)

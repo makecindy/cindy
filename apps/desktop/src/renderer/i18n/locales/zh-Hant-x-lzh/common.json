@@ -81,7 +81,7 @@
       "connect": "連百煉",
       "disconnect": "斷百煉之連",
       "cliMissing": "請先裝百煉官方命令列（bl），乃可連。",
-      "note": "示所登入百煉之餘量，不驗模型密鑰之所歸。閉應用則須再授權。",
+      "note": "示為此連線所授權之百煉餘量，不驗模型密鑰之所歸。閉應用須再授權。",
       "error": {
         "no-credentials": "請先連百煉帳戶，乃可觀其餘量。",
         "auth": "百煉官方命令列授權未成，請再連帳戶。",
@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "模型未易：方整理今差事之上下文。請俟其畢而後再試",
     "SESSION_RUNNING": "今差事方行，請稍後再試。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "今 Pi 模型未啟圖片輸入。請易至支援圖片之模型；若為自訂模型，請於供方設定中啟“支援圖片輸入”，而後新開 Pi 差事。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "今模型未啟圖片輸入。請易至支援圖片之模型，或於模型設定中啟「支援圖片輸入」後重試。",
     "CREDENTIAL_SWITCH_BUSY": "Codex 方於他差事中執行，此番來源之易未生效（此差事仍用原來源）。俟其畢而後再試。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目錄重載未經確認，已終此差事。請重啟差事而後再易模型。",
     "REMOTE_MODEL_SWITCH_ROUTE_CHANGE": "目標模型或來源須異之遠端路由，請闔而重立遠端差事，乃生效。",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID 鍵與 ⌃⌘Q 亦先啟隱私畫面；再按方鎖屏。",
           "change": "更易",
           "set": "設捷鍵",
-          "permissionMissing": "隱私畫面須輔助使用之權。",
+          "permissionMissing": "隱私畫面須輔助使用之權",
           "grant": "往授之",
-          "inactive": "啟「以隱私畫面代鎖屏」後方生效。"
+          "inactive": "啟「以隱私畫面代鎖屏」後方生效"
         }
       }
     },
@@ -3999,6 +4000,7 @@
         "imported": "已納之差事",
         "sourceError": "{{name}} 之記錄讀之未成"
       },
+      "directoryUnconfirmed": "目錄存否未明",
       "missingDir": "原卷匣已不存",
       "groupTasks_other": "差事 {{count}}",
       "dialogue": "言談",
@@ -9144,7 +9146,7 @@
       "items": {
         "away-guard": {
           "label": "啟隱私畫面",
-          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏。"
+          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏"
         },
         "region-screenshot": {
           "label": "截圖",
@@ -9679,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "啟同伴之談",
-        "description": "啟此同伴主談，置游標於書訊處。"
+        "description": "啟此同伴主談，置游標於書訊處"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可見差事",
@@ -14883,6 +14885,7 @@
         "description": "遇須君親書之登入資訊、密碼或驗證碼，許此同伴請君於任一裝置填之。君所填者不交予它。"
       },
       "intro": "擇此同伴可用之技藝、器具與 MCP，自下一訊始行。",
+      "projectIntro": "此同伴之本機法器技藝，承自所屬之案。",
       "alwaysOn": "常開",
       "core": {
         "group": "本技",
@@ -15112,6 +15115,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請先更新彼機之 Cindy，或另擇一機。",
       "shadowTitle": "此同伴已於「{{device}}」行事",
       "shadowHint": "此機舊談，僅可觀覽。後續消息，請至主機查看。",
+      "localRestorePendingTitle": "此同伴本機復原未竟",
+      "localRestorePendingHint": "此機舊談，僅可觀覽。可點右側之鈕，續於此機復原。",
       "openOnHome": "啟「{{device}}」上之同伴",
       "runsOn": "行於「{{device}}」",
       "runsHere": "行於此機",
@@ -16270,6 +16275,7 @@
           "awaitingPlan": "候審 · 待君確認其謀",
           "awaitingFallback": "候君確認",
           "cancelledBeforeRun": "差事已為用者喝止，此訊未行。",
+          "sessionBusyUndelivered": "此差事久忙他務，此訊未得達，請少頃再發。",
           "liveSessionDirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將該目錄增為一案，或於桌面端闔此差事後重發。",
           "interactionExpired": "差事已畢，此番交互已失效",
           "telegramOfficialBot": "Telegram 官方 bot"
@@ -18024,6 +18030,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理閒置 worktree 與分支",
+      "branchOnlyTitle": "本地分支頗多",
+      "branchOnlyEmpty": "本地分支多，故有此示。今無可徑清之 worktree。",
       "entryUrgentTitle": "宜清理閒置 worktree",
       "entrySub": "已積舊枝 {{cindyBranches}}、閒院 {{idleWorktrees}}",
       "entrySubWithFailed": "含舊枝 {{cindyBranches}}、閒院 {{idleWorktrees}}、殘件 {{failed}}",
@@ -18509,6 +18517,7 @@
       "acpImagePromptTooLarge": "信未發。請分次傳圖，或縮圖再試。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
+      "requestBudgetExceeded": "此請逾可用之資。",
       "upstreamServerError": "模型供方返異（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未發。",
@@ -19146,6 +19155,10 @@
         "labelNeutral": "重連",
         "labelUsageReset": "耗用已復，已自續",
         "labelNetworkRecovered": "網路已復，已自續",
+        "labelStreamInterrupted": "答中途中斷，已自續",
+        "labelNoResponse": "久未得答，已自續",
+        "labelServerError": "服務暫誤，已自續",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中斷之由",
           "attempt": "此番再試 {{attempt}}/{{total}}",
@@ -19538,6 +19551,7 @@
     },
     "turnChanges": {
       "title": "已改 {{count}} 卷",
+      "recordedTitle": "已錄 {{count}} 卷",
       "partialTitle": "此訊之卷變更未盡錄",
       "review": "審",
       "undo": "撤",
@@ -20444,7 +20458,6 @@
         "dirtyWorktreeWarning": "此差事有檔案改動尚未提交。封存時照例存之，日後可於差事中復原。",
         "unmergedWorktreeWarning": "此差事尚有未解之 Git 合併衝突。封存時將留存該 worktree 目錄以待處治，亦可勾選下項棄去未提交之改動。",
         "gitOperationWorktreeWarning": "此差事尚有行中之 Git 事或未解之衝突。封存時照例存其狀態，日後可於差事中復原。",
-        "timedOutWorktreeWarning": "未能及時核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
         "unknownWorktreeWarning": "無由核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
         "discardChanges": "棄未提交之改動",
         "discardWarning": "未提交之改動及新檔，將不可復原。",
@@ -21418,6 +21431,8 @@
       "tipProjectTotal": "在用 worktree {{size}}（{{count}} 處）",
       "tipReclaimable": "可清 {{size}}（{{count}} 處）",
       "tipDiskLow": "磁碟僅餘 {{free}}（{{percent}}%）",
+      "footerReclaimable": "可清 {{size}}",
+      "footerDiskLow": "磁碟僅餘 {{free}}",
       "riskLinkedTask": "繫於役「{{title}}」",
       "lockClickForceHint": "點之可強除",
       "forceConfirmTitle": "強除 · {{name}}",
@@ -23951,6 +23966,17 @@
       "team": "團隊",
       "newHint": "新用：一舉布眾員於數機"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "致 Lead",
+      "createTogether": "首言既發，差事與團隊同建",
+      "recheckTeam": "差事之機已更，先核團隊成員之設。",
+      "recheckMember": "請核此成員在差事之機上的設定。",
+      "teamCount_other": "團隊 · {{count}} 人",
+      "members": "已備成員：{{names}}",
+      "sendAndEnable": "發言並啟協同",
+      "firstMessageSent": "首言已達 Lead"
+    },
     "teamProgress": {
       "title": "組隊之進",
       "summary": "共 {{total}} 員，已置 {{created}} 員",
@@ -24004,6 +24030,38 @@
       "retryFailed": "再試未置之員"
     },
     "teamView": {
+      "favorites": {
+        "title": "收藏",
+        "navigation": "收藏與通用範式",
+        "new": "新藏",
+        "empty": "尚無所藏。",
+        "unavailable": "此任事之機暫不可收藏。",
+        "customized": "已自定",
+        "save": "存為收藏",
+        "saved": "已藏",
+        "remove": "撤藏",
+        "removeNamed": "撤藏「{{name}}」",
+        "rename": "易名",
+        "renameNamed": "易「{{name}}」之名",
+        "name": "所藏之名",
+        "limit": "至多藏 50 項。先撤一項，乃可新藏。",
+        "invalid": "有規制須正。",
+        "writeFailed": "未能存所改。",
+        "fix": {
+          "executionDevice": "請察此成員所用之機。",
+          "companion": "請察所選同伴。",
+          "model": "請察模型與權限。",
+          "project": "請選擇可用之專案目錄。",
+          "directoryUnchecked": "此目錄尚未核驗。電腦連線後，請再用此收藏。",
+          "worktree": "請選擇可用之 worktree 分支。"
+        },
+        "blank": "空白編排",
+        "modified": "已改",
+        "saveChanges": "存所改",
+        "restore": "復收藏之舊",
+        "removeModifiedWarning": "此收藏尚有未存之改，除收藏則改亦失。",
+        "keepFavorite": "暫緩"
+      },
       "templates": "通用範式",
       "developmentReview": "營造與審閱",
       "developmentTest": "營造與試驗",
@@ -27176,6 +27234,8 @@
       "only": "今唯彼可用",
       "soonest": "諸源限額皆盡，彼最先復",
       "soonestUntil": "諸源限額皆盡，彼最先復（{{reset}}）",
+      "creditsFallback": "訂閱之額皆盡，改以 credits 續之",
+      "creditsFallbackSource": "訂閱之額皆盡，以 {{source}} 之 credits 續之",
       "standby": "此番未及",
       "standbyQuota": "限額尚餘 {{left}}%，{{reset}} 方重設，姑留之",
       "off": "已於此路停用",
@@ -27255,6 +27315,8 @@
       "coveredByMerged": "已在智慧供方 {{name}} 中，僅計一次",
       "notConnected": "未連線",
       "remove": "逐出此路",
+      "allowCredits": "額盡則以 credits 續之",
+      "poolCreditsNote": "帳號組循組規使用 credits，此處不可另設",
       "useSource": "令此路用 {{name}}",
       "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
@@ -27333,6 +27395,8 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 未啟用",
+        "creditsDisabledHint": "智能擇路不耗此 credits，可於路由中勾選啟用",
         "creditsUnlimited": "{{left}}% · credits 無限"
       },
       "recentTitle": "近日所擇",
@@ -27401,6 +27465,7 @@
     "turnSwitch": {
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
+      "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
     },

@@ -701,6 +701,8 @@
       "taskCost": "Session cost",
       "actualCost": "Actual cost",
       "estimatedValue": "Estimated value",
+      "partialEstimate": "Some usage has no estimate",
+      "estimateUnavailable": "No estimate",
       "tokenUnit": "tokens",
       "totalTokens": "Total tokens",
       "seeDetails": "View breakdown",
@@ -804,6 +806,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} returned an error (HTTP {{status}}). This reply did not complete.",
     "modelAccessDenied": "Your current model provider account does not have access to this model. Switch models or verify access with the provider.",
     "modelAccessDeniedWithProvider": "Your {{provider}} account does not have access to this model. Switch models or verify model access.",
+    "requestBudgetExceeded": "This request exceeds the available budget. Shorten the request or choose a model with more budget and try again.",
     "providerQuotaExhausted": "Insufficient quota or balance on your model provider account. Check your provider account.",
     "providerQuotaExhaustedWithProvider": "Your {{provider}} account has insufficient quota or balance. Check your account.",
     "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit"

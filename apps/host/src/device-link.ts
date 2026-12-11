@@ -21,7 +21,7 @@ import {
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite,
-  ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
+  ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   WOL_WAKE_CHANNEL,
   readWolPeerLinkIdentity,
   readInputDeliveryClientIds,
@@ -91,6 +91,8 @@ import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { readMessagesAround } from '../../desktop/src/main/localDb/messagesAroundRead.js';
+import { readBotDirectMessageThread, requireBotDirectMessageThreadArgs } from '../../desktop/src/main/maker-ipc/botDirectMessageThreadRead.js';
 import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
 import { readRemoteSessionDeletionStatus } from '../../desktop/src/main/localDb/remoteSessionDeletionStatus.js';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -98,6 +100,8 @@ import { TASK_TAG_CHANNEL } from '../../desktop/src/main/localDb/ipc/taskTagServ
 import { createRemoteHistoryHandler } from '../../desktop/src/main/localDb/ipc/history.js';
 import { listPluginSessionStatuses } from '../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
 import { parseSessionStatusIds, SESSION_STATUS_PROJECTION } from '../../desktop/src/shared/pluginObserve.js';
+import { listBotDelegationHistory } from '../../desktop/src/main/maker-ipc/botDelegationHistory.js';
+import { projectRemoteBotDelegations } from '../../desktop/src/main/maker-ipc/remoteBotDelegations.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { createInteractionProjection, projectInteractionDismissedForRemote } from '../../desktop/src/main/cindy-brain/interactionProjection.js';
 import { isValidGhostGrantConfirmDecision } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
@@ -593,7 +597,52 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!botBoundary.hasRemoteBotSessionLookup()) {
       throwIpcError('PRECONDITION_FAILED', 'Task visibility is not ready');
     }
+    return context;
   };
+  const withSameAccountHistoryRead = async <Result>(
+    assertVisible: () => Promise<void>, read: (client: ReturnType<typeof getDbClient>) => Promise<Result>,
+  ) => {
+    const { controllerDeviceId } = assertSameAccountHistoryAccess();
+    const assertAccess = captureResourceAccess(controllerDeviceId, false);
+    const snapshot = getCurrentDbClientSnapshot();
+    const assertReadCurrent = () => {
+      assertAccess();
+      if (!snapshot || snapshot !== getCurrentDbClientSnapshot() || snapshot.userId !== getActiveDataOwnerPushStamp().dataOwnerId) {
+        throwIpcError('PRECONDITION_FAILED', 'The session database is not ready');
+      }
+      return snapshot.client;
+    };
+    assertReadCurrent();
+    await assertVisible();
+    const result = await read(assertReadCurrent());
+    assertReadCurrent();
+    await assertVisible();
+    assertReadCurrent();
+    return result;
+  };
+  registry.register('maker:bot-delegations:list', async ([sessionId]) => {
+    const { controllerDeviceId } = remoteResourceContext('maker:bot-delegations:list');
+    const check = captureResourceAccess(controllerDeviceId, false);
+    const database = getCurrentDbClientSnapshot();
+    if (!database) throwIpcError('PRECONDITION_FAILED', 'Companion database is not ready');
+    const assertOwner = () => {
+      check();
+      if (database !== getCurrentDbClientSnapshot() || database.userId !== getActiveDataOwnerPushStamp().dataOwnerId)
+        throwIpcError('OWNER_CHANGED', 'Active account changed');
+    };
+    assertOwner();
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) throwIpcError('INVALID_PARAMS', 'parentSessionId required');
+    const visible = async () => {
+      const access = await readRemoteBotSessionAccess(sessionId);
+      assertOwner();
+      if (access !== 'visible') throwIpcError('NOT_FOUND', 'Session unavailable');
+    };
+    await visible();
+    const result = await listBotDelegationHistory(sessionId, database.client);
+    await visible();
+    assertOwner();
+    return projectRemoteBotDelegations(result);
+  });
   const readRemoteHistory = createRemoteHistoryHandler();
   registry.register(DL_HISTORY_MESSAGES_CHANNEL, ([request]) => {
     assertSameAccountHistoryAccess();
@@ -602,6 +651,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register('local-db:messages:around-client-id', ([sessionId, clientId, opts]) => {
     assertSameAccountHistoryAccess();
     return call('/api/messages/around-client-id', { sessionId, clientId, opts });
+  });
+  registry.register('local-db:messages:around', ([sessionId, messageId, opts]) => {
+    const sid = requireString(sessionId, 'sessionId');
+    const mid = requireString(messageId, 'messageId');
+    return withSameAccountHistoryRead(async () => {
+      const visibility = await readRemoteBotSessionAccess(sid, 'session');
+      if (visibility === 'missing' || visibility === 'hidden') throwIpcError('NOT_FOUND', 'Session does not exist');
+    }, client => readMessagesAround(client, sid, mid, opts));
+  });
+  registry.register('maker:bot-direct-message-thread:get', ([threadId, viewerBotId]) => {
+    const [thread, viewer] = requireBotDirectMessageThreadArgs(threadId, viewerBotId);
+    return withSameAccountHistoryRead(async () => {
+      if (await readRemoteBotSessionAccess(viewer, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Resource does not exist');
+    }, client => readBotDirectMessageThread(client.drizzle, thread, viewer, Date.now()));
   });
   registry.register(SESSION_BATCH_CHANNEL, async ([request]) => {
     assertSameAccountHistoryAccess();
@@ -1108,7 +1171,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   deps.getOrca?.()?.register({
     handle(channel, handler) {
       const project = channel === 'maker:worker:project-context';
-      const readOnly = project || channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
+      const readOnly = project || channel === ORCA_EXECUTION_DEVICES_CHANNEL || channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
       registry.register(channel, async args => {
         const caller = getDeviceLinkInvokeContext();
         if (!caller || caller.sharedTask) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
@@ -1961,6 +2024,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         activityPhase: activity?.phase ?? 'idle',
         activityAttention: activity?.attention ?? false,
         ...(activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+        ...(typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+          ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
       };
     });
   };

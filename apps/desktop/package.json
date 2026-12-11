@@ -54,6 +54,9 @@
     "email": "feedback@cindy.app"
   },
   "license": "Apache-2.0",
+  "optionalDependencies": {
+    "koffi": "3.5.0"
+  },
   "dependencies": {
     "@babel/parser": "^7.29.7",
     "@cindy/anthropic-compat-proxy": "workspace:*",
@@ -202,14 +205,14 @@
     "sharp": "^0.35.0",
     "sherpa-onnx-node": "1.13.8",
     "silk-wasm": "^3.7.1",
-    "smol-toml": "^1.6.1",
+    "smol-toml": "^1.9.1",
     "sortablejs": "^1.15.6",
     "tailwind-merge": "^2.6.0",
     "tar": "^7.5.24",
     "undici": "^8.14.1",
     "unist-util-visit": "^5.1.0",
     "ws": "^8.18.3",
-    "zod": "4.3.6"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@electron-forge/cli": "^7.11.1",

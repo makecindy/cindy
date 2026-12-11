@@ -24,8 +24,9 @@ export function mergeCreditsBackups(items: Iterable<CreditsBackup>): CreditsBack
   return merged;
 }
 
-export function creditsBackupText(backup: CreditsBackup, left: number, t: TFunction, locale: string | undefined): string {
-  if (backup.unlimited) return t('modelGroups.overview.balance.creditsUnlimited', { left });
-  const credits = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(backup.balance);
-  return t('modelGroups.overview.balance.creditsLeft', { left, credits });
+export function creditsBackupText(backup: CreditsBackup, left: number, t: TFunction, locale: string | undefined, disabled = false): string {
+  if (backup.unlimited && !disabled) return t('modelGroups.overview.balance.creditsUnlimited', { left });
+  const credits = backup.unlimited ? '∞'
+    : new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(backup.balance);
+  return t(disabled ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft', { left, credits });
 }

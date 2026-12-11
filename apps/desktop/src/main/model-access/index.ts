@@ -1,3 +1,4 @@
+import { createModelAccessRotate } from './rotateCore.js';
 import { createRealtimeVoiceGuides } from './realtimeVoiceGuides.js';
 import { cloudQuotaOwnerKey, noteQuotaCredentialStatus, setQuotaCredentialStatusReader } from './quotaCredentialState.js';
 import { createByokCache } from './byokCache.js';
@@ -621,16 +622,10 @@ export function initModelAccess(): void {
     }
     return statusWithAccountTier(await sync.retry());
   };
-  const rotate = async (): Promise<ModelAccessStatus> => {
-    if (!getAppCapabilities().canUseCindyGateway) {
-      throwIpcError('PERMISSION_DENIED', 'Cindy AI requires a Cindy account.');
-    }
-    try {
-      return statusWithAccountTier(await sync.rotate());
-    } catch (err) {
-      mapServerError(err);
-    }
-  };
+  const rotate = createModelAccessRotate({
+    canUseGateway: () => getAppCapabilities().canUseCindyGateway,
+    rotate: () => sync.rotate(), statusWithAccountTier, mapServerError,
+  });
   ipcMain.handle('model-access:retry', retry);
   ipcMain.handle('model-access:rotate', rotate);
   cloudControl = {

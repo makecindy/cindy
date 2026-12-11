@@ -407,6 +407,7 @@
     "noRetryContent": "無可重遣之內容，請清謬誤後重書。",
     "piRestoreTimeoutQueued": "Pi 復此差事逾時。訊未發，仍在列中。",
     "piImageInputUnsupported": "今 Pi 模型未啟圖之輸入。請轉至支圖之模型；若為自定模型，請於供方規制中啟“支援圖輸入”，然後新開 Pi 差事。",
+    "modelImageInputUnsupported": "今模型未啟圖片輸入。請易至支援圖片之模型，或於模型設定中啟「支援圖片輸入」後重試。",
     "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
     "credentialSwitchWait": "方候他 Codex 差事終了，終則自遣",
     "aborting": "方止，排隊之訊仍留於此",

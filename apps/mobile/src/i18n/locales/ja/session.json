@@ -701,6 +701,8 @@
       "taskCost": "タスクの費用",
       "actualCost": "実際の費用",
       "estimatedValue": "推定価値",
+      "partialEstimate": "一部の利用量は未推定",
+      "estimateUnavailable": "推定額なし",
       "tokenUnit": "token",
       "totalTokens": "累計トークン",
       "seeDetails": "内訳を見る",
@@ -804,6 +806,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} のサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
     "modelAccessDenied": "現在のモデルプロバイダーアカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、プロバイダーの権限を確認してください。",
     "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
+    "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。リクエストを短くするか、予算に余裕のあるモデルを選んでから、もう一度お試しください。",
     "providerQuotaExhausted": "モデルプロバイダーアカウントのクォータまたは残高が不足しています。プロバイダーのアカウントを確認してください。",
     "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
     "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました"

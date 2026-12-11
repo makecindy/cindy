@@ -407,6 +407,7 @@
     "noRetryContent": "Aucun contenu à renvoyer. Effacez l'erreur et saisissez à nouveau votre message.",
     "piRestoreTimeoutQueued": "Pi n’a pas pu reprendre la tâche à temps. Votre message est toujours en attente d’envoi.",
     "piImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
+    "modelImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle actuel. Passez à un modèle prenant en charge les images, ou activez « Prend en charge la saisie d'images » dans les paramètres du modèle puis réessayez.",
     "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
     "credentialSwitchWait": "En attente de la fin d'une autre tâche Codex ; l'envoi se fera automatiquement ensuite",
     "aborting": "Arrêt en cours ; les messages en file d'attente resteront ici",
