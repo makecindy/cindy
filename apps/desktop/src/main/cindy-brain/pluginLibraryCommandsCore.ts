@@ -1,8 +1,10 @@
-import { runImmediatePluginInteraction } from './pluginInteractionCommandsCore.js';
+import { isCurrentPluginInteraction, runImmediatePluginInteraction } from './pluginInteractionCommandsCore.js';
 import { isDeepStrictEqual } from 'node:util';
 import { lstatSync, realpathSync } from 'node:fs';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { PluginUsageIdentity } from '../../shared/pluginUsage.js';
+import { ghostInstallApprovalToken, type GhostInstallApproval } from '../../shared/ghost.js';
+import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 
 export function libraryDirectoryStamp(dir: string): string {
   try {
@@ -109,13 +111,45 @@ export async function refreshPluginLibraryGrant(root: string | null, write: Libr
   return result;
 }
 
+export function captureLibraryRelocationReceipt(input: {
+  assertTrusted(): void;
+  caller(): readonly unknown[];
+  target(): { dir: string; approval: GhostInstallApproval; enabled: boolean } | null | undefined;
+}) {
+  const readTarget = () => {
+    const ghost = input.target();
+    return ghost ? [ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.enabled, deliveryNamespaceFields(ghost)] : null;
+  };
+  const caller = input.caller();
+  const target = readTarget();
+  return () => {
+    input.assertTrusted();
+    if (!isDeepStrictEqual(input.caller(), caller) || !isDeepStrictEqual(readTarget(), target)) {
+      throwIpcError('PERMISSION_DENIED', 'Plugin library caller or authorization changed');
+    }
+  };
+}
+
+export async function finishLibraryRelocation(result: { ok: boolean; message?: string },
+  dispose: () => Promise<void>, refresh: () => Promise<void>, onCleanupFailure: (error: unknown) => void,
+) {
+  if (!result.ok) return { ok: false, message: result.message };
+  try {
+    await dispose();
+    if (isCurrentPluginInteraction()) await refresh();
+  } catch (error) {
+    onCleanupFailure(error);
+  }
+  return { ok: true };
+}
+
 export function withCapturedLibraryLock<T>(assertCurrent: () => void, lock: (run: () => Promise<T>) => Promise<T>,
-  run: (check: () => void) => Promise<T>) {
+  run: (check: () => void) => Promise<T>, completionGuard?: (result: T) => (() => void) | undefined) {
   assertCurrent();
   return lock(async () => {
     assertCurrent();
     const result = await run(assertCurrent);
-    assertCurrent();
+    (completionGuard?.(result) ?? assertCurrent)();
     return result;
   });
 }

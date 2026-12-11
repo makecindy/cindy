@@ -211,7 +211,7 @@ import {
 } from 'electron';
 import { capturePluginInteraction, createCardReplyOwnership, currentPendingSnapshot, currentPluginMedia, recordCurrentViewActivation, confirmPluginInteraction, pingPluginLogic, currentPluginInteractionGuard, runImmediatePluginInteraction, dispatchPluginPipe, isCurrentPluginInteraction, requireCurrentPluginInteraction, runPluginInteraction } from './pluginInteractionCommandsCore.js';
 import { createPluginWindowReplies, resolvePluginWindowReply } from './pluginWindowRepliesCore.js';
-import { confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
+import { captureLibraryRelocationReceipt, confirmLibraryDelete, captureLibrarySelection, finishLibraryRelocation, legacyLibraryReattachSelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { onAppSessionInvalidated } from '../appSessionState.js';
 import { GHOST_FORM_TIMEOUT_MS } from '../../shared/ghostForm.js';
@@ -7701,15 +7701,14 @@ export function getGhostLibrarySlot(): GhostLibrarySlot {
   return librarySlotSingleton;
 }
 
-async function relocateGhostLibraryTo(
-  id: string,
-  candidate: string,
-  opts?: { allowInsideManagedRoot?: boolean },
-): Promise<{ ok: boolean; message?: string }> {
-  return withGhostLibraryMutation(id, () => relocateGhostLibraryToLocked(id, candidate, opts));
+async function relocateGhostLibraryTo(id: string, candidate: string, assertReceipt?: () => void) {
+  return withGhostLibraryMutation(id, () => relocateGhostLibraryToLocked(id, candidate),
+    result => result.ok ? assertReceipt : undefined);
 }
 
-async function withGhostLibraryMutation<T>(id: string, operation: () => Promise<T>): Promise<T> {
+async function withGhostLibraryMutation<T>(id: string, operation: () => Promise<T>,
+  completionGuard?: (result: T) => (() => void) | undefined,
+): Promise<T> {
   const expectedTarget = ghostLibraryDeleteTargetFor(id);
   const manager = getGhostManager();
   return withCapturedLibraryLock(() => {
@@ -7724,7 +7723,7 @@ async function withGhostLibraryMutation<T>(id: string, operation: () => Promise<
     } finally {
       releaseMutation();
     }
-  });
+  }, completionGuard);
 }
 
 async function relocateGhostLibraryToLocked(
@@ -7736,6 +7735,9 @@ async function relocateGhostLibraryToLocked(
   if (!storagePart) return { ok: false, message: '非法插件 id' };
   id = storagePart;
   const slot = getGhostLibrarySlot();
+  const finishRelocation = (result: { ok: boolean; message?: string }) => finishLibraryRelocation(result,
+    () => slot.disposeGhost(id), () => refreshMivoLibraryExtraDirGrant(),
+    error => log.warn('library relocation cleanup failed', { ghostId: id, error: error instanceof Error ? error.message : String(error) }));
   slot.setRelocating(id, true);
   try {
     await slot.disposeGhost(id);
@@ -7759,11 +7761,7 @@ async function relocateGhostLibraryToLocked(
           allowInsideManagedRoot: opts?.allowInsideManagedRoot,
         },
       );
-      requireCurrentPluginInteraction();
-      await slot.disposeGhost(id);
-      requireCurrentPluginInteraction();
-      await refreshMivoLibraryExtraDirGrant();
-      return set.ok ? { ok: true } : { ok: false, message: set.message };
+      return await finishRelocation(set);
     }
     try {
       await assertLibraryMetaOwner(fromRoot, id);
@@ -7808,11 +7806,7 @@ async function relocateGhostLibraryToLocked(
       },
       allowInsideManagedRoot: opts?.allowInsideManagedRoot,
     });
-    requireCurrentPluginInteraction();
-    await slot.disposeGhost(id);
-    requireCurrentPluginInteraction();
-    await refreshMivoLibraryExtraDirGrant();
-    return result.ok ? { ok: true } : { ok: false, message: result.message };
+    return await finishRelocation(result);
   } finally {
     slot.setRelocating(id, false);
   }
@@ -11969,13 +11963,20 @@ export function registerGhostIpc(
       }
     });
   });
-  ipcMain.handle('ghosts:library-relocate', pluginCommand((_e, id) => typeof id === 'string' ? id : undefined, async (event, id: unknown, candidate: unknown) => {
+  ipcMain.handle('ghosts:library-relocate', async (event, id: unknown, candidate: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof id !== 'string' || !isGhostInstanceId(id) || typeof candidate !== 'string') {
       throwIpcError('INVALID_PARAMS', '参数非法');
     }
-    return relocateGhostLibraryTo(id, candidate);
-  }));
+    const write = captureInteraction(event.sender, id);
+    const manager = getGhostManager();
+    const receipt = captureLibraryRelocationReceipt({
+      assertTrusted: () => assertTrustedAppRendererEvent(event),
+      caller: () => [event.sender.isDestroyed(), activeOwnerScopeKey(), getDataOwnerLifetime(), pluginDocument(event.sender)],
+      target: () => manager.readInstalledInstanceTarget(id) ?? findInstalledGhostByInstanceId(manager.listReadOnly(), id),
+    });
+    return runImmediatePluginInteraction(write, () => relocateGhostLibraryTo(id, candidate, receipt));
+  });
   ipcMain.handle('ghosts:library-revert-default', pluginCommand((_e, id) => typeof id === 'string' ? id : undefined, async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof id !== 'string' || !isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
