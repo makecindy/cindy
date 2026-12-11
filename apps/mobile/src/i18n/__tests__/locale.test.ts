@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveSystemLocale } from "../locale";
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES, resolveSystemLocale } from "../locale";
+import { ensureLocaleResources, i18n, requiredLocalesFor } from "../index";
+import { chatRoomRow } from "@/chat/chatServerClient";
 
 describe("mobile locale resolution", () => {
   it("prioritizes explicit Chinese scripts over conflicting regions", () => {
@@ -27,5 +29,65 @@ describe("mobile locale resolution", () => {
     ["pt-Latn-BR", "pt-BR"], ["pt-AO", "pt-PT"], ["pt", "pt-PT"],
   ])("resolves %s to %s", (tag, expected) => {
     expect(resolveSystemLocale(tag)).toBe(expected);
+  });
+});
+
+describe("mobile i18n lazy resource loading", () => {
+  it("computes minimal startup fallback chains per locale", () => {
+    expect(requiredLocalesFor("en")).toEqual(["en"]);
+    expect(requiredLocalesFor("zh-CN")).toEqual(["zh-CN", "en"]);
+    expect(requiredLocalesFor("zh-Hant-x-lzh")).toEqual(["zh-Hant-x-lzh", "zh-TW", "en"]);
+    expect(requiredLocalesFor("zh-Hans-x-lzh")).toEqual(["zh-Hans-x-lzh", "zh-CN", "en"]);
+  });
+
+  it("loads only the initial locale and its fallback chain at startup, then loads switched locales on demand", async () => {
+    expect(i18n.language).toBe(DEFAULT_LOCALE);
+    expect(i18n.hasResourceBundle("en", "common")).toBe(true);
+    for (const locale of SUPPORTED_LOCALES) {
+      if (locale === "en") continue;
+      expect(i18n.hasResourceBundle(locale, "common"), locale).toBe(false);
+    }
+
+    const row = chatRoomRow({
+      id: "room-ext",
+      kind: "group",
+      name: "External group",
+      archived: false,
+      external: true,
+      created_at: "2026-10-10T00:00:00Z",
+      updated_at: "2026-10-10T00:00:00Z",
+      revision: 1,
+      response_mode: "mentioned",
+      speaking_mode: "auto",
+    });
+    expect(row.item.display.badges?.[0]?.tone).toBe("external");
+    expect(i18n.hasResourceBundle("ja", "common")).toBe(false);
+    expect(i18n.hasResourceBundle("ko", "common")).toBe(false);
+
+    const original = i18n.language;
+    try {
+      await i18n.changeLanguage("ja");
+      expect(i18n.hasResourceBundle("ja", "common")).toBe(true);
+      expect(i18n.hasResourceBundle("ko", "common")).toBe(false);
+      expect(i18n.t("session.tail.replyFailed")).not.toBe("session.tail.replyFailed");
+
+      await i18n.changeLanguage("zh-Hant-x-lzh");
+      expect(i18n.hasResourceBundle("zh-Hant-x-lzh", "common")).toBe(true);
+      expect(i18n.hasResourceBundle("zh-TW", "common")).toBe(true);
+      expect(i18n.hasResourceBundle("zh-Hans-x-lzh", "common")).toBe(false);
+      expect(i18n.hasResourceBundle("zh-CN", "common")).toBe(false);
+      expect(i18n.t("session.tail.replyFailed")).not.toBe("session.tail.replyFailed");
+
+      ensureLocaleResources("zh-Hans-x-lzh");
+      expect(i18n.hasResourceBundle("zh-Hans-x-lzh", "common")).toBe(true);
+      expect(i18n.hasResourceBundle("zh-CN", "common")).toBe(true);
+      expect(i18n.getFixedT("fr")("session.tail.replyFailed")).not.toBe("session.tail.replyFailed");
+      expect(i18n.hasResourceBundle("fr", "common")).toBe(true);
+      expect(i18n.hasResourceBundle("de", "common")).toBe(false);
+      expect(i18n.t("session.tail.replyFailed", { lng: "de" })).not.toBe("session.tail.replyFailed");
+      expect(i18n.hasResourceBundle("de", "common")).toBe(true);
+    } finally {
+      await i18n.changeLanguage(original);
+    }
   });
 });

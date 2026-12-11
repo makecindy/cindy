@@ -301,7 +301,11 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
   const preview = last ? chatRowPreview(last, room, members, ownerMembers, selfId) : '';
   const externalBadge = room.kind !== 'direct' && room.external === true ? (i18next.isInitialized ? {
     fallback: i18next.t('groupChat.externalBadge', { lng: DEFAULT_LOCALE }),
-    translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })])),
+    translations: Object.fromEntries(
+      SUPPORTED_LOCALES
+        .filter(lng => i18next.hasResourceBundle(lng, 'common'))
+        .map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })]),
+    ),
   } : 'External') : undefined;
   const avatar = botGroupPictureAvatar(room.name, chatRoomPicture(room));
   return { key: `chat:${room.id}`, host: { deviceId: '', deviceName: '' },
