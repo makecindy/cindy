@@ -1168,6 +1168,8 @@ function projectInvokeResultForTunnel(
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
         ...(typeof row.activityStartedAtMs === 'number' ? { activityStartedAtMs: row.activityStartedAtMs } : {}),
         ...(typeof row.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: row.activityLastActivityAtMs } : {}),
+        ...(typeof row.activityCurrentActionSummary === 'string' && row.activityCurrentActionSummary.trim()
+          ? { activityCurrentActionSummary: row.activityCurrentActionSummary.trim().slice(0, 120) } : {}),
         ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'
           ? {
               worktreeProvisioningStatus: row.worktreeProvisioningStatus,

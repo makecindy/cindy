@@ -61,6 +61,7 @@ import {
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+  UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS,
 } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
@@ -125,7 +126,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { isGatewayProxyTokenRecoveryErrorEventForProvider } from '../../../desktop/src/main/maker-ipc/gatewayProxyTokenRecovery.ts';
-import { GATEWAY_PROXY_TOKEN_INVALID_REASON } from '@cindy/maker-shared/error-redaction';
+import { GATEWAY_PROXY_TOKEN_INVALID_REASON, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { applyLiveSessionSettings } from './session-settings.mjs';
 import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
 import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.ts';
@@ -3874,7 +3875,7 @@ for (const { name, agentKind, prepare } of [
       const [result] = await Promise.all([delivery, preparation]);
       assert.deepEqual(order, ['runtime prepared', 'target validated']);
       assert.deepEqual(result, { ok: true, agentKind, wakeKind: 'queued',
-        targetTitle: stored.title, targetLastUserSendAt: null });
+        queuedMessageId: clientId, targetTitle: stored.title, targetLastUserSendAt: null });
       await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
       assert.deepEqual(h.persisted.filter(row => row.clientId === clientId).map(row => row.clientId), [clientId]);
     } finally {
@@ -7254,6 +7255,63 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   } finally {
     t.mock.timers.reset();
     await resumed.h.queue.dispose();
+  }
+});
+
+test('host auto-resume recovers verified upstream-server-error turns and caps consecutive retries', async t => {
+  const upstreamError = {
+    type: 'error',
+    data: {
+      reason: UPSTREAM_SERVER_ERROR_REASON,
+      message: 'The upstream model service returned a server error.',
+      isTerminal: true,
+    },
+  };
+  const r = await resumeHarness(t);
+  try {
+    r.session.emit(upstreamError);
+    await settle();
+    assert.equal(r.response.writableEnded, false);
+    const pending = r.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, UPSTREAM_SERVER_ERROR_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS);
+
+    await r.backoff(2);
+    assert.equal(r.session.sent.length, 2);
+    r.session.emit({ type: 'text', data: { text: 'recovered after upstream server error', isFinal: true } });
+    r.session.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(r.response.writableEnded, true);
+    assert.deepEqual(r.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await r.h.queue.dispose();
+  }
+
+  const exhausted = await resumeHarness(t);
+  try {
+    const emitUpstreamError = () => {
+      const token = exhausted.session.sendOptions.at(-1)?.turnAttemptToken;
+      exhausted.session.emit({
+        ...upstreamError,
+        ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+      });
+    };
+    for (let attempt = 1; attempt <= UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS; attempt += 1) {
+      emitUpstreamError();
+      await settle();
+      assert.equal(exhausted.response.writableEnded, false);
+      await exhausted.backoff(attempt + 1);
+    }
+    emitUpstreamError();
+    await settle();
+    assert.equal(exhausted.response.writableEnded, true);
+    assert.equal(exhausted.errorRows().length, 1);
+    assert.equal(exhausted.session.sent.length, UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS + 1);
+  } finally {
+    t.mock.timers.reset();
+    await exhausted.h.queue.dispose();
   }
 });
 
@@ -11289,4 +11347,97 @@ test('maintenance refuses an input prepared before the fence even if admission r
   await assert.rejects(late, /MAINTENANCE_RETRY/);
   assert.equal(h.persisted.length, 0);
   assert.equal(h.queue.hasQueuedItems('maintenance-preparing'), false);
+});
+
+test('Orca durable admission keeps its maintenance epoch across queue restoration', { timeout: 10000 }, async t => {
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate, persistQueueSnapshot: async () => {} });
+  t.after(async () => { resume.resolve(); await h.queue.dispose(); });
+  const coordinator = h.queue.orcaCoordinator();
+  const restore = coordinator.ensureQueueRestored.bind(coordinator);
+  let restores = 0;
+  coordinator.ensureQueueRestored = async id => {
+    await restore(id);
+    if (++restores === 2) { reading.resolve(); await resume.promise; }
+  };
+  const id = 'maintenance-orca-report';
+  const item = { clientId: 'report', text: 'report', persistedContent: 'report',
+    chatMessage: { clientId: 'report', role: 'user', content: 'report' },
+    createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp' } };
+  let owned = false;
+  const late = h.queue.enqueueOrca(id, item, () => { owned = true; }, () => {});
+  await reading.promise;
+  const scope = new AbortController();
+  const fence = gate.prepare(scope.signal);
+  assert.equal(await fence.result, 'drained');
+  scope.abort();
+  resume.resolve();
+  await assert.rejects(late, /MAINTENANCE_RETRY/);
+  assert.equal(owned, false);
+  assert.equal(h.queue.hasQueuedItems(id), false);
+  assert.equal(h.persisted.length, 0);
+});
+
+test('handoff with delivery="steer" steers an active Host turn and falls back to queue when unsupported', { timeout: 10000 }, async t => {
+  const id = 'handoff-steer-host';
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  await enqueue(h, id, { clientId: 'initial', text: 'start working' });
+  await waitFor(() => h.queue.orcaCoordinator().hasActiveDispatchedTurn(id));
+  const session = h.maker.getSession(id);
+  assert.equal(session.isTurnRunning(), true);
+
+  const steered = await h.queue.enqueue(id, { clientId: 'steer-1', text: 'correct course now' }, {
+    delivery: 'steer',
+    autoReviewUserText: 'correct course now',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(steered, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'steered',
+    queuedMessageId: 'steer-1',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.ok(session.sent.some(entry => entry.includes('correct course now')));
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+
+  session.capabilities.sameTurnSteer = { supported: false };
+  const deadline = Date.now() + 60_000;
+  const fallback = await h.queue.enqueue(id, { clientId: 'steer-2', text: 'fallback when unsupported' }, {
+    delivery: 'steer',
+    expiresAtMs: deadline,
+    autoReviewUserText: 'fallback when unsupported',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(fallback, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'queued',
+    queuedMessageId: 'steer-2',
+    steerFallbackReason: 'STEER_UNSUPPORTED',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
+  assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
 });

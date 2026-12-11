@@ -181,6 +181,7 @@ export interface UnifiedSelectedRow {
   fast: boolean | 'ultrafast';
   favoriteUid: string | null;
   rowModelId: string;
+  fromRecent?: true;
   resetToRecommended?: true;
 }
 

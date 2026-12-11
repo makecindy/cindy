@@ -697,6 +697,83 @@ describe('provider group relay for shared users', () => {
     },
   );
 
+  it.each(['stop', 'new-open', 'revoked'] as const)(
+    'does not offer cold account recovery after %s during the initial candidate probe', async scenario => {
+      const probeEntered = Promise.withResolvers<void>();
+      const releaseProbe = Promise.withResolvers<void>();
+      const originalError = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts';
+      const candidate = { kind: 'member', ...MEMBER_MINI } as const;
+      let allowed = true;
+      let executorOpens = 0;
+      const env = setup({
+        plans: [candidate],
+        canSwitchMemberAccount: async () => {
+          probeEntered.resolve();
+          await releaseProbe.promise;
+          return true;
+        },
+        owner: { modelAccess: { isAllowed: () => allowed } },
+        mini: { beforeStart: async ({ options }) => {
+          if (options.resumeSessionId) throw new AgentStartupStoppedError(new Error(originalError));
+        } },
+        intercept: async (_device, request, forward) => {
+          if (request.op === 'open') executorOpens++;
+          return forward();
+        },
+      });
+      const opening = runId();
+      const read = async (cursor: number) => {
+        const result = parseRemoteAgentPollResult(await env.owner.handle(GUEST_A, {
+          op: 'poll', runs: [{ runId: opening, cursor }], waitMs: 500,
+        }));
+        return result.runs[0]!;
+      };
+      try {
+        const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+        await first.client.close('close', 'navigation');
+        env.relay.plan.mockResolvedValue(candidate);
+        await env.owner.handle(GUEST_A, {
+          op: 'open', runId: opening, agentKind: 'claude-code', payload: { json: openPayload(SESSION, {
+            acceptsGroupSwitch: true, options: { resumeSessionId: first.started.id },
+          }) },
+        });
+        await Promise.race([
+          probeEntered.promise,
+          waitForStarted(env.owner, GUEST_A, opening).then(() => { throw new Error('unexpected successful resume'); }),
+        ]);
+        let successor: Awaited<ReturnType<typeof openAsGuest>> | undefined;
+        if (scenario === 'stop') {
+          await env.owner.handle(GUEST_A, { op: 'close', runId: opening, mode: 'close', reason: 'navigation' });
+        } else if (scenario === 'new-open') {
+          successor = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+        } else allowed = false;
+
+        releaseProbe.resolve();
+        const items: Array<ReturnType<typeof parseRemoteAgentStreamItem>> = [];
+        let cursor = 0;
+        const splitter = new LineSplitter(64 * 1024 * 1024);
+        await vi.waitFor(async () => {
+          const run = await read(cursor);
+          cursor = run.cursor;
+          const lines = splitter.push(Buffer.from(run.data ?? '', 'base64'));
+          items.push(...lines.map(line => parseRemoteAgentStreamItem(line)));
+          expect(run.done).toBe(true);
+        });
+        expect(items).not.toContainEqual(expect.objectContaining({ t: 'state',
+          state: expect.objectContaining({ providerGroupSwitch: expect.any(String) }) }));
+        if (scenario !== 'stop') expect(items).toContainEqual(expect.objectContaining({ t: 'start-failed',
+          error: expect.objectContaining({ message: originalError }) }));
+        expect(env.relay.plan.mock.calls.every(([input]) => input.onlyMember === undefined)).toBe(true);
+        expect(executorOpens).toBe(scenario === 'new-open' ? 3 : 2);
+        await successor?.client.close('close', 'navigation');
+      } finally {
+        releaseProbe.resolve();
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    },
+  );
+
   it('renews only the current member connection while a guest walk prompt is open', async () => {
     const observed: Array<{ connId: string; requestId: number }> = [];
     const env = setup({ intercept: async (_device, request, forward) => {

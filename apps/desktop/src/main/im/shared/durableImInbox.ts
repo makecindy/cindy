@@ -54,10 +54,10 @@ function inboxMessageId(event: Pick<IMMessageEvent, 'contextId' | 'messageId' | 
   return JSON.stringify([event.contextId, event.inboxIdentity ?? event.messageId]);
 }
 
-function encode(event: IMMessageEvent, gatePending = false): string {
+function encode(event: IMMessageEvent, gatePending = false, sessionId?: string): string {
   const { channelName, senderId, chatId, contextId, messageId, text, interactionSource, speaker,
     invoked, attachments, unsupported, replyContext, feishuReplyAttachments, telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread } = event;
-  return JSON.stringify({ version: 1, ...(gatePending ? { gatePending } : {}), event: { channelName, senderId, chatId, contextId, messageId, text,
+  return JSON.stringify({ version: 1, ...(gatePending ? { gatePending } : {}), ...(sessionId ? { sessionId } : {}), event: { channelName, senderId, chatId, contextId, messageId, text,
     interactionSource, speaker, invoked, attachments, unsupported, replyContext, feishuReplyAttachments, telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread },
   } satisfies StoredInput);
 }
@@ -114,6 +114,7 @@ export interface ImInboxAvailability {
 
 export function createDurableImInbox(options: {
   source: string; channel: string; binding(): Binding | undefined;
+  boundSessionId?(event: IMMessageEvent): string | undefined;
   process(event: IMMessageEvent, prepare: PrepareDurableImReceipt): Promise<void>;
   isInteractionReply(event: IMMessageEvent): boolean | Promise<boolean>;
   groupAuthority?(event: IMMessageEvent): string | undefined;
@@ -317,7 +318,8 @@ export function createDurableImInbox(options: {
           if (decodeTelegramMessageId(alias).chatId !== event.chatId) throw new Error('IM aggregate identity changed');
           return inboxMessageId({ contextId: event.contextId, messageId: alias });
         }) : [];
-        await inbox.retain(options.source, messageId, stamp, encode(event, Boolean(event.speaker && options.applyGate)), aliases);
+        await inbox.retain(options.source, messageId, stamp,
+          encode(event, Boolean(event.speaker && options.applyGate), options.boundSessionId?.(event)), aliases);
         current(binding, generation);
         if (authority(event, binding) !== stamp) throw new Error('IM lane authorization changed');
         requestDrain();

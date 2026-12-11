@@ -413,6 +413,7 @@ export function BotTaskDetailPane({
               ? t('ccAgent.sidebar.inbox.inbox')
               : t('ccAgent.sidebar.inbox.archived');
 
+  const showInboxActions = taskItem?.bucket !== 'working';
   const canSnoozeTask = Boolean(
     taskItem?.session &&
       taskItem.session.status === 'active' &&
@@ -462,7 +463,7 @@ export function BotTaskDetailPane({
               disabled={Boolean(taskItem?.session.remoteHostId || isRemoteHost)}
             />
 
-            {canSnoozeTask && taskItem?.session ? (
+            {showInboxActions && canSnoozeTask && taskItem?.session ? (
               <BotTaskDetailSnoozeButton
                 key={taskOriginKey}
                 session={taskItem.session}
@@ -470,7 +471,7 @@ export function BotTaskDetailPane({
               />
             ) : null}
 
-            {canCompleteOrRestore && taskItem?.session ? (
+            {showInboxActions && canCompleteOrRestore && taskItem?.session ? (
               <Tip text={completeOrRestoreLabel}>
                 <button
                   type="button"

@@ -1,5 +1,5 @@
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
   type AgentInputNetworkRecoveryReason,
@@ -131,6 +131,7 @@ export function classifyNetworkRecoveryReason(
     'acp-agent-exited',
     'pi-gateway-drop',
     'upstream-stream-interrupted',
+    UPSTREAM_SERVER_ERROR_REASON,
     'empty-response',
     'turn_no_event_timeout',
     'upstream_response_idle_timeout',
@@ -163,7 +164,8 @@ export function classifyNetworkRecoveryReason(
       reason === 'MODEL_SELECTION_UNAVAILABLE' ||
       reason === 'LAZY_CREATE_FAILED' ||
       reason === 'REHYDRATE_FAILED' ||
-      reason === 'acp-request-failed')
+      reason === 'acp-request-failed' ||
+      reason === UPSTREAM_SERVER_ERROR_REASON)
   ) {
     return 'network';
   }
