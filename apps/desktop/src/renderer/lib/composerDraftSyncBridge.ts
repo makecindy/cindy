@@ -41,7 +41,7 @@ import {
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
 import { isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
 
@@ -330,7 +330,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const remoteDeviceFlushes = new Map<string, RemoteDraftDeviceFlush>();
   const localEdits = new Map<string, number>();
   const confirmedEdits = new Map<string, number>();
-  let stopConnection: (() => void) | undefined;
+  let stopLocalProjectionSubscriptions: (() => void) | undefined;
+  let localProjectionConnection: number | null | undefined;
   let listRequest = 0;
   const hydratedOwners = new Set<string>();
   const remoteNewSessionClearedListeners = new Set<() => void>();
@@ -785,17 +786,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function ensureSubscriptions(): void {
-    if (!stopConnection && window.electronAPI?.hostClientMode && window.electronAPI.hostConnection) {
-      let connection: number | undefined;
-      stopConnection = window.electronAPI.hostConnection.onStateChanged(state => {
-        if (state.status !== 'connected') { connection = -1; listRequest++; return; }
-        const previous = connection;
-        connection = state.connection;
+    if (!stopLocalProjectionSubscriptions && usesDesktopDraftOwnerStamp()) {
+      const refreshActiveProjection = () => {
+        listRequest++;
         const owner = adapter.getActiveOwnerId();
-        if (owner && previous !== undefined && previous !== connection) {
-          void refreshLocalProjection(owner, adapter.getOwnerPrefix(), ownerGeneration);
-        }
+        if (owner) void refreshLocalProjection(owner, adapter.getOwnerPrefix(), ownerGeneration);
+      };
+      const offOwner = subscribeDataOwnerGeneration(refreshActiveProjection);
+      const hostConnection = window.electronAPI?.hostClientMode ? window.electronAPI.hostConnection : undefined;
+      const offConnection = hostConnection?.onStateChanged(state => {
+        const next = state.status === 'connected' ? state.connection : null;
+        const previous = localProjectionConnection;
+        if (next === previous) return;
+        localProjectionConnection = next;
+        if (next === null || previous !== undefined) refreshActiveProjection();
       });
+      stopLocalProjectionSubscriptions = () => { offOwner(); offConnection?.(); };
     }
     if (!localPushUnsub && window.electronAPI?.composerDraft?.onChanged) {
       localPushUnsub = window.electronAPI.composerDraft.onChanged((event, ownerStamp) => {
@@ -1201,6 +1207,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   async function refreshLocalProjection(ownerId: string, prefix: string, generation: number): Promise<void> {
+    if (localProjectionConnection === null || !isOwnerGenerationCurrent(ownerId, generation)) return;
     const localOwner = captureLocalDraftOwner(ownerId);
     if (usesDesktopDraftOwnerStamp() && !localOwner) return;
     const request = ++listRequest;
@@ -2047,8 +2054,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     listRequest++;
     localEdits.clear();
     confirmedEdits.clear();
-    stopConnection?.();
-    stopConnection = undefined;
+    stopLocalProjectionSubscriptions?.();
+    stopLocalProjectionSubscriptions = undefined;
+    localProjectionConnection = undefined;
     lastRevisionByKey.clear();
     syncedTextByHostKey.clear();
     syncedAttachmentIdsByKey.clear();

@@ -56,9 +56,10 @@ describe('composerDraftSyncBridge', () => {
   let localMutate: ReturnType<typeof vi.fn>;
   let localList: ReturnType<typeof vi.fn>;
   let remoteInvoke: ReturnType<typeof vi.fn>;
+  const bridges = new Set<ReturnType<typeof createComposerDraftSyncBridge>>();
 
   function createBridge(overrides: Partial<DraftSyncAdapter> = {}) {
-    return createComposerDraftSyncBridge({
+    const bridge = createComposerDraftSyncBridge({
       getActiveOwnerId: () => ownerId,
       getOwnerPrefix: currentOwnerPrefix,
       getDraftSnapshot: (localKey) => ({
@@ -78,6 +79,8 @@ describe('composerDraftSyncBridge', () => {
       resolveRemoteSessionDeviceId: (sid) => (sid.startsWith('remote-sess') ? 'mac-mini' : null),
       ...overrides,
     });
+    bridges.add(bridge);
+    return bridge;
   }
 
   beforeEach(() => {
@@ -143,6 +146,8 @@ describe('composerDraftSyncBridge', () => {
   });
 
   afterEach(() => {
+    for (const bridge of bridges) bridge.resetForTest();
+    bridges.clear();
     delete (window as { electronAPI?: unknown }).electronAPI;
     localStorage.clear();
   });
@@ -273,7 +278,7 @@ describe('composerDraftSyncBridge', () => {
     Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
       onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
     } });
-    return { bridge, reconnect: async (connection: number) => {
+    return { bridge, onConnection: (status: string, connection: number) => notify({ status, connection }), reconnect: async (connection: number) => {
       const calls = localList.mock.calls.length;
       notify({ status: 'disconnected', connection: connection - 1 });
       notify({ status: 'connected', connection });
@@ -281,6 +286,44 @@ describe('composerDraftSyncBridge', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
     }, connect: () => notify({ status: 'connected', connection: 1 }) };
   }
+
+  it.each(['owner', 'connection'] as const)('refreshes once when the %s becomes ready last after reconnecting during an account boundary', async lastReady => {
+    setDataOwnerGeneration(ownerId, 1);
+    const { bridge, connect, reconnect, onConnection } = connectableHostBridge();
+    const record = (revision: number, text: string) => ({ sessionKey: 'task', revision, text, attachments: [], updatedAt: revision });
+    const stale = Promise.withResolvers<unknown>();
+    localList.mockResolvedValueOnce({ revision: 1, drafts: [record(1, 'before boundary')] });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    localList.mockReturnValueOnce(stale.promise);
+    await reconnect(2);
+
+    setDataOwnerGeneration(null, 2);
+    onConnection('disconnected', 2);
+    onConnection('connected', 3);
+    expect(localList).toHaveBeenCalledTimes(2);
+    localList.mockResolvedValueOnce({ revision: 3, drafts: [], clearedBySessionKey: { task: 3 } });
+    if (lastReady === 'connection') onConnection('disconnected', 3);
+    setDataOwnerGeneration(ownerId, 1);
+    if (lastReady === 'connection') {
+      expect(localList).toHaveBeenCalledTimes(2);
+      onConnection('connected', 4);
+    }
+    onConnection('connected', lastReady === 'connection' ? 4 : 3);
+    setDataOwnerGeneration(ownerId, 1);
+    expect(localList).toHaveBeenCalledTimes(3);
+    await localList.mock.results[2]?.value;
+    expect(activeText.get('task')).toBeNull();
+
+    stale.resolve({ revision: 9, drafts: [record(9, 'stale before boundary')] });
+    await stale.promise;
+    expect(activeText.get('task')).toBeNull();
+    await bridge.pushText('task', plainTextToComposerDocument('after boundary'));
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: 'setText', text: 'after boundary', baseRevision: 3 }),
+      { dataOwnerId: ownerId, ownerGeneration: 1 },
+    );
+  });
 
   it.each([
     { generation: 1, baseRevision: 3, cleanText: null },
