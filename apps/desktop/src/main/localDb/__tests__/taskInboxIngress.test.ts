@@ -1038,6 +1038,34 @@ describe('persistent task inbox ingress', () => {
     } finally { db.close(); }
   });
 
+  it('recognizes its own committed Hook claim after a lost response but rejects other tickets', async () => {
+    const db = connect(':memory:', true);
+    try {
+      const inbox = getTaskInboxIngress();
+      const frame = makeTaskDispatch({ requestId: 'lost-claim-response', externalKey: 'telegram:dm:bot:user:g0', workspace: 'chat', prompt: 'hello' });
+      const row = await inbox.retain('hook:channel', frame.payload.requestId, 'binding', serializeHookInput(frame));
+      const ticket = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {}, 'host');
+      expect(await ticket.bindTarget('task', true)).toBe(true);
+      const bound = (await inbox.read(row.source, row.messageId))!;
+      const competitor = hookInboxTicket(inbox, bound, readHookInput(bound.payload), () => {}, 'host');
+      const claim = inbox.claim.bind(inbox);
+      vi.spyOn(inbox, 'claim').mockImplementationOnce(async (...args) => {
+        expect(await claim(...args)).toBe(true);
+        throw new Error('claim response lost');
+      });
+      await expect(ticket.claim()).rejects.toThrow('claim response lost');
+      const current = (await inbox.read(row.source, row.messageId))!;
+      expect(current.phase).toBe('claimed');
+      expect(await competitor.claim()).toBe(false);
+      expect(await ticket.claim()).toBe(true);
+      expect(await inbox.read(row.source, row.messageId)).toEqual(current);
+      const recovered = hookInboxTicket(inbox, current, readHookInput(current.payload), () => {}, 'host');
+      expect(await recovered.claim()).toBe(false);
+      expect(await ticket.sealClaim!()).toBe(true);
+      expect(await ticket.settle()).toBe(true);
+    } finally { db.close(); }
+  });
+
   it('recovers unbound owner DMs after restart, retaining the same receipt and never replaying unknown sends', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'durable-im-'));
     const file = path.join(folder, 'test.sqlite');

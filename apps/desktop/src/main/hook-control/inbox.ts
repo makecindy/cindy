@@ -46,7 +46,13 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
   assertAuthorized: () => void, owner?: string): HookInboxTicket {
   let target = input?.target;
   let reservation = input?.reservation;
+  const claimReservation = owner ? { owner, token: randomUUID(), sealed: false } : undefined;
   let sealedByTicket = false;
+  async function matchesCurrentClaim(payload: string): Promise<boolean> {
+    const current = await inbox.read(row.source, row.messageId);
+    assertAuthorized();
+    return current?.phase === 'claimed' && current.authority === row.authority && current.payload === payload;
+  }
   return {
     phase: row.phase,
     expectedTarget: target,
@@ -63,10 +69,13 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
       return updated;
     },
     async claim() {
-      const nextReservation = owner ? { owner, token: randomUUID(), sealed: false } : undefined;
-      const payload = nextReservation && input ? JSON.stringify({ ...input, target, reservation: nextReservation }) : row.payload;
-      const claimed = await inbox.claim(row, assertAuthorized, payload, target?.inputClientId ? { sessionId: target.sessionId, clientId: target.inputClientId } : undefined);
-      if (claimed) { row = { ...row, phase: 'claimed', payload }; reservation = nextReservation; sealedByTicket = false; }
+      assertAuthorized();
+      if (row.phase !== 'pending') return row.phase === 'claimed' && !!claimReservation
+        && reservation?.token === claimReservation.token && await matchesCurrentClaim(row.payload);
+      const payload = claimReservation && input ? JSON.stringify({ ...input, target, reservation: claimReservation }) : row.payload;
+      const claimed = await inbox.claim(row, assertAuthorized, payload, target?.inputClientId ? { sessionId: target.sessionId, clientId: target.inputClientId } : undefined)
+        || (!!claimReservation && !!input && await matchesCurrentClaim(payload));
+      if (claimed) { row = { ...row, phase: 'claimed', payload }; reservation = claimReservation; sealedByTicket = false; }
       return claimed;
     },
     async sealClaim() {
@@ -74,7 +83,7 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
       if (sealedByTicket) { assertAuthorized(); return true; }
       const nextReservation = { ...reservation, sealed: true };
       const payload = JSON.stringify({ ...input, target, reservation: nextReservation });
-      const sealed = await inbox.updateClaim(row, payload, assertAuthorized);
+      const sealed = await inbox.updateClaim(row, payload, assertAuthorized) || await matchesCurrentClaim(payload);
       if (sealed) { row = { ...row, payload }; reservation = nextReservation; sealedByTicket = true; }
       return sealed;
     },

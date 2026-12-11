@@ -7068,6 +7068,59 @@ describe('official X companion assignment', () => {
 
 
 describe('durable Hook input', () => {
+  it('retains an accepted input across transient claim failures and deduplicates retries', async () => {
+    vi.useFakeTimers();
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    const payload = dispatch({ requestId: 'claim-retry' });
+    const ticket = {
+      phase: 'pending' as const,
+      bindTarget: vi.fn(async () => true),
+      claim: vi.fn<() => Promise<boolean>>().mockRejectedValueOnce(new Error('claim unavailable')).mockResolvedValue(true),
+      settle: vi.fn(async () => true),
+    };
+    try {
+      d.handleDispatch('conn-1', payload, c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(c.last('task.ack')?.payload.result).toBe('accepted');
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      expect(fr.calls).toHaveLength(0);
+      d.handleDispatch('conn-1', payload, c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(ticket.bindTarget).toHaveBeenCalledOnce();
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ticket.claim).toHaveBeenCalledTimes(2);
+      expect(fr.calls).toHaveLength(1);
+      fr.finish();
+      await tick(40);
+      expect(ticket.settle).toHaveBeenCalledOnce();
+      expect(c.ofType('turn.end')).toHaveLength(1);
+    } finally { d.dispose(); vi.useRealTimers(); }
+  });
+
+  it('stops retrying a claim when the accepted input is cancelled', async () => {
+    vi.useFakeTimers();
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    const ticket = {
+      phase: 'pending' as const, bindTarget: vi.fn(async () => true),
+      claim: vi.fn(async () => { throw new Error('claim unavailable'); }),
+      settle: vi.fn(async () => true),
+    };
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'cancel-retry' }), c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      d.cancel('conn-1', 'cancel-retry');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      expect(ticket.settle).toHaveBeenCalledOnce();
+      expect(fr.calls).toHaveLength(0);
+      expect(c.last('turn.end')?.payload.status).toBe('cancelled');
+    } finally { d.dispose(); vi.useRealTimers(); }
+  });
+
   it('does not acknowledge or invoke the runner before durable binding and claim', async () => {
     const { d, fr } = makeDispatcher();
     const c = collector();

@@ -227,6 +227,50 @@ describe('ResidentSupervisor lifecycle', () => {
     supervisor.dispose();
   });
 
+  it('rejects shutdown on a failed terminal lease write and permits retry without another process exit', async () => {
+    const { supervisor, leaseStore, fakes } = harness();
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const update = leaseStore.update.bind(leaseStore);
+    let writeBlocked = true;
+    vi.spyOn(leaseStore, 'update').mockImplementation(async (id, generation, patch) => {
+      if (writeBlocked && patch.pid === null && patch.startedAt === null) throw new Error('database busy');
+      return update(id, generation, patch);
+    });
+    const failure = expect(supervisor.shutdown(2_000)).rejects.toMatchObject({ code: 'RESIDENT_STOP_UNCONFIRMED' });
+    await vi.advanceTimersByTimeAsync(30);
+    await failure;
+    expect(fakes[0]!.executor.hasExited).toBe(true);
+    expect(await leaseStore.takeover(input.id, Date.now())).toBeNull();
+
+    writeBlocked = false;
+    await supervisor.shutdown(2_000);
+    expect(await leaseStore.read(input.id)).toMatchObject({ state: 'stopped', pid: null, startedAt: null });
+    expect(await leaseStore.takeover(input.id, Date.now())).toMatchObject({ generation: 2 });
+    expect(fakes[0]!.state.stopCalls).toBe(1);
+  });
+
+  it('retries a failed background lease release before starting the next generation', async () => {
+    const { supervisor, leaseStore, fakes } = harness({ supervisor: { random: () => 0 } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const update = leaseStore.update.bind(leaseStore);
+    let writeBlocked = true;
+    vi.spyOn(leaseStore, 'update').mockImplementation(async (id, generation, patch) => {
+      if (writeBlocked && patch.state === 'backoff') throw new Error('database busy');
+      return update(id, generation, patch);
+    });
+    fakes[0]!.executor.kill();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await leaseStore.takeover(input.id, Date.now())).toBeNull();
+    expect(fakes).toHaveLength(1);
+    writeBlocked = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fakes).toHaveLength(2);
+    expect(await leaseStore.read(input.id)).toMatchObject({ generation: 2, state: 'ready' });
+    supervisor.dispose();
+  });
+
   it('does not spawn after disposal during a pending takeover', async () => {
     const { supervisor, leaseStore, fakes } = harness();
     const input = schedule();

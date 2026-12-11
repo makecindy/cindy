@@ -26,6 +26,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/dialogueRecoveryWorkspace.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { ResidentSupervisor } from '../../../desktop/src/main/scheduler-host/resident-supervisor.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostScheduler } from './scheduler.ts';
@@ -162,6 +163,36 @@ async function setupHostFixture(t: test.TestContext, options: {
     },
   };
 }
+
+test('Host retains the resident supervisor when shutdown fails so owner teardown can retry', async (t) => {
+  const fixture = await setupHostFixture(t, { sessionId: 'resident-stop-retry', workingDir: process.cwd() });
+  const { hostScheduler } = fixture.createRuntime();
+  const maker = {
+    getSession: () => undefined,
+    getSessionMeta: async () => null,
+    isSessionAlive: () => false,
+    closeSession: async () => {},
+    recyclePiRuntimeIfResourcesDrifted: async () => false,
+  };
+  await hostScheduler.start({ maker: maker as never, getDb: () => fixture.db as never });
+  const shutdown = ResidentSupervisor.prototype.shutdown;
+  let firstAttempt = true;
+  const attempts: ResidentSupervisor[] = [];
+  t.mock.method(ResidentSupervisor.prototype, 'shutdown', function (this: ResidentSupervisor, budgetMs: number) {
+    attempts.push(this);
+    if (firstAttempt) {
+      firstAttempt = false;
+      return Promise.reject(new Error('Resident lease release failed: database busy'));
+    }
+    return shutdown.call(this, budgetMs);
+  });
+  await assert.rejects(hostScheduler.stop(), /Resident lease release failed/);
+  await hostScheduler.stop();
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0], attempts[1]);
+  await hostScheduler.stop();
+  assert.equal(attempts.length, 2);
+});
 
 test('Host runs pre-run hook in fallback for missing non-managed directory without mkdir, and returns to original after restart once recreated', async (t) => {
   const sessionId = 'host-missing-external-1';

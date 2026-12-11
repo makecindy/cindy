@@ -83,7 +83,7 @@ import { imText } from '../im/shared/imText.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
 import { createAckReactions, type AckReactionTask } from './ackReactions.js';
-import { createMsgOpResultRouter, isTelegramTurnOpId } from './telegramMsgOp.js';
+import { abortableSleep, createMsgOpResultRouter, isTelegramTurnOpId } from './telegramMsgOp.js';
 import { createOfficialFeishuTurnCarrier } from './feishuTurnCarrier.js';
 import {
   createOfficialTelegramTurnCarrier,
@@ -852,7 +852,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
   }
   const runningByRequest = new Map<string, {
-    sessionId: string; connectionId: string; observing?: boolean; relayAbort?: AbortController; cancelAbort?: AbortController; relayInFlight?: boolean;
+    sessionId: string; connectionId: string; ack?: TaskAckPayload; observing?: boolean; relayAbort?: AbortController; cancelAbort?: AbortController; relayInFlight?: boolean;
   }>();
   const pendingGroupAdmissions = new Map<
     string,
@@ -1633,23 +1633,36 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (pendingGroupAdmission) pendingGroupAdmissions.set(requestKey, pendingGroupAdmission);
     dropContinuation(sessionId, { silent: false, remember: false });
     const runningEntry = {
-      sessionId, connectionId: task.connectionId, observing: true, relayAbort: new AbortController(), cancelAbort: new AbortController(), relayInFlight: false,
+      sessionId, connectionId: task.connectionId, ack: task.ack, observing: true, relayAbort: new AbortController(), cancelAbort: new AbortController(), relayInFlight: false,
     };
     runningByRequest.set(requestKey, runningEntry);
     if (task.durable) {
       let claimed = false;
-      try { claimed = await task.durable.claim(); }
-      catch { log.warn('hook inbox claim unavailable'); }
+      const retryDelay = abortableSleep(runningEntry.cancelAbort.signal);
+      let retryMs = 250;
+      while (!runningEntry.cancelAbort.signal.aborted && isCurrentGeneration(task.accountGeneration)) {
+        try { task.durable.assertCurrent?.(); }
+        catch { break; }
+        try {
+          claimed = await task.durable.claim();
+          break;
+        } catch {
+          log.warn('hook inbox claim unavailable; retrying');
+          await retryDelay(retryMs);
+          retryMs = Math.min(retryMs * 2, 10_000);
+        }
+      }
       if (!claimed || runningEntry.cancelAbort.signal.aborted || !isCurrentGeneration(task.accountGeneration)) {
         runningByRequest.delete(requestKey);
         pendingGroupAdmissions.delete(requestKey);
         running.delete(sessionId);
-        if (runningEntry.cancelAbort.signal.aborted && isCurrentGeneration(task.accountGeneration)) {
+        cancelRequested.delete(requestKey);
+        if (!mediaDisposed && runningEntry.cancelAbort.signal.aborted && isCurrentGeneration(task.accountGeneration)) {
           finishTaskAsCancelled(task);
         } else {
           ackHistory.delete(requestKey);
         }
-        if (isCurrentGeneration(task.accountGeneration)) drainQueue(sessionId, task, !task.run.isNew);
+        if (!mediaDisposed && isCurrentGeneration(task.accountGeneration)) drainQueue(sessionId, task, !task.run.isNew);
         return;
       }
     }
@@ -2675,7 +2688,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
     const replay = ackHistory.has(rKey)
       ? ackHistory.get(rKey)
-      : hookInbox.findPending(rKey)?.task.ack;
+      : runningByRequest.get(rKey)?.ack ?? hookInbox.findPending(rKey)?.task.ack;
     if (replay !== undefined) {
       if (replay !== null) send(makeTaskAck(replay));
       return;

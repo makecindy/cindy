@@ -111,6 +111,8 @@ interface Instance {
   pendingEvent: PendingEvent | null;
   releaseWaiters: Array<() => void>;
   stopJob: Promise<void> | null;
+  leaseWrite: Promise<void> | null;
+  pendingRelease: ResidentLeasePatch | null;
 }
 
 type EnsureInput = ResidentExecutorEnsureInput;
@@ -193,7 +195,7 @@ export class ResidentSupervisor {
       inst.stopping = true;
       this.clearBackoff(inst);
       if (!inst.executor || inst.executor.hasExited) {
-        void this.recordStopped(inst);
+        void this.recordStopped(inst).catch(() => {});
       }
       return true;
     }
@@ -518,6 +520,8 @@ export class ResidentSupervisor {
       pendingEvent: null,
       releaseWaiters: [],
       stopJob: null,
+      leaseWrite: null,
+      pendingRelease: null,
     };
     this.instances.set(schedule.id, inst);
     this.ensureWatchdog();
@@ -629,6 +633,8 @@ export class ResidentSupervisor {
           throw error;
         }
       }
+      if (this.shuttingDown || inst.stopping || !inst.desired || admissionSignal.aborted) throw abortError();
+      if (inst.pendingRelease) await this.flushLease(inst, inst.pendingRelease);
       if (this.shuttingDown || inst.stopping || !inst.desired || admissionSignal.aborted) throw abortError();
       const lease = await this.deps.leaseStore.takeover(inst.schedule.id, this.now());
       if (!lease) {
@@ -871,12 +877,16 @@ export class ResidentSupervisor {
   ): void {
     inst.pid = null;
     if (inst.stopping) {
-      void this.recordStopped(inst, new Error('执行体已停止'));
+      if (inst.stopJob) {
+        for (const waiter of inst.releaseWaiters.splice(0)) waiter();
+      } else {
+        void this.recordStopped(inst, new Error('执行体已停止')).catch(() => {});
+      }
       return;
     }
     if (inst.state === 'completed') {
       this.settleReady(inst);
-      void this.flushLease(inst, { state: 'completed', pid: null, startedAt: null });
+      void this.flushLease(inst, { state: 'completed', pid: null, startedAt: null }).catch(() => {});
       return;
     }
     if (inst.restartScheduledGeneration === inst.generation) return;
@@ -902,7 +912,7 @@ export class ResidentSupervisor {
     }
     this.settleReady(inst, new Error(inst.lastError));
     if (!inst.desired || this.shuttingDown) {
-      void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null });
+      void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null }).catch(() => {});
       return;
     }
     this.scheduleRestart(inst, inst.lastError);
@@ -930,7 +940,7 @@ export class ResidentSupervisor {
       startedAt: null,
       restartCount: inst.restartCount,
       restartTimestamps: inst.restartTimestamps,
-    });
+    }).catch(() => {});
     const delay = backoffDelayMs(inst.attempt, this.random);
     this.clearBackoff(inst);
     inst.restartScheduledGeneration = inst.generation;
@@ -966,7 +976,7 @@ export class ResidentSupervisor {
     inst.lastError = reason;
     this.clearBackoff(inst);
     this.settleReady(inst, new Error(reason));
-    void this.flushLease(inst, { state: 'circuit_open', pid: null, startedAt: null });
+    void this.flushLease(inst, { state: 'circuit_open', pid: null, startedAt: null }).catch(() => {});
     if (!inst.desired || this.shuttingDown) return;
     Promise.resolve(this.deps.notify?.({ schedule: inst.schedule, kind: 'circuit_open', reason })).catch(error => {
       this.deps.logger?.warn?.('[resident-supervisor] circuit notification failed', {
@@ -1088,23 +1098,40 @@ export class ResidentSupervisor {
     inst.restartScheduledGeneration = null;
   }
 
-  private async flushLease(inst: Instance, patch: ResidentLeasePatch): Promise<void> {
-    if (inst.generation <= 0) return;
-    try {
-      const ok = await this.deps.leaseStore.update(inst.schedule.id, inst.generation, patch);
-      if (!ok) {
-        this.deps.logger?.warn?.('[resident-supervisor] lease generation superseded', {
+  private flushLease(inst: Instance, patch: ResidentLeasePatch): Promise<void> {
+    const generation = inst.generation;
+    if (generation <= 0) return Promise.resolve();
+    const releasing = patch.pid === null && patch.startedAt === null &&
+      (patch.state === 'stopped' || patch.state === 'completed' || patch.state === 'failed' ||
+        patch.state === 'backoff' || patch.state === 'circuit_open');
+    if (releasing && inst.pendingRelease === patch && inst.leaseWrite) return inst.leaseWrite;
+    if (releasing) inst.pendingRelease = patch;
+    const write = async () => {
+      try {
+        const ok = await this.deps.leaseStore.update(inst.schedule.id, generation, patch);
+        if (!ok) {
+          this.deps.logger?.warn?.('[resident-supervisor] lease generation superseded', {
+            scheduleId: inst.schedule.id,
+            generation,
+          });
+          if (inst.generation === generation) this.retireSuperseded(inst);
+        }
+        if (inst.pendingRelease === patch) inst.pendingRelease = null;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.deps.logger?.warn?.('[resident-supervisor] lease write failed', {
           scheduleId: inst.schedule.id,
-          generation: inst.generation,
+          error: message,
         });
-        this.retireSuperseded(inst);
+        if (releasing) throw stopUnconfirmed(`Resident lease release failed: ${message}`);
       }
-    } catch (error) {
-      this.deps.logger?.warn?.('[resident-supervisor] lease write failed (non-fatal)', {
-        scheduleId: inst.schedule.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    };
+    const previous = inst.leaseWrite;
+    const job = (previous ? previous.then(write, write) : write()).finally(() => {
+      if (inst.leaseWrite === job) inst.leaseWrite = null;
+    });
+    inst.leaseWrite = job;
+    return job;
   }
 
   private retireSuperseded(inst: Instance): void {
@@ -1148,6 +1175,9 @@ export class ResidentSupervisor {
     for (const id of ids) {
       const inst = this.instances.get(id);
       if (!inst) continue;
+      if (inst.pendingRelease && !inst.leaseWrite && !inst.stopJob) {
+        void this.flushLease(inst, inst.pendingRelease).catch(() => {});
+      }
       if (inst.executor?.hasTerminated && !inst.executor.hasExited) {
         inst.executor.kill();
         continue;
