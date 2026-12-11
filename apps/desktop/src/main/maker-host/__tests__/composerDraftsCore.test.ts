@@ -600,6 +600,11 @@ describe('composerDraftsCore', () => {
     expect(() => makeStore({ resolveFilePath }).getAllProtectedMediaUrlsSync()).toThrow('draft path unavailable');
   });
 
+  it.each([{ isBoundaryPending: () => true }, { hasDataOwner: () => false }])('rejects an unavailable owner in a required protection scan (%#)', overrides => {
+    const store = makeStore(overrides);
+    expect(() => store.getAllProtectedMediaUrlsSync({ requireOwner: true })).toThrow('Draft media protection requires an active account');
+  });
+
   it('reads the current drafts file for media protection after an in-place update', async () => {
     const store = makeStore();
     await store.mutate({ op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'text only' }, { caller: 'local' });

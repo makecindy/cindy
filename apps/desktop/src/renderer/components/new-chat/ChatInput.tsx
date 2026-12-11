@@ -1811,7 +1811,7 @@ export function ChatInput({
     if (effectiveAgentDeviceId) return agentDeviceModelMemoryAccessors(effectiveAgentDeviceId);
     if (modelMemoryOverride) return modelMemoryOverride;
     if (deviceLinkDeviceId) return undefined;
-    if (!sessionId) return LOCAL_MODEL_MEMORY;
+    if (!sessionId || ('__CINDY_HOST_WEB__' in window && window.__CINDY_HOST_WEB__ === true)) return LOCAL_MODEL_MEMORY;
     const save = (agent: AgentKind, providerId: string, model: string, patch: { effort?: Effort; fast?: boolean | 'ultrafast' }) => {
       void window.electronAPI.setSessionModelPref({ sessionId, agent, providerId, model, ...patch })
         .catch(error => toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' }))));

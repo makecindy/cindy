@@ -73,7 +73,7 @@ test('Host composer drafts persist, broadcast changes, protect blob URLs, and cl
     { caller: 'remote', sourceDeviceId: 'iphone-1' },
   );
   assert.equal(attRes.applied, true);
-  assert.deepEqual(getHostProtectedDraftMediaUrlsSync(), [blob.url]);
+  assert.deepEqual(getHostProtectedDraftMediaUrlsSync('composer-drafts-host-test'), [blob.url]);
 
   resetHostComposerDraftsCacheForTest();
   const listed = await listHostComposerDrafts();
@@ -83,7 +83,7 @@ test('Host composer drafts persist, broadcast changes, protect blob URLs, and cl
 
   await clearHostComposerDraftForLifecycle('sess-9', 'deleted');
   assert.equal((await getHostComposerDraft('sess-9')).draft, null);
-  assert.deepEqual(getHostProtectedDraftMediaUrlsSync(), []);
+  assert.deepEqual(getHostProtectedDraftMediaUrlsSync('composer-drafts-host-test'), []);
 
   const instanceId = 'drafts-test';
   const owner = getActiveDataOwnerPushStamp();

@@ -50,6 +50,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   cancel: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
+  selectFast: undefined as ModelSelectorProps['onFastModeChange'],
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
   deviceProviders: [] as ProviderView[],
@@ -114,6 +115,7 @@ vi.mock('../ModelSelector', async (original) => {
     h.selectEffort = effort;
     h.selectEffortChange = onEffortChange;
     h.selectThinking = onThinkingChange;
+    h.selectFast = props.onFastModeChange;
     h.thinkingValue = thinkingEnabled;
     return <button data-testid="model-selector" disabled={disabled}>{modelId}</button>;
   } };
@@ -1287,6 +1289,31 @@ it('confirms a thinking preference only after the real session write succeeds', 
   expect(h.thinkingValue).toBe(false);
   expect(getProviderModelThinking('pi', 'mimo-thinking-test', 'mimo-v2.6-pro')).toBe(false);
   await act(async () => { setProviderModelThinking('pi', 'mimo-thinking-test', 'mimo-v2.6-pro', true); });
+});
+
+it.each(['web', 'desktop'])('uses the appropriate model preference writer for an existing %s session', async platform => {
+  if (platform === 'web') vi.stubGlobal('__CINDY_HOST_WEB__', true);
+  const nativeWrite = platform === 'web' ? vi.fn().mockRejectedValue(new Error('native-only')) : vi.fn().mockResolvedValue(undefined);
+  window.electronAPI = new Proxy(api, { get: (target, key) => key === 'setSessionModelPref' ? nativeWrite : Reflect.get(target, key) });
+  const model = 'fixture-fast-preference-' + platform;
+  h.localProviders = [sshNativeCodexProvider([sshModel(model)])];
+  const onFastModeChange = vi.fn();
+  const error = vi.spyOn(toast, 'error');
+  try {
+    render(<ChatInput {...props} sessionId={model} deviceLinkDeviceId={null} hideRuntimeControls={false}
+      initialModel={model} initialProviderId="openai" onFastModeChange={onFastModeChange} onSend={vi.fn()} />);
+    await act(async () => { expect(await h.selectFast!(true)).toBe(true); });
+    expect(onFastModeChange).toHaveBeenCalledExactlyOnceWith(true, undefined);
+    if (platform === 'web') {
+      expect(nativeWrite).not.toHaveBeenCalled();
+      expect(providerMemory.getProviderModelFast('codex', 'openai', model)).toBe(true);
+    } else {
+      expect(nativeWrite).toHaveBeenCalledExactlyOnceWith({ sessionId: model, agent: 'codex', providerId: 'openai', model, fast: true });
+    }
+    expect(error).not.toHaveBeenCalled();
+  } finally {
+    providerMemory.clearProviderModelFast('codex', 'openai', model);
+  }
 });
 
 it('shows the chosen host model while an existing task is waiting to switch to a plugin engine', async () => {

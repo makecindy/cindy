@@ -18,7 +18,7 @@ import {
   createComposerDraftStore,
   type ComposerDraftMutationContext,
 } from '../../../desktop/src/main/maker-host/composerDraftsCore.js';
-import { hasCommittedOwner, isOwnerBoundaryPending, ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
+import { activeDataOwnerId, hasCommittedOwner, isOwnerBoundaryPending, ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createMediaPublicationLock } from '../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -200,8 +200,9 @@ export function clearHostComposerDraftForLifecycle(
   return trackDraftOperation(() => store.clearForLifecycle(sessionKey, reason, opts, check));
 }
 
-export function getHostProtectedDraftMediaUrlsSync(): string[] {
-  return store.getAllProtectedMediaUrlsSync();
+export function getHostProtectedDraftMediaUrlsSync(ownerId: string): string[] {
+  if (activeDataOwnerId() !== ownerId) throwIpcError('OWNER_CHANGED', 'Draft media belongs to a different account');
+  return store.getAllProtectedMediaUrlsSync({ requireOwner: true });
 }
 
 export function resetHostComposerDraftsCacheForTest(): void {

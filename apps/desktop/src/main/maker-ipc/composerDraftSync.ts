@@ -259,7 +259,7 @@ export function clearDesktopComposerDraftForLifecycle(
 
 export function getDesktopProtectedComposerMediaUrlsSync(): string[] {
   const urls = new Set<string>();
-  for (const url of getComposerDraftStore().getAllProtectedMediaUrlsSync()) urls.add(url);
+  for (const url of getComposerDraftStore().getAllProtectedMediaUrlsSync({ requireOwner: true })) urls.add(url);
   for (const url of getDesktopRemoteOutboxStore().getAllProtectedMediaUrlsSync()) urls.add(url);
   return [...urls];
 }

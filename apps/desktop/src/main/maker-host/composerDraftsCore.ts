@@ -1398,9 +1398,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return resolveDraftScope(scope);
   }
 
-  function getAllProtectedMediaUrlsSync(): string[] {
+  function getAllProtectedMediaUrlsSync({ requireOwner = false } = {}): string[] {
     const target = resolveProtectionScope();
-    if (!target) return [];
+    if (!target) {
+      if (requireOwner) throwIpcError('PRECONDITION_FAILED', 'Draft media protection requires an active account');
+      return [];
+    }
     let descriptor: number;
     try {
       descriptor = fs.openSync(target.filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));

@@ -14,7 +14,7 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.ts';
 import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../../../desktop/src/main/cindy-media/profileCachePaths.ts';
 import type { StorageReconcileResult, StorageStatsResult } from '../../../desktop/src/main/cindy-media/storageReadCore.ts';
 import { holdError } from '../agent/profile-hold.ts';
@@ -57,7 +57,8 @@ async function fixture(context: TestContext) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
   fs.mkdirSync(profile);
-  configureUserDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId });
+  t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
   function openLedger(userId: string) {
     const filename = ownerDatabasePath(profile, userId);
     const db = new Database(filename);
@@ -139,6 +140,7 @@ async function fixture(context: TestContext) {
     attachOwner(userId: string, nextClient: typeof client) {
       owner = { dataOwnerId: userId, ownerGeneration: owner.ownerGeneration + 1 };
       windowOwner = owner;
+      configureHostOwner({ userDataDir: profile, ownerId: userId });
       setCurrentDbClient(nextClient, userId);
     },
   };
@@ -408,8 +410,6 @@ test('persisted service and runtime lock databases do not hide definite orphans'
 
 test('a failed drafts scan withholds orphans while retaining missing-blob diagnostics', async t => {
   const f = await fixture(t);
-  configureHostOwner({ userDataDir: f.profile, ownerId });
-  f.cleanup.after(() => configureHostOwner({ userDataDir: f.profile, ownerId: null }));
   putBlob(f.profile, diskOnlyHash, 'disk');
   put(ownerScopedPath('composer-drafts.json'), '{');
   const report = await f.call(reconcile);
@@ -418,6 +418,19 @@ test('a failed drafts scan withholds orphans while retaining missing-blob diagno
   assert.equal(report.missingCount, 1);
   assert.deepEqual(report.missingSamples, [ledgerOnlyHash + '.png']);
 });
+
+for (const state of ['pending boundary', 'unavailable owner'] as const) {
+  test('reconciliation withholds orphans when draft protection has a ' + state, async t => {
+    const f = await fixture(t);
+    putBlob(f.profile, diskOnlyHash, 'disk');
+    assertOrphans(await f.call(reconcile), 1, 4);
+    if (state === 'pending boundary') f.cleanup.after(beginAppSessionBoundary());
+    else configureHostOwner({ userDataDir: f.profile, ownerId: null });
+    const report = await f.call(reconcile);
+    assertOrphans(report, 0, 0, true);
+    assert.deepEqual(report.missingSamples, [ledgerOnlyHash + '.png']);
+  });
+}
 
 for (const persisted of [false, true]) {
   test('a released ' + (persisted ? 'persisted' : 'fresh') + ' runtime lease does not hide a later orphan', async t => {
