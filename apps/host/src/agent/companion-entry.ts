@@ -10,6 +10,7 @@ import type { CompanionAutomationRestoreIssue } from '../../../desktop/src/main/
 import { COMPANION_AUTOMATION_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { resolveSystemLocale } from '../../../desktop/src/shared/locale.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
@@ -204,9 +205,16 @@ export function createHostCompanionEntry(ports: {
       lastSettled = entry;
       return snapshot;
     }).catch(error => {
-      if (cached === entry) cached = undefined;
-      if (error instanceof RemoteResourceRegistryError && lastSettled?.revision === entry.revision
-        && sameScope(lastSettled.scope, entry.scope)) lastSettled = undefined;
+      if (cached !== entry) throw error;
+      cached = undefined;
+      const identityRejected = error instanceof CompanionDeviceIdentityMismatch
+        || (error instanceof ChatResponseError && error.message === 'IDENTITY_MISMATCH');
+      const stale = lastSettled;
+      if ((identityRejected || error instanceof RemoteResourceRegistryError) && stale?.revision === entry.revision
+        && sameScope(stale.scope, entry.scope)) {
+        lastSettled = undefined;
+        if (identityRejected) stale.abort.abort();
+      }
       throw error;
     }).finally(() => {
       if (liveRead === entry) liveRead = undefined;

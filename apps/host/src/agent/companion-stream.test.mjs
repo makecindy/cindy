@@ -7,6 +7,7 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createCompanionHomeRegistry } from '../../../desktop/src/main/companion-cloud/homes.ts';
 import { createCompanionCloudState } from '../../../desktop/src/main/companion-cloud/state.ts';
+import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { CompanionDeviceIdentityMismatch, createHostCompanionEntry } from './companion-entry.ts';
@@ -568,8 +569,12 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
       hiddenAt: null, pinnedAt: null, updatedAt: 1, currentVersion: 1 }],
     links: [{ botId: 'home-bot', sessionId: 'home-session' }],
   };
+  let profilesRead;
   const query = result => {
-    const chain = { from: () => chain, innerJoin: () => chain, where: async () => result };
+    const chain = { from: () => chain, innerJoin: () => chain, async where() {
+      if (result === rows.profiles && profilesRead) await profilesRead;
+      return result;
+    } };
     return chain;
   };
   setCurrentDbClient({ drizzle: { select: fields => query(fields ? rows.links : rows.profiles) } },
@@ -637,12 +642,26 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   late.resolve(identity('host-1'));
   assert.deepEqual(await roster(tooOld), ['home-bot']);
 
-  clock += 60_001;
-  me = () => Promise.resolve(identity('other-device'));
-  const beforeRejection = list();
-  assert.equal(await listedNow(beforeRejection), true);
-  assert.deepEqual(await roster(beforeRejection), ['home-bot']);
-  await setImmediate();
-  await assert.rejects(list().read, CompanionDeviceIdentityMismatch,
-    'an identity rejection from the refresh stops serving the previous roster');
+  for (const [denied, error] of [
+    [() => Promise.resolve(identity('other-device')), CompanionDeviceIdentityMismatch],
+    [() => Promise.reject(new ChatResponseError('IDENTITY_MISMATCH', 403)), { message: 'IDENTITY_MISMATCH' }],
+  ]) {
+    me = () => Promise.resolve(identity('host-1'));
+    assert.deepEqual(await roster(list()), ['home-bot']);
+    clock += 60_001;
+    const refresh = Promise.withResolvers();
+    me = () => refresh.promise;
+    assert.deepEqual(await roster(list()), ['home-bot']);
+    const pendingProfiles = Promise.withResolvers();
+    profilesRead = pendingProfiles.promise;
+    const pendingList = list();
+    assert.equal(await listedNow(pendingList), false);
+    me = denied;
+    refresh.resolve(denied());
+    await setImmediate();
+    profilesRead = undefined;
+    pendingProfiles.resolve();
+    await assert.rejects(pendingList.read, { message: 'Companion identity changed' });
+    await assert.rejects(list().read, error, 'an identity rejection from the refresh stops serving the previous roster');
+  }
 });
