@@ -21,6 +21,7 @@ Copy the code from the message and search this site, or open the [error code ref
 
 - If Codex shows “This request exceeds the available budget.”, shorten the request or choose a model with a larger available budget before retrying.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
+- **Desktop can’t confirm whether a message was queued**: Check the task’s queue and chat history first to avoid duplicates. Send it again from the message box if Cindy confirms it wasn’t queued.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)
 - **`LAZY_CREATE_FAILED`** — Cindy could not start the task's session. Read the message after the code. If it names an account limit, check that account's allowance or select another available connection, then retry. If your phone says that Pi timed out while resuming the task and the message is still queued, tap **Retry Send** to retry the original message at the front of the queue.

@@ -3,6 +3,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { throwIpcError } from '../../utils/ipcValidate.js';
+import { withLocalInputEnqueueReceipt } from '../localInputEnqueueReceiptCore.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.desktop.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
@@ -216,6 +217,9 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   controllerDeviceId?: string;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
+  observeLocalInputClearBoundary?: (sid: string) => Promise<void>;
+  commitAutoTitle?: () => void;
+  readReceipts?: typeof import('../../localDb/agentInputQueueSnapshots.js').readInputDeliveryReceipts;
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
@@ -255,6 +259,9 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
         ? stampSharedTaskInput(item, options.sharedTask.capture, options.sharedTask.task)
         : item,
     getCurrentDbClientSnapshot: () => owner,
+    withLocalInputEnqueueReceipt,
+    readInputDeliveryReceipts: options.readReceipts ?? (async () => []),
+    observeLocalInputClearBoundary: options.observeLocalInputClearBoundary ?? noop,
     isDeviceLinkInvoke: () => remote,
     getDeviceLinkInvokeContext: () => remote ? {
       controllerDeviceId: options.controllerDeviceId ?? 'lead-computer',
@@ -283,13 +290,13 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
-    prepareDeviceLinkAutoTitle: async () => noop,
+    prepareDeviceLinkAutoTitle: async () => options.commitAutoTitle ?? noop,
     queuedAttachmentOwnership: { activateCurrentOwner: noop },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
     ...Object.fromEntries([
       'assertReviewExternalInputAllowed', 'assertTrustedAppRendererEvent', 'withSessionPermissionChange',
       'assertRemoteInputClearNotInFlight',
-      'readRemoteInputClearBoundaryPrecondition', 'observeLocalInputClearBoundary',
+      'readRemoteInputClearBoundaryPrecondition',
       'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership',
       'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
     ].map(name => [name, noop])),

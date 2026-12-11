@@ -18824,6 +18824,8 @@
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
       "chooseAnotherModel": "Choisir un autre modèle",
+      "localInputNotQueued": "Votre message n’a pas été mis en file d’attente. Vous pouvez le renvoyer depuis la zone de saisie.",
+      "localInputDeliveryUnconfirmed": "Cindy n’a pas pu confirmer si votre message a été mis en file d’attente. Vérifiez la file et l’historique du chat avant de le renvoyer.",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",

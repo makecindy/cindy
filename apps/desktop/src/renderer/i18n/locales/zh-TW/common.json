@@ -18571,6 +18571,8 @@
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "chooseAnotherModel": "換個模型",
+      "localInputNotQueued": "訊息未進入佇列，可以從輸入框重新傳送。",
+      "localInputDeliveryUnconfirmed": "暫時無法確認訊息是否已進入佇列。請先查看佇列和對話記錄，不要直接重送。",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
       "retryTitle": "重新傳送最後一則訊息",

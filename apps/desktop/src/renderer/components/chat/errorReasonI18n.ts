@@ -76,7 +76,15 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
   return summary;
 }
 
+export function localInputDeliveryI18nKey(message: string): string | undefined {
+  const marker = /(?:^|: Error: )\[INTERNAL\] (LOCAL_INPUT_NOT_QUEUED|LOCAL_INPUT_DELIVERY_UNCONFIRMED)$/.exec(message)?.[1];
+  if (marker === 'LOCAL_INPUT_NOT_QUEUED') return 'chat.errorBanner.localInputNotQueued';
+  if (marker === 'LOCAL_INPUT_DELIVERY_UNCONFIRMED') return 'chat.errorBanner.localInputDeliveryUnconfirmed';
+}
+
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  const localInput = localInputDeliveryI18nKey(message);
+  if (localInput) return localInput;
   if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
     || message === 'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable') {
     return 'newChat.sourceDisconnected.description';

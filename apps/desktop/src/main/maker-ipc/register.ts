@@ -936,6 +936,7 @@ import {
   writeAgentResourceSetting,
 } from '../maker-host/agent-resource-settings-store.js';
 import { createAgentResourceSettingsIpc } from './agent-resource-settings-ipc.js';
+import { withLocalInputEnqueueReceipt } from './localInputEnqueueReceiptCore.js';
 import {
   createBotDirectMessageService,
   type BotDirectMessageService,
@@ -25462,14 +25463,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   ipcMain.handle(
     MAKER_INVOKE.INPUT_ENQUEUE,
-    async (event, sessionId: unknown, item: unknown, opts?: unknown) => {
+    withLocalInputEnqueueReceipt(async (attempt, event: IpcMainInvokeEvent, sessionId: unknown, item: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
-      await assertReviewExternalInputAllowed(sid);
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
-      const inputOwner = getCurrentDbClientSnapshot();
+      const inputOwner = deviceLinkInvoke ? undefined : getCurrentDbClientSnapshot();
+      const clientId = !deviceLinkInvoke && item && typeof item === 'object'
+        ? (item as Partial<AgentInputQueuedMessage>).clientId : undefined;
+      if (inputOwner && typeof clientId === 'string' && clientId.length > 0 && clientId.length <= 256) {
+        const generation = inputCoordinator.getGeneration(sid);
+        attempt.scope = {
+          clientId,
+          isCurrent: () => inputOwner === getCurrentDbClientSnapshot() && inputCoordinator.isGenerationCurrent(sid, generation),
+          isKnown: () => inputCoordinator.hasKnownClientId(sid, clientId),
+          getProjection: () => ({
+            ...inputCoordinator.getProjection(sid),
+            dispatchedInput: inputCoordinator.getDispatchedInput(sid, [clientId]),
+          }),
+          readReceipts: () => readInputDeliveryReceipts(sid, [clientId], { readOnly: true, supportsUnsentInputs: true }),
+        };
+      }
+      await assertReviewExternalInputAllowed(sid);
+      const enqueueOwner = deviceLinkInvoke ? getCurrentDbClientSnapshot() : inputOwner;
       await withSessionPermissionChange(sid, async () => undefined);
-      if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+      if (!enqueueOwner || enqueueOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
       const pluginLink = deviceLinkInvoke ? getDeviceLinkInvokeContext() : null;
       const isPluginInput = deviceLinkInvoke && !pluginLink?.sharedTask
         && (item as Partial<AgentInputQueuedMessage> | null)?.createOpts?.agentKind === 'acp';
@@ -25477,7 +25494,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throwIpcError('PERMISSION_DENIED', 'Plugin engine input requires the Worker Lead computer');
       }
       const assertPluginEngineInput = (row: Awaited<ReturnType<typeof getInputSessionRow>> | undefined) => {
-        if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+        if (enqueueOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
         const origin = parseOrcaRemoteLead(row?.orcaRemoteLead);
         if (row?.agentKind !== 'acp' || !origin || origin.releasedAt !== undefined || origin.leadDeviceId !== pluginLink?.controllerDeviceId) {
           throwIpcError('PERMISSION_DENIED', 'Plugin engine input requires the Worker Lead computer');
@@ -25629,8 +25646,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         let duplicate = false;
         const enqueueInput = (input: AgentInputQueuedMessage) => {
           assertCurrentInputGeneration();
-          if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+          if (enqueueOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+          attempt.enqueueStarted = true;
           return inputCoordinator.enqueue(sid, input, {
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
@@ -25644,7 +25662,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
           && !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind))) {
           assertCurrentInputGeneration();
-          if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+          if (enqueueOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           let didEnqueue!: () => void;
           const enqueued = new Promise<void>((resolve) => { didEnqueue = resolve; });
           const resumed = await resumeInterruptedScheduleRun(sid, async (req) => {
@@ -25730,7 +25748,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         } else markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
         throw err;
       }
-    },
+    }),
   );
 
   ipcMain.handle(

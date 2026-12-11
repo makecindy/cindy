@@ -18563,6 +18563,8 @@
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
       "chooseAnotherModel": "另择模型",
+      "localInputNotQueued": "此讯未入待发之列，可由输入处再遣。",
+      "localInputDeliveryUnconfirmed": "未能确认此讯是否入列。先察待发诸讯及对话旧录，勿径行重遣。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
       "retryTitle": "再遣末一讯",

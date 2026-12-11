@@ -18824,6 +18824,8 @@
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
       "chooseAnotherModel": "Escolher outro modelo",
+      "localInputNotQueued": "A tua mensagem não foi adicionada à fila. Podes reenviá-la a partir da caixa de mensagem.",
+      "localInputDeliveryUnconfirmed": "A Cindy não conseguiu confirmar se a tua mensagem foi adicionada à fila. Consulta a fila e o histórico da conversa antes de a reenviares.",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "A tua mensagem não foi enviada. Seleciona «Tentar novamente» para a enviar sem alterações. Se enviares uma nova mensagem, esta substitui a anterior.",
       "retryTitle": "Reenviar a última mensagem",
