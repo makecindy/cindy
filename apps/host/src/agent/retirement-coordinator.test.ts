@@ -74,11 +74,13 @@ test('reboot evidence survives coordinator loss and is consumed only with indepe
 
 test('a database or instance registry change across boots prevents fallback publication', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-fingerprint-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const registry = join(root, '.dev-instances');
-  mkdirSync(registry);
   const witness = openRebootWitness(root);
-  t.after(() => witness.close());
+  t.after(() => {
+    witness.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  mkdirSync(registry);
   let boot = 'first';
   const proof = () => prepareRetirementCutover({
     target: root, witness, readBoot: async () => ({ boot, machine: 'local' }),

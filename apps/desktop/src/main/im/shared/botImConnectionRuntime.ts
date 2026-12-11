@@ -142,7 +142,7 @@ const ASYNC_CONNECT_SETTLE_MS = 15_000;
 
 let deps: BotImConnectionRuntimeDeps | null = null;
 const instances = new Map<string, LiveInstance>();
-let previousBotCloseFailed = false;
+const unconfirmedBotCloses = new Set<LiveInstance>();
 let ipcRegistered = false;
 
 export function configureBotImConnectionRuntime(next: BotImConnectionRuntimeDeps): void {
@@ -199,15 +199,22 @@ function instantiate(record: BotImConnectionRecord): LiveInstance {
   return live;
 }
 
-async function releaseInstance(live: LiveInstance, requireClosed = false): Promise<void> {
-  live.offStatus();
+async function closeBotTransport(live: LiveInstance): Promise<boolean> {
   try {
     await live.transport.im.dispose();
+    unconfirmedBotCloses.delete(live);
+    return true;
   } catch (err) {
-    previousBotCloseFailed = true;
-    if (requireClosed) throw err;
+    unconfirmedBotCloses.add(live);
     log.warn(`bot im connection ${live.record.id}: dispose failed: ${String(err)}`);
+    return false;
   }
+}
+
+async function releaseInstance(live: LiveInstance, requireClosed = false): Promise<void> {
+  live.offStatus();
+  const closed = await closeBotTransport(live);
+  if (requireClosed && !closed) return;
   live.transport.orchestrator.unregister();
   if (instances.get(live.record.id) === live) instances.delete(live.record.id);
 }
@@ -226,8 +233,11 @@ export async function startBotImConnections(): Promise<void> {
 }
 
 export async function stopBotImConnections(requireClosed = false): Promise<void> {
-  if (requireClosed && previousBotCloseFailed) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  for (const live of [...unconfirmedBotCloses]) {
+    if (instances.get(live.record.id) !== live) await closeBotTransport(live);
+  }
   for (const live of [...instances.values()]) await releaseInstance(live, requireClosed);
+  if (requireClosed && unconfirmedBotCloses.size > 0) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
 }
 
 export function getBotIMessageDirectTarget(botId: string, routeKey: string | null) {

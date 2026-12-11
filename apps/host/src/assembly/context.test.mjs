@@ -87,8 +87,10 @@ test('the test assembly context refuses writes through ports a test did not pass
 test('a valid lease for another directory grants no assembly write access', t => {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'writer-admission-context-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const profileDir = fs.mkdirSync(path.join(root, 'primary'), { recursive: true });
-  const other = fs.mkdirSync(path.join(root, 'secondary'), { recursive: true });
+  const profileDir = path.join(root, 'primary');
+  const other = path.join(root, 'secondary');
+  fs.mkdirSync(profileDir);
+  fs.mkdirSync(other);
   const ctx = testAssemblyContext({ profileDir, admission: { profile: fs.realpathSync(other), assertCurrent() {} },
     assertWritable() {}, localDbAdmission: { assertWritable() {} } });
   for (const access of [() => ctx.admission, ctx.assertWritable, ctx.localDbAdmission.assertWritable])

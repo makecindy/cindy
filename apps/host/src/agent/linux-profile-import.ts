@@ -162,9 +162,10 @@ async function copyAccount(source: string, destination: string, check: () => voi
   let digest = await snapshotEntry(source, destination, check);
   if (before[1]) {
     await snapshotEntry(source + '-wal', destination + '-wal', check);
-    const walSize = (await lstat(destination + '-wal')).size;
+    const walSize = (await lstat(destination + '-wal', { bigint: true })).size;
+    if (walSize > BigInt(Number.MAX_SAFE_INTEGER)) return refuse();
     if (walSize) {
-      checkpointStagedAccount(destination, walSize);
+      checkpointStagedAccount(destination, Number(walSize));
       const main = await open(destination, constants.O_RDONLY | constants.O_NOFOLLOW);
       try { await main.sync(); } finally { await main.close(); }
       digest = await snapshotEntry(destination, undefined, check);
@@ -193,7 +194,7 @@ function clearFencedWal(path: string, entry: ImportEntry, check: () => void) {
     if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') return refuse();
     validate();
     for (const suffix of companions) {
-      if (lstatSync(path + suffix, { throwIfNoEntry: false })) unlinkSync(path + suffix);
+      if (lstatSync(path + suffix, { bigint: true, throwIfNoEntry: false })) unlinkSync(path + suffix);
     }
   } finally { db.close(); }
 }

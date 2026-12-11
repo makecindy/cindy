@@ -228,7 +228,7 @@ try {
     metadata.electronBinary = path.join('resources', 'credential-runtime', path.relative(electronRoot, executable));
     await fs.copyFile(path.join(host, 'src/credentials/electron-codec.cjs'), path.join(bin, 'electron-codec.cjs'));
     await fs.copyFile(path.join(host, 'src/chromium-proxy-worker.cjs'), path.join(bin, 'chromium-proxy-worker.cjs'));
-    if (process.platform === 'darwin') await build({ absWorkingDir: repo, entryPoints: ['apps/host/src/agent/profile-singleton.cts'],
+    if (process.platform === 'darwin') await build({ absWorkingDir: repo, entryPoints: ['apps/host/scripts/profile-singleton.cts'],
       outfile: path.join(bin, 'profile-singleton.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
     await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/main/host-platform/power-worker.desktop.ts'],
       outfile: path.join(bin, 'power-worker.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });

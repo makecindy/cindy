@@ -933,6 +933,39 @@ describe('bot im connection runtime', () => {
     expect(buildBotImConnectionListPayload().connections).toHaveLength(2);
   });
 
+  it('retires other bot transports even if one close needs a retry', async () => {
+    const first = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    const second = await addBotImConnection({ botId: 'bot-other', channel: 'telegram', token: '2:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    const [retrying, closed] = created;
+    retrying!.im.dispose.mockRejectedValueOnce(new Error('socket still active'));
+
+    await expect(stopBotImConnections(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+    expect([...__testing.instances.keys()]).toEqual([first.connection.id]);
+    expect(__testing.instances.has(second.connection.id)).toBe(false);
+    expect(retrying!.orchestrator.unregister).not.toHaveBeenCalled();
+    expect(closed!.orchestrator.unregister).toHaveBeenCalledOnce();
+
+    await stopBotImConnections(true);
+    expect(retrying!.im.dispose).toHaveBeenCalledTimes(2);
+    expect(closed!.im.dispose).toHaveBeenCalledOnce();
+    expect(__testing.instances.size).toBe(0);
+  });
+
+  it('keeps an unconfirmed bot close retryable after best-effort stop removes it from routing', async () => {
+    await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
+    const { im, orchestrator } = created[0]!;
+    const closeError = new Error('socket still active');
+    im.dispose.mockRejectedValueOnce(closeError).mockRejectedValueOnce(closeError);
+
+    await stopBotImConnections();
+    expect(__testing.instances.size).toBe(0);
+    expect(orchestrator.unregister).toHaveBeenCalledOnce();
+    await expect(stopBotImConnections(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+    await stopBotImConnections(true);
+    expect(im.dispose).toHaveBeenCalledTimes(3);
+    expect(orchestrator.unregister).toHaveBeenCalledOnce();
+  });
+
   it('starts recorded connections on login, keeps records across stop, and drops them with the teammate', async () => {
     const a = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
     await stopBotImConnections();

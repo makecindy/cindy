@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { expect, it } from 'vitest';
 import { createIM } from '../createIM.js';
 
-it('awaits transport close and preserves a prior failed close when retirement is requested', async () => {
+it('awaits transport close and confirms retirement only after a successful retry', async () => {
   const server = createServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -23,8 +23,9 @@ it('awaits transport close and preserves a prior failed close when retirement is
   try {
     await im.dispose();
     expect(disconnectedSeen).toBe(true);
-    fail = false;
     await expect(im.dispose(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+    fail = false;
+    await expect(im.dispose(true)).resolves.toBeUndefined();
   } finally {
     client.destroy();
     peer.destroy();

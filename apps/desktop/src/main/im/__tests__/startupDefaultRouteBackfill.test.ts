@@ -11,6 +11,11 @@ const h = vi.hoisted(() => ({
   startup: undefined as Promise<void> | undefined,
   preload: vi.fn(),
   backfill: vi.fn(),
+  stopBots: vi.fn<() => Promise<void>>(),
+  stopPersonal: vi.fn<() => Promise<void>>(),
+  resetBindings: vi.fn(),
+  resetTelegramCursors: vi.fn(),
+  resetChannelCursors: vi.fn(),
 }));
 
 vi.mock('../feishu/adapter', () => ({}));
@@ -20,6 +25,7 @@ vi.mock('../shared/runtimePorts.desktop.js', () => ({ bindDesktopImRuntime: vi.f
 vi.mock('../chatSourcesWiring', () => ({}));
 vi.mock('../shared/botImConnectionRuntime', () => ({
   startBotImConnections: async () => { h.events.push('companions'); },
+  stopBotImConnections: h.stopBots,
 }));
 vi.mock('../shared/botImPersonalAdoption', () => ({}));
 vi.mock('../shared/personalChannelIpc', () => ({}));
@@ -29,7 +35,7 @@ vi.mock('../../localDb/client/current', () => ({ getDbClient: () => h.db }));
 vi.mock('../../maker-ipc/sessionRuntimeControl.js', () => ({}));
 vi.mock('../host', () => ({
   clientModeIm: { init: async () => { h.events.push('desktop-only'); } },
-  im: { init: async () => { h.events.push('all-transports'); } },
+  im: { init: async () => { h.events.push('all-transports'); }, dispose: h.stopPersonal },
 }));
 vi.mock('../feishu', () => ({}));
 vi.mock('../discord', () => ({}));
@@ -37,7 +43,8 @@ vi.mock('../telegram', () => ({}));
 vi.mock('../dingtalk', () => ({}));
 vi.mock('../wechat', () => ({}));
 vi.mock('../wecom', () => ({}));
-vi.mock('../telegram/groupWindow', () => ({}));
+vi.mock('../telegram/groupWindow', () => ({ resetTelegramGroupContextCursors: h.resetTelegramCursors }));
+vi.mock('../shared/channelGroupWindow', () => ({ resetChannelGroupContextCursors: h.resetChannelCursors }));
 vi.mock('../shared/orchestrator', () => ({
   getImOrchestrator: (source: string) => source === 'feishu' ? { adapter: { config: h.config } } : undefined,
 }));
@@ -45,8 +52,9 @@ vi.mock('../shared/channelDefaultRouteSync', () => ({
   backfillLegacyImDefaultRoutesAtStartup: h.backfill,
 }));
 vi.mock('../connectionLifecycle', () => ({
-  createSerializedConnectionLifecycle: ({ startConnection }: { startConnection(): Promise<void> }) => ({
+  createSerializedConnectionLifecycle: ({ startConnection, stopConnection }: import('../connectionLifecycle').SerializedConnectionLifecycleDeps) => ({
     isStarted: () => h.started,
+    stop: stopConnection,
     start: () => {
       h.events.push('connect');
       h.started = true;
@@ -55,11 +63,12 @@ vi.mock('../connectionLifecycle', () => ({
   }),
 }));
 vi.mock('../accountBoundary', () => ({
-  captureImAccountGeneration: vi.fn(),
+  captureImAccountGeneration: () => null,
   activateImAccountBoundary: () => { h.events.push('account-active'); },
+  deactivateImAccountBoundary: vi.fn(),
 }));
 vi.mock('../accountScopeBridge', () => ({ configureImAccountScope: vi.fn() }));
-vi.mock('../binding', () => ({ bindingStore: { preload: h.preload } }));
+vi.mock('../binding', () => ({ bindingStore: { preload: h.preload, resetRuntime: h.resetBindings } }));
 vi.mock('../../authManager', () => ({}));
 vi.mock('../../updateService', () => ({
   isUpdateRelaunchImminent: () => h.relaunching,
@@ -72,7 +81,7 @@ vi.mock('../../security/trustedAppRenderer', () => ({}));
 vi.mock('../wechat/channelSettings', () => ({}));
 
 import { setHostClientMode } from '../../host-client-mode.js';
-import { startImConnection } from '../index';
+import { startImConnection, stopImConnection } from '../index';
 
 beforeEach(() => {
   h.events.length = 0;
@@ -80,11 +89,31 @@ beforeEach(() => {
   h.runStartup = false;
   h.startup = undefined;
   h.preload.mockReset();
+  h.stopBots.mockReset().mockResolvedValue(undefined);
+  h.stopPersonal.mockReset().mockResolvedValue(undefined);
+  h.resetBindings.mockClear();
+  h.resetTelegramCursors.mockClear();
+  h.resetChannelCursors.mockClear();
   h.relaunching = false;
   h.backfill.mockReset().mockImplementation(() => {
     h.events.push('backfill');
     return new Promise<void>((resolve) => { h.finishBackfill = resolve; });
   });
+});
+
+it.each(['stopBots', 'stopPersonal'] as const)('keeps IM runtime until handover confirms %s', async (stop) => {
+  h[stop].mockRejectedValueOnce(new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED'));
+  await expect(stopImConnection('profile-handover')).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  expect(h.stopBots).toHaveBeenCalledWith(true);
+  expect(h.stopPersonal).toHaveBeenCalledWith(true);
+  expect(h.resetBindings).not.toHaveBeenCalled();
+  expect(h.resetTelegramCursors).not.toHaveBeenCalled();
+  expect(h.resetChannelCursors).not.toHaveBeenCalled();
+
+  await stopImConnection('profile-handover');
+  expect(h.resetBindings).toHaveBeenCalledOnce();
+  expect(h.resetTelegramCursors).toHaveBeenCalledExactlyOnceWith({ clearPersisted: false });
+  expect(h.resetChannelCursors).toHaveBeenCalledExactlyOnceWith({ clearPersisted: false });
 });
 
 describe('IM startup legacy route backfill', () => {
