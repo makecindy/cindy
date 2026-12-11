@@ -100,7 +100,7 @@ afterEach(() => {
 });
 
 const newTaskRoutes: Array<{
-  route: 'remote' | 'ordinary' | 'goal' | 'remote-goal';
+  route: 'remote' | 'ordinary' | 'local-slash' | 'goal' | 'remote-goal';
   retry: boolean;
   workerSnapshotDelay: number;
   reload?: boolean;
@@ -129,6 +129,9 @@ const newTaskRoutes: Array<{
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'same-view' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'reloaded' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'unknown' },
+  { route: 'local-slash', retry: false, workerSnapshotDelay: 0, reload: true },
+  { route: 'local-slash', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'same-view' },
+  { route: 'local-slash', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'unknown' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, desktopCommand: true },
   { route: 'remote', retry: false, workerSnapshotDelay: 255, appendedTasks: true, legacyHost: true },
 ];
@@ -136,8 +139,9 @@ const newTaskRoutes: Array<{
 it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, desktop command: $desktopCommand, legacy Host: $legacyHost)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, desktopCommand, legacyHost }) => {
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
+  const localSlash = route === 'local-slash';
   const hostClockLagMs = route === 'remote-goal' ? 5_000 : 0;
-  const leadText = desktopCommand ? '/review inspect' : 'Hello Lead';
+  const leadText = desktopCommand ? '/review inspect' : localSlash ? '/fixture-skill inspect' : 'Hello Lead';
   vi.stubEnv('DEV', true);
   vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -244,9 +248,10 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
             if (!createdAt) throw new Error('Expected a timestamp for the original Lead input');
             leadIdentity = { clientId: input.clientId, createdAt };
             await inputReply.promise;
+            const code = localSlash ? 'PERMISSION_DENIED' : 'INVALID_PARAMS';
             throw new Error(retryRejectedInput === 'unknown'
               ? 'Host disconnected before returning an enqueue response'
-              : '[INVALID_PARAMS] Lead input rejected before enqueue');
+              : `[${code}] Lead input rejected before enqueue`);
           }
           await manualRetryReply.promise;
           durableInput = input;
@@ -324,7 +329,9 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
         success: true, commands: desktopCommand ? [{ kind: 'desktop', name: 'review' }] : [],
       }),
       listAgentCommands: async () => ({ success: true, commands: [] }),
-      listAgentSkills: async () => ({ success: true, skills: [] }),
+      listAgentSkills: async () => ({
+        success: true, skills: localSlash ? [{ kind: 'agent-skill', name: 'fixture-skill', source: 'user' }] : [],
+      }),
       onGoalStatusChanged: unsubscribe,
       getPendingInteractions: async () => [],
       onInteractionRequest: unsubscribe,
@@ -399,7 +406,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   const editor = await getLeadEditor();
   await user.click(editor);
   await user.clear(editor);
-  if (desktopCommand) await user.paste(leadText);
+  if (desktopCommand || localSlash) await user.paste(leadText);
   else await user.type(editor, leadText);
   expect(editor.textContent).toBe(leadText);
   const menu = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('extraDirs.menuAria') });
@@ -467,14 +474,22 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   }
   if (reload) {
     await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.background') }));
-    expect((await getLeadEditor()).textContent).toBe('');
+    if (localSlash) expect(getDraftPresence(session.id)).toBe(false);
+    else expect((await getLeadEditor()).textContent).toBe('');
     expect(leadWrites).toEqual([]);
 
     unmount();
+    if (localSlash) {
+      expect(getDraftPresence(COMPOSER_DRAFT_NEW_SESSION_KEY)).toBe(false);
+      const sameRun = mountAt(`/cc-agent/${session.id}`);
+      await screen.findByRole('heading', { name: i18n.t('orca.teamChatCard.creating') });
+      expect(getDraftPresence(session.id)).toBe(false);
+      sameRun.unmount();
+    }
     setDataOwnerGeneration(ownerId);
     const reopened = mountAt(`/cc-agent/${session.id}`);
     const recoveredEditor = await getLeadEditor();
-    await waitFor(() => expect(recoveredEditor.textContent).toBe('Hello Lead'));
+    await waitFor(() => expect(recoveredEditor.textContent).toBe(leadText));
     expect(takeRecoverableHandoff(session.id, recoverableKind)).toBeNull();
     expect(leadWrites).toEqual([]);
 
@@ -526,13 +541,13 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       expect(within(progress).queryByText(i18n.t('orca.newTaskTeam.firstMessageSent'))).toBeNull();
       await user.click(await within(progress).findByRole('button', { name: i18n.t('orca.teamProgress.done') }));
     } else {
-      await waitFor(() => expect(leadWrites).toEqual(['Hello Lead']));
+      await waitFor(() => expect(leadWrites).toEqual([leadText]));
     }
     await waitFor(() => expect(workers).toHaveLength(retryRejectedInput === 'same-view' ? 2 : total));
     expect(assign).not.toHaveBeenCalled();
     if (!desktopCommand) await act(async () => inputReply.resolve());
     const restoredEditor = await getLeadEditor();
-    await waitFor(() => expect(restoredEditor.textContent).toBe(desktopCommand ? '' : 'Hello Lead'));
+    await waitFor(() => expect(restoredEditor.textContent).toBe(desktopCommand ? '' : leadText));
     if (retryRejectedInput === 'reloaded') {
       unmount();
       setDataOwnerGeneration(ownerId);
@@ -542,7 +557,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await user.clear(resendEditor);
     await user.type(resendEditor, 'Manual Lead input');
     await user.click(await screen.findByRole('button', { name: i18n.t('newChat.sendButton.send') }));
-    await waitFor(() => expect(leadWrites).toEqual(desktopCommand ? ['Manual Lead input'] : ['Hello Lead', 'Manual Lead input']));
+    await waitFor(() => expect(leadWrites).toEqual(desktopCommand ? ['Manual Lead input'] : [leadText, 'Manual Lead input']));
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([]);
     await act(async () => manualRetryReply.resolve());
     expect(durableInput?.text).toBe('Manual Lead input');

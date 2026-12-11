@@ -7894,6 +7894,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             if (newTaskTeam && !isCurrentDataOwner()) return;
             if (needsSlashHandoff) {
+              if (newTaskTeam) {
+                rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent());
+              }
               setPending(newSession.id, {
                 text: message,
                 builtInSkillIntent: currentBuiltInSkillIntent(),

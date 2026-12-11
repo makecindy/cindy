@@ -5649,10 +5649,12 @@ function CCAgentSessionContent({
     const newTaskTeam = pending.newTaskTeam ?? pending.remoteCollab?.team;
     const firstMessageIdentity = pending.firstMessageIdentity ?? (creationPreview
       ? { clientId: creationPreview.message.clientId, createdAt: creationPreview.row.createdAt } : undefined);
+    const localTeamHandoff = !!pending.newTaskTeam && !remoteDeviceId;
     void (async () => {
       let sentFirstMessage = false;
       let deferredUiAssignment = pending.deferredUiAssignment;
       const holdComposer = !!(pending.remoteCollab || newTaskTeam);
+      const releaseLocalTeamHandoff = localTeamHandoff ? worktreeCreationStore.holdFirstInputHandoff(sessionId) : undefined;
       if (holdComposer) setRemoteHandoffPreparing(true);
       const restoreBuiltInHandoff = async () => {
         if (!pending.builtInSkillIntent || !isDataOwnerGenerationCurrent(handoffOwner)) return;
@@ -5752,6 +5754,9 @@ function CCAgentSessionContent({
         const followStartGeneration = readSendFollowCancelGeneration(sessionId);
         requestFollowLatest(sessionId, followStartGeneration);
         const acceptTeamLeadInput = newTaskTeam ? orcaTeamEnableRuns.captureLeadInputAcceptance(sessionId) : undefined;
+        const rejectTeamLeadInput = localTeamHandoff
+          ? orcaTeamEnableRuns.captureLeadInputRejection(sessionId)
+          : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, () =>
           sendMessage(
             pendingText,
@@ -5761,7 +5766,7 @@ function CCAgentSessionContent({
             workingDir,
             pending.files,
             pending.mentions,
-            (acceptTeamLeadInput && remoteDeviceId) || firstMessageIdentity || pending.vendorOptions ||
+            (acceptTeamLeadInput && remoteDeviceId) || rejectTeamLeadInput || firstMessageIdentity || pending.vendorOptions ||
               pending.quotesEncoded ||
               pending.voiceDictation ||
               pendingAgentReferences?.length ||
@@ -5769,6 +5774,7 @@ function CCAgentSessionContent({
               pendingSlashCommandRanges !== undefined
               ? {
                   ...(acceptTeamLeadInput && remoteDeviceId ? { onRemoteAccepted: acceptTeamLeadInput } : {}),
+                  ...(rejectTeamLeadInput ? { onLocalInputRejected: rejectTeamLeadInput } : {}),
                   ...(firstMessageIdentity ? { firstMessageIdentity } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -5803,6 +5809,10 @@ function CCAgentSessionContent({
         await restoreBuiltInHandoff();
         throw err;
       } finally {
+        releaseLocalTeamHandoff?.();
+        if (localTeamHandoff && !sentFirstMessage && isDataOwnerGenerationCurrent(handoffOwner)) {
+          restoreRecoverableHandoff('message');
+        }
         if (holdComposer) setRemoteHandoffPreparing(false);
         if (creationPreview?.handedOff && isDataOwnerGenerationCurrent(handoffOwner)) {
           if (!sentFirstMessage) {

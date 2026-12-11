@@ -1045,6 +1045,7 @@ describe('new-task team submission', () => {
       awaitingCreation: false, creationPreview: null, historyLoaded: true,
       pendingConsumedRef: { current: false }, consumePending: () => pending,
       getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
+      worktreeCreationStore, restoreRecoverableHandoff: vi.fn(),
       setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
       startNewTaskTeam: startTeam, orcaTeamEnableRuns: {
         captureLeadInputAcceptance: () => noteLeadInputSent,
