@@ -69,6 +69,16 @@ test('handover fences account migrations and retains Host ownership after shutdo
   restarted.release();
 });
 
+test('an account migration fence denies both writers even when the ledger is missing', async t => {
+  const { proof, profile, drizzle, dbPath, manifest } = fixture(t);
+  prepareMigrationRuntimeManifest(dbPath, drizzle, 0, true);
+  const fenced = readFileSync(manifest);
+  assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
+  await assert.rejects(admitHostProfile(profile, drizzle), { code: 'HANDOVER_UNVERIFIED' });
+  await assert.rejects(admitHostProfile(profile, drizzle, proof), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(readFileSync(manifest), fenced);
+});
+
 test('a failed retirement check blocks cutover, and an interrupted fence requires explicit retry', async t => {
   const { proof, profile, drizzle, manifest } = fixture(t);
   const before = readFileSync(manifest);

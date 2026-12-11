@@ -1,6 +1,8 @@
-import { closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+
+export const WRITER_ADMISSION_LEDGER_FILE = 'writer-admission.sqlite';
 
 const guidance = {
   WRITER_UPGRADE_REQUIRED: '请升级 Cindy 后重新启动。',
@@ -39,7 +41,7 @@ function openLedger(profile: string) {
   try {
     mkdirSync(profile, { recursive: true, mode: 0o700 });
     const root = realpathSync(profile);
-    const file = join(root, 'writer-admission.sqlite');
+    const file = join(root, WRITER_ADMISSION_LEDGER_FILE);
     try { closeSync(openSync(file, 'wx', 0o600)); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     const identity = lstatSync(file, { bigint: true });
@@ -68,6 +70,16 @@ function readLedger(db: DatabaseSync, profile: string) {
   return state;
 }
 
+function assertUnfencedProfile(root: string, code: 'HOST_PROFILE_ADOPTED' | 'HANDOVER_UNVERIFIED'): void {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!/^cindy-.+\.db\.migration-runtime\.json$/.test(entry.name)) continue;
+    if (!entry.isFile()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    const { version } = JSON.parse(readFileSync(join(root, entry.name), 'utf8'));
+    if (version === 2) throw new AdmissionError(code);
+    if (version !== 1) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+}
+
 function fail(error: unknown): never {
   if (error instanceof AdmissionError) throw error;
   const code = (error as { errcode?: number } | null)?.errcode;
@@ -94,6 +106,7 @@ export function enterLegacyWriter(profile: string): Pick<AdmissionLease, 'releas
   try {
     db.exec('BEGIN');
     if (readLedger(db, root)) throw new AdmissionError('HOST_PROFILE_ADOPTED');
+    assertUnfencedProfile(root, 'HOST_PROFILE_ADOPTED');
     return lease(root, db);
   } catch (error) {
     db.close();
@@ -105,11 +118,15 @@ export async function acquireHostAdmission(profile: string, gate: HandoverGate, 
   const { db, root, checkIdentity } = openLedger(profile);
   try {
     db.exec('BEGIN');
-    if (!readLedger(db, root) && !firstHandover) return { admission: null, release: lease(root, db).release };
+    if (!firstHandover && !readLedger(db, root)) {
+      assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
+      return { admission: null, release: lease(root, db).release };
+    }
     db.exec('ROLLBACK');
     db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE');
     const state = readLedger(db, root);
     if (state === 'pending' && !firstHandover) throw new AdmissionError('HANDOVER_UNVERIFIED');
+    if (!state) assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
     await gate.verifyRetirement(root);
     checkIdentity();
     if (!state) {
