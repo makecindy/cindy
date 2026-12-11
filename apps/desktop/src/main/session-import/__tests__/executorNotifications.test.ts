@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   sources: new Map<string, SourceSession>(),
   visible: new Set<string>(),
   visibleAtNotification: [] as Array<{ sessionId: string; visible: string[] }>,
+  checkDirectory: vi.fn<() => Promise<boolean | null>>(),
   send: vi.fn(),
   tap: vi.fn(),
   read: vi.fn<(source: SourceSession) => AsyncIterable<NormalizedMessage>>(),
@@ -20,6 +21,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
+vi.mock('../checkImportDirectory.js', () => ({ checkImportDirectory: h.checkDirectory }));
 vi.mock('node:fs', () => ({ default: { mkdirSync: vi.fn() }, promises: { stat: async () => null } }));
 vi.mock('../../utils/atomicWriteFile.js', () => ({ atomicWriteFileSync: vi.fn(), readAtomicFileSync: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
@@ -100,6 +102,7 @@ beforeEach(() => {
   h.owner = 'owner-a'; h.epoch++;
   h.sources.clear(); h.visible.clear();
   h.visibleAtNotification.length = 0;
+  h.checkDirectory.mockReset().mockResolvedValue(false);
   h.send.mockReset(); h.tap.mockReset();
   h.read.mockReset().mockImplementation(async function* () {
     yield { key: 'one', role: 'user', content: 'hello', createdAt: 1 };
@@ -119,11 +122,21 @@ describe('import completion notifications without an import page', () => {
     const job = await startImport([source('ready'), source('needs-folder', true)]);
     await done.promise;
     expect(job.items.map((item) => item.status)).toEqual(['ready', 'action']);
+    expect(job.items[1]?.issue).toBe('missing-dir');
     expect(h.visible.size).toBe(2);
     expect(notifications()).toHaveLength(1);
     expect(h.visibleAtNotification).toEqual([{ sessionId: notifications()[0]![1].sessionId, visible: [...h.visible] }]);
     expect(h.visible.has(h.visibleAtNotification[0]!.sessionId)).toBe(true);
     expect(h.tap.mock.calls).toEqual(notifications());
+  });
+
+  it('keeps manually imported history accessible when its directory cannot be confirmed', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    h.checkDirectory.mockResolvedValue(null);
+    const job = await startImport([source('unreachable', true)]);
+    await done.promise;
+    expect(job.items[0]).toMatchObject({ status: 'action', issue: 'directory-unconfirmed', messagesWritten: 1 });
+    expect(h.visible.size).toBe(1);
   });
 
   it('still notifies for successful tasks when the rest of the batch is cancelled', async () => {

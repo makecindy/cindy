@@ -1285,6 +1285,7 @@
     "emptyDescription": "Cindy bisa mengimpor tugas dari alat berikut. Setelah memakai salah satunya, kembali dan pindai lagi.",
     "noMatch": "Tidak ada tugas yang cocok",
     "dialogue": "Obrolan",
+    "folderUnconfirmed": "Status folder belum dikonfirmasi",
     "folderMissing": "Folder asli sudah tidak ada",
     "groupTasks_one": "{{count}} tugas",
     "groupTasks_other": "{{count}} tugas",
