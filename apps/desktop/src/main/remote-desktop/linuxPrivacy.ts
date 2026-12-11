@@ -163,16 +163,19 @@ export class LinuxPrivacyScreen {
         if (!hadToken && token && token === this.token && !this.persistent) this.stop();
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
-      clearTimeout(this.timer);
-      const state = await this.native.call({ op: 'away', token });
-      if (token !== this.token || !['active', 'locking', 'locked'].includes(state)) {
+      try {
+        const state = await this.native.call({ op: 'away', token });
+        if (token !== this.token || !['active', 'locking', 'locked'].includes(state))
+          throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        this.generation++;
+        this.persistent = true;
+        this.keepAwake(true);
+        clearTimeout(this.timer);
+        this.schedule(this.generation, () => true);
+      } catch (error) {
         if (!hadToken && token === this.token && !this.persistent) this.stop();
-        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        throw error;
       }
-      this.generation++;
-      this.persistent = true;
-      this.keepAwake(true);
-      this.schedule(this.generation, () => true);
     })();
     this.covering = pending;
     try {

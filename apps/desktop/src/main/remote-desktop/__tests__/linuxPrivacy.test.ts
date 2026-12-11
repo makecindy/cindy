@@ -386,4 +386,29 @@ it('waits for a starting Linux away cover before locking on disable and cleans u
   await expect(failing.owner.coverOnExit(() => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
   expect(failing.owner.active).toBe(false);
   expect(failing.call.mock.calls.some(([request]) => request.op === 'stop')).toBe(true);
+
+  const rejecting = fixture();
+  const rejectBase = rejecting.call.getMockImplementation()!;
+  rejecting.call.mockImplementation(async (request) => {
+    if (request.op === 'away') throw new Error('HYPRCTL_TIMEOUT');
+    return rejectBase(request);
+  });
+  await expect(rejecting.owner.coverOnExit(() => true)).rejects.toThrow('HYPRCTL_TIMEOUT');
+  expect(rejecting.owner.active).toBe(false);
+  expect(rejecting.call.mock.calls.some(([request]) => request.op === 'stop')).toBe(true);
+
+  const existing = fixture();
+  await existing.owner.set(true, () => true);
+  const existingBase = existing.call.getMockImplementation()!;
+  existing.call.mockImplementation(async (request) => {
+    if (request.op === 'away') throw new Error('HYPRCTL_TIMEOUT');
+    return existingBase(request);
+  });
+  await expect(existing.owner.coverOnExit(() => true)).rejects.toThrow('HYPRCTL_TIMEOUT');
+  expect(existing.owner.active).toBe(true);
+  const pingsBefore = existing.call.mock.calls.filter(([request]) => request.op === 'ping').length;
+  await vi.advanceTimersByTimeAsync(250);
+  expect(existing.call.mock.calls.filter(([request]) => request.op === 'ping').length).toBeGreaterThan(pingsBefore);
+  existing.owner.stopSession();
+  expect(existing.owner.active).toBe(false);
 });
