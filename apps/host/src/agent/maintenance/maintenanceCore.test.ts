@@ -250,6 +250,49 @@ test('a cloud release checks the request lease after token lookup before sending
   assert.deepEqual(requests, ['DELETE /api/v1/account/endpoints/whk_endpoint']);
 });
 
+for (const lease of ['request', 'receiver'] as const) {
+  test(`a cloud release rechecks the ${lease} lease at dispatch after proxy resolution`, async context => {
+    const { options, controls } = fixture(context);
+    const resolvingProxy = Promise.withResolvers<void>();
+    const proxyResolved = Promise.withResolvers<void>();
+    const dispatch = context.mock.fn(async () => new Response(null, { status: 204 }));
+    let requestCurrent = true;
+    let url = '';
+    const service = assembleWorktreeAutomation({
+      ...options,
+      admission: { withLease: (_, work) => work({ assertCurrent() {
+        if (!requestCurrent) throw new Error('retired lease');
+      } }) },
+      webhooks: { ...options.webhooks, options: { remote: {
+        baseUrl: () => url, isSignedIn: () => true, logger: {},
+        getAccessToken: async () => 'fixture',
+        refreshAccessToken: async () => false, socketOptions: async () => ({}),
+        fetch: async (_input, _init, beforeDispatch) => {
+          resolvingProxy.resolve();
+          await proxyResolved.promise;
+          beforeDispatch?.();
+          return dispatch();
+        },
+      } } },
+    });
+    context.after(() => service.stopWebhookReceiver());
+    await service.startWebhookReceiver();
+    url = 'http://127.0.0.1:1';
+    const pending = service.operations['maker:schedule:webhook-release']('whk_endpoint');
+    await resolvingProxy.promise;
+    if (lease === 'request') requestCurrent = false;
+    else controls.current = false;
+    proxyResolved.resolve();
+    await assert.rejects(pending, /retired lease/);
+    assert.equal(dispatch.mock.callCount(), 0);
+
+    requestCurrent = true;
+    controls.current = true;
+    await service.operations['maker:schedule:webhook-release']('whk_endpoint');
+    assert.equal(dispatch.mock.callCount(), 1);
+  });
+}
+
 test('webhook reconciliation retries with the receiver lease after the management request lease ends', { timeout: 5_000 }, async t => {
   const { options } = fixture(t);
   let requestCurrent = true;

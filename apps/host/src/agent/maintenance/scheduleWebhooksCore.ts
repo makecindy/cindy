@@ -14,9 +14,9 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
   lifetime: AdmissionLease;
 }) {
   const active = new AsyncLocalStorage<AdmissionLease>();
-  const assertLifetimeAndOperation = () => {
+  const assertLifetimeAndOperation = (operation: AdmissionLease | null = active.getStore() ?? null) => {
     resources.lifetime.assertCurrent();
-    active.getStore()?.assertCurrent();
+    operation?.assertCurrent();
   };
   const remote = resources.options.remote;
   let receiver: ScheduleWebhookCore | null = null;
@@ -38,8 +38,8 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
       assertLifetimeAndOperation();
       if (receiver) return;
       let starting: AdmissionLease | undefined = lease;
-      const assertCurrent = () => {
-        assertLifetimeAndOperation();
+      const assertCurrent = (operation?: AdmissionLease | null) => {
+        assertLifetimeAndOperation(operation);
         starting?.assertCurrent();
       };
       const isAdmitted = () => {
@@ -66,7 +66,14 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
           runInReceiverContext: work => active.exit(work),
           getAccessToken: () => { assertCurrent(); return remote.getAccessToken(); },
           refreshAccessToken: () => { assertCurrent(); return remote.refreshAccessToken(); },
-          fetch: (...args) => { assertCurrent(); return remote.fetch(...args); },
+          fetch: (input, init, beforeDispatch) => {
+            const operation = active.getStore() ?? null;
+            assertCurrent(operation);
+            return remote.fetch(input, init, () => {
+              assertCurrent(operation);
+              beforeDispatch?.();
+            });
+          },
         },
       });
       try {
