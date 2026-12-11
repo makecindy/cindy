@@ -531,11 +531,23 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const filtered = pendingRemovedIds?.size || cancelledAddIds?.size
       ? record.attachments.filter((att) => !pendingRemovedIds?.has(att.id) && !cancelledAddIds?.has(att.id))
       : record.attachments;
-    const attachments = filtered.map((att) => toAttachedFile(att, remoteDeviceId));
+    const hostAttachments = filtered.map((att) => toAttachedFile(att, remoteDeviceId));
+    const previouslySynced = syncedAttachmentIdsByKey.get(key);
+    const hostAttachmentIds = new Set(hostAttachments.map((att) => att.id));
+    const removedLastAttachment = op === 'removeAttachment' &&
+      record.text.trim().length === 0 && hostAttachments.length === 0;
+    const pendingLocalAttachments = removedLastAttachment
+      ? []
+      : adapter.getDraftSnapshot(localKey).attachments.filter((att) =>
+          !previouslySynced?.has(att.id) &&
+          !hostAttachmentIds.has(att.id) &&
+          !pendingRemovedIds?.has(att.id) &&
+          !cancelledAddIds?.has(att.id));
+    const attachments = [...hostAttachments, ...pendingLocalAttachments];
     const targetKind: DraftSyncTarget['kind'] = remoteDeviceId ? 'remote' : 'local';
     syncedAttachmentIdsByKey.set(
       key,
-      new Map(attachments.map((att) => [att.id, attachmentSignature(att, targetKind)])),
+      new Map(hostAttachments.map((att) => [att.id, attachmentSignature(att, targetKind)])),
     );
 
     const update: Parameters<DraftSyncAdapter['applySyncedState']>[1] = {
