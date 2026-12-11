@@ -34,6 +34,7 @@ import {
 } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
+import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
 import {
   attachStartupRecoveryRemainingMs,
   clearStartupRecoveryRemainingMs,
@@ -56,7 +57,16 @@ import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
+import {
+  ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+  ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  PROVIDER_SAFETY_REFUSAL_REASON,
+  isProviderSafetyRefusalError,
+  isSafetyRefusalStopReason,
+  parseAgentErrorCode,
+  redactSensitiveText,
+  requiresAgentErrorConfigurationChange,
+} from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -132,8 +142,16 @@ import {
   updateQueuedMessageText,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
-import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, canContinueFailedTurn, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
+import {
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+  INTERRUPTED_TOOL_RESULT_GUIDANCE,
+  REMOTE_RUN_ENDED_REASON,
+  canContinueFailedTurn,
+  isRemoteExecBackgroundWakeupClientId,
+  isRemoteRunEndedContinuationPrompt,
+  isSyntheticTriggerText,
+} from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type {
   AgentInputTailRecovery,
@@ -282,6 +300,7 @@ export interface AgentInputSendOpts {
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
   readonly [AUTO_REVIEW_USER_INTENT]?: string;
@@ -974,6 +993,17 @@ interface SteerOptions {
   controlInput?: { fromQueue: boolean };
 }
 
+function isSafetyRefusalTurnFailure(
+  message: string | null | undefined,
+  signals?: Omit<InterruptedTurnErrorSignals, 'message'> & { stopReason?: string },
+): boolean {
+  return isSafetyRefusalStopReason(signals?.stopReason)
+    || signals?.sdkError === 'content_filter'
+    || signals?.codexErrorInfo === 'cyberPolicy'
+    || signals?.codexErrorInfo === 'misalignmentPolicyViolation'
+    || isProviderSafetyRefusalError(message ?? '', signals?.reason);
+}
+
 function isNoActiveTurnError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /\[NO_ACTIVE_TURN\]|no active .*turn|has no active turn/i.test(msg);
@@ -1326,6 +1356,8 @@ export class AgentInputCoordinator {
   private readonly lastQueueSnapshotJson = new Map<string, string>();
   private readonly pendingAutoResumeRecoveries = new Map<string, PendingAutoResumeRecovery>();
   private readonly reconnectRecoveries = new WeakMap<NonNullable<AgentInputRecovery>, ReconnectHandoff | 'accepted'>();
+  private readonly safetyRefusalRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
+  private readonly safetyRefusalRetryMeta = new WeakMap<AgentInputQueuedMessage, { retryClientId?: string; refusedTurnClientId?: string }>();
   private readonly manualRetryClaims = new WeakMap<Extract<AgentInputRecovery, { kind: 'active-turn' }>, number>();
   private readonly byokManualRetryRecoveries = new WeakMap<AgentInputQueuedMessage, Extract<AgentInputRecovery, { kind: 'active-turn' }>>();
   private readonly autoResumeDispatchAttempts = new Map<string, number>();
@@ -2175,6 +2207,7 @@ export class AgentInputCoordinator {
       sendAtMs?: number;
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
+      deferDrain?: boolean;
       onDuplicate?: () => void;
       beforeNewInput?: () => void;
       [startupInterruptedContinuation]?: true;
@@ -2302,10 +2335,15 @@ export class AgentInputCoordinator {
       } else this.touchUserSend(sessionId, opts?.sendAtMs);
     }
     if (this.getDrainableHead(sessionId, state) === item) {
-      if (!automaticOrigin && !uiContinuation && item.silent !== true) {
-        this.deps.previewQueuedUserTurn?.(sessionId, item);
+      if (opts?.deferDrain === true) {
+        this.emit(sessionId);
+        this.scheduleDrain(sessionId, 'enqueue-deferred');
+      } else {
+        if (!automaticOrigin && !uiContinuation && item.silent !== true) {
+          this.deps.previewQueuedUserTurn?.(sessionId, item);
+        }
+        void this.drain(sessionId, 'enqueue-immediate');
       }
-      void this.drain(sessionId, 'enqueue-immediate');
     } else {
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'enqueue');
@@ -3750,10 +3788,15 @@ export class AgentInputCoordinator {
         + ' Some tools may already have executed on the task computer without their results reaching you.'
         + ' Check the current files, processes and external state before continuing; do not repeat side effects.';
     }
+    const isSafetyRefusalRetry =
+      this.safetyRefusalRecoveries.has(recovery)
+      || (!automatic && isProviderSafetyRefusalError(state.error ?? '', state.errorReason));
     let recoveryCheckpoint: RecoveryCheckpoint | undefined;
     if (recovery.kind === 'active-turn') {
       let hasProgress = false;
-      if (this.deps.hasAssistantProgressAfter) {
+      if (isSafetyRefusalRetry) {
+        progressKnown = true;
+      } else if (this.deps.hasAssistantProgressAfter) {
         try {
           hasProgress = await this.deps.hasAssistantProgressAfter(sessionId, recovery.item.clientId);
           progressKnown = true;
@@ -3776,7 +3819,7 @@ export class AgentInputCoordinator {
       } else if (continuationOnly) {
         progressKnown = true;
       }
-      if (hasProgress || continuationOnly) {
+      if (!isSafetyRefusalRetry && (hasProgress || continuationOnly)) {
         if (hasProgress && this.deps.getRecoveryContextSnapshot) {
           try {
             const snapshot = await this.deps.getRecoveryContextSnapshot(
@@ -3951,6 +3994,9 @@ export class AgentInputCoordinator {
       } else if (usageWait?.recoveryOwner !== 'provider-group') {
         this.ownerManualCompanionFailoverItems.delete(head);
       }
+      if (isSafetyRefusalRetry) {
+        this.safetyRefusalRetryMeta.set(head, deriveSafetyRefusalRetryIds(head));
+      }
       if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.add(head);
     }
     if (waitingQueueHead && networkWait?.remoteRun) {
@@ -4045,6 +4091,9 @@ export class AgentInputCoordinator {
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
+      if (isSafetyRefusalRetry) {
+        this.safetyRefusalRetryMeta.set(item, deriveSafetyRefusalRetryIds(item, recovery.item.clientId));
+      }
       state.pendingQueue.unshift(item, ...replayFollowers);
       for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);
       this.deps.onUiRetry?.(
@@ -4087,6 +4136,7 @@ export class AgentInputCoordinator {
     const head = state.pendingQueue[0];
     if (head) {
       this.queuedRemoteCompatRefusals.delete(head);
+      this.safetyRefusalRetryMeta.delete(head);
     }
     this.revokeOwnerManualCompanionFailover(state);
     if (state.autoResumePending) this.deps.onUserEnqueue?.(sessionId);
@@ -5069,6 +5119,9 @@ export class AgentInputCoordinator {
         state.error = message ?? state.error;
         setErrorProjectionSignals(state, signals);
         this.setActiveTurnRecovery(state, directGroupOnlyItem);
+        if (state.recovery && isSafetyRefusalTurnFailure(message, signals)) {
+          this.safetyRefusalRecoveries.add(state.recovery);
+        }
         if (this.tryHoldTurnForSleep(sessionId, state, directGroupOnlyItem, message, signals)) return;
         this.holdForProviderGroupSwitch(sessionId, state, directGroupOnlyItem, message, signals);
         if (state.providerGroupSwitchHold) {
@@ -5110,6 +5163,9 @@ export class AgentInputCoordinator {
           this.terminalRecoveryOwners.set(state.recovery, {
             instanceId: meta.sessionInstanceId, generation: meta.sessionTurnGeneration,
           });
+        }
+        if (state.recovery && isSafetyRefusalTurnFailure(message, signals)) {
+          this.safetyRefusalRecoveries.add(state.recovery);
         }
         if (outcome === 'dropped-scheduler') {
           state.error = message ?? state.error;
@@ -6492,8 +6548,11 @@ export class AgentInputCoordinator {
         : head;
       const recoveryNote = this.reconnectRecoveryNotes.get(head);
       const queueNote = this.describeQueueBehindDispatch(sessionId, noteHead);
-      const withQueueNotes = (message: AgentInputMakerMessage) => appendNoteToMakerUserMessage(
-        appendNoteToMakerUserMessage(message, recoveryNote), queueNote);
+      const appExitGuidance = head.text === CONTINUE_AFTER_APP_EXIT_PROMPT ? INTERRUPTED_TOOL_RESULT_GUIDANCE : undefined;
+      const withQueueNotes = (message: AgentInputMakerMessage) => {
+        const withAppExitGuidance = appendNoteToMakerUserMessage(message, appExitGuidance);
+        return appendNoteToMakerUserMessage(appendNoteToMakerUserMessage(withAppExitGuidance, recoveryNote), queueNote);
+      };
       const wireUserMessage = withQueueNotes(combinedMessage);
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';
@@ -6612,6 +6671,7 @@ export class AgentInputCoordinator {
       };
       const acpRetryGeneration = this.localAcpRetryGenerations.get(head);
       this.localAcpRetryGenerations.delete(head);
+      const safetyRebuildMeta = this.safetyRefusalRetryMeta.get(head);
       const opts = head.createOpts;
       const localCodexProviderId = opts?.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId
         ? opts.providerId : null;
@@ -6658,6 +6718,7 @@ export class AgentInputCoordinator {
           }
         } } : {}),
         ...(head.supersedesUserClientId ? { retryUserClientId: head.supersedesUserClientId } : {}),
+        ...(safetyRebuildMeta ? { cleanSafetyRebuild: safetyRebuildMeta } : {}),
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [HOST_WAKE_ROUTE]: items.length === 1 ? hostWakeRouteOf(head) : undefined,
         [ASYNC_QUESTION_ANSWER]: head.clientId.startsWith('question-reply:') ? true : undefined,
@@ -6742,7 +6803,10 @@ export class AgentInputCoordinator {
         );
         return;
       }
-      for (const item of items) this.orcaBatchDispatch.delete(item);
+      for (const item of items) {
+        this.orcaBatchDispatch.delete(item);
+        this.safetyRefusalRetryMeta.delete(item);
+      }
       this.markActiveTurnDispatched(sessionId, active);
       if (journalBatch) this.maybePersistQueueSnapshot(sessionId);
       const dispatchedState = this.getState(sessionId);
@@ -8316,6 +8380,7 @@ export class AgentInputCoordinator {
   }
 
   private discardAutoResumeBeforeDispatch(sessionId: string, item: AgentInputQueuedMessage): void {
+    this.safetyRefusalRetryMeta.delete(item);
     this.autoResumeDispatchAttempts.delete(item.clientId);
     this.deps.onDiscardedQueuedMessage?.(sessionId, item);
     this.discardReplayFollowers(sessionId, item);
@@ -9002,7 +9067,7 @@ export class AgentInputCoordinator {
       return null;
     }
     const reason = active.item.sharedTaskAuthor ? 'inbound-shared-turn'
-      : active.item.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT) ? 'continuation-already-used'
+      : isRemoteRunEndedContinuationPrompt(active.item.text) ? 'continuation-already-used'
         : state?.pendingQueue.some(item => !isAutomaticOriginItem(item) && !item.originalSyntheticTrigger) ? 'pending-user-input'
           : undefined;
     if (reason) {
@@ -9229,7 +9294,7 @@ export class AgentInputCoordinator {
     signals?: Omit<NetworkRecoveryErrorSignals, 'message'>,
   ): boolean {
     if (signals?.reason !== REMOTE_RUN_ENDED_REASON || this.isExecutionPaused(sessionId)
-        || item.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT)) return false;
+        || isRemoteRunEndedContinuationPrompt(item.text)) return false;
     state.error = message ?? state.error ?? signals.reason;
     this.notifyNetworkRecoverableError(sessionId, item, message, signals);
     if (!isNetworkRecoveryCandidateCurrent(state)) return false;
@@ -9448,6 +9513,9 @@ export class AgentInputCoordinator {
     const item = recovery?.kind === 'active-turn' ? recovery.item
       : recovery?.kind === 'queue-head' ? state.pendingQueue.find(queued => queued.clientId === recovery.clientId) : null;
     if (!item) return false;
+    if (recovery && isSafetyRefusalTurnFailure(signals.message, signals)) {
+      this.safetyRefusalRecoveries.add(recovery);
+    }
     const takeover = this.notifyResumableTurnError(sessionId, item, signals.message, signals, false);
     if (!takeover) return false;
     state.autoResumePending = takeover;
@@ -9770,7 +9838,15 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
-  discardRemoteReadRecovery(sessionId: string, token: number, completed: boolean): void {
+  restoreStoppedRemoteReadError(sessionId: string, generation: number, error: string): void {
+    const state = this.getState(sessionId);
+    if (state.generation !== generation || state.lastUserActionAt !== null || state.error || state.recovery
+      || state.pendingQueue.length || this.isDispatchBoundaryBusy(sessionId, state)) return;
+    state.error = error;
+    this.emit(sessionId);
+  }
+
+  discardRemoteReadRecovery(sessionId: string, token: number, completedOrError: boolean | string): void {
     const state = this.getState(sessionId);
     if (!isNetworkRecoveryCandidateCurrent(state, token)) return;
     if (state.recovery?.kind === 'queue-head' && state.pendingQueue[0]?.clientId === state.recovery.clientId) {
@@ -9779,7 +9855,8 @@ export class AgentInputCoordinator {
     }
     state.recovery = null;
     state.networkRecoveryWait = null;
-    if (completed) state.error = null;
+    if (typeof completedOrError === 'string') state.error = completedOrError;
+    else if (completedOrError) state.error = null;
     this.emit(sessionId);
   }
 
@@ -9996,6 +10073,7 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(state);
       state.errorInstanceId = errorInstanceId;
       if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
+      else if (state.recovery && this.safetyRefusalRecoveries.has(state.recovery)) state.errorReason = PROVIDER_SAFETY_REFUSAL_REASON;
     }
     const canBindPersistId = Boolean(
       persistId &&
@@ -10364,6 +10442,9 @@ export class AgentInputCoordinator {
           scheduledRestart,
         persistedFailure: true,
       });
+      if (state.recovery && isSafetyRefusalTurnFailure(terminalEvent.message, terminalEvent.signals)) {
+        this.safetyRefusalRecoveries.add(state.recovery);
+      }
       if (outcome === 'dropped-scheduler') {
         state.error = terminalEvent.message ?? state.error;
         if (deferredPersistSuppressed) {

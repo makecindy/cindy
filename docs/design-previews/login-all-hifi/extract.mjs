@@ -470,7 +470,7 @@ const desk = await (async () => {
   /* 品牌位图资产(逐字节拷贝;hero-mask.svg 是 alpha mask 资产) */
   const ASSETS = 'apps/desktop/src/renderer/assets/login';
   const assets = {
-    hero: assetLeaf(`${ASSETS}/hero.png`, 'desk-hero.png'),
+    hero: assetLeaf(`${ASSETS}/hero.webp`, 'desk-hero.webp'),
     heroMask: assetLeaf(`${ASSETS}/hero-mask.svg`, 'desk-hero-mask.svg', { dims: false }),
     sloganLight: assetLeaf(`${ASSETS}/slogan.png`, 'desk-slogan-light.png'),
     sloganDark: assetLeaf(`${ASSETS}/slogan-dark.png`, 'desk-slogan-dark.png'),
