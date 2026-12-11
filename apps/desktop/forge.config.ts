@@ -353,23 +353,26 @@ function findMtExe(): string {
     'C:\\Program Files (x86)\\Windows Kits\\10\\bin',
     'C:\\Program Files\\Windows Kits\\10\\bin',
   ];
-  for (const base of candidates) {
-    if (!fs.existsSync(base)) continue;
-    const versions = fs
-      .readdirSync(base)
-      .filter((d) => /^10\.\d+\.\d+\.\d+$/.test(d))
-      .sort()
-      .reverse();
-    for (const v of versions) {
-      const mt = path.join(base, v, 'x64', 'mt.exe');
-      if (fs.existsSync(mt)) return mt;
+  const sdkArches = process.arch === 'arm64' ? ['arm64', 'x64'] : ['x64'];
+  for (const sdkArch of sdkArches) {
+    for (const base of candidates) {
+      if (!fs.existsSync(base)) continue;
+      const versions = fs
+        .readdirSync(base)
+        .filter((d) => /^10\.\d+\.\d+\.\d+$/.test(d))
+        .sort()
+        .reverse();
+      for (const v of versions) {
+        const mt = path.join(base, v, sdkArch, 'mt.exe');
+        if (fs.existsSync(mt)) return mt;
+      }
+      const flat = path.join(base, sdkArch, 'mt.exe');
+      if (fs.existsSync(flat)) return flat;
     }
-    const flat = path.join(base, 'x64', 'mt.exe');
-    if (fs.existsSync(flat)) return flat;
   }
   throw new Error(
     '[forge] mt.exe not found. Install Windows 10/11 SDK and ensure ' +
-      '"C:\\Program Files (x86)\\Windows Kits\\10\\bin\\<ver>\\x64\\mt.exe" exists.',
+      `"C:\\Program Files (x86)\\Windows Kits\\10\\bin\\<ver>\\${sdkArches.join('|')}\\mt.exe" exists.`,
   );
 }
 
@@ -1062,37 +1065,42 @@ function buildWindowsTaskbarAddon(platform: ForgePlatform, arch: ForgeArch): voi
     arch === 'arm64' ? 'aarch64-pc-windows-msvc' : arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
   if (!target) throw new Error(`[forge] Unsupported Windows taskbar architecture: ${arch}`);
   const source = path.join(__dirname, 'native', 'windows-taskbar');
-  const build = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-taskbar-build-'));
-  try {
-    const userCargo = path.join(os.homedir(), '.cargo', 'bin', 'cargo.exe');
-    const result = spawnSync(
-      fs.existsSync(userCargo) ? userCargo : 'cargo',
-      [
-        'build',
-        '--release',
-        '--locked',
-        '--target',
-        target,
-        '--manifest-path',
-        path.join(source, 'Cargo.toml'),
-        '--target-dir',
-        build,
-      ],
-      { stdio: 'inherit', windowsHide: true },
+  const targetDir = process.env.CARGO_TARGET_DIR
+    ? path.resolve(process.env.CARGO_TARGET_DIR)
+    : path.join(source, 'target');
+  const cargoCandidates = [
+    process.env.CARGO,
+    process.env.USERPROFILE
+      ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
+      : undefined,
+    path.join(os.homedir(), '.cargo', 'bin', 'cargo.exe'),
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  const cargo = cargoCandidates.find((candidate) => fs.existsSync(candidate)) ?? 'cargo';
+  const result = spawnSync(
+    cargo,
+    [
+      'build',
+      '--release',
+      '--locked',
+      '--target',
+      target,
+      '--manifest-path',
+      path.join(source, 'Cargo.toml'),
+      '--target-dir',
+      targetDir,
+    ],
+    { stdio: 'inherit', windowsHide: true },
+  );
+  if (result.error || result.status !== 0)
+    throw new Error(
+      `[forge] Windows taskbar build failed: ${result.error?.message ?? result.status}`,
     );
-    if (result.error || result.status !== 0)
-      throw new Error(
-        `[forge] Windows taskbar build failed: ${result.error?.message ?? result.status}`,
-      );
-    const dest = path.join(__dirname, 'resources', 'tools', 'windows-taskbar');
-    fs.mkdirSync(dest, { recursive: true });
-    fs.copyFileSync(
-      path.join(build, target, 'release', 'cindy_windows_taskbar.dll'),
-      path.join(dest, 'cindy-windows-taskbar.node'),
-    );
-  } finally {
-    fs.rmSync(build, { recursive: true, force: true });
-  }
+  const dest = path.join(__dirname, 'resources', 'tools', 'windows-taskbar');
+  fs.mkdirSync(dest, { recursive: true });
+  fs.copyFileSync(
+    path.join(targetDir, target, 'release', 'cindy_windows_taskbar.dll'),
+    path.join(dest, 'cindy-windows-taskbar.node'),
+  );
 }
 
 const AGENT_NET_NATIVE_TARGETS: Record<string, string> = {
@@ -1409,8 +1417,22 @@ function buildMacVoiceInputModifierShortcutListener(
   );
 }
 
-function buildWindowsVoiceInputFunctionKeyListener(targetPlatform: string): void {
+function buildWindowsVoiceInputFunctionKeyListener(
+  targetPlatform: string,
+  targetArch: string,
+): void {
   if (process.platform !== 'win32' || targetPlatform !== 'win32') return;
+  const target =
+    targetArch === 'arm64'
+      ? 'aarch64-pc-windows-msvc'
+      : targetArch === 'x64'
+        ? 'x86_64-pc-windows-msvc'
+        : null;
+  if (!target) {
+    throw new Error(
+      `[forge] Unsupported Windows voice input function key listener architecture: ${targetArch}`,
+    );
+  }
   const sourceRoot = path.join(__dirname, 'native', 'voice-input', 'windows-function-key-listener');
   const manifest = path.join(sourceRoot, 'Cargo.toml');
   if (!fs.existsSync(manifest)) {
@@ -1418,13 +1440,35 @@ function buildWindowsVoiceInputFunctionKeyListener(targetPlatform: string): void
       `[forge] Windows voice input function key listener source missing at ${manifest}`,
     );
   }
-  const cargoBin = process.env.USERPROFILE
-    ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
-    : 'cargo';
-  const cargo = fs.existsSync(cargoBin) ? cargoBin : 'cargo';
-  const result = spawnSync(cargo, ['build', '--release', '--manifest-path', manifest], {
-    stdio: 'inherit',
-  });
+  const cargoCandidates = [
+    process.env.CARGO,
+    process.env.USERPROFILE
+      ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
+      : undefined,
+    path.join(os.homedir(), '.cargo', 'bin', 'cargo.exe'),
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  const cargo = cargoCandidates.find((candidate) => fs.existsSync(candidate)) ?? 'cargo';
+  const targetDir = process.env.CARGO_TARGET_DIR
+    ? path.resolve(process.env.CARGO_TARGET_DIR)
+    : path.join(sourceRoot, 'target');
+  const result = spawnSync(
+    cargo,
+    [
+      'build',
+      '--release',
+      '--locked',
+      '--target',
+      target,
+      '--manifest-path',
+      manifest,
+      '--target-dir',
+      targetDir,
+    ],
+    {
+      stdio: 'inherit',
+      windowsHide: true,
+    },
+  );
   if (result.error) {
     throw new Error(
       `[forge] failed to invoke cargo (${cargo}) for Windows function key listener: ${result.error.message}`,
@@ -1436,8 +1480,8 @@ function buildWindowsVoiceInputFunctionKeyListener(targetPlatform: string): void
     );
   }
   const builtExe = path.join(
-    sourceRoot,
-    'target',
+    targetDir,
+    target,
     'release',
     'cindy-windows-function-key-listener.exe',
   );
@@ -1452,7 +1496,7 @@ function buildWindowsVoiceInputFunctionKeyListener(targetPlatform: string): void
   fs.copyFileSync(builtExe, dest);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
-    `[forge:prePackage] Windows voice input function key listener -> ${dest} (${sizeMb} MB)`,
+    `[forge:prePackage] Windows voice input function key listener (${target}) -> ${dest} (${sizeMb} MB)`,
   );
 }
 
@@ -1809,7 +1853,7 @@ const config: ForgeConfig = {
       }
       stageRipgrep(targetPlatform, targetArch);
       stageAndroidPlatformTools(targetPlatform, targetArch);
-      buildWindowsVoiceInputFunctionKeyListener(targetPlatform);
+      buildWindowsVoiceInputFunctionKeyListener(targetPlatform, targetArch);
       buildMacVoiceInputTextInsertionHelper(platform, arch);
       buildMacXboxGamepadHelper(platform, arch);
       buildWindowsGamepadHelper(platform, arch);

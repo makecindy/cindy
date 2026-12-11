@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { sqliteVecLipoArgs, unpackVerifiedHostPackages } from '../scripts/host-package-ci.ts';
+import {
+  assertWindowsPeBinary,
+  isSupportedHostPackageTarget,
+  sqliteVecLipoArgs,
+  stageWindowsAtomicRenameHelper,
+  unpackVerifiedHostPackages,
+} from '../scripts/host-package-ci.ts';
 import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
 
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -71,4 +78,80 @@ test('the CI consumer rejects a mutated compatibility checksum before extraction
   await writeFile(sumFile, sums.replace(/^./, digit => digit === '0' ? '1' : '0'));
   await assert.rejects(unpack(), /SHA256SUMS does not match the archive index/);
   assert.deepEqual(await readdir(temporary), []);
+});
+
+function syntheticPe(machine: number, payload = 'pe') {
+  const buffer = Buffer.alloc(128);
+  buffer.write('MZ', 0);
+  buffer.writeUInt32LE(64, 0x3c);
+  buffer.writeUInt32LE(0x4550, 64);
+  buffer.writeUInt16LE(machine, 68);
+  buffer.write(payload, 80);
+  return buffer;
+}
+
+test('Host package target list includes win32-arm64 and validates Windows PE machine per arch', () => {
+  assert.equal(isSupportedHostPackageTarget('win32-arm64'), true);
+  assert.equal(isSupportedHostPackageTarget('win32-x64'), true);
+  assert.equal(isSupportedHostPackageTarget('linux-x64'), true);
+  assert.equal(isSupportedHostPackageTarget('darwin-arm64'), true);
+  assert.equal(isSupportedHostPackageTarget('win32-ia32'), false);
+
+  const arm64Pe = syntheticPe(0xaa64);
+  const x64Pe = syntheticPe(0x8664);
+  assertWindowsPeBinary(arm64Pe, 'arm64', 'sqlite-vec');
+  assertWindowsPeBinary(x64Pe, 'x64', 'sqlite-vec');
+  assert.throws(() => assertWindowsPeBinary(x64Pe, 'arm64', 'sqlite-vec'), /must target arm64/);
+  assert.throws(() => assertWindowsPeBinary(arm64Pe, 'x64', 'sqlite-vec'), /must target x64/);
+  assert.throws(() => assertWindowsPeBinary(Buffer.from('not-a-pe'), 'arm64', 'sqlite-vec'), /must be a PE binary/);
+});
+
+test('Windows atomic rename helper compiles once and reuses cached binary across cn and global builds', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'host-atomic-rename-cache-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'main.rs');
+  const cacheDir = path.join(root, 'cache');
+  await writeFile(source, 'fn main() {}\n');
+
+  let compileCalls = 0;
+  let version = 'rustc 1.86.0';
+  const compiledTargets: string[] = [];
+  const runStage = (region: string, arch: 'arm64' | 'x64' = 'arm64') => stageWindowsAtomicRenameHelper({
+    source,
+    destination: path.join(root, region, 'cindy-windows-atomic-rename.exe'),
+    cacheDir,
+    arch,
+    resolveRustc: () => 'fake-rustc',
+    rustcVersion: () => version,
+    compile: (_rustc, args) => {
+      compileCalls++;
+      const targetIndex = args.indexOf('--target');
+      const outputIndex = args.indexOf('-o');
+      compiledTargets.push(args[targetIndex + 1]);
+      writeFileSync(args[outputIndex + 1], syntheticPe(arch === 'arm64' ? 0xaa64 : 0x8664, `build-${compileCalls}`));
+    },
+  });
+
+  const cn = await runStage('cn', 'arm64');
+  const global = await runStage('global', 'arm64');
+  assert.equal(cn.cached, false);
+  assert.equal(global.cached, true);
+  assert.equal(compileCalls, 1);
+  assert.deepEqual(compiledTargets, ['aarch64-pc-windows-msvc']);
+  assert.deepEqual(await readFile(cn.binaryPath), await readFile(global.binaryPath));
+
+  await writeFile(path.join(cacheDir, cn.cacheKey, 'cindy-windows-atomic-rename.exe'), syntheticPe(0x8664, 'wrong-arch'));
+  const recovered = await runStage('recovered', 'arm64');
+  assert.equal(recovered.cached, false);
+  assert.equal(compileCalls, 2);
+
+  await writeFile(source, 'fn main() { let _ = 1; }\n');
+  const afterSourceChange = await runStage('after-source', 'arm64');
+  assert.equal(afterSourceChange.cached, false);
+  assert.equal(compileCalls, 3);
+
+  version = 'rustc 1.87.0';
+  const afterToolchainChange = await runStage('after-rustc', 'arm64');
+  assert.equal(afterToolchainChange.cached, false);
+  assert.equal(compileCalls, 4);
 });

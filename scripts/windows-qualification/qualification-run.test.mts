@@ -9,24 +9,36 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { authResults, finish, guard, installation, overall, pair, verifyUpload, type Lifecycle, type Snapshot, type State } from './run-contract.ts';
+import { authResults, finish, guard, installation, managedStopArtifactName, overall, pair, verifyUpload, type Candidate, type Lifecycle, type QualificationTarget, type Snapshot, type State } from './run-contract.ts';
 import { execute, files, inventory, lockRow, observedAuth, removePlanned } from './qualification-run.mts';
-const candidate = { runId:'42', attempt:2, commit:'c'.repeat(40), region:'cn', host:'a'.repeat(64) };
-const receipt: Lifecycle = { ...candidate, status:'passed', target:'win32-x64', sha256:candidate.host, endpointsWithdrawn:2,
+const candidate: Candidate = { runId:'42', attempt:2, commit:'c'.repeat(40), region:'cn', host:'a'.repeat(64), target:'win32-x64' };
+const makeReceipt = (c: Candidate, target: string): Lifecycle => ({ ...c, status:'passed', target, sha256:c.host, endpointsWithdrawn:2,
   originalSessionRead:true, unrelatedSurvived:true, timeline:['sealed-h0','sealed-h1'].map(stage => ({
-    stage,detail:{ eof:true,lost:[0,0,0],members:['1/1','2/2','3/3','4/4'] } })) };
-test('生命周期只接受同轮、同区、同一归档及两个完整封存', () => {
-  pair(candidate,candidate,receipt);
-  const job = {run_attempt:2,labels:['windows-2022'],started_at:'2026-01-01T00:00Z',completed_at:'2026-01-01T01:00Z'};
-  const artifact = {name:'windows-managed-stop-cn',created_at:'2026-01-01T00:30Z',workflow_run:{id:42,head_sha:candidate.commit}};
-  verifyUpload(candidate,artifact,[job]);
-  assert.throws(() => verifyUpload(candidate,artifact,[{...job,run_attempt:1}]));
-  assert.throws(() => verifyUpload(candidate,{...artifact,created_at:'2026-01-02T00:30Z'},[job]));
-  for (const change of [{attempt:1},{runId:'41'},{region:'global'},{host:'b'.repeat(64)}])
-    assert.throws(() => pair(candidate,{...candidate,...change},receipt));
-  for (const change of [{sha256:'b'.repeat(64)},{target:'linux-x64'},{target:'win32-arm64'},{commit:'c'},{timeline:receipt.timeline.slice(1)},
-    {endpointsWithdrawn:1},{originalSessionRead:false},{unrelatedSurvived:false}])
-    assert.throws(() => pair(candidate,candidate,{...receipt,...change}));
+    stage,detail:{ eof:true,lost:[0,0,0],members:['1/1','2/2','3/3','4/4'] } })) });
+test('生命周期只接受同轮、同区、同架构、同一归档及两个完整封存', () => {
+  for (const [target, otherTarget, label] of [
+    ['win32-x64', 'win32-arm64', 'windows-2022'],
+    ['win32-arm64', 'win32-x64', 'windows-11-arm'],
+  ] as [QualificationTarget, QualificationTarget, string][]) {
+    const current: Candidate = { ...candidate, target };
+    const receipt = makeReceipt(current, target);
+    pair(current, current, receipt);
+    const job = {run_attempt:2,labels:[label],started_at:'2026-01-01T00:00Z',completed_at:'2026-01-01T01:00Z'};
+    const artifact = {name:managedStopArtifactName(target, current.region),created_at:'2026-01-01T00:30Z',workflow_run:{id:42,head_sha:current.commit}};
+    verifyUpload(current,artifact,[job]);
+    assert.throws(() => verifyUpload(current,{...artifact,name:'windows-managed-stop-cn'},[job]));
+    assert.throws(() => verifyUpload(current,{...artifact,name:managedStopArtifactName(otherTarget, current.region)},[job]));
+    assert.throws(() => verifyUpload(current,artifact,[{...job,run_attempt:1}]));
+    assert.throws(() => verifyUpload(current,{...artifact,created_at:'2026-01-02T00:30Z'},[job]));
+    for (const change of [{attempt:1},{runId:'41'},{region:'global'},{host:'b'.repeat(64)},{target:otherTarget}])
+      assert.throws(() => pair(current,{...current,...change},receipt));
+    for (const change of [{sha256:'b'.repeat(64)},{target:'linux-x64'},{target:otherTarget},{commit:'c'},{timeline:receipt.timeline.slice(1)},
+      {endpointsWithdrawn:1},{originalSessionRead:false},{unrelatedSurvived:false}])
+      assert.throws(() => pair(current,current,{...receipt,...change}));
+  }
+  const legacyCandidate = { runId: candidate.runId, attempt: candidate.attempt, commit: candidate.commit, region: candidate.region, host: candidate.host };
+  pair(legacyCandidate, legacyCandidate, makeReceipt(legacyCandidate, 'win32-x64'));
+  assert.throws(() => pair(legacyCandidate, legacyCandidate, makeReceipt(legacyCandidate, 'win32-arm64')));
 });
 const owner = {runId:'fixture',sid:'current',root:'work',fileId:'1/2'};
 const clean: Snapshot & { installId: string | null } = {owner,profile:'1/3',registry:'absent',exe:false,uninstaller:false,writers:[],installId:null};
@@ -185,16 +197,47 @@ test('专用窗口退出设置、待验清理和历史回执', async t => {
     assert.equal(JSON.parse(await report('qualification.json')).reason,'qualification-failed');
     assert.ok(!(await report('qualification.json')).includes(keep));
     assert.equal(JSON.parse(await report('candidate.json')).hostSha256,candidate.host);
+    assert.equal(JSON.parse(await report('candidate.json')).target,'win32-x64');
   });
 });
-test('工作流运行两组合同',async () => {
+test('arm64 候选导出目标架构且在宿主机架构不匹配时返回待验', async t => {
+  const tmp = await realpath(await mkdtemp(path.join(tmpdir(),'qual-arm64-'))); t.after(() => rm(tmp,{recursive:true,force:true}));
+  const run = crypto.randomUUID(), base = path.join(tmp,'runs'), file = path.join(tmp,'inputs','index.json'), root = path.join(base,run);
+  const armCandidate: Candidate = { ...candidate, target: 'win32-arm64' };
+  await mkdir(path.dirname(file));
+  await writeFile(file,JSON.stringify({candidate:armCandidate,key:windowsInstallKey('com.xd.cindycn'),version:'1.0.0'}));
+  for (const [k,v] of Object.entries({CINDY_QUALIFICATION_BASE:base,CINDY_QUALIFICATION_INPUT:path.dirname(file),CINDY_QUALIFICATION_HASH:await digest(file)})) {
+    const old = process.env[k]; process.env[k] = v; t.after(() => { if (old === undefined) delete process.env[k]; else process.env[k] = old; });
+  }
+  const action = (name:string) => execute(name,run,() => ({sid:'test',interactive:false,writers:[],registry:'absent'}));
+  assert.equal(await action('Run'),2);
+  const journal = path.join(root,'private.json'), state = JSON.parse(await readFile(journal,'utf8'));
+  await writeFile(journal,JSON.stringify({...state,candidate:armCandidate,lifecycle:'passed'}));
+  assert.equal(await action('Export'),2);
+  assert.equal(JSON.parse(await readFile(path.join(root,'reports','candidate.json'),'utf8')).target,'win32-arm64');
+
+  const mismatchedTarget: QualificationTarget = process.platform === 'win32' && process.arch === 'arm64' ? 'win32-x64' : 'win32-arm64';
+  const mismatchedRun = crypto.randomUUID(), mismatchedFile = path.join(tmp,'mismatched','index.json');
+  await mkdir(path.dirname(mismatchedFile));
+  await writeFile(mismatchedFile,JSON.stringify({candidate:{...candidate,target:mismatchedTarget},key:windowsInstallKey('com.xd.cindycn'),version:'1.0.0'}));
+  process.env.CINDY_QUALIFICATION_INPUT = path.dirname(mismatchedFile);
+  process.env.CINDY_QUALIFICATION_HASH = await digest(mismatchedFile);
+  assert.equal(await execute('Run',mismatchedRun),2);
+});
+test('工作流运行两组合同并同步双架构产物契约',async () => {
   const read = (f:string) => readFile(new URL(f,import.meta.url),'utf8');
   assert.match(JSON.parse(await read('../../package.json')).scripts['test:windows-package-checks'],/qualification-contract.test.ts .*qualification-run.test.mts/);
   const workflow = await read('../../.github/workflows/windows-package-qualification.yml');
   assert.match(workflow,/run: pnpm test:windows-package-checks/);
+  assert.match(workflow,/win32-arm64/);
+  assert.match(workflow,/windows-11-arm/);
+  assert.match(workflow,/@\('arm64', 'x64'\)/);
+  assert.match(workflow,/name: windows-package-qualification-\$\{\{ inputs\.target \|\| 'win32-x64' \}\}/);
   assert.match(workflow,/Get-Volume -FilePath \$env:LOCALAPPDATA/);
   assert.match(workflow,/\$_.DriveType -eq 'Fixed' -and \$_.FileSystemType -eq 'NTFS'.*\$_.UniqueId -ne \$first.UniqueId/);
   assert.match(workflow,/\$env:CINDY_QUALIFICATION_SECOND_VOLUME = \$scratch/);
+  const desktopPackage = await read('../../.github/workflows/desktop-package.yml');
+  assert.match(desktopPackage,/name: windows-managed-stop-\$\{\{ matrix\.target \}\}-\$\{\{ env\.DESKTOP_REGION \}\}/);
 });
 test('写者筛选限于本轮安装及目录',async () => {
   const ps = await readFile(new URL('run-ownership.ps1',import.meta.url),'utf8'); assert.doesNotMatch(ps,/\$p\.Name -eq 'Cindy.exe'/i); assert.match(ps,/\$p\.ExecutablePath -eq \$q\.setup/);

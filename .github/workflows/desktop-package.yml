@@ -191,7 +191,7 @@ jobs:
       - if: ${{ !cancelled() && runner.os == 'Windows' && steps.probe.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: windows-managed-stop-${{ env.DESKTOP_REGION }}
+          name: windows-managed-stop-${{ matrix.target }}-${{ env.DESKTOP_REGION }}
           path: ${{ runner.temp }}/windows-lifecycle.json
           if-no-files-found: error
           retention-days: 7

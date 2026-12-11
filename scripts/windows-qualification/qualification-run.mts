@@ -8,7 +8,7 @@ import { constants, realpathSync } from 'node:fs';
 import { auditPackages, auditPe, check, digest, fileArgs, powershell } from './package-checks.ts';
 import { probeHelper } from './ntfs-helper.ts';
 import { windowsInstallKey } from '../../apps/desktop/src/main/windowsInstallationVersion.ts';
-import { authResults, finish, guard, installation, overall, pair, qualificationTarget, verifyUpload, type Candidate, type Identity, type Lifecycle,
+import { authResults, finish, guard, installation, isQualificationTarget, managedStopArtifactName, overall, pair, qualificationTarget, resolveQualificationTarget, verifyUpload, type Candidate, type Identity, type Lifecycle,
   type Outcome, type ProcessId, type Snapshot, type State } from './run-contract.ts';
 
 type Entry = Parameters<typeof auditPackages>[1][number];
@@ -91,6 +91,7 @@ export async function report(dir: string, s?: Journal) {
   const c = s?.candidate, auth = authResults(s?.auth ?? {});
   const locks = (s?.locks ?? []).map(l => lockRow(l.area,l));
   if (c) check(/^[0-9a-f]{40}$/.test(c.commit) && isHash(c.host) && ['cn','global'].includes(c.region) &&
+    isQualificationTarget(c.target ?? qualificationTarget) &&
     /^[1-9]\d*$/.test(c.runId) && Number.isSafeInteger(c.attempt),'invalid-candidate-row');
   const pe = (s?.trust ?? []).map(e => {
     check(['setup','installed','update','host'].includes(e.area) && isHash(e.sha256),'invalid-artifact-row');
@@ -106,7 +107,7 @@ export async function report(dir: string, s?: Journal) {
   const code = s?.failed ? 1 : overall(Object.values(rows));
   const qualification = { status: ['passed','failed','blocked'][code], rows, reinstallCount: s?.reinstallCount ?? 0,
     ...(s?.failed ? { reason:failureReason(s.failureReason) } : {}) };
-  const values = [c ? { commit: c.commit, region: c.region, hostSha256: c.host, run: c.runId, attempt: c.attempt, lifecycle: rows.lifecycle } : { status:'blocked' },
+  const values = [c ? { commit: c.commit, region: c.region, target: resolveQualificationTarget(c.target), hostSha256: c.host, run: c.runId, attempt: c.attempt, lifecycle: rows.lifecycle } : { status:'blocked' },
     { status: rows.authenticode, files: pe }, null, auth, { status: rows.cleanup }, qualification];
   for (const [i, name] of files.entries()) await put(path.join(dir,name), (i === 2 ?
     (locks.length ? locks : [{ status: 'blocked' }]).map(row => JSON.stringify(row)).join('\n') : JSON.stringify(values[i])) + '\n');
@@ -128,6 +129,7 @@ export async function execute(action: string, runId: string, probe?: (op:string)
   if (!await exists(path.join(input,'index.json'))) return (await report(reports,s)) === 1 ? 1 : 2;
   check(await id(input) && await id(path.join(input,'index.json')) && await digest(path.join(input,'index.json')) === hash, 'index-changed');
   const index = await json<Index>(path.join(input,'index.json')), install = path.join(work,'Cindy');
+  const candidateTarget = resolveQualificationTarget(index.candidate.target);
   check(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(index.key) && /^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(index.version), 'invalid-install-identity');
   check(index.key === windowsInstallKey(index.candidate.region === 'cn' ? 'com.xd.cindycn' : 'com.xd.cindy'), 'wrong-registry-key');
   const setup = path.join(input,'Setup.exe'), exe = path.join(install,'Cindy.exe'), uninstaller = path.join(install,'Uninstall Cindy.exe');
@@ -198,7 +200,7 @@ export async function execute(action: string, runId: string, probe?: (op:string)
     for (const area of ['installed','host'] as const) {
       const helper = trust.receipts.find(r => r.area === area && r.role === 'helper' && r.path === 'resources/tools/windows-atomic-rename/cindy-windows-atomic-rename.exe');
       check(helper,'missing-helper');
-      const l = await probeHelper(roots[area],helper.sha256,qualificationTarget,work,process.env.CINDY_QUALIFICATION_SECOND_VOLUME);
+      const l = await probeHelper(roots[area],helper.sha256,candidateTarget,work,process.env.CINDY_QUALIFICATION_SECOND_VOLUME);
       j.locks.push(lockRow(area,l));
     }
     await save(); check(!j.locks.some(l => l.status === 'failed'),'lock-probe-failed');
@@ -270,7 +272,8 @@ export async function execute(action: string, runId: string, probe?: (op:string)
     }
   }
   async function run() {
-    if (!probe && (process.platform !== 'win32' || process.arch !== 'x64')) throw new Waiting();
+    const hostTarget = `${process.platform}-${process.arch}`;
+    if (!probe && (process.platform !== 'win32' || !isQualificationTarget(hostTarget) || hostTarget !== candidateTarget)) throw new Waiting();
     if (!s) {
       check(!await exists(work),'unclaimed-work'); await directory(work); await directory(path.join(work,'A'));
       const n = await snapshot(); check(!n.writers.length && n.registry === 'absent' && n.profile,'foreign-registration');
@@ -308,7 +311,7 @@ export async function execute(action: string, runId: string, probe?: (op:string)
     await artifact(setup,index.setup); await artifact(path.join(input,'update.zip'),index.update);
     await artifact(path.join(input,'host.tar.gz'),index.candidate.host);
     check(['cn','global'].includes(index.candidate.region),'invalid-region');
-    const receipt = path.join(input,'windows-managed-stop-'+index.candidate.region,'windows-lifecycle.json');
+    const receipt = path.join(input,managedStopArtifactName(candidateTarget,index.candidate.region),'windows-lifecycle.json');
     await artifact(receipt,index.lifecycle); pair(index.candidate,index.producer,await json<Lifecycle>(receipt));
     check(/^[1-9]\d*$/.test(index.artifactId),'invalid-artifact-id');
     async function metadata(route:string) {
