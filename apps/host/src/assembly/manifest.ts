@@ -3,9 +3,9 @@ import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js'
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import { MAKER_SCHEDULE_READ_REPLY_SCOPE } from '../ipc-bindings/maker-schedule.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
-import { cloudInstanceDirectoryFamily } from './cloud-instance-directory.js';
 import { billingFamily } from './billing.js';
 import { botResourcesFamily } from './bot-resources.js';
+import { cloudInstanceDirectoryFamily } from './cloud-instance-directory.js';
 import { companionCloudAssembly } from './companion-cloud.js';
 import { companionProfileFamily } from './companion-profile.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';

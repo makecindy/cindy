@@ -6,6 +6,7 @@ import { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
 import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
 import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
+import { CLOUD_INSTANCE_DIRECTORY_IPC } from './hostIpcEntries/cloudInstanceDirectory.js';
 import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
 import { COMPANION_PROFILE_IPC } from './hostIpcEntries/companionProfile.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
@@ -26,7 +27,6 @@ import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_CHAT_EMBEDDING_IPC } from './hostIpcEntries/makerChatEmbedding.js';
-import { CLOUD_INSTANCE_DIRECTORY_IPC } from './hostIpcEntries/cloudInstanceDirectory.js';
 import { MAKER_COLLABORATION_SETTINGS_IPC } from './hostIpcEntries/makerCollaborationSettings.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
