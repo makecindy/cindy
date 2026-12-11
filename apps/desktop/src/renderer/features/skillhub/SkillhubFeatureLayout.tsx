@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef } from 'react';
 import { Outlet, useMatch } from 'react-router-dom';
 import { skillhubCatalogKey } from '../../../shared/skillhubCatalog';
 
@@ -29,13 +29,11 @@ export function useSkillhubStoreSync(): void {
   const { dataOwnerId, mode } = useAuth();
   const cloudSyncEnabled = mode === 'cloud';
 
-  const { skills, syncResults, bootstrapped } = useSkillhub();
-  useSkillSync(skills, cloudSyncEnabled);
+  const { skills, marketSyncSkills, syncResults, bootstrapped } = useSkillhub();
+  useSkillSync(marketSyncSkills, cloudSyncEnabled);
 
   const reconciledKeysRef = useRef(new Set<string>());
-  useEffect(() => {
-    if (!cloudSyncEnabled || !bootstrapped) return;
-    if (syncResults.size === 0) return;
+  const reconcileMine = useEffectEvent(() => {
     const items: Array<{
       name: string;
       absolutePath: string;
@@ -92,7 +90,10 @@ export function useSkillhubStoreSync(): void {
       .catch((err) => {
         log.warn('reconcileMineRegistry failed:', err);
       });
-  }, [bootstrapped, cloudSyncEnabled, skills, syncResults]);
+  });
+  useEffect(() => {
+    if (cloudSyncEnabled && bootstrapped && syncResults.size > 0) reconcileMine();
+  }, [bootstrapped, cloudSyncEnabled, marketSyncSkills, syncResults]);
 
   const { sessions, isLoading: sessionsLoading } = useCCSessions();
   const localPlatform = window.electronAPI?.platform ?? '';
