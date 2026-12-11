@@ -12,7 +12,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
 import { __resetGhostCardActionsForTest, answerRemoteCardConfirm, dispatchGhostCardAction, getRemoteCardPrompt } from '../ghostCardActions';
-import { getCachedRemoteCardIdentity, readRemoteCardIdentity } from '../useRemoteCardIdentity';
+import { readRemoteCardIdentity } from '../useRemoteCardIdentity';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const route = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'm', effort: 'low', fastMode: false };
@@ -362,21 +362,23 @@ describe('remote plugin cards', () => {
     api.deviceLink.invoke.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
     api.deviceLink.invoke.mockResolvedValue({ display: { title: 'GitHub' } });
     const read = (pluginId: string, locale = 'en') => readRemoteCardIdentity('host', 'session', pluginId, locale);
-    const cached = (pluginId: string, locale = 'en') => getCachedRemoteCardIdentity('host', 'session', pluginId, locale);
     const old = read('scoped');
     expect(read('scoped')).toBe(old);
     setDataOwnerGeneration('new-owner');
-    await read('scoped');
+    const fresh = read('scoped');
+    expect(fresh).not.toBe(old);
     resolveOld({ display: { title: 'Old identity' } });
     await old;
-    expect(cached('scoped')).toEqual({ name: 'GitHub', icon: null });
-    expect(cached('scoped', 'zh-Hans')).toBeNull();
-    expect(getCachedRemoteCardIdentity('host', 'other-session', 'scoped', 'en')).toBeNull();
-    await Promise.all(Array.from({ length: 64 }, (_, index) => read(String(index))));
-    expect(cached('scoped')).toBeNull();
-    expect(cached('63')).toEqual({ name: 'GitHub', icon: null });
+    expect(read('scoped')).toBe(fresh);
+    expect(await fresh).toEqual({ name: 'GitHub', icon: null });
+    expect(read('scoped', 'zh-Hans')).not.toBe(fresh);
+    expect(readRemoteCardIdentity('host', 'other-session', 'scoped', 'en')).not.toBe(fresh);
+    const reads = Array.from({ length: 64 }, (_, index) => read(String(index)));
+    await Promise.all(reads);
+    expect(read('scoped')).not.toBe(fresh);
+    expect(read('63')).toBe(reads.at(-1));
     setDataOwnerGeneration('another-owner');
-    expect(cached('63')).toBeNull();
+    expect(read('63')).not.toBe(reads.at(-1));
   });
 
   it('falls back to logical plugin id when remote identity is unavailable and drops stale-owner notices', async () => {

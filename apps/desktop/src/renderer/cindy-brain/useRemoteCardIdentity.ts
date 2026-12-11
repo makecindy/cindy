@@ -7,15 +7,11 @@ import type { GhostRemoteCardSource } from './ghostCardStore';
 export interface RemoteCardIdentity { name: string; icon: string | null }
 
 const MAX_IDENTITIES = 64;
-const identities = new Map<string, { read: Promise<RemoteCardIdentity | null>; value?: RemoteCardIdentity }>();
+const identities = new Map<string, Promise<RemoteCardIdentity | null>>();
 const identityKey = (deviceId: string, sessionId: string, pluginId: string, locale: string) =>
   JSON.stringify([deviceId, sessionId, pluginId, locale]);
 
 subscribeDataOwnerGeneration(() => identities.clear());
-
-export function getCachedRemoteCardIdentity(deviceId: string, sessionId: string, pluginId: string, locale: string): RemoteCardIdentity | null {
-  return identities.get(identityKey(deviceId, sessionId, pluginId, locale))?.value ?? null;
-}
 
 export function readRemoteCardIdentity(
   deviceId: string,
@@ -25,34 +21,30 @@ export function readRemoteCardIdentity(
 ): Promise<RemoteCardIdentity | null> {
   const key = identityKey(deviceId, sessionId, pluginId, locale);
   const cached = identities.get(key);
-  if (cached) return cached.read;
-  const entry: { read: Promise<RemoteCardIdentity | null>; value?: RemoteCardIdentity } = {
-    read: window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
-      client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['image'], locale },
-      ref: { collectionId: 'plugin-identities', kind: 'plugin', id: JSON.stringify([sessionId, pluginId]) },
-    }]).then((raw) => {
-      const resource = raw as { display?: { title?: unknown }; blocks?: Array<{ id?: unknown; data?: unknown }> } | null;
-      const title = resource?.display?.title;
-      const name = title === undefined ? '' : resolveRemoteText(title as RemoteText, locale);
-      const url = (resource?.blocks?.find((block) => block.id === 'icon')?.data as { url?: unknown } | undefined)?.url;
-      const parsedIcon = typeof url === 'string'
-        ? parseBase64DataUrl(url, /^data:image\/(?:png|jpeg|webp);base64$/)
-        : null;
-      const icon = typeof url === 'string' && parsedIcon && isLooseBase64Chars(parsedIcon.payload) ? url : null;
-      return name ? { name, icon } : null;
-    }).catch(() => null),
-  };
+  if (cached) return cached;
+  const read = window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
+    client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['image'], locale },
+    ref: { collectionId: 'plugin-identities', kind: 'plugin', id: JSON.stringify([sessionId, pluginId]) },
+  }]).then((raw) => {
+    const resource = raw as { display?: { title?: unknown }; blocks?: Array<{ id?: unknown; data?: unknown }> } | null;
+    const title = resource?.display?.title;
+    const name = title === undefined ? '' : resolveRemoteText(title as RemoteText, locale);
+    const url = (resource?.blocks?.find((block) => block.id === 'icon')?.data as { url?: unknown } | undefined)?.url;
+    const parsedIcon = typeof url === 'string'
+      ? parseBase64DataUrl(url, /^data:image\/(?:png|jpeg|webp);base64$/)
+      : null;
+    const icon = typeof url === 'string' && parsedIcon && isLooseBase64Chars(parsedIcon.payload) ? url : null;
+    return name ? { name, icon } : null;
+  }).catch(() => null);
   if (identities.size >= MAX_IDENTITIES) {
     const oldest = identities.keys().next().value;
     if (oldest !== undefined) identities.delete(oldest);
   }
-  identities.set(key, entry);
-  void entry.read.then((value) => {
-    if (identities.get(key) !== entry) return;
-    if (value) entry.value = value;
-    else identities.delete(key);
+  identities.set(key, read);
+  void read.then((value) => {
+    if (!value && identities.get(key) === read) identities.delete(key);
   });
-  return entry.read;
+  return read;
 }
 
 export function __resetRemoteCardIdentityForTest(): void {

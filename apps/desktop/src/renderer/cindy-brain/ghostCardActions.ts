@@ -16,7 +16,6 @@ import { parsePluginInstanceId } from '../../shared/pluginIdentity';
 import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
 import {
   __resetRemoteCardIdentityForTest,
-  getCachedRemoteCardIdentity,
   readRemoteCardIdentity,
   type RemoteCardIdentity,
 } from './useRemoteCardIdentity';
@@ -202,13 +201,7 @@ function deliverRemoteCardNotices(
   notices: ReadonlyArray<{ text: string; tone?: unknown }>,
   display: (deliver: () => void) => void,
 ): void {
-  const locale = currentDocumentLocale();
-  const cached = getCachedRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, locale);
-  if (cached) {
-    display(() => showRemoteCardNoticeToasts(lease.pluginId, cached, notices));
-    return;
-  }
-  void readRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, locale).then((identity) => {
+  void readRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, currentDocumentLocale()).then((identity) => {
     display(() => showRemoteCardNoticeToasts(lease.pluginId, identity, notices));
   });
 }

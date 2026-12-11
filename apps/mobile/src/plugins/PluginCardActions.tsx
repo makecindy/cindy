@@ -378,7 +378,7 @@ function CardControls({
   useEffect(() => { if (readonly) uploadAbort.current?.abort(); }, [readonly]);
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
-  const noticeClickGeneration = useRef(0);
+  const noticeClick = useRef<{ phase: 'preparing' | 'draining' | 'dispatched' } | null>(null);
   const activeNoticePoll = useRef<{ pageId: string; reply: Promise<PluginPagePoll> } | undefined>(undefined);
   const page = useRef<string | undefined>(undefined);
   const [lease, setLease] = useState<string>();
@@ -516,7 +516,12 @@ function CardControls({
       const previous = activeNoticePoll.current;
       if (previous?.pageId === lease) await previous.reply.catch(() => {});
       if (disposed || !current() || page.current !== lease) return;
-      const expectedNoticeClick = noticeClickGeneration.current;
+      const clickAtPoll = noticeClick.current;
+      if (clickAtPoll?.phase === 'draining') {
+        timer = setTimeout(() => void poll(), 1000);
+        return;
+      }
+      const canShowNotices = clickAtPoll?.phase !== 'preparing';
       const token = lifetime.current;
       const pendingPoll = {
         pageId: lease,
@@ -525,7 +530,7 @@ function CardControls({
       activeNoticePoll.current = pendingPoll;
       try {
         const result = await pendingPoll.reply;
-        if (lifetime.current === token && current() && page.current === lease && noticeClickGeneration.current === expectedNoticeClick) {
+        if (canShowNotices && lifetime.current === token && current() && page.current === lease && noticeClick.current === clickAtPoll) {
           const latestNotice = result.notifications?.map(item => typeof item?.text === "string" ? item.text.trim() : "").filter(Boolean).at(-1);
           if (latestNotice) setPluginNotice(latestNotice);
         }
@@ -585,10 +590,11 @@ function CardControls({
     const token = lifetime.current,
       expectedRevision = revision;
     const expectedChangeGeneration = changeGeneration.current;
-    const previousPoll = !passive && activeNoticePoll.current?.pageId === page.current ? activeNoticePoll.current : undefined;
+    const clickNotice: typeof noticeClick.current = passive ? null : { phase: 'preparing' };
     const valid = () =>
       token.active &&
       lifetime.current === token &&
+      (!clickNotice || noticeClick.current === clickNotice) &&
       isMobileAuthOwnerCurrent(token.owner);
     let click: GhostCardLocalClick | null = null;
     if (!passive) {
@@ -601,7 +607,7 @@ function CardControls({
       inFlightClick.current = click;
       setLocalClick(click);
       setActionFailed(false);
-      noticeClickGeneration.current += 1;
+      noticeClick.current = clickNotice;
       setPluginNotice("");
     }
     const endClick = () => {
@@ -615,7 +621,12 @@ function CardControls({
         if (unconfirmedChange.current)
           throw new Error("CARD_FORM_SYNC_FAILED");
       }
-      if (previousPoll) await previousPoll.reply.catch(() => {});
+      if (clickNotice) {
+        clickNotice.phase = 'draining';
+        const previousPoll = activeNoticePoll.current;
+        if (previousPoll && previousPoll.pageId === page.current) await previousPoll.reply.catch(() => {});
+        if (!valid()) return false;
+      }
       if (!page.current) {
         let opened: { pageId: string };
         try {
@@ -643,6 +654,7 @@ function CardControls({
         page.current = opened.pageId;
         setLease(opened.pageId);
       }
+      if (clickNotice) clickNotice.phase = 'dispatched';
       await invoke(
         deviceId,
         REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -735,6 +747,8 @@ function CardControls({
         }
       }
       return false;
+    } finally {
+      if (clickNotice) clickNotice.phase = 'dispatched';
     }
   };
   const choose = (action: Action) => {
