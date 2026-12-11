@@ -8806,11 +8806,12 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
-    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued'] as const)(
+    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi'] as const)(
       'protects local image paths before an in-chat permission (%s)', async (mode) => {
         const h = setupSession(async () => ({ accepted: true }));
+        const continued = mode.startsWith('continued');
         const desktopDecision = deferred<InteractionDecision>();
-        if (mode === 'continued') installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
+        if (continued) installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
         if (mode === 'remote') {
           mocks.findActiveSession.mockResolvedValue({
             ...await mocks.findActiveSession(), remoteHostId: 'remote-test-host',
@@ -8821,15 +8822,16 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         const conversion = deferred<string>();
         const materialize = vi.fn(async () => {
           if (mode === 'failed') throw new Error('conversion unavailable');
-          if (mode === 'overlap' || mode === 'continued') return conversion.promise;
+          if (mode === 'overlap' || continued) return conversion.promise;
           return mode === 'allowed' ? managed : source;
         });
         const previousPorts = readImRuntimePorts();
         const restore = bindImRuntimeFixture({ ...previousPorts, materializeTaskImageText: materialize });
         const stream = makeStreamHandle('private-image-stream');
+        const nextStream = makeStreamHandle('continued-image-stream');
         const dmIm = {
           ...mocks.feishuIm,
-          startStreamingText: vi.fn(async () => stream),
+          startStreamingText: vi.fn(async () => nextStream).mockResolvedValueOnce(stream),
           sendInteractiveCard: vi.fn(async () => ({ messageId: 'private-image-card' })),
         };
         mocks.buildPermissionCard.mockReturnValue({
@@ -8849,12 +8851,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             kind: 'permission', requestId: 'private-image-permission', toolName: 'Read', input: { path: 'report.txt' },
           });
           let overlapping: Promise<InteractionDecision> | undefined;
-          if (mode === 'continued') {
+          if (continued) {
             await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
             desktopDecision.resolve({ kind: 'permission', behavior: 'allow' });
             await expect(permission).resolves.toMatchObject({ behavior: 'allow' });
             expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
-            h.emit({ type: 'text', data: { text: 'After approval', isFinal: false } });
+            h.emit({ type: 'text', ...(mode === 'continued-claude' ? { source: 'claude-code' as const }
+              : mode === 'continued-pi' ? { source: 'pi' as const } : {}),
+              data: { text: 'After approval', isFinal: mode !== 'continued' } });
             conversion.resolve(managed);
           }
           if (mode === 'overlap') {
@@ -8862,20 +8866,17 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             overlapping = h.dispatchInteraction({
               kind: 'permission', requestId: 'overlapping-image-permission', toolName: 'Read', input: { path: 'other.txt' },
             });
-            await waitForAssertion(() => expect(materialize).toHaveBeenCalledTimes(2));
+            await waitForAssertion(() => expect(mocks.registerPendingExternal).toHaveBeenCalledTimes(2));
+            expect(materialize).toHaveBeenCalledOnce();
+            expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
             conversion.resolve(managed);
           }
           await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(mode === 'overlap' ? 2 : 1));
           const body = stream.finalize.mock.calls[0]?.[0];
           expect(body).not.toContain('/Users/alice/private');
           expect(body).toContain('Preview:');
-          if (mode === 'allowed' || mode === 'overlap') expect(body).toBe(managed);
-          if (mode === 'continued') {
-            expect(body).toContain('![preview](xdt-image://preview.png)');
-            expect(body).toContain('After approval');
-          }
+          if (mode === 'allowed' || mode === 'overlap' || continued) expect(body).toBe(managed);
           if (mode === 'remote') expect(materialize).not.toHaveBeenCalled();
-          else if (mode === 'overlap') expect(materialize).toHaveBeenCalledTimes(2);
           else expect(materialize).toHaveBeenCalledExactlyOnceWith('feishu-session', source);
           expect(stream.finalize).toHaveBeenCalledBefore(dmIm.sendInteractiveCard);
           if (mode === 'overlap') {
@@ -8885,8 +8886,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           h.emit({ type: 'done', data: {} });
           await permission;
           await overlapping;
-          if (mode === 'overlap') {
-            await waitForAssertion(() => expect(stream.finalize).toHaveBeenLastCalledWith('After approval'));
+          if (mode === 'overlap' || continued) {
+            await waitForAssertion(() => expect(nextStream.finalize).toHaveBeenLastCalledWith('After approval'));
+            expect(stream.finalize).toHaveBeenCalledOnce();
           }
         } finally {
           await localRunner.disposeAllSessions();

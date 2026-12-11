@@ -261,6 +261,7 @@ interface TurnState {
   revalidateNotificationReply?: () => Promise<void>;
   streamingHandle: StreamingTextHandle | null;
   streamingHandlePromise: Promise<StreamingTextHandle | null> | null;
+  interactionFinalizationPromise?: Promise<void>;
   streamingStartFailed: boolean;
   streamingOutputInvalidated: boolean;
   sentStructuredPlan: boolean;
@@ -5394,7 +5395,8 @@ export function createTurnRunner(
     turn.done = true;
     clearActivityTicker(turn);
     completeTurnCallback(turn);
-    await materializeTurnLocalImages(state, turn);
+    const materializedBody = await materializeTurnLocalImages(state, turn);
+    if (materializedBody !== null) turn.presenter.replaceBody(materializedBody);
     if (!turn.streamingHandle && turn.streamingHandlePromise) {
       try {
         await turn.streamingHandlePromise;
@@ -5528,7 +5530,10 @@ export function createTurnRunner(
     }
     if (turn) completeTurnCallback(turn);
     if (turn) clearRunningIndicators(turn.presenter.activity);
-    if (turn) await materializeTurnLocalImages(state, turn);
+    if (turn) {
+      const materializedBody = await materializeTurnLocalImages(state, turn);
+      if (materializedBody !== null) turn.presenter.replaceBody(materializedBody);
+    }
     if (turn && !turn.streamingHandle && turn.streamingHandlePromise) {
       try {
         await turn.streamingHandlePromise;
@@ -5602,20 +5607,14 @@ export function createTurnRunner(
   async function materializeTurnLocalImages(
     state: SessionState,
     turn: TurnState,
-    isCurrent: () => boolean = () => true,
-  ): Promise<void> {
-    if (turn.allowedFileRoots.length === 0) return;
-    const sourceBody = turn.presenter.wholeText();
+    sourceBody = turn.presenter.wholeText(),
+  ): Promise<string | null> {
+    if (turn.allowedFileRoots.length === 0) return null;
     const projectedBody = composeOutboundBody(sourceBody, true);
-    if (!projectedBody.includes('![')) return;
+    if (!projectedBody.includes('![')) return null;
     try {
       if (output.kind === 'rich-card') {
-        const materialized = await materializeLocalMarkdownImageRefs({ text: projectedBody, sessionId: state.makerSession.id });
-        const currentBody = turn.presenter.wholeText();
-        if (isCurrent() && currentBody.startsWith(sourceBody)) {
-          turn.presenter.replaceBody(materialized + currentBody.slice(sourceBody.length));
-        }
-        return;
+        return await materializeLocalMarkdownImageRefs({ text: projectedBody, sessionId: state.makerSession.id });
       }
       const materialized = await materializeLocalMarkdownImages({
         text: projectedBody,
@@ -5624,15 +5623,16 @@ export function createTurnRunner(
         maxImages: 4,
         existingAbsPaths: [...turn.mediaAbsPaths],
       });
-      turn.presenter.replaceBody(materialized.text);
       for (const absPath of materialized.absPaths) {
         if (!turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
       }
+      return materialized.text;
     } catch (err) {
       log.warn(
         `local markdown image materialization failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    return null;
   }
 
   function handleInteractionFor(
@@ -5865,6 +5865,21 @@ export function createTurnRunner(
     const state = sessionStates.get(localSessionId);
     const turn = state?.queue[0];
     if (!state || !turn) return;
+    if (turn.interactionFinalizationPromise) {
+      await turn.interactionFinalizationPromise;
+      if (state.queue[0] === turn && !turn.done) await finalizeActiveStream(localSessionId);
+      return;
+    }
+    const pending = finalizeTurnActiveStream(state, turn);
+    turn.interactionFinalizationPromise = pending;
+    try {
+      await pending;
+    } finally {
+      if (turn.interactionFinalizationPromise === pending) delete turn.interactionFinalizationPromise;
+    }
+  }
+
+  async function finalizeTurnActiveStream(state: SessionState, turn: TurnState): Promise<void> {
     if (!turn.streamingHandle && turn.streamingHandlePromise) {
       try {
         await turn.streamingHandlePromise;
@@ -5874,12 +5889,19 @@ export function createTurnRunner(
     if (turn.done) return;
     const handle = turn.streamingHandle;
     if (!handle) return;
-    await materializeTurnLocalImages(state, turn, () => !turn.done && turn.streamingHandle === handle);
-    if (turn.done || turn.streamingHandle !== handle) return;
     const rawBody = turn.outputCardPrefix
       ? turn.outputCardPrefix + turn.presenter.wholeText()
       : turn.presenter.wholeText();
-    const outboundBody = composeOutboundBody(rawBody, true, true);
+    const explicitOutputCard = turn.outputCardMessageId !== null;
+    turn.streamingHandle = null;
+    turn.streamingHandlePromise = null;
+    turn.presenter.replaceBody('');
+    if (composeOutboundBody(rawBody, true).trim().length > 0) {
+      turn.outputCardPrefix = '';
+      turn.outputCardMessageId = null;
+    }
+    const materializedBody = await materializeTurnLocalImages(state, turn, rawBody);
+    const outboundBody = composeOutboundBody(materializedBody ?? rawBody, true, true);
     const cleanBody = turn.mediaAbsPaths.length === 0 ? outboundBody : transformXdtRefs(outboundBody, {
       image: (ref) => {
         const original = outboundBody.slice(ref.start, ref.end);
@@ -5891,13 +5913,7 @@ export function createTurnRunner(
       },
     });
     const hasCleanBody = cleanBody.trim().length > 0;
-    const explicitOutputCard = turn.outputCardMessageId !== null;
-    turn.streamingHandle = null;
-    turn.streamingHandlePromise = null;
-    turn.presenter.replaceBody('');
     if (hasCleanBody) {
-      turn.outputCardPrefix = '';
-      turn.outputCardMessageId = null;
       try {
         await handle.finalize(cleanBody);
       } catch (err) {
