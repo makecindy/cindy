@@ -37,8 +37,11 @@ export {
 } from './rename_sessions.js';
 export {
   registerSendToSessionTool,
+  type SendToRemoteSessionCallback,
   type SendToSessionCallback,
   type SendToSessionDeps,
+  type SessionMessageDelivery,
+  type SessionSteerFallbackReason,
 } from './send_to_session.js';
 export {
   registerArchiveSessionsTool,

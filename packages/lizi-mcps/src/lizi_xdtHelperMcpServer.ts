@@ -129,6 +129,7 @@ import {
   type BotCapabilityCallbacks,
 } from './xdt-helper/bot_capabilities.js';
 import { registerTeammateSkillReader } from './xdt-helper/teammate_skills.js';
+import { resolveHistoryScope } from './xdt-helper/_history_scope.js';
 import type { XdtHelperHistoryDeps } from './xdt-helper/_history_types.js';
 import type { SessionQueueDeps } from './xdt-helper/list_session_queue.js';
 import type { SessionControlDeps } from './xdt-helper/session_control.js';
@@ -226,6 +227,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   feedback: `向 ${BRAND_NAME} 官方提交反馈。`,
   handoff: [
     '用于跨任务发消息，或为独立业务工作流新建用户侧边栏可见的普通任务（只服务当前任务的临时检查、复核或子步骤优先用引擎原生 subagent，多 worker 协同用 cindy_orca）。',
+    '发给已有任务前拿不准它在做什么或有没有排队时，先用 history/get_task_digest（有排队时再看 history/list_session_queue）；支持 delivery="queue"（默认，空闲立即执行、忙碌排队，入队回执可读时附带排队位置与其它排队消息）或 delivery="steer"（纠偏、改方向或补充当前依赖的关键信息时优先同轮插话，空闲自动启动、不支持或边界忙时安全回退排队）。',
     '新建普通任务默认在本机；宿主支持跨电脑新建时，可用 device 指定任务和文件所在电脑。',
     '新建可指定 title；',
     '本机省略 project_path 继承来源归属（来源不绑项目时按执行目录所在的已登记可见项目归属），传已有项目路径切换项目，传 null 创建不绑项目的任务。',
@@ -763,7 +765,20 @@ function createXdtHelperCore(
     registerListDispatchedTasksTool(registry, historyDeps);
   }
   if (deps.sessionQueue) {
-    registerListSessionQueueTool(registry, deps.sessionQueue, () => resolveLiziMcpSessionContext(sessionCtx));
+    const readRuntime = deps.sessionControl?.getSessionRuntime;
+    const queueDeps: SessionQueueDeps = readRuntime && !deps.sessionQueue.getSessionRuntime
+      ? {
+          ...deps.sessionQueue,
+          getSessionRuntime: async (params) => {
+            const runtimeTool = registry.get('get_session_runtime');
+            if (runtimeTool && !toolAllowed(await allowedSurface(), runtimeTool)) {
+              return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'unavailable' };
+            }
+            return readRuntime(params);
+          },
+        }
+      : deps.sessionQueue;
+    registerListSessionQueueTool(registry, queueDeps, () => resolveLiziMcpSessionContext(sessionCtx));
   }
   if (deps.sessionControl) {
     const controlDeps: SessionControlDeps = {
@@ -801,6 +816,7 @@ function createXdtHelperCore(
   });
 
   if (deps.sendToSession) {
+    const listQueueTool = registry.get('list_session_queue');
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
@@ -808,6 +824,21 @@ function createXdtHelperCore(
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
+      ...(deps.sessionQueue
+        ? {
+            listSessionQueue: deps.sessionQueue.listSessionQueue,
+            canInspectQueue: async (targetSessionId: string) => {
+              if (listQueueTool && !toolAllowed(await allowedSurface(), listQueueTool)) return false;
+              if (!deps.history?.resolveSessionScope) return true;
+              const scope = await resolveHistoryScope(
+                deps.history,
+                () => resolveLiziMcpSessionContext(sessionCtx),
+                [targetSessionId],
+              );
+              return scope.ok && scope.deniedSessionIds.length === 0;
+            },
+          }
+        : {}),
       ...(sessionUrl ? { sessionUrl } : {}),
     });
   }

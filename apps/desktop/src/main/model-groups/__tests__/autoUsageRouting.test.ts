@@ -75,6 +75,7 @@ describe('autoUsageProfile', () => {
       readSamples: () => new Promise((resolve) => { loadSamples = resolve; }),
     });
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => 'owner',
       localViews: async () => [],
       localAgents: () => [],
