@@ -2741,6 +2741,12 @@ describe('voice input global shortcut registration', () => {
         const changedResult = await pasteHandler?.({}, { text: '焦点已切走' });
         expect(changedResult).toMatchObject({ ok: false, errorCode: 'unavailable' });
         expect(mocks.clipboardState.text).toBe('prior clip 3');
+
+        mocks.clipboardState.text = 'prior clip 4';
+        mocks.clipboardWriteText.mockImplementationOnce(() => {});
+        const mismatchResult = await pasteHandler?.({}, { text: '无法回读' });
+        expect(mismatchResult).toMatchObject({ ok: false, errorCode: 'unavailable' });
+        expect(mocks.clipboardState.text).toBe('prior clip 4');
       } finally {
         vi.unstubAllEnvs();
       }

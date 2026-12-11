@@ -2691,7 +2691,11 @@ async function pasteTextToLinuxHyprlandTarget(
   }
   if (
     result.code === 'unavailable' &&
-    (result.detail === 'hyprland_target_changed' || result.detail === 'no_focused_window')
+    (
+      result.detail === 'hyprland_target_changed' ||
+      result.detail === 'no_focused_window' ||
+      result.detail === 'clipboard_readback_mismatch'
+    )
   ) {
     throw new PasteCommandError(result.message, result.detail, result.code);
   }

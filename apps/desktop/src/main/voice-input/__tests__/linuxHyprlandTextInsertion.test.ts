@@ -345,4 +345,172 @@ describe('linuxHyprlandTextInsertion', () => {
     expect(okRes).toMatchObject({ ok: true, currentProcessName: 'code', shortcut: 'ctrl+v' });
     expect(scheduleRestore).toHaveBeenCalledWith('user prior clipboard', 'dictated text');
   });
+
+  it('handles Hyprland 0.56 activewindow fields (xwayland, mapped, hidden, hex address casing, 0x0) and desktop gating', () => {
+    const xwaylandWin = parseHyprlandActiveWindow(
+      JSON.stringify({
+        address: '0x55A1B2C3',
+        pid: 4242,
+        class: 'Code',
+        initialClass: 'Code',
+        xwayland: true,
+        mapped: true,
+        hidden: false,
+        at: [0, 0],
+        size: [1920, 1080],
+      }),
+    );
+    expect(xwaylandWin).toEqual({
+      address: '0x55a1b2c3',
+      pid: 4242,
+      windowClass: 'Code',
+      initialClass: 'Code',
+      xwayland: true,
+      mapped: true,
+      hidden: false,
+      frame: { x: 0, y: 0, width: 1920, height: 1080 },
+    });
+    expect(
+      parseHyprlandActiveWindow(
+        JSON.stringify({ address: '0x0', pid: 10, class: 'kitty', mapped: true, hidden: false }),
+      ),
+    ).toBeNull();
+    expect(
+      parseHyprlandActiveWindow(
+        JSON.stringify({ address: '0x55a1', pid: 10, class: 'kitty', mapped: false, hidden: false }),
+      ),
+    ).toBeNull();
+    expect(
+      parseHyprlandActiveWindow(
+        JSON.stringify({ address: '0x55a1', pid: 10, class: 'kitty', mapped: true, hidden: true }),
+      ),
+    ).toBeNull();
+
+    expect(
+      isHyprlandVoiceAutoPasteEnvironment('linux', {
+        WAYLAND_DISPLAY: 'wayland-0',
+        XDG_SESSION_TYPE: 'wayland',
+        XDG_CURRENT_DESKTOP: 'KDE',
+        HYPRLAND_INSTANCE_SIGNATURE: 'stale-sig',
+      }),
+    ).toBe(false);
+    expect(
+      isHyprlandVoiceAutoPasteEnvironment('linux', {
+        WAYLAND_SOCKET: '3',
+        XDG_CURRENT_DESKTOP: 'Hyprland:wlroots',
+        HYPRLAND_INSTANCE_SIGNATURE: 'live-sig',
+      }),
+    ).toBe(true);
+    expect(
+      buildHyprlandHelperEnv({
+        WAYLAND_SOCKET: '3',
+        HYPRLAND_INSTANCE_SIGNATURE: 'live-sig',
+        PATH: '/tmp/bad',
+      }),
+    ).toEqual({
+      WAYLAND_SOCKET: '3',
+      HYPRLAND_INSTANCE_SIGNATURE: 'live-sig',
+    });
+  });
+
+  it('pins focus identity from check #1 even when target is null and rejects PID mismatch on check #2', async () => {
+    const fake1 = createFakeInputHelper();
+    const execHyprctlNullTarget = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce(
+        JSON.stringify({ address: '0xaaa1', pid: 1001, class: 'firefox', mapped: true, hidden: false }),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({ address: '0xbbb2', pid: 2002, class: 'slack', mapped: true, hidden: false }),
+      );
+    const client1 = new LinuxHyprlandTextInsertionClient({
+      execHyprctl: execHyprctlNullTarget,
+      resolveInputBinary: async () => '/opt/cindy/cindy-linux-desktop-input',
+      spawnProcess: () => fake1.child,
+      selfPid: 5555,
+    });
+    const p1 = client1.pasteVerified(null);
+    await vi.waitFor(() => expect(execHyprctlNullTarget).toHaveBeenCalledTimes(1));
+    fake1.stdout.write('ready\n');
+    const r1 = await p1;
+    expect(r1).toMatchObject({ ok: false, outcome: 'target_changed', commandIssued: false });
+    expect(fake1.written).toEqual([]);
+
+    const fake2 = createFakeInputHelper();
+    const execHyprctlPidDrift = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce(
+        JSON.stringify({ address: '0xAAAA', pid: 7777, class: 'code', mapped: true, hidden: false }),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({ address: '0xaaaa', pid: 8888, class: 'code', mapped: true, hidden: false }),
+      );
+    const client2 = new LinuxHyprlandTextInsertionClient({
+      execHyprctl: execHyprctlPidDrift,
+      resolveInputBinary: async () => '/opt/cindy/cindy-linux-desktop-input',
+      spawnProcess: () => fake2.child,
+      selfPid: 5555,
+    });
+    const p2 = client2.pasteVerified({
+      processName: 'code',
+      bundleId: 'code',
+      pid: 7777,
+      hyprAddress: '0xaaaa',
+    });
+    await vi.waitFor(() => expect(execHyprctlPidDrift).toHaveBeenCalledTimes(1));
+    fake2.stdout.write('ready\n');
+    const r2 = await p2;
+    expect(r2).toMatchObject({ ok: false, outcome: 'target_changed', commandIssued: false });
+    expect(fake2.written).toEqual([]);
+  });
+
+  it('falls back from /usr/bin/hyprctl to /usr/local/bin/hyprctl only on ENOENT and rolls back clipboard on helper failure', async () => {
+    const enoent = Object.assign(new Error('spawn /usr/bin/hyprctl ENOENT'), { code: 'ENOENT' });
+    const execHyprctl = vi
+      .fn<(executable: string, args: string[]) => Promise<string>>()
+      .mockRejectedValueOnce(enoent)
+      .mockResolvedValueOnce(
+        JSON.stringify({ address: '0x9999', pid: 3333, class: 'kitty', mapped: true, hidden: false }),
+      );
+    const client = new LinuxHyprlandTextInsertionClient({
+      execHyprctl,
+      selfPid: 5555,
+    });
+    const captured = await client.captureTarget();
+    expect(captured?.target.hyprAddress).toBe('0x9999');
+    expect(execHyprctl).toHaveBeenNthCalledWith(1, '/usr/bin/hyprctl', ['activewindow', '-j']);
+    expect(execHyprctl).toHaveBeenNthCalledWith(2, '/usr/local/bin/hyprctl', ['activewindow', '-j']);
+
+    let clip = 'original clipboard';
+    const restoreSync = vi.fn((snap: string) => {
+      clip = snap;
+    });
+    const failRes = await executeLinuxHyprlandGuardedPaste({
+      text: 'new speech',
+      target: { processName: 'kitty', bundleId: 'kitty', hyprAddress: '0x9999' },
+      client: {
+        pasteVerified: async () => ({
+          ok: false,
+          outcome: 'failed',
+          reason: 'cindy-linux-desktop-input timed out waiting for ok',
+          commandIssued: false,
+        }),
+      },
+      clipboard: {
+        writeText: (value) => {
+          clip = value;
+        },
+        readText: () => clip,
+        clear: () => {
+          clip = '';
+        },
+      },
+      captureSnapshot: () => clip,
+      restoreSnapshotSync: restoreSync,
+      scheduleSnapshotRestore: vi.fn(),
+    });
+    expect(failRes).toMatchObject({ ok: false, code: 'failed' });
+    expect(restoreSync).toHaveBeenCalledWith('original clipboard', 'new speech');
+    expect(clip).toBe('original clipboard');
+  });
 });

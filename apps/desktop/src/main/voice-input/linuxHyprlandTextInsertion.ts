@@ -3,8 +3,8 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { promisify } from 'node:util';
 
 import { createLogger } from '../logger.js';
+import { isWaylandGlobalShortcutsEnvironment } from '../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js';
 import { resolveLinuxInputBinary } from '../remote-desktop/linuxInput.js';
-import { isWaylandDesktop } from '../remote-desktop/waylandCapture.js';
 import {
   executeGuardedClipboardPaste,
   type GuardedClipboardPort,
@@ -16,13 +16,16 @@ const execFileAsync = promisify(execFile);
 const log = createLogger('voice-input-hyprland-insertion');
 
 export const HYPRCTL_EXECUTABLE = '/usr/bin/hyprctl';
+export const HYPRCTL_FALLBACK_EXECUTABLE = '/usr/local/bin/hyprctl';
 const HYPRCTL_TIMEOUT_MS = 1500;
 const HYPRCTL_MAX_BUFFER_BYTES = 65_536;
 const INPUT_HELPER_READY_TIMEOUT_MS = 2500;
 const INPUT_HELPER_ACK_TIMEOUT_MS = 2500;
+const INPUT_HELPER_CLOSE_GRACE_MS = 1500;
 
 const ALLOWED_HYPRLAND_ENV_KEYS = new Set([
   'WAYLAND_DISPLAY',
+  'WAYLAND_SOCKET',
   'XDG_RUNTIME_DIR',
   'XDG_SESSION_TYPE',
   'HYPRLAND_INSTANCE_SIGNATURE',
@@ -87,6 +90,9 @@ export type HyprlandActiveWindow = {
   pid?: number;
   windowClass: string;
   initialClass?: string;
+  xwayland?: boolean;
+  mapped?: boolean;
+  hidden?: boolean;
   frame: Rectangle | null;
 };
 
@@ -116,11 +122,29 @@ export function isHyprlandVoiceAutoPasteEnvironment(
   platform: string = process.platform,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  return (
-    isWaylandDesktop(platform, env) &&
-    typeof env.HYPRLAND_INSTANCE_SIGNATURE === 'string' &&
-    env.HYPRLAND_INSTANCE_SIGNATURE.trim().length > 0
-  );
+  if (!isWaylandGlobalShortcutsEnvironment(platform, env)) return false;
+  if (
+    typeof env.HYPRLAND_INSTANCE_SIGNATURE !== 'string' ||
+    env.HYPRLAND_INSTANCE_SIGNATURE.trim().length === 0
+  ) {
+    return false;
+  }
+  const currentDesktop = typeof env.XDG_CURRENT_DESKTOP === 'string'
+    ? env.XDG_CURRENT_DESKTOP.trim()
+    : '';
+  if (currentDesktop.length > 0) {
+    return currentDesktop
+      .split(':')
+      .some((token) => token.trim().toLowerCase() === 'hyprland');
+  }
+  return true;
+}
+
+function normalizeHyprlandAddress(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized || /^0x0+$/.test(normalized)) return null;
+  return normalized;
 }
 
 export function buildHyprlandHelperEnv(
@@ -145,8 +169,9 @@ export function parseHyprlandActiveWindow(rawStdout: string): HyprlandActiveWind
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const rec = parsed as Record<string, unknown>;
-  const address = typeof rec.address === 'string' ? rec.address.trim() : '';
+  const address = normalizeHyprlandAddress(rec.address);
   if (!address) return null;
+  if (rec.mapped === false || rec.hidden === true) return null;
 
   const pid =
     typeof rec.pid === 'number' && Number.isSafeInteger(rec.pid) && rec.pid > 0
@@ -157,6 +182,9 @@ export function parseHyprlandActiveWindow(rawStdout: string): HyprlandActiveWind
     typeof rec.initialClass === 'string' && rec.initialClass.trim().length > 0
       ? rec.initialClass.trim()
       : undefined;
+  const xwayland = typeof rec.xwayland === 'boolean' ? rec.xwayland : undefined;
+  const mapped = typeof rec.mapped === 'boolean' ? rec.mapped : undefined;
+  const hidden = typeof rec.hidden === 'boolean' ? rec.hidden : undefined;
 
   let frame: Rectangle | null = null;
   if (
@@ -178,6 +206,9 @@ export function parseHyprlandActiveWindow(rawStdout: string): HyprlandActiveWind
     ...(pid !== undefined ? { pid } : {}),
     windowClass,
     ...(initialClass ? { initialClass } : {}),
+    ...(xwayland !== undefined ? { xwayland } : {}),
+    ...(mapped !== undefined ? { mapped } : {}),
+    ...(hidden !== undefined ? { hidden } : {}),
     frame,
   };
 }
@@ -237,9 +268,18 @@ function activeWindowMatchesTarget(
   selfPid: number,
 ): boolean {
   if (!current) return false;
+  if (current.mapped === false || current.hidden === true) return false;
   if (current.pid !== undefined && current.pid === selfPid) return false;
-  if (target?.hyprAddress) {
-    return current.address === target.hyprAddress;
+  const expectedAddress = normalizeHyprlandAddress(target?.hyprAddress);
+  if (expectedAddress && current.address !== expectedAddress) {
+    return false;
+  }
+  if (
+    target?.pid !== undefined &&
+    current.pid !== undefined &&
+    current.pid !== target.pid
+  ) {
+    return false;
   }
   return true;
 }
@@ -273,8 +313,16 @@ export class LinuxHyprlandTextInsertionClient {
   }
 
   private async queryActiveWindow(): Promise<HyprlandActiveWindow | null> {
-    const stdout = await this.execHyprctl(HYPRCTL_EXECUTABLE, ['activewindow', '-j']);
-    return parseHyprlandActiveWindow(stdout);
+    try {
+      const stdout = await this.execHyprctl(HYPRCTL_EXECUTABLE, ['activewindow', '-j']);
+      return parseHyprlandActiveWindow(stdout);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        const stdout = await this.execHyprctl(HYPRCTL_FALLBACK_EXECUTABLE, ['activewindow', '-j']);
+        return parseHyprlandActiveWindow(stdout);
+      }
+      throw error;
+    }
   }
 
   async captureTarget(options?: {
@@ -323,7 +371,7 @@ export class LinuxHyprlandTextInsertionClient {
       };
     }
 
-    if (!activeWindowMatchesTarget(beforeWindow, target, this.selfPid)) {
+    if (!beforeWindow || !activeWindowMatchesTarget(beforeWindow, target, this.selfPid)) {
       return {
         ok: false,
         outcome: 'target_changed',
@@ -334,6 +382,18 @@ export class LinuxHyprlandTextInsertionClient {
         currentProcessName: beforeWindow?.windowClass || beforeWindow?.initialClass,
       };
     }
+
+    const pinnedTarget: LinuxHyprlandPasteTarget = {
+      processName: target?.processName || beforeWindow.windowClass || beforeWindow.initialClass || 'unknown',
+      bundleId: target?.bundleId || beforeWindow.windowClass || beforeWindow.initialClass || 'unknown',
+      hyprAddress: normalizeHyprlandAddress(target?.hyprAddress) ?? beforeWindow.address,
+      ...(target?.pid !== undefined
+        ? { pid: target.pid }
+        : beforeWindow.pid !== undefined
+          ? { pid: beforeWindow.pid }
+          : {}),
+      ...(target?.wmClass ? { wmClass: target.wmClass } : {}),
+    };
 
     let binaryPath: string;
     try {
@@ -428,12 +488,24 @@ export class LinuxHyprlandTextInsertionClient {
         if (!child.stdin.destroyed) child.stdin.end();
       } catch {
       }
-      if (forceKill && child.exitCode === null && child.signalCode === null) {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      if (forceKill) {
         try {
-          child.kill();
+          child.kill('SIGTERM');
         } catch {
         }
+        return;
       }
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+          }
+        }
+      }, INPUT_HELPER_CLOSE_GRACE_MS);
+      killTimer.unref?.();
+      child.once('exit', () => clearTimeout(killTimer));
     };
 
     try {
@@ -449,12 +521,12 @@ export class LinuxHyprlandTextInsertionClient {
       }
 
       const recheckWindow = await this.queryActiveWindow();
-      if (!activeWindowMatchesTarget(recheckWindow, target, this.selfPid)) {
+      if (!activeWindowMatchesTarget(recheckWindow, pinnedTarget, this.selfPid)) {
         closeHelper(false);
         return {
           ok: false,
           outcome: 'target_changed',
-          reason: target?.hyprAddress ? 'hyprland_target_changed' : 'no_focused_window',
+          reason: 'hyprland_target_changed',
           commandIssued: false,
           currentAddress: recheckWindow?.address,
           currentPid: recheckWindow?.pid,
