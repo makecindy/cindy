@@ -23,6 +23,7 @@ import {
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
+import { isNestedTaskActive, resolveSidebarActiveFill, useHomeActiveSelection } from './HomeActiveSelectionContext';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import type {
   MobileTeammateTaskItem,
@@ -161,9 +162,12 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   onOpenTask(session: RemoteSession): void;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const readingSurface = useWallpaperReadingSurface(useWallpaper());
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
+  const activeSelection = useHomeActiveSelection();
+  const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAllByBucket, setShowAllByBucket] = useState<Record<MobilePartnerBucket, boolean>>({
     inbox: false,
     working: false,
@@ -226,19 +230,30 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
               <View>
                 {visibleTasks.map((item) => {
                   const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+                  const active = isNestedTaskActive(activeSelection, item.session);
                   return (
                     <Pressable
                       key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                       accessibilityRole="button"
                       accessibilityLabel={title}
+                      accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
                       onPress={() => onOpenTask(item.session)}
-                      style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
+                      style={({ pressed }) => [
+                        styles.nestedRow,
+                        activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
+                        active && { backgroundColor: activeFill },
+                        pressed && mobileInteractionStyles.pressed,
+                      ]}
                       testID={`home.teammateTask.${item.session.id}`}
                     >
                       <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
                       <Text
                         numberOfLines={1}
-                        style={[styles.taskTitle, item.bucket === 'archived' && styles.taskTitleDone]}
+                        style={[
+                          styles.taskTitle,
+                          item.bucket === 'archived' && !active && styles.taskTitleDone,
+                          active && styles.taskTitleActive,
+                        ]}
                       >
                         {title}
                       </Text>
@@ -298,9 +313,12 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   onOpenTask(session: RemoteSession): void;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const readingSurface = useWallpaperReadingSurface(useWallpaper());
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
+  const activeSelection = useHomeActiveSelection();
+  const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAllByBucket, setShowAllByBucket] = useState<Record<MobilePartnerBucket, boolean>>({
     inbox: false,
     working: false,
@@ -410,13 +428,20 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                     {visibleEntries.map((entry) => {
                       const { item } = entry;
                       const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+                      const active = isNestedTaskActive(activeSelection, item.session);
                       return (
                         <Pressable
                           key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                           accessibilityRole="button"
                           accessibilityLabel={`${entry.teammateName}, ${title}`}
+                          accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
                           onPress={() => onOpenTask(item.session)}
-                          style={({ pressed }) => [styles.stripTaskRow, pressed && mobileInteractionStyles.pressed]}
+                          style={({ pressed }) => [
+                            styles.stripTaskRow,
+                            activeSelection.highlightSidebarSelection && styles.sidebarTaskRow,
+                            active && { backgroundColor: activeFill },
+                            pressed && mobileInteractionStyles.pressed,
+                          ]}
                           testID={`home.teammatesStripTask.${item.session.id}`}
                         >
                           <MobileTaskStatusGlyph status={item.status} unread={item.unreadDone} />
@@ -431,7 +456,11 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                           ) : null}
                           <Text
                             numberOfLines={1}
-                            style={[styles.taskTitle, item.bucket === 'archived' && styles.taskTitleDone]}
+                            style={[
+                              styles.taskTitle,
+                              item.bucket === 'archived' && !active && styles.taskTitleDone,
+                              active && styles.taskTitleActive,
+                            ]}
                           >
                             {title}
                           </Text>
@@ -507,6 +536,7 @@ const makeStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       gap: spacing.sm,
       borderRadius: radius.control,
+
     },
     taskTitle: {
       flex: 1,
@@ -515,6 +545,14 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.regular,
+    },
+    sidebarTaskRow: {
+      paddingHorizontal: spacing.sm,
+      marginHorizontal: -spacing.sm,
+    },
+    taskTitleActive: {
+      color: colors.textPrimary,
+      fontWeight: fontWeight.medium,
     },
     taskTitleDone: {
       color: colors.textSecondary,
@@ -571,6 +609,7 @@ const makeStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       gap: spacing.sm,
       borderRadius: radius.control,
+
     },
     stripMoreRow: {
       minHeight: TASK_ROW_MIN_HEIGHT,
