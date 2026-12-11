@@ -5,6 +5,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import {
   DEFAULT_MODEL_GROUP_EFFORT,
   expandMergedSources,
+  isCreditsExcludedFallback,
   modelGroupAutoSwitchFor,
   modelGroupAutoSwitchOn,
   modelGroupCandidateEffort,
@@ -1407,7 +1408,7 @@ describe('flattened multi-account plugin engine candidates', () => {
 
 describe('subscription accounts that can go on with credits', () => {
   const acct = (accountId: string): ModelGroupRoute['candidates'][number] =>
-    ({ agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt' });
+    ({ agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt', allowCredits: true });
   const api = { agentKind: 'codex', providerId: 'api', model: 'gpt' } as const;
   const creditRoute = (
     strategy: ModelGroupRoute['strategy'],
@@ -1433,6 +1434,83 @@ describe('subscription accounts that can go on with credits', () => {
     const soonest = pick([fact([week(100, 50)]), fact([week(100, 3)]), fact(null, false), payg(false)]);
     expect(soonest.index).toBe(1);
     expect(soonest.trace[1]).toMatchObject({ state: 'picked', why: 'soonest' });
+  });
+
+  it('skips an unapproved credits source in the recovery order even if it resets first', () => {
+    const candidates = [acct('spent'), acct('plain'), acct('later')];
+    const route = creditRoute('order', [{ ...candidates[0], allowCredits: undefined }, ...candidates.slice(1)]);
+    const facts = [spent(1), fact([week(100, 2)]), fact([week(100, 3)])];
+    const result = pickModelGroupCandidate(route, facts, { now: NOW });
+    expect(result.index).toBe(1);
+    expect(result.trace[0]).toMatchObject({ state: 'skipped', why: 'limited', limitedUntilMs: NOW + HOUR });
+    expect(result.trace[1]).toMatchObject({ state: 'picked', why: 'soonest' });
+
+    const optedIn = pickModelGroupCandidate(creditRoute('order', candidates), facts, { now: NOW });
+    expect(optedIn.index).toBe(0);
+    expect(optedIn.trace[0]).toMatchObject({ state: 'picked', why: 'creditsFallback' });
+
+    const withoutCredits = pickModelGroupCandidate(route, [fact([week(100, 1)]), ...facts.slice(1)], { now: NOW });
+    expect(withoutCredits.index).toBe(0);
+    expect(withoutCredits.trace[0]).toMatchObject({ state: 'picked', why: 'soonest' });
+  });
+
+  it('skips an unapproved credits member of a combined source in the recovery order', () => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'order' as const };
+    const route = creditRoute('order', [
+      { ...acct('spent'), allowCredits: undefined, via },
+      { ...acct('plain'), allowCredits: undefined, via },
+      { ...acct('later'), allowCredits: undefined },
+    ]);
+    const result = pickModelGroupCandidate(route, [spent(1), fact([week(100, 2)]), fact([week(100, 3)])], { now: NOW });
+    expect(result.index).toBe(1);
+    expect(result.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
+    expect(result.trace[1]).toMatchObject({ state: 'picked', why: 'soonest' });
+  });
+
+  it('returns no pick when every exhausted source has unapproved credits', () => {
+    const route = creditRoute('order', [{ ...acct('spent'), allowCredits: undefined }]);
+    const result = pickModelGroupCandidate(route, [spent(1)], { now: NOW });
+    expect(result.index).toBeNull();
+    expect(result.trace).toMatchObject([{ state: 'skipped', why: 'limited', limitedUntilMs: NOW + HOUR }]);
+  });
+
+  it('only identifies credits exclusions when they left no pick', () => {
+    const candidates = [
+      { ...acct('spent'), allowCredits: undefined },
+      { ...acct('off'), allowCredits: undefined, off: true },
+      { ...acct('unavailable'), allowCredits: undefined },
+    ];
+    const facts = [spent(1), spent(2), { ...spent(3), available: false }];
+    expect(pickModelGroupCandidate(creditRoute('order', candidates), facts, { now: NOW }).creditsExcludedIndices).toEqual([0]);
+    expect(pickModelGroupCandidate(creditRoute('order', candidates), [fact([week(100, 1)]), ...facts.slice(1)], { now: NOW }).creditsExcludedIndices).toBeUndefined();
+  });
+
+  it.each([undefined, 'spent'] as const)('identifies the local account excluded from recovery (account %s)', async accountId => {
+    const local = { agentKind: 'codex', providerId: 'openai', model: 'gpt', accountId } as const;
+    const route = creditRoute('order', [local]);
+    const view = {
+      id: 'openai', name: 'OpenAI', source: 'builtin', connected: true,
+      agents: ['codex'], routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
+    } as unknown as ProviderView;
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }), views: async () => [view],
+      agents: () => ['codex'], harnessInstalled: async () => true,
+      localAccount: () => ({ available: true, label: 'Example', credits: true }),
+      localSubscriptionQuota: () => ({ credits: true, soleAccount: true, windows: [week(100, 1)] }),
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+    });
+    const result = await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(result).toMatchObject({
+      outcome: 'unavailable', creditsExcludedSources: [{ providerId: 'openai', ...(accountId ? { accountId } : {}), soleAccount: true }],
+    });
+    expect(isCreditsExcludedFallback(result, { providerId: 'openai' })).toBe(true);
+    if (accountId) {
+      expect(isCreditsExcludedFallback(result, { providerId: 'openai', accountId })).toBe(true);
+      expect(isCreditsExcludedFallback(result, { providerId: 'openai', accountId: 'other' })).toBe(false);
+    }
+    expect(isCreditsExcludedFallback(result, { providerId: 'different' })).toBe(false);
+    expect(modelGroupResolveResultForRemote(result)).not.toHaveProperty('creditsExcludedSources');
   });
 
   it('keeps a pay-as-you-go key set as fallback ahead of credits', () => {
@@ -1482,7 +1560,7 @@ describe('subscription accounts that can go on with credits', () => {
     }) as unknown as ProviderView;
     const route = creditRoute('order', [
       acct('plain'), acct('spent'), { ...acct('shared'), agentDeviceId: 'dev-2' },
-      { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt', allowCredits: true },
       { agentKind: 'codex', providerId: 'openai', model: 'gpt', agentDeviceId: 'dev-2' },
     ]);
     const localAccount = vi.fn((_providerId: string, accountId: string) => ({

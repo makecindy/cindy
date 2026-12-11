@@ -199,6 +199,11 @@ export async function archiveDesktopPackage(options: DesktopPackageBuild & {
 
 export async function verifyDesktopPackage(output: string, temporary: string, expected: { commit: string; target: string }) {
   const index = await readJson<DesktopPackageIndex>(path.join(output, DESKTOP_PACKAGE_INDEX));
+  return verifyDesktopPackageIndex(output, temporary, expected, index);
+}
+
+export async function verifyDesktopPackageIndex(output: string, temporary: string, expected: { commit: string; target: string },
+  index: DesktopPackageIndex) {
   assert.equal(index.schemaVersion, 1, 'Desktop package index schema');
   assert.equal(index.commit, expected.commit, 'Desktop package commit');
   assert.equal(index.target, expected.target, 'Desktop package target');

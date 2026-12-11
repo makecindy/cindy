@@ -13,6 +13,17 @@ export function schedulerFailureDetail(message: string): string {
     .replace(/\s+/g, ' ').trim().slice(0, 1024);
 }
 
+export async function prepareQueuedPromptSnapshot(
+  snapshots: Pick<GitSnapshotCoordinator, 'onTurnStart'> | null | undefined,
+  sessionId: string, item: AgentInputQueuedMessage, signal?: AbortSignal, runSignal?: AbortSignal,
+): Promise<void> {
+  const effectiveSignal = runSignal && signal ? AbortSignal.any([signal, runSignal]) : signal;
+  const anchor = typeof item.clientId === 'string' && item.clientId.length > 0 ? item.clientId : undefined;
+  await (anchor
+    ? snapshots?.onTurnStart(sessionId, effectiveSignal, { anchor })
+    : snapshots?.onTurnStart(sessionId, effectiveSignal));
+}
+
 export interface SchedulerQueuedPromptRequest {
   sessionId: string;
   clientId?: string;
@@ -120,7 +131,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
     async prepareSnapshot(snapshots, sessionId, item, signal) {
       const entry = find(sessionId, item.clientId);
       const runSignal = entry?.queued ? entry.req.signal : undefined;
-      await snapshots?.onTurnStart(sessionId, runSignal && signal ? AbortSignal.any([signal, runSignal]) : signal);
+      await prepareQueuedPromptSnapshot(snapshots, sessionId, item, signal, runSignal);
     },
     onQueueAccepted(sessionId, clientId) {
       const entry = find(sessionId, clientId);

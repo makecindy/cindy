@@ -60,7 +60,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
-import { isPiImageInputUnsupportedError } from '../../shared/inputError.js';
+import { isImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { UsageLimitRecoverySnapshot } from './usageLimitRecoveryStore.js';
@@ -1035,7 +1035,7 @@ function tailRecoveryKey(tail: AgentInputTailRecovery | undefined): string {
 
 function requiresTailRecoveryChange(error: string): boolean {
   return requiresAgentErrorConfigurationChange(error) || error.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')
-    || isPiImageInputUnsupportedError(error);
+    || isImageInputUnsupportedError(error);
 }
 
 function clearErrorProjectionSignals(
@@ -3163,7 +3163,7 @@ export class AgentInputCoordinator {
         latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
         clearErrorProjectionSignals(latest);
         latest.recovery = null;
-        if (imagePromptRejected || isPiImageInputUnsupportedError(err)) {
+        if (imagePromptRejected || isImageInputUnsupportedError(err)) {
           this.movePreparedItemToQueueFront(latest, item);
           this.movePendingCompactWaitClientIdToFront(latest, item.clientId);
           latest.recovery = { kind: 'queue-head', clientId: item.clientId };
@@ -5110,7 +5110,7 @@ export class AgentInputCoordinator {
       if (
         active &&
         state.recovery?.kind === 'queue-head' &&
-        (isPiImageInputUnsupportedError(state.error) || state.error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`)
+        (isImageInputUnsupportedError(state.error) || state.error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`)
       ) {
         state.activeTurn = null;
         state.stickyError = null;

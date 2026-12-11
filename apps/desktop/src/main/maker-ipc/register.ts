@@ -47,7 +47,7 @@ import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
 import { accountProviderId, orderableProviderIds, readMergedProviderAccount, resolveSubscriptionPoolProvider as resolveSubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
-import { createSchedulerQueueBridge, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
+import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import {
   markCindyOfficialSkills,
   readBuiltInSkillDescriptorsInRequestScope,
@@ -14246,7 +14246,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await beginTurnChangeSetAtDispatch(session, anchorClientId);
             turnChangeSetStarted = true;
             if (gitSnapshotCoordinator) {
-              await gitSnapshotCoordinator.onTurnStart(session.id, signal);
+              await gitSnapshotCoordinator.onTurnStart(session.id, signal, anchorClientId ? { anchor: anchorClientId } : undefined);
               baselineStarted = true;
             }
           },
@@ -24724,7 +24724,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       publishUiTurnDispatching(sessionId, item.clientId);
       if (schedulerQueueBridgeHolder) await schedulerQueueBridgeHolder.prepareSnapshot(gitSnapshotCoordinator, sessionId, item, signal);
-      else await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
+      else await prepareQueuedPromptSnapshot(gitSnapshotCoordinator, sessionId, item, signal);
     },
     onRetryUndispatchedUserTurn: (sessionId) => {
       clearPendingTurnChangeSets(sessionId);

@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
-import { createSchedulerQueueBridge, type SchedulerQueuedPromptRequest } from '../schedulerQueueBridge';
+import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, type SchedulerQueuedPromptRequest } from '../schedulerQueueBridge';
 
 const req = (patch: Partial<SchedulerQueuedPromptRequest> = {}): SchedulerQueuedPromptRequest => ({
   sessionId: 'task', text: 'work', persistedContent: 'work',
@@ -35,6 +35,30 @@ describe('queued scheduler pre-send preparation', () => {
     await expect(queue.enqueuePrompt({ ...report, findDeliveredClientId: async () => 'history-id' })).resolves.toEqual({ duplicate: true, duplicateClientId: 'history-id' });
     await expect(queue.enqueuePrompt(report)).resolves.toEqual({ retry: true });
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('anchors queued snapshots by stable client id and only combines the matching queued run signal', async () => {
+    const queue = bridge();
+    const run = new AbortController();
+    const dispatch = new AbortController();
+    const snapshots = { onTurnStart: vi.fn(async (_sessionId: string, _signal?: AbortSignal, _options?: { anchor?: string }) => {}) };
+    const item = { clientId: 'stable-input' } as AgentInputQueuedMessage;
+    queue.trackPrompt(item.clientId, req({ signal: run.signal }));
+    await queue.prepareSnapshot(snapshots, 'task', item, dispatch.signal);
+    expect(snapshots.onTurnStart).toHaveBeenLastCalledWith('task', expect.any(AbortSignal), { anchor: item.clientId });
+    const combined = snapshots.onTurnStart.mock.calls[0][1]!;
+    run.abort();
+    expect(combined.aborted).toBe(true);
+    expect(dispatch.signal.aborted).toBe(false);
+    await queue.prepareSnapshot(snapshots, 'other-task', item, dispatch.signal);
+    expect(snapshots.onTurnStart).toHaveBeenLastCalledWith('other-task', dispatch.signal, { anchor: item.clientId });
+    queue.onQueueAccepted('task', item.clientId);
+    await queue.prepareSnapshot(snapshots, 'task', item, dispatch.signal);
+    expect(snapshots.onTurnStart).toHaveBeenLastCalledWith('task', dispatch.signal, { anchor: item.clientId });
+    await prepareQueuedPromptSnapshot(snapshots, 'task', item, dispatch.signal);
+    expect(snapshots.onTurnStart).toHaveBeenLastCalledWith('task', dispatch.signal, { anchor: item.clientId });
+    await queue.prepareSnapshot(snapshots, 'task', { ...item, clientId: '' }, dispatch.signal);
+    expect(snapshots.onTurnStart).toHaveBeenLastCalledWith('task', dispatch.signal);
   });
 
   it('finishes once before the queued send captures its runtime', async () => {

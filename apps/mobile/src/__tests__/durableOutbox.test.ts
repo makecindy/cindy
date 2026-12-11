@@ -2232,7 +2232,7 @@ it.each([false, true])('overlaps first-send reads and respects owner loss (owner
 
 describe('outbox projection authority', () => {
   const bindProjection = (record: DurableOutboxRecord) =>
-    bindOutboxProjection(remoteSessionStore, record.item.sessionId, () => 0);
+    bindOutboxProjection(remoteSessionStore, record.item.sessionId, record.deviceId, () => 0);
 
   it('applies the enqueue response after the preflight projection advances authority', async () => {
     const { store, deps } = await setup();
@@ -2263,7 +2263,7 @@ describe('outbox projection authority', () => {
       await createDurableOutboxDelivery({
         ...deps,
         bindProjection(record) {
-          const apply = bindOutboxProjection(remoteSessionStore, record.item.sessionId, () => epoch);
+          const apply = bindOutboxProjection(remoteSessionStore, record.item.sessionId, record.deviceId, () => epoch);
           return (snapshot) => {
             const appliedEpoch = apply(snapshot);
             if (appliedEpoch !== undefined) appliedEpochs.push(appliedEpoch);

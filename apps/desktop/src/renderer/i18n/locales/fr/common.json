@@ -1564,6 +1564,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modèle non changé : Cindy prépare déjà le contexte de cette tâche. Attendez la fin, puis réessayez.",
     "SESSION_RUNNING": "Cette tâche est actuellement en cours d’exécution. Réessayez dans un instant.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "La saisie d'images n'est pas activée pour le modèle actuel. Passez à un modèle prenant en charge les images, ou activez « Prend en charge la saisie d'images » dans les paramètres du modèle puis réessayez.",
     "CREDENTIAL_SWITCH_BUSY": "Une autre tâche Codex est toujours en cours d'exécution ; ce changement de fournisseur n'a donc pas été appliqué (la tâche conserve son fournisseur précédent). Réessayez une fois ces tâches terminées.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Le rechargement du catalogue de modèles n'a pas été confirmé ; cette tâche a donc été arrêtée. Rouvrez la tâche et changez à nouveau de modèle.",
     "REMOTE_WORKDIR_INVALID": "Le chemin du projet distant est invalide. Choisissez à nouveau le répertoire du projet.",
@@ -2919,9 +2920,9 @@
           "hint": "Le bouton Touch ID et ⌃⌘Q ouvrent aussi d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller.",
           "change": "Modifier",
           "set": "Définir un raccourci",
-          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité.",
+          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité",
           "grant": "Autoriser",
-          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé."
+          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé"
         }
       }
     },
@@ -9302,7 +9303,7 @@
       "items": {
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
-          "description": "Masque immédiatement tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac."
+          "description": "Masque immédiatement tous les écrans pendant que l’IA continue de travailler ; une touche ou un clic verrouille le Mac"
         },
         "region-screenshot": {
           "label": "Capture d'écran",
@@ -9837,7 +9838,7 @@
       },
       "openCompanion": {
         "label": "Ouvrir la conversation de l’ami",
-        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie."
+        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie"
       },
       "quickSwitchRange": {
         "label": "Accès rapide aux tâches visibles 1–9",
@@ -19429,6 +19430,10 @@
         "labelNeutral": "Reconnexion",
         "labelUsageReset": "Limite d'utilisation réinitialisée, reprise automatique",
         "labelNetworkRecovered": "Réseau rétabli — repris automatiquement",
+        "labelStreamInterrupted": "Réponse interrompue en cours de route — reprise automatique",
+        "labelNoResponse": "Aucune réponse depuis un moment — reprise automatique",
+        "labelServerError": "Erreur temporaire du service — reprise automatique",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motif de l'interruption",
           "attempt": "Tentative {{attempt}}/{{total}}",
@@ -27843,6 +27848,8 @@
       "coveredByMerged": "Fait déjà partie du fournisseur intelligent {{name}} ; compté une seule fois",
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
+      "allowCredits": "Continuer avec des crédits quand le quota est épuisé",
+      "poolCreditsNote": "Les groupes de comptes utilisent les credits selon leurs propres règles. Ce réglage ne peut pas être modifié ici.",
       "useSource": "Autoriser cette route à utiliser {{name}}",
       "sourceOffHint": "Une fois désactivée, les nouvelles tâches ne l’utilisent plus. Les tâches qui l’utilisent ne sont pas interrompues et passent automatiquement à une autre source dès leur prochain message.",
       "sourceOffHintNoAlternative": "Aucune autre source ne peut la remplacer pour l’instant. Une fois désactivée, les tâches qui l’utilisent continuent avec elle pour le moment et changent automatiquement dès qu’une autre source est disponible ; les nouvelles tâches utilisent le modèle que vous aviez choisi.",
@@ -27921,6 +27928,8 @@
         "off": "Non utilisé",
         "memberNote": "{{name}} : {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} crédits",
+        "creditsDisabled": "{{left}} % · {{credits}} credits désactivés",
+        "creditsDisabledHint": "Le routage intelligent n’utilisera pas ces credits. Tu peux les activer dans les paramètres de la route.",
         "creditsUnlimited": "{{left}}% · crédits illimités"
       },
       "recentTitle": "Choix récents",
