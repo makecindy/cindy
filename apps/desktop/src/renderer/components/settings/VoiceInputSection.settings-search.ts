@@ -267,7 +267,9 @@ export const voiceInputSettings = defineSettings({
       if (supported) return undefined;
       if (waylandGlobalShortcuts?.isWayland) {
         if (waylandGlobalShortcuts.portalAvailable) {
-          return 'settings.voiceInput.shortcut.waylandPortalAvailable';
+          return waylandGlobalShortcuts.isHyprland
+            ? 'settings.voiceInput.shortcut.waylandPortalHyprlandAvailable'
+            : 'settings.voiceInput.shortcut.waylandPortalAvailable';
         }
         return waylandGlobalShortcuts.unavailableReason === 'app-id-required'
           ? 'settings.voiceInput.shortcut.waylandPortalAppIdRequired'

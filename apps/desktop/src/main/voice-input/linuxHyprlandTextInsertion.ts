@@ -5,12 +5,12 @@ import { promisify } from 'node:util';
 import { createLogger } from '../logger.js';
 import { isWaylandGlobalShortcutsEnvironment } from '../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js';
 import { resolveLinuxInputBinary } from '../remote-desktop/linuxInput.js';
-import {
-  executeGuardedClipboardPaste,
-  type GuardedClipboardPort,
-  type GuardedPasteResult,
-} from './guardedClipboardPaste.js';
+import type { GuardedPasteResult } from './guardedClipboardPaste.js';
 import { normalizeFocusedWindowFrame } from './overlayPlacement.js';
+import type {
+  WaylandSystemClipboardSnapshot,
+  WaylandVoiceClipboard,
+} from './waylandClipboard.js';
 
 const execFileAsync = promisify(execFile);
 const log = createLogger('voice-input-hyprland-insertion');
@@ -22,6 +22,8 @@ const HYPRCTL_MAX_BUFFER_BYTES = 65_536;
 const INPUT_HELPER_READY_TIMEOUT_MS = 2500;
 const INPUT_HELPER_ACK_TIMEOUT_MS = 2500;
 const INPUT_HELPER_CLOSE_GRACE_MS = 1500;
+const FOCUS_RETURN_WAIT_MS = 300;
+const FOCUS_RETURN_POLL_MS = 20;
 
 const ALLOWED_HYPRLAND_ENV_KEYS = new Set([
   'WAYLAND_DISPLAY',
@@ -293,6 +295,8 @@ export interface LinuxHyprlandTextInsertionClientDeps {
     options: { stdio: ['pipe', 'pipe', 'pipe']; env: Record<string, string> },
   ) => ChildProcessWithoutNullStreams;
   selfPid?: number;
+  focusReturnWaitMs?: number;
+  focusReturnPollMs?: number;
 }
 
 export class LinuxHyprlandTextInsertionClient {
@@ -304,12 +308,16 @@ export class LinuxHyprlandTextInsertionClient {
     options: { stdio: ['pipe', 'pipe', 'pipe']; env: Record<string, string> },
   ) => ChildProcessWithoutNullStreams;
   private readonly selfPid: number;
+  private readonly focusReturnWaitMs: number;
+  private readonly focusReturnPollMs: number;
 
   constructor(deps: LinuxHyprlandTextInsertionClientDeps = {}) {
     this.execHyprctl = deps.execHyprctl ?? defaultExecHyprctl;
     this.resolveInputBinary = deps.resolveInputBinary ?? resolveLinuxInputBinary;
     this.spawnProcess = deps.spawnProcess ?? defaultSpawnInputHelper;
     this.selfPid = deps.selfPid ?? process.pid;
+    this.focusReturnWaitMs = deps.focusReturnWaitMs ?? FOCUS_RETURN_WAIT_MS;
+    this.focusReturnPollMs = deps.focusReturnPollMs ?? FOCUS_RETURN_POLL_MS;
   }
 
   private async queryActiveWindow(): Promise<HyprlandActiveWindow | null> {
@@ -362,6 +370,14 @@ export class LinuxHyprlandTextInsertionClient {
     let beforeWindow: HyprlandActiveWindow | null;
     try {
       beforeWindow = await this.queryActiveWindow();
+      const deadline = Date.now() + this.focusReturnWaitMs;
+      while (
+        (!beforeWindow || (beforeWindow.pid !== undefined && beforeWindow.pid === this.selfPid)) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, this.focusReturnPollMs));
+        beforeWindow = await this.queryActiveWindow();
+      }
     } catch (error) {
       return {
         ok: false,
@@ -575,20 +591,84 @@ export class LinuxHyprlandTextInsertionClient {
   }
 }
 
-export async function executeLinuxHyprlandGuardedPaste<TSnapshot>(params: {
+export type HyprlandSystemClipboardPort = Pick<
+  WaylandVoiceClipboard,
+  'captureSystemSnapshot' | 'writeAndVerifyText' | 'restoreSystemSnapshot'
+>;
+
+export async function executeLinuxHyprlandGuardedPaste(params: {
   text: string;
   target: LinuxHyprlandPasteTarget | null;
   client: Pick<LinuxHyprlandTextInsertionClient, 'pasteVerified'>;
-  clipboard: GuardedClipboardPort;
-  captureSnapshot: () => TSnapshot | null;
-  restoreSnapshotSync: (snapshot: TSnapshot, expectedTemporaryText: string) => void;
-  scheduleSnapshotRestore: (snapshot: TSnapshot | null, expectedTemporaryText: string) => void;
+  clipboard: HyprlandSystemClipboardPort;
+  beforePaste?: () => Promise<void>;
+  scheduleSnapshotRestore: (
+    snapshot: WaylandSystemClipboardSnapshot,
+    expectedTemporaryText: string,
+  ) => void;
 }): Promise<GuardedPasteResult> {
-  return executeGuardedClipboardPaste({
-    ...params,
-    pasteVerified: (target) => params.client.pasteVerified(target),
-    defaultFailureDetail: 'hyprland_paste_failed',
+  const { text, target, client, clipboard, beforePaste, scheduleSnapshotRestore } = params;
+  if (!text) {
+    return {
+      ok: false,
+      code: 'failed',
+      message: 'There is no text to paste.',
+      detail: 'empty_text',
+    };
+  }
+
+  const snapshot = await clipboard.captureSystemSnapshot();
+  const writeResult = await clipboard.writeAndVerifyText(text, {
+    allowElectronFallback: false,
   });
+  if (!writeResult.ok || !writeResult.verified) {
+    return {
+      ok: false,
+      code: 'unavailable',
+      message: 'Could not verify system clipboard for automatic input.',
+      detail: !writeResult.ok ? writeResult.reason : 'clipboard_unverified',
+    };
+  }
+
+  await beforePaste?.();
+
+  let result: LinuxHyprlandPasteVerificationResult;
+  try {
+    result = await client.pasteVerified(target);
+  } catch (error) {
+    await clipboard.restoreSystemSnapshot(snapshot, text).catch(() => undefined);
+    return {
+      ok: false,
+      code: 'failed',
+      message: 'Could not paste into the current app.',
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  if (!result.ok || result.outcome !== 'command_issued') {
+    await clipboard.restoreSystemSnapshot(snapshot, text).catch(() => undefined);
+    if (result.outcome === 'target_changed') {
+      return {
+        ok: false,
+        code: 'unavailable',
+        message: 'The target window changed before automatic input completed.',
+        detail: result.reason || 'target_changed',
+      };
+    }
+    return {
+      ok: false,
+      code: 'failed',
+      message: 'Could not paste into the current app.',
+      detail: result.reason || 'hyprland_paste_failed',
+    };
+  }
+
+  scheduleSnapshotRestore(snapshot, text);
+  return {
+    ok: true,
+    currentProcessName: result.currentProcessName,
+    ...(result.shortcut ? { shortcut: result.shortcut } : {}),
+  };
 }
 
 export const linuxHyprlandTextInsertionClient = new LinuxHyprlandTextInsertionClient();

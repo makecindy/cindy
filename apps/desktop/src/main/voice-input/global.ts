@@ -101,7 +101,10 @@ import {
   linuxHyprlandTextInsertionClient,
 } from './linuxHyprlandTextInsertion.js';
 import { ShortcutHoldPhaseController } from './ShortcutHoldPhaseController.js';
-import { waylandVoiceClipboard } from './waylandClipboard.js';
+import {
+  waylandVoiceClipboard,
+  type WaylandSystemClipboardSnapshot,
+} from './waylandClipboard.js';
 import { t } from '../i18n.desktop.js';
 import { resolveWaylandVoicePreferredTrigger } from '../../shared/waylandGlobalShortcuts.js';
 import {
@@ -193,6 +196,35 @@ const waylandPortalHoldController = new ShortcutHoldPhaseController({
   onTrigger: (phase) => handleNativeGlobalShortcutPhase(phase, 'shortcut'),
 });
 let disposeWaylandPortalShortcut: (() => void) | null = null;
+
+let pendingHyprlandClipboardRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPendingHyprlandClipboardRestore(): void {
+  if (pendingHyprlandClipboardRestoreTimer) {
+    clearTimeout(pendingHyprlandClipboardRestoreTimer);
+    pendingHyprlandClipboardRestoreTimer = null;
+  }
+}
+
+function scheduleHyprlandClipboardRestore(
+  snapshot: WaylandSystemClipboardSnapshot,
+  expectedTemporaryText: string,
+  delayMs: number,
+): void {
+  clearPendingHyprlandClipboardRestore();
+  if (snapshot.kind === 'unsupported') return;
+  pendingHyprlandClipboardRestoreTimer = setTimeout(() => {
+    pendingHyprlandClipboardRestoreTimer = null;
+    void waylandVoiceClipboard
+      .restoreSystemSnapshot(snapshot, expectedTemporaryText)
+      .catch((error) => {
+        log.debug('Hyprland system clipboard restore failed', {
+          error: stringifyError(error),
+        });
+      });
+  }, delayMs);
+  pendingHyprlandClipboardRestoreTimer.unref?.();
+}
 
 export function releaseActiveGlobalVoiceInputShortcut(): void {
   macModifierShortcutListener.releaseActiveTrigger();
@@ -1307,6 +1339,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     disposeWaylandPortalShortcut = null;
     waylandPortalHoldController.reset();
     waylandGlobalShortcutsService.stop();
+    clearPendingHyprlandClipboardRestore();
     waylandVoiceClipboard.stopWriter();
     macModifierShortcutListener.stop();
     windowsFunctionKeyShortcutListener.stop();
@@ -2689,20 +2722,16 @@ async function pasteTextToLinuxHyprlandTarget(
   text: string,
   pasteTarget: MacPasteTarget | null,
 ): Promise<'pasted' | 'fallbackToClipboard'> {
+  clearPendingHyprlandClipboardRestore();
   const pasteStartedAt = Date.now();
   const result = await executeLinuxHyprlandGuardedPaste({
     text,
     target: pasteTarget,
     client: linuxHyprlandTextInsertionClient,
-    clipboard: {
-      writeText: (value) => clipboard.writeText(value, 'clipboard'),
-      readText: () => clipboard.readText('clipboard'),
-      clear: () => clipboard.clear('clipboard'),
-    },
-    captureSnapshot: captureClipboardSnapshot,
-    restoreSnapshotSync: restoreClipboardSnapshot,
+    clipboard: waylandVoiceClipboard,
+    beforePaste: () => hideOverlayWindow({ preservePasteTarget: true }),
     scheduleSnapshotRestore: (snapshot, expectedTemporaryText) =>
-      scheduleClipboardRestore(snapshot, expectedTemporaryText, LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS),
+      scheduleHyprlandClipboardRestore(snapshot, expectedTemporaryText, LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS),
   });
   if (result.ok) {
     log.info('pasted global voice input text', {
@@ -2722,8 +2751,7 @@ async function pasteTextToLinuxHyprlandTarget(
     result.code === 'unavailable' &&
     (
       result.detail === 'hyprland_target_changed' ||
-      result.detail === 'no_focused_window' ||
-      result.detail === 'clipboard_readback_mismatch'
+      result.detail === 'no_focused_window'
     )
   ) {
     throw new PasteCommandError(result.message, result.detail, result.code);

@@ -3739,6 +3739,7 @@
         },
         "waylandPortalUnavailable": "Este escritorio Wayland no proporciona el portal GlobalShortcuts, por lo que los atajos globales de voz no están disponibles. Elige un escritorio X11 (Xorg) al iniciar sesión o usa el botón de entrada de voz de la aplicación.",
         "waylandPortalAvailable": "Mantén pulsado para hablar mediante el portal GlobalShortcuts del sistema. En Wayland, el texto reconocido se copia al portapapeles; pulsa Ctrl+V para pegar.",
+        "waylandPortalHyprlandAvailable": "Mantén pulsado para hablar mediante el portal GlobalShortcuts del sistema. En Hyprland, el texto reconocido se pega automáticamente en la aplicación activa, o se copia al portapapeles si el pegado automático no está disponible.",
         "waylandPortalAppIdRequired": "El sistema no pudo identificar a Cindy, por lo que no se pueden registrar atajos globales de voz con GlobalShortcuts. Inicia la versión instalada de Cindy desde el menú de aplicaciones o usa el botón de entrada de voz de la aplicación.",
         "waylandPortalBound": "Vinculado",
         "waylandPortalHyprlandHint": "Registrado en Hyprland. Vincula una tecla a {{shortcutId}} en tu configuración de Hyprland, p. ej. {{legacyBind}} o en Lua de Hyprland 0.56: {{luaBind}}."

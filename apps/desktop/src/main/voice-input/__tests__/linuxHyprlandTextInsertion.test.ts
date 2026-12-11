@@ -11,6 +11,10 @@ vi.mock('../../logger.js', () => ({
 }));
 
 import {
+  WaylandVoiceClipboard,
+  type WaylandSystemClipboardSnapshot,
+} from '../waylandClipboard.js';
+import {
   HYPRCTL_EXECUTABLE,
   LinuxHyprlandTextInsertionClient,
   buildHyprlandHelperEnv,
@@ -281,69 +285,154 @@ describe('linuxHyprlandTextInsertion', () => {
     expect(fake.stdinEnded).toBe(true);
   });
 
-  it('restores clipboard synchronously on focus mismatch and schedules delayed restore on success', async () => {
-    let clipboardText = 'user prior clipboard';
-    const restoreSync = vi.fn((snap: string) => {
-      clipboardText = snap;
-    });
+  it('never sends paste keys or reports success when Electron in-process readback matches but system clipboard still holds OLD-CLIP', async () => {
+    let electronInProcess = 'OLD-CLIP';
+    const systemClipboard = 'OLD-CLIP';
+    const pasteVerified = vi.fn(async () => ({
+      ok: true,
+      outcome: 'command_issued' as const,
+      commandIssued: true,
+      shortcut: 'ctrl+v' as const,
+      currentProcessName: 'kwrite',
+    }));
+    const beforePaste = vi.fn(async () => {});
     const scheduleRestore = vi.fn();
+    const waylandClipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => {
+        throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      },
+      spawnWriter: vi.fn(),
+      readSnapshot: async () => ({
+        formats: ['text/plain;charset=utf-8'],
+        content: { text: systemClipboard },
+      }),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from(systemClipboard, 'utf8'),
+      electronWriteText: (value) => {
+        electronInProcess = value;
+      },
+    });
+    electronInProcess = 'recognized speech';
+
+    const result = await executeLinuxHyprlandGuardedPaste({
+      text: 'recognized speech',
+      target: { processName: 'kwrite', bundleId: 'kwrite', hyprAddress: '0x1' },
+      client: { pasteVerified },
+      clipboard: waylandClipboard,
+      beforePaste,
+      scheduleSnapshotRestore: scheduleRestore,
+    });
+
+    expect(electronInProcess).toBe('recognized speech');
+    expect(result.ok).toBe(false);
+    expect(pasteVerified).not.toHaveBeenCalled();
+    expect(beforePaste).not.toHaveBeenCalled();
+    expect(scheduleRestore).not.toHaveBeenCalled();
+  });
+
+  it('verifies system clipboard before hiding overlay and pasting, restores on focus mismatch, and schedules delayed system restore on success', async () => {
+    const order: string[] = [];
+    const snapshot: WaylandSystemClipboardSnapshot = {
+      kind: 'native',
+      content: { text: 'OLD-CLIP' },
+    };
+    const restoreSystemSnapshot = vi.fn(async () => 'restored' as const);
+    const scheduleRestore = vi.fn();
+    const clipboardPort = {
+      captureSystemSnapshot: vi.fn(async () => {
+        order.push('capture');
+        return snapshot;
+      }),
+      writeAndVerifyText: vi.fn(async () => {
+        order.push('write-verify');
+        return { ok: true as const, verified: true as const, backend: 'data-control' as const };
+      }),
+      restoreSystemSnapshot,
+    };
 
     const failRes = await executeLinuxHyprlandGuardedPaste({
       text: 'dictated text',
       target: { processName: 'code', bundleId: 'code', hyprAddress: '0x1' },
       client: {
-        pasteVerified: async () => ({
-          ok: false,
-          outcome: 'target_changed',
-          reason: 'hyprland_target_changed',
-          commandIssued: false,
-        }),
-      },
-      clipboard: {
-        writeText: (value) => {
-          clipboardText = value;
-        },
-        readText: () => clipboardText,
-        clear: () => {
-          clipboardText = '';
+        pasteVerified: async () => {
+          order.push('paste-fail');
+          return {
+            ok: false,
+            outcome: 'target_changed',
+            reason: 'hyprland_target_changed',
+            commandIssued: false,
+          };
         },
       },
-      captureSnapshot: () => clipboardText,
-      restoreSnapshotSync: restoreSync,
+      clipboard: clipboardPort,
+      beforePaste: async () => {
+        order.push('hide-overlay');
+      },
       scheduleSnapshotRestore: scheduleRestore,
     });
     expect(failRes).toMatchObject({ ok: false, code: 'unavailable', detail: 'hyprland_target_changed' });
-    expect(restoreSync).toHaveBeenCalledWith('user prior clipboard', 'dictated text');
-    expect(clipboardText).toBe('user prior clipboard');
+    expect(order).toEqual(['capture', 'write-verify', 'hide-overlay', 'paste-fail']);
+    expect(restoreSystemSnapshot).toHaveBeenCalledWith(snapshot, 'dictated text');
     expect(scheduleRestore).not.toHaveBeenCalled();
 
+    order.length = 0;
+    restoreSystemSnapshot.mockClear();
     const okRes = await executeLinuxHyprlandGuardedPaste({
       text: 'dictated text',
       target: { processName: 'code', bundleId: 'code', hyprAddress: '0x1' },
       client: {
-        pasteVerified: async () => ({
-          ok: true,
-          outcome: 'command_issued',
-          commandIssued: true,
-          shortcut: 'ctrl+v',
-          currentProcessName: 'code',
-        }),
-      },
-      clipboard: {
-        writeText: (value) => {
-          clipboardText = value;
-        },
-        readText: () => clipboardText,
-        clear: () => {
-          clipboardText = '';
+        pasteVerified: async () => {
+          order.push('paste-ok');
+          return {
+            ok: true,
+            outcome: 'command_issued',
+            commandIssued: true,
+            shortcut: 'ctrl+v',
+            currentProcessName: 'code',
+          };
         },
       },
-      captureSnapshot: () => clipboardText,
-      restoreSnapshotSync: restoreSync,
+      clipboard: clipboardPort,
+      beforePaste: async () => {
+        order.push('hide-overlay');
+      },
       scheduleSnapshotRestore: scheduleRestore,
     });
     expect(okRes).toMatchObject({ ok: true, currentProcessName: 'code', shortcut: 'ctrl+v' });
-    expect(scheduleRestore).toHaveBeenCalledWith('user prior clipboard', 'dictated text');
+    expect(order).toEqual(['capture', 'write-verify', 'hide-overlay', 'paste-ok']);
+    expect(scheduleRestore).toHaveBeenCalledWith(snapshot, 'dictated text');
+  });
+
+  it('waits briefly for focus to return from Cindy overlay PID after hiding before check #1', async () => {
+    const fake = createFakeInputHelper();
+    const execHyprctl = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce(JSON.stringify({ address: '0xself', pid: 5555, class: 'cindy', mapped: true, hidden: false }))
+      .mockResolvedValueOnce(JSON.stringify({ address: '0xtarget', pid: 7777, class: 'kwrite', mapped: true, hidden: false }))
+      .mockResolvedValueOnce(JSON.stringify({ address: '0xtarget', pid: 7777, class: 'kwrite', mapped: true, hidden: false }));
+    const spawnProcess = vi.fn(() => fake.child);
+    const client = new LinuxHyprlandTextInsertionClient({
+      execHyprctl,
+      resolveInputBinary: async () => '/opt/cindy/cindy-linux-desktop-input',
+      spawnProcess,
+      selfPid: 5555,
+      focusReturnWaitMs: 200,
+      focusReturnPollMs: 1,
+    });
+    const pastePromise = client.pasteVerified({
+      processName: 'kwrite',
+      bundleId: 'kwrite',
+      pid: 7777,
+      hyprAddress: '0xtarget',
+    });
+    await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce());
+    fake.stdout.write('ready\n');
+    await vi.waitFor(() => expect(fake.written).toHaveLength(1));
+    fake.stdout.write('ok\n');
+    const result = await pastePromise;
+    expect(result).toMatchObject({ ok: true, outcome: 'command_issued', shortcut: 'ctrl+v' });
+    expect(execHyprctl).toHaveBeenCalledTimes(3);
   });
 
   it('handles Hyprland 0.56 activewindow fields (xwayland, mapped, hidden, hex address casing, 0x0) and desktop gating', () => {
@@ -481,10 +570,11 @@ describe('linuxHyprlandTextInsertion', () => {
     expect(execHyprctl).toHaveBeenNthCalledWith(1, '/usr/bin/hyprctl', ['activewindow', '-j']);
     expect(execHyprctl).toHaveBeenNthCalledWith(2, '/usr/local/bin/hyprctl', ['activewindow', '-j']);
 
-    let clip = 'original clipboard';
-    const restoreSync = vi.fn((snap: string) => {
-      clip = snap;
-    });
+    const snapshot: WaylandSystemClipboardSnapshot = {
+      kind: 'native',
+      content: { text: 'original clipboard' },
+    };
+    const restoreSystemSnapshot = vi.fn(async () => 'restored' as const);
     const failRes = await executeLinuxHyprlandGuardedPaste({
       text: 'new speech',
       target: { processName: 'kitty', bundleId: 'kitty', hyprAddress: '0x9999' },
@@ -497,20 +587,17 @@ describe('linuxHyprlandTextInsertion', () => {
         }),
       },
       clipboard: {
-        writeText: (value) => {
-          clip = value;
-        },
-        readText: () => clip,
-        clear: () => {
-          clip = '';
-        },
+        captureSystemSnapshot: async () => snapshot,
+        writeAndVerifyText: async () => ({
+          ok: true as const,
+          verified: true as const,
+          backend: 'data-control' as const,
+        }),
+        restoreSystemSnapshot,
       },
-      captureSnapshot: () => clip,
-      restoreSnapshotSync: restoreSync,
       scheduleSnapshotRestore: vi.fn(),
     });
     expect(failRes).toMatchObject({ ok: false, code: 'failed' });
-    expect(restoreSync).toHaveBeenCalledWith('original clipboard', 'new speech');
-    expect(clip).toBe('original clipboard');
+    expect(restoreSystemSnapshot).toHaveBeenCalledWith(snapshot, 'new speech');
   });
 });

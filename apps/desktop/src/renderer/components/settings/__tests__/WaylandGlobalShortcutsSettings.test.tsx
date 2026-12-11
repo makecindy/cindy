@@ -276,6 +276,8 @@ describe('Linux three-state global shortcuts settings UI', () => {
       render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
     });
 
+    expect(screen.getByText('settings.voiceInput.shortcut.waylandPortalHyprlandAvailable')).toBeTruthy();
+    expect(screen.queryByText('settings.voiceInput.shortcut.waylandPortalAvailable')).toBeNull();
     expect(screen.getByText('settings.voiceInput.shortcut.waylandPortalBound')).toBeTruthy();
     expect(screen.queryByText('settings.voiceInput.shortcut.none')).toBeNull();
     const expectedShortcutId = 'com.xd.cindy.user.h0123456789abcdef:voice-input';

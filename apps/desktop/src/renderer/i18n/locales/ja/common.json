@@ -3653,6 +3653,7 @@
         },
         "waylandPortalUnavailable": "この Wayland デスクトップは GlobalShortcuts ポータルを提供していないため、グローバル音声ショートカットを利用できません。ログイン時に X11 (Xorg) デスクトップを選択するか、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。",
+        "waylandPortalHyprlandAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Hyprland では認識されたテキストがアクティブなアプリに自動で貼り付けられ、自動貼り付けが利用できない場合はクリップボードにコピーされます。",
         "waylandPortalAppIdRequired": "システムが Cindy を識別できなかったため、GlobalShortcuts でグローバル音声ショートカットを登録できません。アプリケーションメニューからインストール版の Cindy を起動するか、アプリ内の音声入力ボタンを使用してください。",
         "waylandPortalBound": "バインド済み",
         "waylandPortalHyprlandHint": "Hyprland に登録済みです。Hyprland の設定でキーを {{shortcutId}} に割り当ててください。例：{{legacyBind}}、または Hyprland 0.56 Lua：{{luaBind}}。"

@@ -155,12 +155,24 @@ const mocks = vi.hoisted(() => {
   const waylandPortalStart = vi.fn(async () => true);
   const waylandPortalStop = vi.fn();
   const waylandClipboardWriteAndVerify = vi.fn<
-    (text: string) => Promise<import('../waylandClipboard.js').WaylandClipboardWriteResult>
+    (text: string, options?: { allowElectronFallback?: boolean }) => Promise<import('../waylandClipboard.js').WaylandClipboardWriteResult>
   >(async () => ({
     ok: true,
     verified: true,
     backend: 'data-control',
   }));
+  const waylandClipboardCaptureSnapshot = vi.fn<
+    () => Promise<import('../waylandClipboard.js').WaylandSystemClipboardSnapshot>
+  >(async () => ({
+    kind: 'native',
+    content: { text: 'OLD-CLIP' },
+  }));
+  const waylandClipboardRestoreSnapshot = vi.fn<
+    (
+      snapshot: import('../waylandClipboard.js').WaylandSystemClipboardSnapshot,
+      expectedTemporaryText: string,
+    ) => Promise<import('../waylandClipboard.js').WaylandClipboardRestoreOutcome>
+  >(async () => 'restored');
   const waylandClipboardStopWriter = vi.fn();
   const waylandPortalHandlers: {
     onActivated?: (timestamp: number) => void;
@@ -210,6 +222,8 @@ const mocks = vi.hoisted(() => {
     waylandPortalStart,
     waylandPortalStop,
     waylandClipboardWriteAndVerify,
+    waylandClipboardCaptureSnapshot,
+    waylandClipboardRestoreSnapshot,
     waylandClipboardStopWriter,
     waylandPortalRegister,
     waylandPortalHandlers,
@@ -285,6 +299,8 @@ vi.mock('../linuxHyprlandTextInsertion.js', async (importOriginal) => {
 vi.mock('../waylandClipboard.js', () => ({
   waylandVoiceClipboard: {
     writeAndVerifyText: mocks.waylandClipboardWriteAndVerify,
+    captureSystemSnapshot: mocks.waylandClipboardCaptureSnapshot,
+    restoreSystemSnapshot: mocks.waylandClipboardRestoreSnapshot,
     stopWriter: mocks.waylandClipboardStopWriter,
   },
 }));
@@ -2745,32 +2761,114 @@ describe('voice input global shortcut registration', () => {
       }
     });
 
-    it('auto-pastes on Hyprland Wayland, falls back to clipboard on helper failure, and refuses paste on focus change', async () => {
+    it('auto-pastes on Hyprland only after system clipboard verification, never pastes on mismatch/unverified, and restores via system clipboard', async () => {
+      vi.useFakeTimers();
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-1');
       vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
       vi.stubEnv('HYPRLAND_INSTANCE_SIGNATURE', 'sig123');
       setPlatform('linux');
-      mocks.clipboardState.text = 'prior clip';
+      mocks.clipboardState.text = '你好 Hyprland';
       mocks.clipboardWriteText.mockClear();
       mocks.clipboardClear.mockClear();
       mocks.hyprlandPasteVerified.mockReset();
+      mocks.waylandClipboardWriteAndVerify.mockReset();
+      mocks.waylandClipboardCaptureSnapshot.mockReset();
+      mocks.waylandClipboardRestoreSnapshot.mockReset();
       try {
         const { registerGlobalVoiceInputIpc } = await import('../global.js');
         registerGlobalVoiceInputIpc(mocks.ipcDeps);
         const pasteHandler = mocks.handlers.get('voice-input:global-paste');
 
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
         mocks.hyprlandPasteVerified.mockResolvedValueOnce({
           ok: true,
           outcome: 'command_issued',
           commandIssued: true,
           shortcut: 'ctrl+v',
-          currentProcessName: 'firefox',
+          currentProcessName: 'kwrite',
         });
         const okResult = await pasteHandler?.({}, { text: '你好 Hyprland' });
         expect(okResult).toEqual({ ok: true });
         expect(mocks.hyprlandPasteVerified).toHaveBeenCalledOnce();
+        expect(mocks.waylandClipboardWriteAndVerify).toHaveBeenCalledWith('你好 Hyprland', {
+          allowElectronFallback: false,
+        });
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'OLD-CLIP' } },
+          '你好 Hyprland',
+        );
 
-        mocks.clipboardState.text = 'prior clip 2';
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP' },
+        });
+        mocks.waylandClipboardWriteAndVerify
+          .mockResolvedValueOnce({
+            ok: false,
+            verified: false,
+            reason: 'system_readback_mismatch',
+          })
+          .mockResolvedValueOnce({
+            ok: false,
+            verified: false,
+            reason: 'system_readback_mismatch',
+          });
+        const mismatchResult = await pasteHandler?.({}, { text: '你好 Hyprland' });
+        expect(mocks.hyprlandPasteVerified).not.toHaveBeenCalled();
+        expect(mismatchResult).toMatchObject({ ok: false, errorCode: 'failed' });
+
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'unsupported',
+          reason: 'wl_paste_unavailable',
+        });
+        mocks.waylandClipboardWriteAndVerify
+          .mockResolvedValueOnce({
+            ok: true,
+            verified: false,
+            backend: 'data-control',
+            reason: 'no_system_verifier',
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            verified: false,
+            backend: 'electron',
+            reason: 'no_system_verifier',
+          });
+        const unconfirmedResult = await pasteHandler?.({}, { text: '无系统核对' });
+        expect(mocks.hyprlandPasteVerified).not.toHaveBeenCalled();
+        expect(unconfirmedResult).toMatchObject({ ok: false, errorCode: 'clipboardUnconfirmed' });
+
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-2' },
+        });
+        mocks.waylandClipboardWriteAndVerify
+          .mockResolvedValueOnce({
+            ok: true,
+            verified: true,
+            backend: 'data-control',
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            verified: true,
+            backend: 'data-control',
+          });
         mocks.hyprlandPasteVerified.mockResolvedValueOnce({
           ok: false,
           outcome: 'failed',
@@ -2779,9 +2877,19 @@ describe('voice input global shortcut registration', () => {
         });
         const fallbackResult = await pasteHandler?.({}, { text: '降级到剪贴板' });
         expect(fallbackResult).toMatchObject({ ok: false, errorCode: 'copiedToClipboard' });
-        expect(mocks.clipboardState.text).toBe('降级到剪贴板');
 
-        mocks.clipboardState.text = 'prior clip 3';
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-3' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
         mocks.hyprlandPasteVerified.mockResolvedValueOnce({
           ok: false,
           outcome: 'target_changed',
@@ -2790,14 +2898,12 @@ describe('voice input global shortcut registration', () => {
         });
         const changedResult = await pasteHandler?.({}, { text: '焦点已切走' });
         expect(changedResult).toMatchObject({ ok: false, errorCode: 'unavailable' });
-        expect(mocks.clipboardState.text).toBe('prior clip 3');
-
-        mocks.clipboardState.text = 'prior clip 4';
-        mocks.clipboardWriteText.mockImplementationOnce(() => {});
-        const mismatchResult = await pasteHandler?.({}, { text: '无法回读' });
-        expect(mismatchResult).toMatchObject({ ok: false, errorCode: 'unavailable' });
-        expect(mocks.clipboardState.text).toBe('prior clip 4');
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'OLD-CLIP-3' } },
+          '焦点已切走',
+        );
       } finally {
+        vi.useRealTimers();
         vi.unstubAllEnvs();
       }
     });

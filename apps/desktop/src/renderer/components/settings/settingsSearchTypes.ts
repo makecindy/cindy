@@ -16,6 +16,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
     isWayland: boolean;
     portalAvailable: boolean;
     unavailableReason?: 'app-id-required' | 'portal-unavailable';
+    isHyprland?: boolean;
   };
   speakerFilter?: { supported: boolean; enrolled: boolean };
   agentIsland?: {

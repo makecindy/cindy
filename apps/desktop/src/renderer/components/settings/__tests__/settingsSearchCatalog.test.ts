@@ -443,6 +443,13 @@ describe('settings discoverability regressions', () => {
       voiceGlobalShortcutSupported: false,
       waylandGlobalShortcuts: { isWayland: true, portalAvailable: false },
     });
+    const hyprlandPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true, isHyprland: true },
+    });
     const appIdRequiredDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
       ...searchContext,
       platform: 'linux',
@@ -456,6 +463,18 @@ describe('settings discoverability regressions', () => {
     });
 
     for (const lng of ['zh-CN', 'en']) {
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHyprlandAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
       expect(
         searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }))
           .map(({ entry }) => entry.id),

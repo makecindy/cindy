@@ -2609,7 +2609,11 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
               : waylandPortalAvailable
                 ? (
                   <>
-                    {t('settings.voiceInput.shortcut.waylandPortalAvailable')}
+                    {t(
+                      waylandGlobalShortcuts.isHyprland
+                        ? 'settings.voiceInput.shortcut.waylandPortalHyprlandAvailable'
+                        : 'settings.voiceInput.shortcut.waylandPortalAvailable',
+                    )}
                     {showWaylandHyprlandBindHint ? (
                       <span className="mt-1 block">
                         {t('settings.voiceInput.shortcut.waylandPortalHyprlandHint', {
