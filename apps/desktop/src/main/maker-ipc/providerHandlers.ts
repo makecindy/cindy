@@ -1877,7 +1877,7 @@ export function registerProviderHandlers(
               acceptingOAuthGenerations.add(generation);
               let committed = false;
               try { committed = await result.commitAccountCapabilities(); } catch { }
-              if (!committed) {
+              if (!committed || !isCurrent()) {
                 if (!result.rollbackCredentials?.()) {
                   finishRouteMutation.commit?.();
                   throwIpcError('INTERNAL', 'failed to restore credentials after account capability update');
@@ -1885,7 +1885,6 @@ export function registerProviderHandlers(
                 return { ok: false, reason: 'login_cancelled' };
               }
             }
-            if (!isCurrent()) return { ok: false, reason: 'login_cancelled' };
             finishRouteMutation.commit?.();
             await clearCredentialModelSources(id, isCurrent);
             try {
