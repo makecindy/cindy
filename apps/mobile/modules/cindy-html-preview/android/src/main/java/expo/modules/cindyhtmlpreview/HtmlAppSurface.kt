@@ -13,15 +13,12 @@ internal object HtmlAppSurfaces {
   private val slots = mutableListOf<WeakReference<HtmlAppSlot>>()
   fun register(slot: HtmlAppSlot) { slots.add(WeakReference(slot)) }
   fun attach(key: String) {
+    hosts[key]?.get()?.updateContentParent()
+  }
+  fun targetFor(host: HtmlAppHost): ViewGroup? {
+    if (hosts[host.surfaceId]?.get() !== host) return null
     slots.removeAll { it.get() == null }
-    val host = hosts[key]?.get() ?: return
-    val target: ViewGroup = slots.mapNotNull { it.get() }
-      .lastOrNull { it.surfaceId == key && it.attached } ?: host
-    if (host.content.parent !== target) {
-      (host.content.parent as? ViewGroup)?.removeView(host.content)
-      target.addView(host.content, ViewGroup.LayoutParams(-1, -1))
-    }
-    layoutContent(host.content, target.width, target.height)
+    return slots.mapNotNull { it.get() }.lastOrNull { it.surfaceId == host.surfaceId && it.attached } ?: host
   }
   fun layoutContent(content: FrameLayout, width: Int, height: Int) {
     content.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
@@ -32,6 +29,31 @@ internal object HtmlAppSurfaces {
 
 class HtmlAppHost(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   val content = FrameLayout(context)
+  private var updatingContentParent = false
+  private var updateRequested = false
+  internal fun updateContentParent() {
+    updateRequested = true
+    if (updatingContentParent) return
+    updatingContentParent = true
+    try {
+      do {
+        updateRequested = false
+        val parent = content.parent as? ViewGroup
+        var target = HtmlAppSurfaces.targetFor(this)
+        if (parent !== target) {
+          if (parent != null) {
+            parent.removeView(content)
+            if (content.parent === parent) parent.endViewTransition(content)
+            target = HtmlAppSurfaces.targetFor(this)
+          }
+          target?.addView(content, ViewGroup.LayoutParams(-1, -1))
+        }
+        if (target != null && content.parent === target) HtmlAppSurfaces.layoutContent(content, target.width, target.height)
+      } while (updateRequested)
+    } finally {
+      updatingContentParent = false
+    }
+  }
   var surfaceId: String = ""
     set(value) {
       if (field == value) return
@@ -51,7 +73,7 @@ class HtmlAppHost(context: Context, appContext: AppContext) : ExpoView(context, 
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
     if (HtmlAppSurfaces.hosts[surfaceId]?.get() === this) HtmlAppSurfaces.hosts.remove(surfaceId)
-    (content.parent as? ViewGroup)?.removeView(content)
+    updateContentParent()
   }
 }
 
