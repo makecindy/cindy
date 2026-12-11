@@ -146,6 +146,29 @@ it('waits for the shared lock and reports asynchronous write failures', async ()
   } finally { vi.unstubAllGlobals(); }
 });
 
+it('shows the effective window for the current connection and every chat engine in a merged row', () => {
+  const model = { ...models[0], contextWindow: 272_000 };
+  const view = (id: string, codex?: number, pi?: number): ProviderView => ({
+    ...provider, id, source: 'user', agents: ['codex', 'pi'],
+    models: {
+      codex: [{ ...model, contextWindowOverride: codex }],
+      pi: [{ ...model, piApi: 'openai-responses', contextWindowOverride: pi }],
+    },
+  });
+  const list = render(<UnifiedModelList provider={view('relay')} />);
+  const cell = () => list.container.querySelector('[data-model-fact="context"]')!;
+  expect(cell().textContent).toBe('272,000');
+  list.rerender(<UnifiedModelList provider={view('relay', 525_000, 525_000)} />);
+  expect(cell().textContent).toBe('525,000');
+  list.rerender(<UnifiedModelList provider={view('other')} />);
+  expect(cell().textContent).toBe('272,000');
+  list.rerender(<UnifiedModelList provider={view('relay', 525_000)} />);
+  expect(cell().textContent).toBe('—');
+  expect(cell().getAttribute('title')).toBe('525,000 / 272,000');
+  list.rerender(<UnifiedModelList provider={view('relay')} />);
+  expect(cell().textContent).toBe('272,000');
+});
+
 it('keeps chat pricing marks and hides them for display-priced media rows', () => {
   const displayPricing = { items: [{ label: 'Output', price: 1, unit: 'token', quantity: 1_000_000 }] };
   const chatModel = {

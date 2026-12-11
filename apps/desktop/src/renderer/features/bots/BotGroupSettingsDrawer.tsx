@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ArrowLeft, AtSign, Copy, Folder, Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -28,6 +28,7 @@ import { focusBotGroupMemberComposer, mentionBotGroupMember } from './botGroupTe
 import { GroupMaskSettings } from './GroupMaskSettings';
 import { GROUP_MASK_SETTINGS_PARAM, useGroupMaskControls } from './groupMaskPresentation';
 import { ChatGroupSettings, chatGroupSettingsPageTitle, resolveChatGroupSettingsPage } from './ChatGroupSettings';
+import { newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupAvatarStack } from './BotGroupAvatars';
 import {
@@ -44,13 +45,19 @@ import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
 import { isKeptLocal } from './companionCloudPresentation';
 
-export function BotGroupSettingsDrawer() {
+export function BotGroupSettingsDrawer({ detail }: { detail?: BotGroupSummary | null }) {
   const { t } = useTranslation();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const match = matchPath('/bots/groups/:groupId', location.pathname);
   const { groups } = useBotGroupList();
-  const group = groups.find((candidate) => candidate.id === match?.params.groupId) ?? null;
+  const listed = groups.find(candidate => candidate.id === match?.params.groupId) ?? null;
+  const shown = detail?.id === match?.params.groupId ? detail : null;
+  const group = useMemo(() => {
+    if (!shown) return listed;
+    if (!listed || newerGroupSummary(shown, listed)) return shown;
+    return withBotGroupMembership(listed, shown);
+  }, [listed, shown]);
   const mask = useGroupMaskControls(group?.id);
   const maskOpen = !!mask && searchParams.get(GROUP_MASK_SETTINGS_PARAM) === '1';
   const page = group && !maskOpen ? resolveChatGroupSettingsPage(group, searchParams.get(BOT_GROUP_SETTINGS_PAGE_PARAM)) : null;

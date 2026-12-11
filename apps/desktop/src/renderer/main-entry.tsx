@@ -37,6 +37,7 @@ import {
   installPerformanceTimelineCleanupInterval,
 } from './lib/foregroundRecoveryDiagnostics';
 import { installRenderLoopWatchdog } from './lib/renderLoopWatchdog';
+import { installStructuredDiagnosticsCapture } from './lib/structuredDiagnostics';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
 import { installInteractionJankProbe } from './lib/interactionJankProbe';
 import { installSwallowActivationClick } from './lib/swallowActivationClick';
@@ -53,6 +54,8 @@ installIpcErrorToastText();
 const disposeForegroundRecoveryDiagnostics = installForegroundRecoveryDiagnostics();
 const disposeRenderLoopWatchdog = installRenderLoopWatchdog();
 const disposeHiddenAnimationGate = installHiddenAnimationGate();
+const disposeStructuredDiagnosticsCapture = installStructuredDiagnosticsCapture();
+import.meta.hot?.dispose(disposeStructuredDiagnosticsCapture);
 
 if (!isSecondaryWindow()) {
   migrateLegacyVoiceInputRendererStorage();
@@ -113,7 +116,10 @@ const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error('Missing #root element');
 }
-const root = createRoot(rootElement);
+const appMount = document.createElement('div');
+appMount.style.cssText = 'width:100%;height:100%;';
+rootElement.replaceChildren(appMount);
+const root = createRoot(appMount);
 
 void (async () => {
   const disposeAppearancePresenter = installAppearancePresenter(applyFontSettings,

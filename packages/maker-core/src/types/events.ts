@@ -104,6 +104,7 @@ export interface AgentTaskUpdateEventData {
   workflowName?: string;
   model?: string | null;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   createdAt?: string;
   updatedAt?: string;
   receiverThreadIds?: string[];
@@ -131,6 +132,7 @@ export interface AgentEvent {
   turnAttemptToken?: number;
   sessionTurnGeneration?: number;
   sessionInstanceId?: string;
+  hostTurn?: { runtime: string; seq: number };
   runtimeRecovery?: true;
   hostProjection?: true;
   standaloneText?: true;

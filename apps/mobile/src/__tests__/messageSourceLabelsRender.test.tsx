@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { compositeFill, contrastRatio } from './wallpaperContrast';
-import { WallpaperContext } from '@/theme/wallpaper';
+import { WallpaperContext, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -31,9 +30,7 @@ vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/outputLimitError'),
   ...await import('../../../../packages/maker-shared/src/taskTags'),
   ...await import('../../../../packages/maker-shared/src/userBubbleAppearance'),
-}));
-vi.mock('@cindy/model-providers', async () => ({
-  ...await import('../../../../packages/model-providers/src/classification'),
+  ...await import('../../../../packages/maker-shared/src/hostTurnIdentity'),
 }));
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
@@ -52,6 +49,7 @@ vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null })
 const a11y = vi.hoisted(() => ({ screenReader: null as null | ((enabled: boolean) => void), systemMenu: false }));
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => undefined));
 import { MessageListVisibilityContext, type MessageListVisibility } from '@/session/messageListVisibility';
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
   visibility: null as MessageListVisibility | null,
@@ -219,6 +217,7 @@ vi.mock("lucide-react-native", () => ({
   CircleMinus: () => null, CircleStop: () => null, CircleX: () => null,
   Copy: () => null,
   Ellipsis: () => null,
+  Pencil: () => null,
   ExternalLink: () => null,
   File: () => null,
   Ghost: () => null,
@@ -241,10 +240,9 @@ vi.mock("lucide-react-native", () => ({
   Undo2: () => null,
   X: () => null,
 }));
-vi.mock("react-native-svg", () => ({
-  default: () => null,
-  Circle: () => null,
-}));
+vi.mock("react-native-svg", () => Object.fromEntries(
+  ["default", "Path", "Rect", "Ellipse", "Polygon", "Polyline", "Line", "Circle", "Text", "TSpan"].map(name => [name, () => null]),
+));
 vi.mock("react-native-uitextview", async () => {
   const { Text } = await import('react-native');
   return { UITextView: (props: any) => createElement('div', {
@@ -347,7 +345,14 @@ vi.mock("@/session/CompanionMessageActions", () => ({
     createElement("div", { "data-testid": "companion.messageActions" },
       actions.some((action: any) => action.id === "add-to-chat")
         ? createElement("button", { "data-testid": "companion.messageReply", onClick: () => onAction("add-to-chat") })
-        : null),
+        : null,
+      actions.filter((action: any) => action.id === "thread").map((action: any) =>
+        createElement("button", {
+          key: action.id,
+          "data-testid": "companion.messageThread",
+          disabled: action.disabled,
+          onClick: () => onAction(action.id),
+        }, action.title))),
 }));
 vi.mock("@/session/CompanionMessageCard", () => ({
   CompanionMessageCard: () => null,
@@ -377,6 +382,13 @@ import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
+import { collectConversationShareMessages } from "@/session/conversationShareMessages";
+import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
+import {
+  buildConversationShareHtml,
+  type ConversationShareWebViewColors,
+} from "@/session/conversationShareWebViewHtml";
+import { shareSelectionStore } from "@/session/shareSelectionStore";
 import { attachCompanionStartedTasks, companionProcessItems } from "@/session/companionConversationPresentation";
 import { SessionOriginBanner } from "@/session/CompanionTaskLinks";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
@@ -430,14 +442,18 @@ beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 
-it.each(['light', 'dark'] as const)('protects a reply and live work rows on full artwork in %s mode', mode => {
+it.each(['light', 'dark'] as const)('keeps message and live work rows transparent over wallpaper while tinting user bubbles in %s mode', mode => {
   wall.mode = mode;
   const previousPlatform = Platform.OS;
   Platform.OS = 'android';
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
   const root = createRoot(host);
-  const items = buildMobileMessageRenderItems([{ ...msg('answer', 'Ordinary answer', null), role: 'assistant' }], {});
+  const appearance = { visibility: 100, blur: 0 };
+  const items = buildMobileMessageRenderItems([
+    { ...msg('question', 'Ordinary question', null), role: 'user' },
+    { ...msg('answer', 'Ordinary answer\n\n| Col | Val |\n| --- | --- |\n| A | 1 |', null), role: 'assistant' },
+  ], {});
   items.push({ type: 'work_group', key: 'active-work', isStreaming: true, children: [], deferred: {
     expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn(),
     lines: [
@@ -447,27 +463,29 @@ it.each(['light', 'dark'] as const)('protects a reply and live work rows on full
   } });
   function Conversation() {
     const defaults = useContext(WallpaperContext);
-    return <WallpaperContext.Provider value={{ ...defaults, selected: 'custom', appearance: { visibility: 100, blur: 0 } }}>
+    return <WallpaperContext.Provider value={{ ...defaults, selected: 'custom', appearance }}>
       <MessageRenderer items={items} />
     </WallpaperContext.Provider>;
   }
   try {
     act(() => root.render(<Conversation />));
+    const userBubble = host.querySelector<HTMLElement>('[data-testid="message.userBubble"]')!;
+    expect(userBubble.textContent).toContain('Ordinary question');
+    expect(userBubble.dataset.readingFill).toBe(wallpaperRaisedFill(palettes[mode].surfaceElevated, mode, appearance));
+    expect(userBubble.parentElement?.closest('[data-reading-fill^="#"]')).toBeNull();
     const bubble = host.querySelector<HTMLElement>('[data-testid="message.agentBubble"]')!;
     expect(bubble.textContent).toContain('Ordinary answer');
+    const tableScroll = host.querySelector<HTMLElement>('[data-testid="message.markdownTable"]')!;
+    const tableSurface = wallpaperTableSurface('custom', palettes[mode], mode, appearance)!;
+    const tableBox = tableScroll.firstElementChild as HTMLElement;
+    expect(tableBox.dataset.readingFill).toBe(tableSurface.bodyFill);
+    expect((tableBox.firstElementChild as HTMLElement).dataset.readingFill).toBe(tableSurface.headerFill);
     const work = host.querySelector<HTMLElement>('[data-testid="message.workGroupToggle"]')!;
     const steps = [...host.querySelectorAll<HTMLElement>('[data-testid="message.workLine"]')];
     expect(steps).toHaveLength(2);
     expect(steps[0]!.textContent).toContain('Reviewing the change');
-    const frame = mode === 'dark' ? '#ffffff' : '#000000';
     for (const row of [bubble, work, ...steps]) {
-      const fill = row.closest<HTMLElement>('[data-reading-fill^="#"]')?.dataset.readingFill;
-      const pixel = compositeFill(fill, frame);
-      expect(contrastRatio(palettes[mode].textTertiary, pixel)).toBeGreaterThanOrEqual(4.5);
-      if (row === bubble) continue;
-      const texts = [...row.querySelectorAll<HTMLElement>('[data-reading-ink^="#"]')].filter(el => el.textContent);
-      expect(texts.length).toBeGreaterThan(0);
-      for (const text of texts) expect(contrastRatio(text.dataset.readingInk!, pixel)).toBeGreaterThanOrEqual(4.5);
+      expect(row.closest<HTMLElement>('[data-reading-fill^="#"]')).toBeNull();
     }
   } finally {
     act(() => root.unmount());
@@ -1026,7 +1044,7 @@ describe("source labels reveal their ids on long press", () => {
       [msg("app", "run", { sourcePlugin: { pluginId: "mcp-app:reports", name: "Reports" } })],
       "message.sourcePlugin",
     );
-    expect(appSource).toContain("由 MCP App「Reports」发送");
+    expect(appSource).toContain("由交互视图「Reports」发送");
     expect(appSource).toContain("MCP 服务器 ID：reports");
     expect(appSource).not.toContain("mcp-app:reports");
     expect(
@@ -1047,7 +1065,7 @@ describe("source labels reveal their ids on long press", () => {
     expect(
       longPress(
         [msg("a1", "tick", { origin: { kind: "scheduler", scheduleId: "sch-7", scheduleName: "心跳" } })],
-        "message.automationOrigin",
+        "message.automationRequestPill",
       ),
     ).toContain("自动化 ID：sch-7");
     expect(
@@ -1062,7 +1080,7 @@ describe("source labels reveal their ids on long press", () => {
     const html = render([msg("r1", "tick", { origin: { kind: "scheduler" } })]);
     expect(html).toContain("由自动化发送");
     expect(html).not.toContain("自动化 ID");
-    expect(html).not.toMatch(/data-testid="message.automationOrigin"[^>]*data-hint/);
+    expect(html).not.toMatch(/data-testid="message.automationRequestPill"[^>]*data-hint/);
   });
 });
 
@@ -1177,6 +1195,21 @@ it('uses group link labels around and inside real rich answers, including image 
     act(() => root.render(<BotGroupMarkdownText content={content} authorKind="bot" />));
     expect(host.textContent).toContain(`${repo}/pull/1`);
   } finally { act(() => root.unmount()); }
+});
+
+describe("svg in assistant replies", () => {
+  const picture = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="8" height="8" fill="#1976d2"/></svg>';
+  const codeNode = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "c", kind: "code", props: { language: "svg", text: picture } }) + "\n```";
+
+  it("previews only the reply's own svg fence and keeps a cindy-ui svg code node as a code block", () => {
+    const h = mount([{ ...msg("svg-split", ["```svg", picture, "```", "", codeNode].join("\n"), { turnCompleted: true }), role: "assistant" }]);
+    try {
+      expect(h.host.querySelectorAll('[data-testid="message.svgBlock"]')).toHaveLength(1);
+      expect(h.host.querySelectorAll('[data-testid="message.svgDrawing"]')).toHaveLength(1);
+      expect(h.host.textContent?.split(picture)).toHaveLength(2);
+      expect(h.host.querySelectorAll('[data-testid="message.markdownCodeCopyButton"]')).toHaveLength(1);
+    } finally { h.unmount(); }
+  });
 });
 
 describe("message body selection actions", () => {
@@ -1428,6 +1461,36 @@ it('opens managed audio on tap and reflects the viewer states on the message car
   }
 });
 
+it.each([
+  ['generate_image', true],
+  ['Read', false],
+] as const)('places %s process images outside the fold only for generated pictures', (toolName, outside) => {
+  const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+  const rows: RemoteMessage[] = [
+    { ...msg(`${toolName}-ask`, 'Draw a poster', null), role: 'user' },
+    { ...msg(`${toolName}-step`, { toolName, toolUseId: `${toolName}-step`, acpKind: 'other', input: {} }, null), role: 'tool_use', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-result`, JSON.stringify({ text: 'Done', cindy_process_media: [{ kind: 'image', url }] }), null),
+      role: 'tool_result', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-reply`, 'Here is the poster.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ];
+  const items = buildMobileMessageRenderItems(rows);
+  expect(items.flatMap((item) => item.type === 'tool_media' ? item.tools.flatMap((tool) => tool.media?.map((media) => media.url) ?? []) : []))
+    .toEqual(outside ? [url] : []);
+  const mounted = mount([], { items });
+  try {
+    const previews = () => mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]');
+    expect(mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]'))
+      .toHaveLength(outside ? 1 : 0);
+    for (const toggle of mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.workGroupToggle"], [data-testid="message.toolGroupToggle"]')) {
+      act(() => toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    }
+    expect(mounted.host.querySelector('[data-testid="message.toolRow"]')).not.toBeNull();
+    expect(previews()).toHaveLength(1);
+  } finally {
+    mounted.unmount();
+  }
+});
+
 it.each([true, false])('aligns tool audio to the reply column when a Bot portrait is present (%s)', (companion) => {
   const tool = { ...msg('voice-tool', { toolName: 'mcp:cindy:ghost_call', toolUseId: 'voice-call' }, null), role: 'tool_use' as const };
   const result = { ...msg('voice-result', { xdt_audio_tracks: [{ title: 'Tone.wav', xdt_audio_url: 'xdt-audio://tone.wav' }] }, null),
@@ -1660,6 +1723,230 @@ it('renders companion task letters as a collapsible left-aligned pill instead of
     expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-1::task-emoji');
   } finally {
     mounted.unmount();
+  }
+});
+
+it('renders scheduled automation requests as a collapsible left-aligned pill in both companion and regular sessions', () => {
+  const promptText = '每天 08:30 汇总昨天 GitHub 与邮件重点，按紧急度排序并输出三行摘要。';
+  const scheduled = msg(
+    'auto-1',
+    promptText,
+    { origin: { kind: 'scheduler', scheduleId: 'sched-daily', scheduleName: '晨间日报' } },
+  );
+  const companionMounted = mount([scheduled], {
+    companion: true,
+    companionAvatar: <div data-testid="avatar" />,
+  });
+  try {
+    expect(companionMounted.host.querySelector('[data-testid="message.userBubble"]')).toBeNull();
+    const row = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    const pill = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]');
+    expect(row?.getAttribute('data-padding-left')).toBe('38');
+    expect(pill?.textContent).toContain('由自动化「晨间日报」发送');
+    expect(companionMounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    act(() => pill!.click());
+    const body = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestBody"]');
+    expect(body?.textContent).toContain(promptText);
+    expect(body?.textContent).toContain('自动化 ID：sched-daily');
+
+    act(() => pill!.click());
+    expect(companionMounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+  } finally {
+    companionMounted.unmount();
+  }
+
+  const regularMounted = mount([scheduled, msg('human-1', '普通用户消息', null)]);
+  try {
+    const row = regularMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    expect(row).not.toBeNull();
+    expect(row?.getAttribute('data-padding-left')).not.toBe('38');
+    expect(regularMounted.host.querySelector('[data-testid="message.automationRequestPill"]')?.textContent).toContain('由自动化「晨间日报」发送');
+    const humanBubble = regularMounted.host.querySelector<HTMLElement>('[data-testid="message.userBubble"]');
+    expect(humanBubble?.textContent).toContain('普通用户消息');
+  } finally {
+    regularMounted.unmount();
+  }
+});
+
+it('opens existing topics from expanded scheduled requests even before their first reply', () => {
+  const rootClientId = 'scheduled-topic-root';
+  const open = vi.fn();
+  const topics = (replyCount?: number) => ({
+    avatar: null, busy: false, open,
+    threads: new Map(replyCount === undefined ? [] : [[rootClientId, { rootClientId, replyCount }]]),
+  });
+  const scheduled = msg(rootClientId, '检查构建结果', {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+  });
+  const h = mount([scheduled], { companion: true, companionThreads: topics() });
+  try {
+    const pill = h.host.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    const action = () => h.host.querySelector<HTMLElement>('[data-testid="companion.messageThread"]');
+    const summary = () => h.host.querySelector<HTMLElement>(`[data-testid="companion.thread.${rootClientId}"]`);
+    act(() => pill.click());
+    expect(action()).toBeNull();
+    expect(summary()).toBeNull();
+
+    h.rerender({ companionThreads: topics(0) });
+    expect(action()?.textContent).toBe(i18n.t('groupChat.thread.open'));
+    expect(summary()).toBeNull();
+    act(() => action()!.click());
+
+    h.rerender({ companionThreads: topics(2) });
+    expect(summary()?.textContent).toContain(i18n.t('groupChat.thread.replyCount', { count: 2 }));
+    act(() => summary()!.click());
+    expect(open.mock.calls).toEqual([
+      [expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) })],
+      [expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) })],
+    ]);
+
+    act(() => pill.click());
+    expect(action()).toBeNull();
+    expect(summary()).toBeNull();
+  } finally {
+    h.unmount();
+  }
+});
+
+it('edits the latest scheduled request from its left-aligned action bar', () => {
+  const onEditMessage = vi.fn();
+  const prompt = '检查构建结果';
+  const mounted = mount([msg('scheduled-edit', prompt, {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+  })], { onEditMessage });
+  try {
+    const row = mounted.host.querySelector('[data-testid="message.automationRequestRow"]')!;
+    const caption = row.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    expect(row.querySelector('[data-testid="message.editButton"]')).toBeNull();
+    act(() => caption.click());
+    const edit = row.querySelector<HTMLElement>('[data-testid="message.editButton"]')!;
+    act(() => edit.click());
+    expect(onEditMessage).toHaveBeenCalledExactlyOnceWith('scheduled-edit', expect.objectContaining({ text: prompt }));
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('keeps the model fallback notice visible when a scheduled request is collapsed or expanded', () => {
+  const warning = '本次使用 Codex · openai · gpt-6-astra，Antigravity · gemini-4-neon 尚未就绪';
+  const mounted = mount([msg('scheduled-fallback', '汇总构建结果', {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+    dispatchRoute: {
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: 'openai',
+      agentDeviceId: null,
+      selected: {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: null,
+        engineName: 'Antigravity',
+      },
+      switchError: '[DEVICE_LINK_TIMEOUT] Target preparation timed out',
+    },
+  })], { companion: true });
+  try {
+    const row = mounted.host.querySelector('[data-testid="message.automationRequestRow"]')!;
+    const caption = row.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    expect(row.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+    expect(row.textContent).toContain(warning);
+    const details = [...row.querySelectorAll<HTMLElement>('div')].find(
+      (node) => node.textContent === i18n.t('session.tail.showErrorDetails') && node.onclick,
+    );
+    expect(details).toBeDefined();
+    act(() => details!.click());
+    expect(row.textContent).toContain('Target preparation timed out');
+    act(() => caption.click());
+    expect(row.textContent).toContain(warning);
+    expect(row.querySelector('[data-testid="message.automationRequestBody"]')?.textContent).toContain('汇总构建结果');
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('preserves a collapsed scheduled automation request body in mobile conversation share image export', () => {
+  const promptText = '每天 08:30 汇总昨天 GitHub 与邮件重点，按紧急度排序。';
+  const replyText = '今早共有 2 项待处理：回归检查通过，测试构建已恢复。';
+  const rawMessages: RemoteMessage[] = [
+    msg('auto-share-1', promptText, {
+      origin: { kind: 'scheduler', scheduleId: 'sched-daily', scheduleName: '晨间日报' },
+    }),
+    { ...msg('auto-reply-1', replyText, null), role: 'assistant' },
+  ];
+  const items = buildMobileMessageRenderItems(rawMessages, { isSessionStreaming: false });
+  const shareColors: ConversationShareWebViewColors = {
+    background: palettes.light.surface,
+    border: palettes.light.border,
+    codeSurface: palettes.light.chatCodeSurface,
+    dark: false,
+    inlineCode: palettes.light.chatInlineCodeText,
+    surfaceChip: palettes.light.surfaceChip,
+    surfaceElevated: palettes.light.surfaceElevated,
+    syntax: {
+      comment: palettes.light.syntaxComment,
+      function: palettes.light.syntaxFunction,
+      keyword: palettes.light.syntaxKeyword,
+      number: palettes.light.syntaxNumber,
+      property: palettes.light.syntaxProperty,
+      string: palettes.light.syntaxString,
+    },
+    textPrimary: palettes.light.textPrimary,
+    textSecondary: palettes.light.textSecondary,
+    textTertiary: palettes.light.textTertiary,
+  };
+  shareSelectionStore.enter('s', 'auto-reply-1');
+  const mounted = mount(rawMessages, { companion: true, shareSelectionActive: true });
+  try {
+    const row = mounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    expect(row).not.toBeNull();
+    expect(mounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    const checkbox = mounted.host.querySelector<HTMLElement>('[data-testid="session.shareImage.checkbox.auto-share-1"]');
+    expect(checkbox).not.toBeNull();
+    act(() => checkbox!.click());
+
+    expect(shareSelectionStore.isSelected('auto-share-1')).toBe(true);
+    expect(mounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    const shareMessages = collectConversationShareMessages(items, () => false);
+    const allShareableIds = shareMessages.map((message) => message.clientId);
+    const selectedMessages = shareSelectionStore
+      .getSelectedIdsInOrder(allShareableIds)
+      .map((clientId) => shareMessages.find((message) => message.clientId === clientId))
+      .filter((message): message is NonNullable<typeof message> => message !== undefined);
+
+    expect(selectedMessages.map((message) => message.clientId)).toEqual(['auto-share-1', 'auto-reply-1']);
+    expect(selectedMessages[0]?.body).toBe(promptText);
+
+    const html = buildConversationShareHtml({
+      allShareableIds,
+      colors: shareColors,
+      contentWidth: 390,
+      selectedMessages,
+    });
+    expect(html).toContain(promptText);
+    expect(html).toContain(replyText);
+    expect(html).not.toContain('sched-daily');
+    expect(html).not.toContain('晨间日报');
+
+    const svgLayout = buildConversationShareSvgLayout({
+      allShareableIds,
+      colors: shareColors,
+      messages: selectedMessages,
+      width: 390,
+    });
+    const svgText = svgLayout.bubbles
+      .flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+      .join('');
+    expect(svgText).toContain(promptText);
+    expect(svgText).toContain(replyText);
+    expect(svgText).not.toContain('sched-daily');
+    expect(svgText).not.toContain('晨间日报');
+  } finally {
+    mounted.unmount();
+    shareSelectionStore.exit();
   }
 });
 
@@ -1914,5 +2201,125 @@ it('forwards groupId, messageId, and threadRootId from Mobile sourceGroup, group
     expect(onOpenSourceGroup).toHaveBeenNthCalledWith(3, { groupId: 'g-2', messageId, threadRootId });
   } finally {
     mounted.unmount();
+  }
+});
+
+it('hides the entire action bar including read-aloud more menu on sealed mid-turn replies while streaming', () => {
+  const messages: RemoteMessage[] = [
+    msg('u-read', '帮我跑门禁', {}),
+    {
+      ...msg('mid-sealed', '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项', {
+        turnCompleted: true,
+        turnUsageDetails: { totalTokens: 21_300_000 },
+      }),
+      role: 'assistant',
+      createdAt: '2026-06-01T00:00:02.000Z',
+    },
+    {
+      id: 'tool-live',
+      clientId: 'tool-live',
+      sessionId: 's1',
+      role: 'tool_use',
+      content: { toolUseId: 'tool-live', toolName: 'Bash', input: { command: 'python local_delivery.py' } },
+      toolUseId: 'tool-live',
+      agentMeta: null,
+      createdAt: '2026-06-01T00:00:03.000Z',
+    },
+  ];
+  const readAloud = { messageId: null, start: vi.fn(), stop: vi.fn() };
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const renderWithStreaming = (isSessionStreaming: boolean) => {
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming });
+    const assistantItems = items.filter((item) => item.type === 'message' && item.message.kind === 'assistant');
+    act(() =>
+      root.render(
+        createElement(
+          ReplyReadAloudContext.Provider,
+          { value: readAloud },
+          createElement(MessageRenderer, { items: assistantItems, isSessionStreaming }),
+        ),
+      ),
+    );
+  };
+  try {
+    renderWithStreaming(true);
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+
+    renderWithStreaming(false);
+    expect(host.querySelector('[data-testid="message.actionBar"]')).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('stops active read-aloud for a message when its action bar hides during streaming or share selection', () => {
+  const messages: RemoteMessage[] = [
+    msg('u-read-stop', '帮我跑门禁', {}),
+    {
+      ...msg('mid-sealed', '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项', {
+        turnCompleted: true,
+        turnUsageDetails: { totalTokens: 21_300_000 },
+      }),
+      role: 'assistant',
+      createdAt: '2026-06-01T00:00:02.000Z',
+    },
+    {
+      id: 'tool-live',
+      clientId: 'tool-live',
+      sessionId: 's1',
+      role: 'tool_use',
+      content: { toolUseId: 'tool-live', toolName: 'Bash', input: { command: 'python local_delivery.py' } },
+      toolUseId: 'tool-live',
+      agentMeta: null,
+      createdAt: '2026-06-01T00:00:03.000Z',
+    },
+  ];
+  const stop = vi.fn();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const renderState = (state: { messageId: string | null; isSessionStreaming: boolean; shareSelectionActive?: boolean }) => {
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: state.isSessionStreaming });
+    const assistantItems = items.filter((item) => item.type === 'message' && item.message.kind === 'assistant');
+    act(() =>
+      root.render(
+        createElement(
+          ReplyReadAloudContext.Provider,
+          { value: { messageId: state.messageId, start: vi.fn(), stop } },
+          createElement(MessageRenderer, {
+            items: assistantItems,
+            isSessionStreaming: state.isSessionStreaming,
+            shareSelectionActive: state.shareSelectionActive,
+          }),
+        ),
+      ),
+    );
+  };
+  try {
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: false });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).not.toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: true, shareSelectionActive: false });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    renderState({ messageId: null, isSessionStreaming: false, shareSelectionActive: false });
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: false });
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: true });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(2);
+
+    renderState({ messageId: 'other-message', isSessionStreaming: false, shareSelectionActive: false });
+    renderState({ messageId: 'other-message', isSessionStreaming: true, shareSelectionActive: true });
+    expect(stop).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
   }
 });

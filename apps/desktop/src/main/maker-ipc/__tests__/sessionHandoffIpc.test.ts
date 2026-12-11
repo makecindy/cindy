@@ -17,6 +17,7 @@ import {
   messageSourceSenderFromMeta,
 } from '@cindy/maker-shared/message-source';
 import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
+import { attemptHandoffSteer } from '../sessionHandoffCore.js';
 import {
   createSessionHandoffHandler,
   registerSessionHandoffIpc,
@@ -265,7 +266,14 @@ describe('maker:session:handoff (receiving computer)', () => {
   });
   it('accepts a plain checked hand-off only with its exact text and advertises the capability', async () => {
     const s = setup();
-    expect(SESSION_HANDOFF_CAPABILITY).toEqual({ taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1, silentDelivery: 1 });
+    expect(SESSION_HANDOFF_CAPABILITY).toEqual({
+      taskActionVersion: 1,
+      plainRequestBody: 1,
+      pluginCaller: 1,
+      silentDelivery: 1,
+      steerDelivery: 1,
+      taskActionLease: 1,
+    });
     const source = { sessionId: 'source', clientId: 'human', plainBody: true, delegatedText: 'Fix #12 and merge it.' };
     await s.handle('device-A', { ...request, message: 'Fix #12 and merge it.', requestSource: source });
     expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ message: 'Fix #12 and merge it.',
@@ -402,6 +410,47 @@ describe('maker:session:handoff (receiving computer)', () => {
         within({ controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL }),
       ).rejects.toThrow('Task visibility is not ready');
       expect(send).toHaveBeenCalledOnce();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('admits a leased hand-off without calling the sender back and stops it once the sender revokes', async () => {
+    const send = vi.fn(async (): Promise<SessionHandoffSendResult> => ({
+      ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null,
+    }));
+    const validate = vi.fn(async () => true);
+    registerSessionHandoffIpc({ send, validate });
+    const handler = handlers.get(DL_SESSION_HANDOFF_CHANNEL)!;
+    const within = (value: unknown) => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext,
+      () => handler({}, value),
+    );
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const leased = (receipt: string) => ({ ...request, taskActionReceipt: receipt, taskActionLease: 1,
+        sender: { ...request.sender, replyUnavailable: true } });
+      expect(await within({ action: 'task-action-lease', renew: [], revoke: ['revoke-first'] }))
+        .toEqual({ settled: [], unknown: [] });
+      expect(await within(leased('revoke-first'))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(send).not.toHaveBeenCalled();
+      expect(await within(leased('lease-1'))).toMatchObject({ ok: true, wakeKind: 'queued' });
+      expect(await within(leased('lease-2'))).toMatchObject({ ok: true });
+      expect(validate).not.toHaveBeenCalled();
+      const [first, second] = send.mock.calls.map(call => (call as unknown as [import('../sessionHandoffIpc.js').SessionHandoffSendParams])[0]);
+      expect(first!.origin).toMatchObject({ senderSessionId: 'device-A::sender-1', replyUnavailable: true });
+      await expect(first!.taskActionDeliveryGuard!()).resolves.toBeUndefined();
+
+      expect(await within({ action: 'task-action-lease', renew: ['lease-2'], revoke: ['lease-1'] }))
+        .toEqual({ settled: [], unknown: [] });
+      await expect(first!.taskActionDeliveryGuard!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+
+      await second!.taskActionDeliveryGuard!.onSettled!();
+      expect(await within({ action: 'task-action-lease', renew: ['lease-2', 'other'], revoke: [] }))
+        .toEqual({ settled: ['lease-2'], unknown: ['other'] });
+      expect(await within(leased('lease-2'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+      expect(send).toHaveBeenCalledTimes(2);
+      await expect(within({ action: 'task-action-lease', renew: 'lease-2' })).rejects.toThrow('Invalid task action lease ids');
     } finally {
       setRemoteBotSessionLookup(null);
     }
@@ -784,6 +833,13 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
         action: 'steer', sessionId: 's1', message: 'change direction',
         sender: { sessionId: 'lead-1', title: 'Main' }, taskActionReceipt: 'r-steer',
       };
+      await within({ action: 'task-action-lease', renew: [], revoke: ['revoked-steer', 'revoked-edit'] });
+      expect(await within({ ...steerReq, taskActionReceipt: 'revoked-steer', taskActionLease: 1 }))
+        .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(await within({ ...steerReq, action: 'queue-update', queuedMessageId: 'q-1',
+        taskActionReceipt: 'revoked-edit', taskActionLease: 1 })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(steerSession).not.toHaveBeenCalled();
+      expect(updateQueuedMessage).not.toHaveBeenCalled();
       expect(await within(steerReq)).toEqual({ ok: true, queuedMessageId: 'remote-task-action:r-steer' });
       expect(steerSession).toHaveBeenCalledWith(expect.objectContaining({
         targetSessionId: 's1',
@@ -876,5 +932,210 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       silent: true,
       quietArchiveOnSilentComplete: expect.objectContaining({ createdForSilentDispatch: true }),
     }));
+  });
+
+  it('forwards delivery="steer" for existing remote tasks, rejects invalid values or create+steer, and returns steer receipts', async () => {
+    const s = setup();
+    await expect(s.handle('device-A', { ...request, delivery: 'immediate' })).rejects.toThrow(/INVALID_PARAMS/);
+
+    const createdSessionId = '00000000-0000-4000-8000-000000000101';
+    const handleCreate = createSessionHandoffHandler({
+      send: vi.fn(),
+      create: vi.fn(),
+      validate: async () => true,
+    });
+    await expect(handleCreate('device-A', {
+      action: 'create',
+      sessionId: createdSessionId,
+      create: { title: 'Bad Steer Create', permissionMode: 'ask', projectDir: null },
+      message: 'cannot steer create',
+      sender: { sessionId: 'sender-1', title: 'Main' },
+      taskActionReceipt: 'receipt-create-steer',
+      delivery: 'steer',
+    })).rejects.toThrow(/INVALID_PARAMS/);
+
+    const releases: boolean[] = [];
+    const sendSteered = vi.fn(async () => ({
+      ok: true as const,
+      agentKind: 'codex',
+      wakeKind: 'steered' as const,
+      queuedMessageId: 'remote-task-action:receipt-steer-ok',
+      targetTitle: 'Active Target',
+      targetLastUserSendAt: null,
+    }));
+    const handleSteer = createSessionHandoffHandler({
+      send: sendSteered,
+      validate: async (_device, input) => {
+        if (input.release) releases.push(true);
+        return true;
+      },
+    });
+    const steered = await handleSteer('device-A', {
+      ...request,
+      taskActionReceipt: 'receipt-steer-ok',
+      delivery: 'steer',
+    });
+    expect(sendSteered).toHaveBeenCalledWith(expect.objectContaining({ delivery: 'steer' }));
+    expect(steered).toEqual({
+      ok: true,
+      agentKind: 'codex',
+      wakeKind: 'steered',
+      queuedMessageId: 'remote-task-action:receipt-steer-ok',
+      targetTitle: 'Active Target',
+      targetLastUserSendAt: null,
+    });
+    expect(releases).toEqual([true]);
+
+    const sendFallback = vi.fn(async () => ({
+      ok: true as const,
+      agentKind: 'codex',
+      wakeKind: 'queued' as const,
+      queuedMessageId: 'remote-task-action:receipt-steer-fallback',
+      steerFallbackReason: 'INPUT_BOUNDARY_BUSY' as const,
+      targetTitle: 'Busy Target',
+      targetLastUserSendAt: null,
+    }));
+    const handleFallback = createSessionHandoffHandler({
+      send: sendFallback,
+      validate: async () => true,
+    });
+    const fallback = await handleFallback('device-A', {
+      ...request,
+      taskActionReceipt: 'receipt-steer-fallback',
+      delivery: 'steer',
+    });
+    expect(fallback).toMatchObject({
+      ok: true,
+      wakeKind: 'queued',
+      queuedMessageId: 'remote-task-action:receipt-steer-fallback',
+      steerFallbackReason: 'INPUT_BOUNDARY_BUSY',
+    });
+  });
+
+  it('handles all attemptHandoffSteer outcomes and fallback reasons cleanly', async () => {
+    const fakeItem = { clientId: 'item-1' } as never;
+    const makeLive = (overrides?: Partial<{
+      running: boolean;
+      supported: boolean;
+      remoteHostId: string | null;
+      generation: number;
+    }>) => {
+      let running = overrides?.running ?? true;
+      let generation = overrides?.generation ?? 1;
+      return {
+        session: {
+          isTurnRunning: () => running,
+          capabilities: { sameTurnSteer: { supported: overrides?.supported ?? true } },
+          remoteHostId: overrides?.remoteHostId ?? null,
+          getTurnGeneration: () => generation,
+        },
+        setRunning: (next: boolean) => { running = next; },
+        setGeneration: (next: number) => { generation = next; },
+      };
+    };
+
+    const steerControlInput = vi.fn();
+    expect(await attemptHandoffSteer({
+      delivery: 'queue',
+      getLiveSession: () => makeLive().session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'fallback' });
+
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      getLiveSession: () => makeLive({ running: false }).session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'fallback' });
+
+    for (const unsupported of [
+      { silent: true },
+      { pluginReply: true },
+      { liveOverrides: { supported: false } },
+      { liveOverrides: { remoteHostId: 'ssh-host' } },
+    ]) {
+      expect(await attemptHandoffSteer({
+        delivery: 'steer',
+        silent: unsupported.silent,
+        pluginReply: unsupported.pluginReply,
+        getLiveSession: () => makeLive(unsupported.liveOverrides).session,
+        buildItem: async () => fakeItem,
+        steerControlInput,
+      })).toEqual({ kind: 'fallback', steerFallbackReason: 'STEER_UNSUPPORTED' });
+    }
+
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      expired: true,
+      getLiveSession: () => makeLive().session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'fallback' });
+
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      deferredUntilIdle: true,
+      getLiveSession: () => makeLive().session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' });
+    expect(steerControlInput).not.toHaveBeenCalled();
+
+    const changedTurn = makeLive();
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      getLiveSession: () => changedTurn.session,
+      buildItem: async () => {
+        changedTurn.setGeneration(2);
+        return fakeItem;
+      },
+      steerControlInput,
+    })).toEqual({ kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' });
+    expect(steerControlInput).not.toHaveBeenCalled();
+
+    const active = makeLive();
+    steerControlInput.mockResolvedValueOnce('steered');
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      getLiveSession: () => active.session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'steered' });
+
+    steerControlInput.mockResolvedValueOnce('queued');
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      getLiveSession: () => active.session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'queued', steerFallbackReason: 'STEER_UNCERTAIN' });
+
+    steerControlInput.mockResolvedValueOnce('rejected');
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      getLiveSession: () => active.session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'rejected', message: 'Message was blocked by input screening.' });
+
+    steerControlInput.mockResolvedValueOnce('not-attempted');
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      getLiveSession: () => active.session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' });
+
+    steerControlInput.mockImplementationOnce(async () => {
+      active.setRunning(false);
+      return 'not-attempted';
+    });
+    expect(await attemptHandoffSteer({
+      delivery: 'steer',
+      getLiveSession: () => active.session,
+      buildItem: async () => fakeItem,
+      steerControlInput,
+    })).toEqual({ kind: 'fallback' });
   });
 });

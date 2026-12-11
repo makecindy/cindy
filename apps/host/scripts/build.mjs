@@ -10,11 +10,17 @@ import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
 import { WEB_SHIM_DEFINE } from '../src/web-client-build.mjs';
 import { chromium } from 'playwright-core';
+import { tsImport } from 'tsx/esm/api';
 import { clientMigrationContract } from '../src/client-migration-contract.mjs';
 import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
 import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } from '../src/release-region.mjs';
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
+import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
+
+const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
+
+const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -121,24 +127,22 @@ async function copyPackage(source, parent, ancestors = new Map()) {
 }
 
 function createNodePlugins(dependencies) { return [
-  { name: 'runtime-dependencies', setup(builder) {
-    builder.onResolve({ filter: /^[^./]/ }, args => {
-      if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
-      if (isBuiltin(args.path)) return { path: args.path, external: true };
-      if (args.path === 'electron' || args.path.startsWith('electron/')) {
-        throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
-      }
-      const name = packageName(args.path);
-      if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
-      if (name === 'esbuild') return { path: args.path, external: true };
-      const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
-      if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
-          && !source.split(path.sep).includes('node_modules')) return;
-      if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
-      dependencies.set(name, source);
-      return { path: args.path, external: true };
-    });
-  } },
+  runtimeDependencyPlugin(args => {
+    if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
+    if (isBuiltin(args.path)) return { path: args.path, external: true };
+    if (isElectronPackage(args.path)) {
+      throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
+    }
+    const name = packageName(args.path);
+    if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
+    if (name === 'esbuild') return { path: args.path, external: true };
+    const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
+    if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
+        && !source.split(path.sep).includes('node_modules')) return;
+    if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
+    dependencies.set(name, source);
+    return { path: args.path, external: true };
+  }),
   { name: 'raw-assets', setup(builder) {
     builder.onResolve({ filter: /\?raw$/ }, async args => {
       const bare = args.path.slice(0, -4);
@@ -162,11 +166,15 @@ try {
     ...(devEndpoints && { environment: 'dev' }),
     platform: process.platform, arch: process.arch, modules: process.versions.modules,
     nodeVersion: process.versions.node,
+    ...(process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' && {
+      commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
+    }),
   };
   const resources = path.join(staging, 'resources');
   const bin = path.join(staging, 'bin');
   await fs.mkdir(bin, { recursive: true });
   await fs.mkdir(resources);
+  if (process.platform === 'darwin') await fs.copyFile(path.join(host, 'app.cindy.host.plist'), path.join(resources, 'app.cindy.host.plist'));
   await fs.cp(web, path.join(resources, 'web'), { recursive: true, dereference: true });
   await fs.cp(path.join(desktop, 'drizzle'), path.join(resources, 'drizzle'), {
     recursive: true, filter: file => !/[/\\]meta[/\\]\d+_snapshot\.json$/.test(file),
@@ -174,13 +182,13 @@ try {
   await fs.cp(path.join(desktop, 'resources', 'system-skills'), path.join(resources, 'system-skills'), { recursive: true, dereference: true });
   await stageHostBuiltinGhostSeeds(desktop, resources);
   await fs.mkdir(path.join(resources, 'config'));
-  for (const file of ['endpoint.json', 'endpoint.global.json']) {
-    const source = devEndpoints && file === 'endpoint.json' ? 'endpoint.dev.json' : file;
-    const manifest = path.join(repo, 'config', source);
-    if (source === 'endpoint.dev.json') {
+  for (const input of HOST_PACKAGE_ENDPOINTS) {
+    const file = path.posix.basename(input);
+    const useDevEndpoint = devEndpoints && file === 'endpoint.json';
+    const manifest = path.join(repo, useDevEndpoint ? 'config/endpoint.dev.json' : input);
+    if (useDevEndpoint) {
       const dev = await readJson(manifest);
-      const production = await Promise.all(['endpoint.json', 'endpoint.global.json']
-        .map(name => readJson(path.join(repo, 'config', name))));
+      const production = await Promise.all(HOST_PACKAGE_ENDPOINTS.map(name => readJson(path.join(repo, name))));
       validateDevelopmentEndpoints(dev, production);
     }
     await fs.copyFile(manifest, path.join(resources, 'config', file));
@@ -228,7 +236,7 @@ try {
       __CINDY_HOST_RELEASE__: JSON.stringify(metadata),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(region),
     } };
-  await build({ ...common, entryPoints: ['apps/host/src/main.ts'], outfile: path.join(bin, 'host.mjs'), format: 'esm',
+  await build({ ...common, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
     banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
   });
   const hostLocalesOut = path.join(bin, 'i18n-locales');
@@ -241,6 +249,7 @@ try {
       await fs.copyFile(commonPath, path.join(hostLocalesOut, `${entry.name}.json`));
     }
   }
+  await buildReviewPdfEntries(bin, common);
   for (const [entry, name] of [
     ['apps/host/src/plugins/node-worker.ts', 'node-worker.cjs'],
     ['apps/desktop/src/main/cindy-brain/libraryDbWorker.ts', 'library-worker.mjs'],
@@ -253,7 +262,7 @@ try {
     banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
   await fs.mkdir(path.join(resources, 'agent-net'), { recursive: true });
   await fs.copyFile(path.join(repo, 'packages/agent-net-core/dist/core.wasm'), path.join(resources, 'agent-net', 'core.wasm'));
-  await build({ absWorkingDir: repo, entryPoints: ['apps/web/shim.js'], outfile: path.join(resources, 'web/shim.js'),
+  await build({ absWorkingDir: repo, entryPoints: [HOST_PACKAGE_SHIM], outfile: path.join(resources, 'web/shim.js'),
     bundle: true, platform: 'browser', format: 'iife', target: 'es2022', nodePaths: [path.join(host, 'node_modules')], define: WEB_SHIM_DEFINE });
   await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/shared/ghostPageBridge.ts'],
     outfile: path.join(resources, 'plugin-bridge.js'), bundle: true, platform: 'browser',
@@ -264,6 +273,9 @@ try {
   packages.set('playwright-core', packageRoot('playwright-core', hostRequire));
   packages.set('semver', packageRoot('semver', desktopRequire));
   packages.set('picomatch', packageRoot('picomatch', desktopRequire));
+  if (process.platform === 'win32') {
+    packages.set('koffi', packageRoot('koffi', desktopRequire));
+  }
   for (const [name, source] of packages) {
     const ancestors = new Map(packages);
     ancestors.delete(name);

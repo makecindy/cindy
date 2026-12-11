@@ -101,6 +101,12 @@ export function parseBotMemoryScopeKey(scopeKey: string): string | null {
   }
 }
 
+export const USER_MEMORY_SCOPE_KEY = 'user:account';
+
+export function isUserMemoryScopeKey(scopeKey: string): boolean {
+  return scopeKey === USER_MEMORY_SCOPE_KEY;
+}
+
 export const SSH_SCOPE_KEY_PREFIX = 'ssh:';
 const BOT_SCOPE_KEY_PREFIX = 'bot:';
 
@@ -263,19 +269,56 @@ export class MemoryStorage {
     return records;
   }
 
-  async read(filename: string): Promise<MemoryRecord> {
-    this.assertSafeFilename(filename);
-    const rec = await this.readRecord(filename);
-    if (!rec) throw new MemoryError('not-found', `memory not found: ${filename}`);
-    return rec;
+  async readCoreMemory(): Promise<MemoryRecord | null> {
+    if (!this.nativeFileEdits) return null;
+    const record = await this.readRecord(INDEX_FILENAME).catch((error: unknown) => {
+      if (error instanceof MemoryError && error.code === 'io-error') return null;
+      throw error;
+    });
+    if (!record?.body.trim() || record.body.includes(LEGACY_EMPTY_INDEX_MARKER)) return null;
+    return record;
   }
 
-  async write(opts: WriteOptions): Promise<WriteResult> {
+  async read(filename: string, opts?: { allowSeparatorFallback?: boolean }): Promise<MemoryRecord> {
+    this.assertSafeFilename(filename);
+    const rec = await this.readRecord(filename);
+    if (rec) return rec;
+    if (opts?.allowSeparatorFallback) {
+      const fallback = await this.resolveSeparatorTolerantFilename(filename);
+      if (fallback) {
+        const matched = await this.readRecord(fallback);
+        if (matched) return matched;
+      }
+    }
+    throw new MemoryError('not-found', `memory not found: ${filename}`);
+  }
+
+  private async resolveSeparatorTolerantFilename(filename: string): Promise<string | null> {
+    const parsed = parseFilename(filename);
+    if (!parsed) return null;
+    const normalizeSep = (slug: string) => slug.toLowerCase().replace(/[-_]+/g, '-');
+    const targetKey = normalizeSep(parsed.slug);
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.dir);
+    } catch {
+      return null;
+    }
+    const matches = entries.filter((entry) => {
+      const entryParsed = parseFilename(entry);
+      return entryParsed !== null
+        && entryParsed.type === parsed.type
+        && normalizeSep(entryParsed.slug) === targetKey;
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  async write(opts: WriteOptions, replacing: readonly string[] = []): Promise<WriteResult> {
     const normalized: WriteOptions = { ...opts, name: normalizeShardName(opts.name) };
     this.validateOpts(normalized);
     return this.mutate(async () => {
       const filename = await this.resolveFilename(normalized.type, opts.name);
-      return this.writeFile(normalized, filename);
+      return this.writeFile(normalized, filename, replacing);
     });
   }
 
@@ -326,8 +369,18 @@ export class MemoryStorage {
         }
         const fullPath = path.join(this.dir, filename);
         let fileText: string;
-        if (filename === INDEX_FILENAME) {
-          fileText = `${changes.body.trimEnd()}\n`;
+        if (filename === INDEX_FILENAME && !current.hasFrontmatter) {
+          const body = changes.body.trimEnd();
+          const heading = findCoreHeading(body);
+          const title = changes.title.replace(/\s+/g, ' ').trim();
+          const headingTitle = heading?.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
+          const updated = heading
+            ? headingTitle === title ? body : body.slice(0, heading.start) + `${heading.indent}# ${title}` + body.slice(heading.end)
+            : title === INDEX_FILENAME.slice(0, -3) ? body : `# ${title}\n\n${body}`;
+          if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
+            throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
+          }
+          fileText = `${updated}\n`;
         } else if (!current.hasFrontmatter) {
           const trimmedBody = changes.body.trim();
           const cleanTitle = changes.title.replace(/\r?\n/g, ' ').trim();
@@ -343,7 +396,8 @@ export class MemoryStorage {
             if (parsedExisting.data && typeof parsedExisting.data === 'object') {
               existingData = { ...(parsedExisting.data as Record<string, unknown>) };
             }
-          } catch {
+          } catch (error) {
+            if (filename === INDEX_FILENAME) throw error;
           }
           const nextUpdatedAt = new Date(Math.max(Date.now(), (Date.parse(current.frontmatter.updatedAt) || 0) + 1)).toISOString();
           const nextFrontmatter: Record<string, unknown> = {
@@ -351,7 +405,7 @@ export class MemoryStorage {
             title: changes.title,
             description: changes.description,
             ...(existingData.type !== undefined || !current.freeform ? { type: existingData.type ?? current.frontmatter.type } : {}),
-            updatedAt: nextUpdatedAt,
+            ...(filename !== INDEX_FILENAME ? { updatedAt: nextUpdatedAt } : {}),
             ...(existingData.bodyLength !== undefined ? { bodyLength: changes.body.length } : {}),
           };
           fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
@@ -408,7 +462,11 @@ export class MemoryStorage {
     return current;
   }
 
-  private async writeFile(opts: WriteOptions, filename: string): Promise<WriteResult> {
+  private async writeFile(
+    opts: WriteOptions,
+    filename: string,
+    replacing: readonly string[] = [],
+  ): Promise<WriteResult> {
     this.validateOpts(opts);
     const fullPath = path.join(this.dir, filename);
 
@@ -457,6 +515,8 @@ export class MemoryStorage {
         `body ${Buffer.byteLength(nextBody, 'utf8')} bytes > 硬上限 ${hardLimit}`,
       );
     }
+
+    await this.assertIndexBudget(filename, nextFrontmatter, replacing);
 
     if (preserveBody) nextFrontmatter.bodyLength = nextBody.length;
     const fileText = matter.stringify({ content: nextBody }, nextFrontmatter);
@@ -566,28 +626,7 @@ export class MemoryStorage {
   }
 
   private async rebuildIndexInner(): Promise<void> {
-    const records = await this.list();
-    const grouped = new Map<MemoryType, MemoryRecord[]>();
-    for (const rec of records) {
-      const arr = grouped.get(rec.frontmatter.type) ?? [];
-      arr.push(rec);
-      grouped.set(rec.frontmatter.type, arr);
-    }
-    const lines: string[] = ['# Memory Index', ''];
-    if (records.length === 0) {
-      lines.push('_(empty — no memories saved yet for this workdir)_', '');
-    } else {
-      for (const type of CURATED_MEMORY_TYPES) {
-        const items = grouped.get(type);
-        if (!items || items.length === 0) continue;
-        lines.push(`## ${type}`);
-        for (const r of items) {
-          lines.push(`- [${r.filename}] ${r.frontmatter.title} — ${r.frontmatter.description}`);
-        }
-        lines.push('');
-      }
-    }
-    const content = lines.join('\n');
+    const content = renderMemoryIndex(await this.list());
     this.beforeFileWrite?.();
     await writeFileNoFollow(path.join(this.dir, INDEX_FILENAME), content, this.beforeFileWrite);
     this.indexCache = content;
@@ -694,6 +733,31 @@ export class MemoryStorage {
     }
   }
 
+  private async assertIndexBudget(
+    filename: string,
+    next: MemoryFrontmatter,
+    replacing: readonly string[],
+  ): Promise<void> {
+    const hard = this.config.hardIndexBytes;
+    if (!(hard > 0) || !(CURATED_MEMORY_TYPES as readonly string[]).includes(next.type)) return;
+    const records = await this.list();
+    const before = Buffer.byteLength(renderMemoryIndex(records), 'utf8');
+    const after = Buffer.byteLength(
+      renderMemoryIndex([
+        ...records.filter((r) => r.filename !== filename && !replacing.includes(r.filename)),
+        { filename, slug: '', frontmatter: next, body: '', sizeBytes: 0 },
+      ]),
+      'utf8',
+    );
+    if (after > hard && after > before) {
+      throw new MemoryError(
+        'index-too-large',
+        `MEMORY.md 索引将达 ${after} 字节 > 硬上限 ${hard}; 先用 memory_consolidate 合并重复条目`
+          + '或 memory_delete 删除过时条目, 再写入',
+      );
+    }
+  }
+
   async assessWarning(filename: string): Promise<WriteWarningDetail | undefined> {
     const rec = await this.read(filename);
     await this.getIndex();
@@ -717,10 +781,39 @@ export class MemoryStorage {
         kind: 'index-size-exceeded',
         sizeBytes: indexBytes,
         softLimitBytes: this.config.maxIndexBytes,
+        ...(this.config.hardIndexBytes > 0 ? { hardLimitBytes: this.config.hardIndexBytes } : {}),
       };
     }
     return undefined;
   }
+}
+
+export const MEMORY_INDEX_HEADING = '# Memory Index';
+
+export function renderMemoryIndex(records: readonly MemoryRecord[]): string {
+  const grouped = new Map<MemoryType, MemoryRecord[]>();
+  for (const rec of records) {
+    const arr = grouped.get(rec.frontmatter.type) ?? [];
+    arr.push(rec);
+    grouped.set(rec.frontmatter.type, arr);
+  }
+  const lines: string[] = [MEMORY_INDEX_HEADING, ''];
+  let listed = 0;
+  for (const type of CURATED_MEMORY_TYPES) {
+    const items = grouped.get(type);
+    if (!items || items.length === 0) continue;
+    lines.push(`## ${type}`);
+    for (const r of items) {
+      const day = /^\d{4}-\d{2}-\d{2}/.exec(r.frontmatter.updatedAt)?.[0];
+      lines.push(
+        `- [${r.filename}] ${r.frontmatter.title} — ${r.frontmatter.description}${day ? ` (${day})` : ''}`,
+      );
+      listed += 1;
+    }
+    lines.push('');
+  }
+  if (listed === 0) lines.push('_(empty — no memories saved yet)_', '');
+  return lines.join('\n');
 }
 
 interface ParsedShard {
@@ -760,6 +853,31 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
+function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+  let fence: string | null = null;
+  for (const match of body.matchAll(/[^\r\n]+/g)) {
+    const line = match[0];
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
+        fence = null;
+      }
+      continue;
+    }
+    if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      continue;
+    }
+    const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
+    const title = heading?.[2]?.trim();
+    if (heading && title) {
+      const start = match.index ?? 0;
+      return { start, end: start + line.length, indent: heading[1], title };
+    }
+  }
+  return null;
+}
+
 function parseFreeformShard(
   raw: string,
   filename: string,
@@ -783,11 +901,13 @@ function parseFreeformShard(
     }
   }
   const trimmedBody = content.trim();
-  const headingMatch = /^#\s+(.+?)\s*$/m.exec(trimmedBody);
+  const headingTitle = filename === INDEX_FILENAME
+    ? findCoreHeading(content)?.title
+    : /^#\s+(.+?)\s*$/m.exec(trimmedBody)?.[1]?.trim();
   const stemTitle = filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
   const rawTitle = typeof data.title === 'string' && data.title.trim()
     ? data.title.trim()
-    : headingMatch?.[1]?.trim() || stemTitle;
+    : headingTitle || stemTitle;
   const title = rawTitle.replace(/\s+/g, ' ').slice(0, config.maxTitleLen).trim() || stemTitle;
   const firstLine = trimmedBody
     .replace(/^#+\s+/gm, '')
@@ -799,7 +919,7 @@ function parseFreeformShard(
     ? data.description.replace(/[\r\n]+/g, ' ').trim()
     : firstLine.replace(/[\r\n]+/g, ' ').trim();
   const description = rawDescription.slice(0, config.maxDescriptionLen).trim() || title;
-  const updatedAt = typeof data.updatedAt === 'string' && data.updatedAt.trim()
+  const updatedAt = filename !== INDEX_FILENAME && typeof data.updatedAt === 'string' && data.updatedAt.trim()
     ? data.updatedAt.trim()
     : new Date(Number.isFinite(mtimeMs) ? mtimeMs : Date.now()).toISOString();
   return {

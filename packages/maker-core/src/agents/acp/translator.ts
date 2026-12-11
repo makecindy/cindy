@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createTwoFilesPatch } from 'diff';
 import {
@@ -10,7 +11,7 @@ import {
   collectNativeToolMedia,
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
-import type { AgentEvent } from '../../types/events.js';
+import type { AgentEvent, UsageSnapshot } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
 import {
   clipMcpToolResultText,
@@ -52,7 +53,7 @@ export interface AcpUpdateTranslatorOptions {
 }
 
 export type AcpTurnOutcome =
-  | { stopReason: AcpStopReason; denialSummary?: string }
+  | { stopReason: AcpStopReason; denialSummary?: string; contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'> }
   | { error: string; reason?: string; signals?: Record<string, unknown> };
 
 function clip(text: string): string {
@@ -170,7 +171,7 @@ export class AcpUpdateTranslator {
   private flushedAnswerSegments = 0;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
-  private planTurnSeq = 1;
+  private planTurnId: string | undefined;
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
   private plan: AcpPlanEntry[] | null = null;
@@ -216,7 +217,7 @@ export class AcpUpdateTranslator {
     return id !== undefined && this.recentPermissionRejections.has(id);
   }
 
-  handleUpdate(update: AcpRecord): AgentEvent[] {
+  handleUpdate(update: AcpRecord, ownsTurnPlan = true): AgentEvent[] {
     const events: AgentEvent[] = [];
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
@@ -265,8 +266,11 @@ export class AcpUpdateTranslator {
             ? [{ content, priority: String(record.priority ?? 'medium'), status: String(record.status ?? 'pending') }]
             : [];
         });
-        this.plan = parsed;
-        const planKey = asNonEmptyString(planRecord.planId) ?? `${this.options.blockIdPrefix}-plan-${this.planTurnSeq}`;
+        const planKey = ownsTurnPlan ? this.planTurnId ?? randomUUID() : randomUUID();
+        if (ownsTurnPlan) {
+          this.plan = parsed;
+          this.planTurnId = planKey;
+        }
         this.flushText(events);
         this.closeThinking(events);
         events.push({
@@ -340,7 +344,9 @@ export class AcpUpdateTranslator {
     timing?: AcpTurnTiming,
   ): AgentEvent[] {
     const events = this.flushPending();
-    this.planTurnSeq += 1;
+    const planOwner = this.planTurnId ? { acpPlanTurnId: this.planTurnId } : {};
+    this.planTurnId = undefined;
+    this.plan = null;
     const isRefusalStop = !('error' in outcome) && outcome.stopReason === 'refusal';
     const interrupted = 'error' in outcome || outcome.stopReason === 'cancelled' || isRefusalStop;
     const carryOpen = !interrupted && outcome.stopReason === 'end_turn';
@@ -363,6 +369,7 @@ export class AcpUpdateTranslator {
         data: {
           ...(outcome.signals ?? {}),
           ...(receipt && { type: 'acp/prompt_end', ...receipt, ...timing }),
+          ...planOwner,
           message: outcome.error,
           isTerminal: true,
           ...(reason ? { reason } : {}),
@@ -379,6 +386,7 @@ export class AcpUpdateTranslator {
           message: 'The model provider blocked this response under its safety policy.',
           isTerminal: true,
           reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          ...planOwner,
           stopReason: outcome.stopReason,
         },
       });
@@ -397,6 +405,8 @@ export class AcpUpdateTranslator {
         stopReason: outcome.stopReason,
         ...receipt,
         ...timing,
+        ...(outcome.contextSnapshot && { contextSnapshot: outcome.contextSnapshot }),
+        ...planOwner,
       },
     });
     return events;

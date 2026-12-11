@@ -1,5 +1,7 @@
 export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
+export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
+export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
 
@@ -289,6 +291,18 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
 export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked';
 export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
   'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';
+
+export const ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON = 'acp-byok-plugin-binding-removed';
+export const ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE =
+  'Your administrator disabled this plugin engine for the model. Choose another model to continue.';
+
+export function byokModelRelayErrorReason(bindingRemoved?: boolean) {
+  return bindingRemoved ? ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON : ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
+}
+
+export function byokModelRelayErrorMessage(bindingRemoved?: boolean): string {
+  return bindingRemoved ? ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE : ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE;
+}
 
 export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
   'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
@@ -588,7 +602,9 @@ export function canOfferCodexHistoryRecovery(input: {
 }
 
 const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PLUGIN_ENGINE_POOL_UNAVAILABLE',
   'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_RESUME_TIMEOUT',
   'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
   'SUBSCRIPTION_ACCOUNT_LIMITED',
   'SUBSCRIPTION_POOL_MODEL_LIMITED',
@@ -599,6 +615,7 @@ const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
   'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
   'SSH_HARNESS_SWITCH_UNSUPPORTED',
   'MODEL_SELECTION_UNAVAILABLE',
+  'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
   'CONTEXT_COMPACTION_MODEL_UNAVAILABLE',
   'MODEL_CATALOG_UNCONFIRMED',
   'SNAPSHOT_DISPATCH_INTENT_TIMEOUT',
@@ -722,6 +739,14 @@ export function isAmbiguousLegacySubscriptionError(message: string): boolean {
   return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message);
 }
 
+export type PluginPoolRejection = 'login' | 'verification' | 'quota' | 'cooling';
+
+export function pluginPoolUnavailableMessage(reason: PluginPoolRejection, resetAtMs?: number): string {
+  return `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}`
+    + (resetAtMs !== undefined ? `\nresetAtMs=${resetAtMs}` : '')
+    + '\nCause: Error: No subscription account is available';
+}
+
 export function localizeSubscriptionAccountError(
   message: string,
   translate: (key: string, options?: { resetAt: string }) => string,
@@ -729,6 +754,17 @@ export function localizeSubscriptionAccountError(
 ): string | null {
   const parsed = parseAgentErrorCode(message);
   switch (parsed?.code) {
+    case 'PLUGIN_ENGINE_POOL_UNAVAILABLE': {
+      const reason = parsed.fallback.split('\n', 1)[0];
+      if (reason === 'login') return translate('chat.subscriptionAccountError.loginRequired');
+      if (reason === 'verification') return translate('chat.subscriptionAccountError.poolVerification');
+      if (reason === 'quota' || reason === 'cooling') {
+        const guidance = translate(reason === 'quota' ? 'chat.subscriptionAccountError.poolModelLimited' : 'chat.subscriptionAccountError.poolCooling');
+        const resetAt = subscriptionRetryTime(parsed.fallback, locale);
+        return resetAt ? guidance + ' ' + translate('chat.subscriptionAccountError.poolRetryUntil', { resetAt }) : guidance;
+      }
+      return translate('chat.subscriptionAccountError.poolUnavailable');
+    }
     case 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED': return translate('chat.subscriptionAccountError.loginRequired');
     case 'SUBSCRIPTION_ACCOUNT_SIGNING_IN': return translate('chat.subscriptionAccountError.signingIn');
     case 'CODEX_ACCOUNT_SERVICE_UNREACHABLE': return translate('chat.subscriptionAccountError.unreachable');
@@ -738,7 +774,19 @@ export function localizeSubscriptionAccountError(
       const resetAt = new Intl.DateTimeFormat(locale?.replace(/-x-lzh$/, ''), { timeStyle: 'medium' }).format(at);
       return translate('chat.subscriptionAccountError.rechecking', { resetAt });
     }
-    case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': return translate('chat.subscriptionAccountError.unavailable');
+    case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': {
+      const detail = parsed.fallback.trim();
+      if (/^the assigned provider group member is paused and no replacement is available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberPaused');
+      }
+      if (/^the assigned provider group member was removed from the group and no replacement is available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberRemoved');
+      }
+      if (/^the assigned provider group member is paused or no longer available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberUnavailable');
+      }
+      return translate('chat.subscriptionAccountError.unavailable');
+    }
     case 'SUBSCRIPTION_ACCOUNT_LIMITED': {
       const resetAt = subscriptionRetryTime(parsed.fallback, locale);
       return resetAt ? translate('chat.subscriptionAccountError.limitedUntil', { resetAt })

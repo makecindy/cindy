@@ -6,7 +6,7 @@ import {
 } from '@cindy/maker-shared/gift-card';
 
 import type { BillingGiftCardFailure } from '../../shared/billing.js';
-import { ServerApiError } from '../serverApiClient.desktop.js';
+import { ServerApiError } from '../serverApiClient.js';
 
 export { GIFT_CARD_ERROR_CODES };
 export const projectBillingGiftCardPreview = projectGiftCardPreview;

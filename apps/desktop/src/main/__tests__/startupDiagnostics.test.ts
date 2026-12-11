@@ -874,10 +874,8 @@ describe('startup crash dump diagnostics', () => {
       fs.mkdirSync(markerDir, { recursive: true });
 
       const secret = 'TOP_SECRET_MARKER_LEAK_98765';
-      const targetFile = path.join(
-        markerDir,
-        scenario === 'corrupt-with-secret' ? 'run-904.json' : 'run-905.json',
-      );
+      const markerName = `run-${process.pid + 1}.json`;
+      const targetFile = path.join(markerDir, markerName);
       fs.writeFileSync(targetFile, `{"secret":"${secret}"`);
 
       if (scenario === 'unreadable-ebusy') {
@@ -913,10 +911,10 @@ describe('startup crash dump diagnostics', () => {
           expect(shouldBackfillForReportKind(reports[0].kind)).toBe(true);
           expect(warnLines).toContainEqual(
             expect.stringContaining(
-              `[exit-diagnosis] found corrupt run marker run-904.json (reason=invalid-json, size=${Buffer.byteLength(`{"secret":"${secret}"`)})`,
+              `[exit-diagnosis] found corrupt run marker ${markerName} (reason=invalid-json, size=${Buffer.byteLength(`{"secret":"${secret}"`)})`,
             ),
           );
-          const markerWarn = warnLines.find((l) => l.includes('run-904.json'))!;
+          const markerWarn = warnLines.find((l) => l.includes(markerName))!;
           expect(markerWarn).not.toContain(secret);
           expect(markerWarn).not.toContain(tmpDir);
           expect(warnLines).toContainEqual(expect.stringContaining('no crash dumps found'));
@@ -925,9 +923,9 @@ describe('startup crash dump diagnostics', () => {
           expect(reports).toMatchObject([{ kind: 'unreadable', errorCode: 'EBUSY' }]);
           expect(shouldBackfillForReportKind(reports[0].kind)).toBe(false);
           expect(warnLines).toContainEqual(
-            '[exit-diagnosis] unable to read run marker run-905.json (code=EBUSY) — skipped without deleting',
+            `[exit-diagnosis] unable to read run marker ${markerName} (code=EBUSY) — skipped without deleting`,
           );
-          const markerWarn = warnLines.find((l) => l.includes('run-905.json'))!;
+          const markerWarn = warnLines.find((l) => l.includes(markerName))!;
           expect(markerWarn).not.toContain(secret);
           expect(markerWarn).not.toContain(tmpDir);
           expect(warnLines).not.toContainEqual(expect.stringContaining('no crash dumps found'));

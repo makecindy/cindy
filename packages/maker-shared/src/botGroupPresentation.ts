@@ -5,6 +5,7 @@ import { filterBotGroupMentionCandidates } from './botGroupMentions.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
+import { isOwnBotGroupWork, isRelevantBotGroupFailure } from './teammateStatus.js';
 import {
   BOT_GROUP_ASSISTANT_NAME,
   isBotGroupPlanOpen,
@@ -296,6 +297,17 @@ export function sortBotGroupMembers(members: readonly BotGroupMemberView[]): Bot
     .map(entry => entry.member);
 }
 
+export function chatGroupTransferCandidates(members: readonly BotGroupMemberView[]): BotGroupMemberView[] {
+  const admins: BotGroupMemberView[] = [];
+  const others: BotGroupMemberView[] = [];
+  for (const member of members) {
+    if (member.actorKind !== 'human' || member.isSelf || member.role === 'owner' || !member.actorId) continue;
+    if (member.role === 'admin') admins.push(member);
+    else others.push(member);
+  }
+  return [...admins, ...others];
+}
+
 export function chatGroupMembership(group: Pick<BotGroupSummary, 'serverBacked' | 'members'>) {
   const self = group.members.find(member => member.isSelf === true);
   const owned = (member: BotGroupMemberView) => member.isOwned === true || member.isSelf === true;
@@ -303,7 +315,10 @@ export function chatGroupMembership(group: Pick<BotGroupSummary, 'serverBacked' 
   const manager = owner || (group.serverBacked === true && group.members.some(member => owned(member) && member.role === 'admin'));
   const otherOwner = group.members.some(member => member.isOwned === false && !member.isSelf && member.role === 'owner');
   const canLeave = group.serverBacked === true && !!self?.actorId && (!owner || otherOwner);
-  return { self, owner, manager, canLeave };
+  const transferCandidates = owner && !otherOwner ? chatGroupTransferCandidates(group.members) : [];
+  const mustTransferToLeave = owner && !otherOwner && !!self?.actorId && transferCandidates.length > 0;
+  const mustDissolveToLeave = owner && !otherOwner && transferCandidates.length === 0;
+  return { self, owner, manager, canLeave, transferCandidates, mustTransferToLeave, mustDissolveToLeave };
 }
 
 export function canMentionAllInBotGroup(
@@ -331,6 +346,7 @@ const hasWords = (value: unknown) => typeof value === 'string' && value.trim() !
 
 export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
   if (message.deleted === true || (message.threadRootId !== null && message.threadRootId !== undefined)) return false;
+  if (message.origin === 'system' || message.author?.kind === 'system') return false;
   if (message.content.some(block => block.namespace === 'cindy.group-notice')) return false;
   if (readImportedBotGroupRuntimeFailureCode(message)) return false;
   if (readBotGroupAssistantNotice(message) || readBotGroupCapabilityNotice(message)) return false;
@@ -342,7 +358,6 @@ export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
     if (block.type === 'media') return true;
     if (block.type === 'text') return hasWords(block.text);
     if (block.namespace === 'cindy.local-history') return (block.data as { activity?: unknown } | undefined)?.activity === true && hasWords(block.fallback);
-    if (block.namespace === 'cindy.membership') return (block.data as { type?: unknown } | undefined)?.type === 'member.joined';
     return hasWords(block.fallback);
   });
 }
@@ -353,6 +368,29 @@ export function botGroupListMessage<T extends BotGroupListCandidate>(messages: r
     if (isBotGroupListMessage(message) && (!latest || BigInt(message.seq) > BigInt(latest.seq))) latest = message;
   }
   return latest;
+}
+
+const BOT_GROUP_LIST_PAGE_LIMIT = 20;
+const BOT_GROUP_LIST_MAX_PAGES = 10;
+
+export async function readBotGroupListMessagePage<T extends BotGroupListCandidate>(
+  read: (query: URLSearchParams) => Promise<T[]>,
+  maxPages = BOT_GROUP_LIST_MAX_PAGES,
+): Promise<T[]> {
+  const limit = BOT_GROUP_LIST_PAGE_LIMIT;
+  const pages = Math.max(1, Math.trunc(maxPages));
+  const query = new URLSearchParams({ limit: String(limit) });
+  for (let page = 0; page < pages; page++) {
+    const messages = await read(query);
+    if (!Array.isArray(messages)) throw new Error('INVALID_CHAT_RESPONSE');
+    if (botGroupListMessage(messages)) return messages;
+    if (messages.length < limit) return [];
+    const next = messages.at(-1)?.seq;
+    const before = query.get('before');
+    if (!next || !/^\d+$/.test(next) || (before !== null && BigInt(next) >= BigInt(before))) throw new Error('CHAT_PAGINATION_STALLED');
+    query.set('before', next);
+  }
+  return [];
 }
 
 export function botGroupListTaskTitle(message: Pick<BotGroupListCandidate, 'author' | 'content'>): string | undefined {
@@ -425,6 +463,18 @@ function isAfterBotGroupUnreadBoundary(
     return boundarySeq !== null && messageSeq > boundarySeq;
   }
   return Number.isFinite(boundary.at) && Number.isFinite(message.createdAt) && message.createdAt > boundary.at;
+}
+
+export function latestBotGroupMainReadMessage(
+  messages: readonly BotGroupMessageView[],
+  matches?: (message: BotGroupMessageView) => boolean,
+): BotGroupMessageView | undefined {
+  let latest: BotGroupMessageView | undefined;
+  for (const message of messages) {
+    if (message.threadRootId || message.runtimeFailureCode || message.id.startsWith('execution-failure:') || (matches && !matches(message))) continue;
+    if (!latest || message.sequence >= latest.sequence) latest = message;
+  }
+  return latest;
 }
 
 export function hasUnreadBotGroupMessages(
@@ -598,11 +648,56 @@ export function projectBotGroupExecutionFailures(
     id: `execution-failure:${failure.executionId}:${failure.epoch}`, sequence: source.sequence,
     kind: 'notice', authorKind: 'system', authorBotId: failure.botId, authorName: failure.botName,
     content: '', noticeCode: failure.code === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed',
-    runtimeFailureCode: failure.code, mentions: { all: false, botIds: [] }, planId: failure.planId,
+    runtimeFailureCode: failure.code, failureSourceMessageId: source.id, mentions: { all: false, botIds: [] }, planId: failure.planId,
     ...(readBotGroupRuntimeFailureReason(failure.code, failure.reason) ? { runtimeFailureReason: failure.reason } : {}),
     ...(failure.localDiagnostic ? { runtimeFailureDiagnostic: failure.localDiagnostic } : {}),
     threadRootId: source.threadRootId ?? null, files: [], attachments: [], createdAt: failure.updatedAt ?? source.createdAt,
   }))]);
+}
+
+export function groupOwnBotGroupMessageFailures(
+  messages: readonly Pick<BotGroupMessageView, 'id' | 'deleted' | 'isSelf' | 'authorKind'>[],
+  failures: readonly BotGroupExecutionFailureView[] = [],
+  members: readonly Pick<BotGroupMemberView, 'botId' | 'actorId' | 'assistant' | 'isOwned'>[] = [],
+  selfActorId?: string,
+): Map<string, BotGroupExecutionFailureView[]> {
+  const result = new Map<string, BotGroupExecutionFailureView[]>();
+  if (!failures.length || !messages.length) return result;
+  const sourceById = new Map(messages.map(m => [m.id, m]));
+  const memberById = new Map<string, Pick<BotGroupMemberView, 'botId' | 'actorId' | 'assistant' | 'isOwned'>>();
+  for (const member of members) {
+    memberById.set(member.botId, member);
+    if (member.actorId) memberById.set(member.actorId, member);
+  }
+  const seen = new Set<string>();
+  for (const failure of failures) {
+    const source = sourceById.get(failure.sourceMessageId);
+    if (!source || source.deleted) continue;
+    const dedupeKey = `${failure.sourceMessageId}\0${failure.executionId}:${failure.epoch}`;
+    if (seen.has(dedupeKey)) continue;
+    const member = memberById.get(failure.botId);
+    const isSelfRequested = failure.requesterId
+      ? (!!selfActorId && failure.requesterId === selfActorId)
+      : (source.isSelf === true || (source.isSelf === undefined && source.authorKind === 'user'));
+    const own = selfActorId
+      ? isRelevantBotGroupFailure({
+          bot_id: failure.botId,
+          requester_id: failure.requesterId ?? (source.isSelf === true ? selfActorId : undefined),
+          mask_owner_id: failure.maskOwnerId,
+          plan_id: failure.planId,
+        }, {
+          selfId: selfActorId,
+          member,
+          planCreatorId: failure.planCreatorId,
+        })
+      : (!failure.maskOwnerId && (isSelfRequested || isOwnBotGroupWork(member, false)));
+    if (!own) continue;
+    seen.add(dedupeKey);
+    const list = result.get(source.id) ?? [];
+    list.push(failure);
+    result.set(source.id, list);
+  }
+  return result;
 }
 
 export type BotGroupErrorVariant =
@@ -630,7 +725,11 @@ export type BotGroupErrorVariant =
   | 'hostNotReady'
   | 'planOpen'
   | 'planClosed'
-  | 'quoteUnavailable';
+  | 'quoteUnavailable'
+  | 'topicPostForbidden'
+  | 'threadShareForbidden'
+  | 'topicRootDeleted'
+  | 'messageDeleteForbidden';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -658,6 +757,10 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['PLAN_CLOSED', 'planClosed'],
   ['TURN_ALREADY_STARTED', 'turnAlreadyStarted'],
   ['QUOTE_UNAVAILABLE', 'quoteUnavailable'],
+  ['TOPIC_POST_FORBIDDEN', 'topicPostForbidden'],
+  ['THREAD_SHARE_FORBIDDEN', 'threadShareForbidden'],
+  ['TOPIC_ROOT_DELETED', 'topicRootDeleted'],
+  ['MESSAGE_DELETE_FORBIDDEN', 'messageDeleteForbidden'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {

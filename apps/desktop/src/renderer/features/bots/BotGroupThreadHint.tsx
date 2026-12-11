@@ -107,6 +107,12 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
       open(first.rootId, first.unread.mentioned ? first.lastMention?.messageId : undefined);
     }
   };
+  const handleDismiss = () => {
+    setDismissed(new Map([...dismissed, ...seen(hinted)]));
+    setDismissedMentions(new Set(mentions.map(entry => entry.messageId)));
+    setDismissedReadError(!!onRetryMentionRead);
+    setListOpen(false);
+  };
   return (
     <Popover open={usePopover && listOpen && !suppressed} onOpenChange={setListOpen}>
       <PopoverAnchor asChild>
@@ -122,7 +128,7 @@ export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, me
             {mentioned && !hasMentionInbox ? <span className="shrink-0 font-medium"><span aria-hidden className="mr-1.5 font-normal text-[var(--text-tertiary)]">·</span>{t(key('hintMentioned'))}</span> : null}
           </button>
           <Tip text={t(key('hintDismiss'))}>
-            <button type="button" aria-label={t(key('hintDismiss'))} onClick={() => { setDismissed(new Map([...dismissed, ...seen(hinted)])); setDismissedMentions(new Set(mentions.map(entry => entry.messageId))); setDismissedReadError(!!onRetryMentionRead); setListOpen(false); }}
+            <button type="button" aria-label={t(key('hintDismiss'))} onClick={handleDismiss}
               className={cn('mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS)}>
               <X size={12} aria-hidden />
             </button>

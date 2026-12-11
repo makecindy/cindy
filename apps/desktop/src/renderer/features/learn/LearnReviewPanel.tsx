@@ -10,7 +10,7 @@ import { FileChangeGroup, type FileChange } from '@/components/diff-panel/FileCh
 import { computeDiffStats } from '@/lib/agent-actions/diffStats';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import type { LearnRunPublic } from '../../../shared/learnTypes';
-import { learnApiFor } from './learnTransport';
+import { isLearnResultUnknown, learnApiFor, readLearnRunAfterUnknown } from './learnTransport';
 
 interface LearnReviewPanelProps {
   open: boolean;
@@ -67,12 +67,21 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
 
   const handleApply = async (): Promise<void> => {
     setActing('apply');
+    const api = learnApiFor(contextSessionId, { pinAction: true });
     try {
-      const result = await learnApiFor(contextSessionId).apply({ runId: run.runId });
+      const result = await api.apply({ runId: run.runId });
       toast.success(t('learn.review.appliedToast', { name: result.name }));
       onClose();
     } catch (err) {
-      toast.error(t(mapIpcErrorToI18nKey(err, { namespace: 'learn.ipcError', fallback: 'learn.review.applyFailed' })));
+      const current = await readLearnRunAfterUnknown(api, err, run.runId);
+      if (current?.status === 'applied') {
+        toast.success(t('learn.review.appliedToast', { name: current.skillName ?? run.skillName ?? '' }));
+        onClose();
+        return;
+      }
+      toast.error(t(isLearnResultUnknown(err)
+        ? 'scheduler.toast.runOutcomeUnknown'
+        : mapIpcErrorToI18nKey(err, { namespace: 'learn.ipcError', fallback: 'learn.review.applyFailed' })));
     } finally {
       setActing(null);
     }
@@ -80,12 +89,21 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
 
   const handleDiscard = async (): Promise<void> => {
     setActing('discard');
+    const api = learnApiFor(contextSessionId, { pinAction: true });
     try {
-      await learnApiFor(contextSessionId).discard({ runId: run.runId });
+      await api.discard({ runId: run.runId });
       toast.success(t('learn.review.discardedToast'));
       onClose();
     } catch (err) {
-      toast.error(t(mapIpcErrorToI18nKey(err, { namespace: 'learn.ipcError', fallback: 'learn.review.discardFailed' })));
+      const current = await readLearnRunAfterUnknown(api, err, run.runId);
+      if (current?.status === 'discarded') {
+        toast.success(t('learn.review.discardedToast'));
+        onClose();
+        return;
+      }
+      toast.error(t(isLearnResultUnknown(err)
+        ? 'scheduler.toast.runOutcomeUnknown'
+        : mapIpcErrorToI18nKey(err, { namespace: 'learn.ipcError', fallback: 'learn.review.discardFailed' })));
     } finally {
       setActing(null);
     }

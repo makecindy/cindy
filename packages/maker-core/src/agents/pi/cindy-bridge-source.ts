@@ -2809,6 +2809,7 @@ const CINDY_MCP_CALL_TOOL = 'cindy_mcp_call_tool';
 const CINDY_LIST_AGENTS_TOOL = 'list_agents';
 const CINDY_LIST_MACHINES_TOOL = 'list_machines';
 const CINDY_INPUT_HANDOFF_TOOL = 'request_input_handoff';
+const CINDY_GHOST_CALL_TOOL = 'mcp__cindy__ghost_call';
 const CINDY_CREATE_TEAMMATE_TOOL = 'create_teammate';
 const CINDY_BOT_MEMORY_TOOL = 'bot_memory';
 const CINDY_DIRECT_BOT_TOOLS = new Set([
@@ -3715,9 +3716,15 @@ class CindyMcpGateway {
     };
   }
 
+  resolveDirectGhostCall(input: unknown): ResolvedMcpGatewayCall | null {
+    const tool = this.tools.get(mcpGatewayKey('cindy', 'ghost_call'));
+    return tool ? { qualifiedName: CINDY_GHOST_CALL_TOOL, args: recordInput(input), tool } : null;
+  }
+
   /** The real MCP identity of a tool the model called by its short name, for the permission and capture hooks. */
   resolveHookedCall(toolName: string, input: unknown): ResolvedMcpGatewayCall | null {
     if (toolName === CINDY_MCP_CALL_TOOL) return this.resolveCall(input);
+    if (toolName === CINDY_GHOST_CALL_TOOL) return this.resolveDirectGhostCall(input);
     if (CINDY_DIRECT_BOT_TOOLS.has(toolName) || toolName === CINDY_LIST_MACHINES_TOOL || toolName === CINDY_ASYNC_QUESTION_TOOL || toolName === CINDY_INPUT_HANDOFF_TOOL || toolName === CINDY_MANAGE_QUESTIONS_TOOL) return this.resolveDirectHelperTool(toolName, input);
     return toolName === CINDY_BOT_MEMORY_TOOL ? this.resolveBotMemory(input) : null;
   }
@@ -4405,6 +4412,21 @@ class CindyMcpGateway {
       });
     }
 
+    const ghostCall = this.resolveDirectGhostCall({});
+    if (ghostCall) {
+      pi.registerTool({
+        name: CINDY_GHOST_CALL_TOOL,
+        label: 'Plugin call',
+        description: ghostCall.tool.description,
+        parameters: ghostCall.tool.inputSchema,
+        execute: async (_toolCallId: string, params: unknown, signal?: AbortSignal) => {
+          const resolved = this.resolveDirectGhostCall(params);
+          if (!resolved) throw new Error('Cindy tool ' + CINDY_GHOST_CALL_TOOL + ' is unavailable in this task.');
+          return this.executeResolvedCall(resolved, signal);
+        },
+      });
+    }
+
     // The first step of any work across computers: behind the MCP gateway, models answered
     // with their own ssh commands instead of finding it.
     if (this.resolveDirectHelperTool(CINDY_LIST_MACHINES_TOOL, {})) {
@@ -5082,8 +5104,6 @@ export default async function cindyBridge(piApi: any) {
   const runtimeModelRouting = installRuntimeModelControl(pi);
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
   const runtimeRequestModel = runtimeModelRouting.requestModel;
-  const cacheRecovery = installCindyCacheRecovery(pi);
-  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // Pi action APIs are unavailable while loading extensions. Reuse the launch
   // file snapshot for bash configuration and the legacy inspection fallback.
   const initialNativeSettings = (() => {
@@ -5147,9 +5167,16 @@ export default async function cindyBridge(piApi: any) {
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
     if (modelRequestControlActive) {
+      const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
+      const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
+      if (geminiConfig) delete request.config.abortSignal;
       const response = await runtimeModelControl(ctx, { phase: 'payload', provider: model.provider,
-        model: model.id, request: next });
-      next = response.request ?? next;
+        model: model.id, request });
+      if (response.request) {
+        next = geminiConfig ? { ...response.request,
+          config: { ...response.request.config, abortSignal: geminiConfig.abortSignal },
+        } : response.request;
+      }
     }
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
@@ -5172,6 +5199,8 @@ export default async function cindyBridge(piApi: any) {
     return next;
   });
   const mcpGateway = new CindyMcpGateway();
+  const cacheRecovery = installCindyCacheRecovery(pi);
+  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
   // 包管理 token 是 bearer 凭证,保持读一次即删、仅闭包持有 —— 不进 globalThis

@@ -137,6 +137,10 @@ export function createHostService(deps) {
           ? await deps.rightSidebarTabs[action](body, context)
           : await deps.rightSidebarTabs[action](body) };
     }
+    if (pathname === '/api/project-search/start' || pathname === '/api/project-search/cancel') {
+      if (!context.trustedNativeClient) return { status: 403, body: { error: 'PERMISSION_DENIED' } };
+      return { status: 200, body: await deps.projectSearch.invoke(pathname.slice('/api/project-search/'.length), body) };
+    }
     if (pathname.startsWith('/api/terminal/')) {
       return routeHostTerminal({ pathname, body, trustedNativeClient: context.trustedNativeClient === true,
         held: Boolean(held), service: deps.windowTerminal });
@@ -293,7 +297,20 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.dismissError(body.sessionId, body.clientId) };
     }
     if (url.pathname === '/api/messages/create') {
-        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), body.message ?? {}) };
+        const message = { ...(body.message ?? {}) };
+        let agentMeta = message.agentMeta;
+        if (typeof agentMeta === 'string') {
+            try {
+                agentMeta = JSON.parse(agentMeta);
+            } catch {
+                agentMeta = null;
+            }
+        }
+        if (agentMeta && typeof agentMeta === 'object' && !Array.isArray(agentMeta)) {
+            message.agentMeta = { ...agentMeta };
+            delete message.agentMeta.botOpening;
+        }
+        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), message) };
     }
     if (url.pathname === '/api/messages/list') {
         return { status: 200, body: await (deps.messagesList ? deps.messagesList(String(body.sessionId ?? ''), Number(body.limit ?? 200), body.before ?? null) : deps.history(String(body.sessionId ?? ''), Number(body.limit ?? 200))) };
@@ -311,6 +328,10 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts') {
         return { status: 200, body: await deps.ghosts() };
+    }
+    if (url.pathname === '/api/ghosts/roster-changed') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop client is required');
+        return deps.ghostRosterChanged(body);
     }
     if (url.pathname === '/api/ghosts/mirrors') {
         if (!context.trustedNativeClient) {
@@ -356,7 +377,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.agentAuthState(body.agentKind) };
     }
     if (url.pathname === '/api/agents/status') {
-        return { status: 200, body: await deps.agentStatus(body.agentKind) };
+        return { status: 200, body: await deps.agentStatus(body.agentKind, body.binaryOnly === true) };
     }
     const authChannel = {
       '/api/agents/login': 'maker:auth:trigger-login',
@@ -458,7 +479,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/steer') {
-        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {});
+        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {}, undefined, body.options);
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {
@@ -472,7 +493,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.updateText(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.newText, body.opts) };
     }
     if (url.pathname === '/api/input/move') {
-        return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0)) };
+        return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0), body.opts) };
     }
     if (url.pathname === '/api/input/set-hold') {
         return { status: 200, body: await deps.input.setHold(String(body.sessionId ?? ''),
@@ -500,12 +521,14 @@ export function createHostService(deps) {
     if (url.pathname === '/api/input/retry-last-error') {
         const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0
           ? body.confirmedRecoveryClientId.trim() : undefined;
+        const tailGuard = Object.hasOwn(body, 'expectedTailRecoveryId') ? { expectedTailRecoveryId: body.expectedTailRecoveryId } : undefined;
         const retryOpts = body.ownerConfirmed === true && confirmedRecoveryClientId
-          ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined;
+          ? { ownerConfirmed: true, confirmedRecoveryClientId, ...tailGuard } : tailGuard;
         return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), retryOpts) };
     }
     if (url.pathname === '/api/input/clear-error') {
-        return { status: 200, body: await deps.input.clearError(String(body.sessionId ?? '')) };
+        const tailGuard = Object.hasOwn(body, 'expectedTailRecoveryId') ? { expectedTailRecoveryId: body.expectedTailRecoveryId } : undefined;
+        return { status: 200, body: await (tailGuard ? deps.input.clearError(String(body.sessionId ?? ''), tailGuard) : deps.input.clearError(String(body.sessionId ?? ''))) };
     }
     if (url.pathname === '/api/agent-commands') {
         return { status: 200, body: await deps.agentCommands(body) };

@@ -22,6 +22,7 @@ import {
   invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
   isPureHostRoutedPluginEngine,
+  matchingHostRoutedPluginHarnesses,
   loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
   loadPluginEngines,
@@ -801,6 +802,14 @@ describe('a task running on a plugin engine', () => {
     expect(formatPluginEngineModelQuota(geminiExpiredUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBeNull();
     expect(formatPluginEngineModelQuota(geminiExpiredUsage, 'unknown-model', now, countdown, 'Mystery')).toBeNull();
     expect(formatPluginEngineModelQuota(geminiExpiredUsage, 'claude-opus-4-7', now, countdown, 'Claude Opus 4.7')).toBe('6d · 60%');
+    const claudeOnlyLegacyUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 0, resetsAt: now + 6 * 24 * 3_600_000 },
+      ],
+    };
+    expect(formatPluginEngineModelQuota(claudeOnlyLegacyUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon', undefined, true)).toBeNull();
+    expect(formatPluginEngineModelQuota(claudeOnlyLegacyUsage, 'claude-opus-4-7', now, countdown, 'Claude Opus 4.7', 'Exhausted', true)).toBe('6d · Exhausted');
 
     const remoteCreateOpts = buildRemoteCreateSessionOptions(applyPluginEnginePick({
       agentKind: 'claude-code', workspaceKind: 'project', workingDir: '/repo', model: 'claude-fable-5',
@@ -1081,4 +1090,40 @@ describe('a task running on a plugin engine', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('preserves google-generative-ai hostModelRouting on hybrid Antigravity engines and matches Gemini API models', () => {
+  const [engine] = normalizePluginEngines([
+    {
+      ...desktopView,
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      standaloneProvider: true,
+      accounts: { methods: [{ id: 'oauth-personal', label: 'Google account', kind: 'browser' }] },
+      hostModelRouting: { protocols: ['google-generative-ai', 'future-proto'] },
+      hostModelRoutingDeclared: true,
+      models: [],
+    },
+  ]);
+  expect(engine?.hostModelRouting).toEqual({ protocols: ['google-generative-ai'] });
+  expect(isPureHostRoutedPluginEngine(engine!)).toBe(false);
+  expect(
+    matchingHostRoutedPluginHarnesses(
+      [engine!],
+      { providerId: 'google-gemini-api', capabilities: { pi: { outboundApi: 'google-generative-ai' } } },
+      null,
+      { source: 'user', auth: { native: null } },
+    ),
+  ).toEqual([engine]);
+  expect(
+    matchingHostRoutedPluginHarnesses(
+      [engine!],
+      { providerId: 'my-openai', capabilities: { codex: { outboundApi: 'openai-responses' } } },
+      null,
+      { source: 'user', auth: { native: null } },
+    ),
+  ).toEqual([]);
 });

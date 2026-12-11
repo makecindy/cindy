@@ -1,4 +1,4 @@
-import { candidateStatus, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { candidateStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
 import { MixedBalanceSummary } from '@/components/new-chat/MixedBalance';
-import { routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
+import { referenceBalanceKey, routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
 import {
   SettingsBlock,
   SettingsCard,
@@ -55,6 +55,7 @@ import {
   type ModelGroupSource,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
@@ -68,9 +69,10 @@ import {
   SourceRouteRow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
+import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -197,19 +199,24 @@ export function ModelGroupsSection(props: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
+  focusBuddyDevice?: { deviceId: string } | null;
   providerOpener?: ProviderOpener | null;
+  taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   return (
     <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
-      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute} />
+      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
+        focusBuddyDevice={props.focusBuddyDevice} taskRouteIndex={props.taskRouteIndex} />
     </ProviderOpenerContext.Provider>
   );
 }
 
-function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
+function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBuddyDevice, taskRouteIndex }: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
+  focusBuddyDevice?: { deviceId: string } | null;
+  taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -261,16 +268,20 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     ? userRoutes.find((item) => item.id === view.id) : undefined);
   const sourceRoute = providerInView ?? (view.kind === 'route' && view.id === switchingRouteId && !modelInView
     ? sourceRoutes.find((item) => item.id === view.id && !item.auto) : undefined);
-  const mergedOwnerKey = [...new Set((route?.candidates ?? []).flatMap((candidate) => (candidate.merged ? [candidate.merged.id] : [])))].sort().join('\n');
+  const mergedOwnerKey = [...new Set((route?.candidates ?? []).flatMap((candidate) => (candidate.merged ? [modelGroupCandidateKey(candidate)] : [])))].sort().join('\n');
   const mergedBalanceConfig = useMemo<ModelGroupsConfig | null>(() => {
-    if (!mergedOwnerKey) return null;
-    const ids = new Set(mergedOwnerKey.split('\n'));
+    if (!route || !mergedOwnerKey) return null;
+    const mergedCandidates = route.candidates.filter((candidate) => !!candidate.merged);
+    const ids = new Set(mergedCandidates.map((candidate) => candidate.merged!.id));
     return {
       ...config,
-      routes: config.routes.filter((item) => !!item.parent && ids.has(item.parent.id)),
+      routes: [
+        { ...route, candidates: mergedCandidates },
+        ...config.routes.filter((item) => !!item.parent && ids.has(item.parent.id)),
+      ],
       sourceRoutes: (config.sourceRoutes ?? []).filter((item) => ids.has(item.id)),
     };
-  }, [config, mergedOwnerKey]);
+  }, [config, route, mergedOwnerKey]);
   const mergedBalances = useRouteBalances(mergedBalanceConfig, { enabled: !!mergedBalanceConfig, passiveQuota: true });
   const subpageOpen = !!(route ?? sourceRoute) || view.kind === 'buddies';
   const shownView = useRef<string | null>(null);
@@ -341,11 +352,17 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     }
     setView({ kind: 'list' });
   }, [focusRouteAt, loaded, focusRoute, userRoutes, sourceRoutes, config.routes]);
+  const handledBuddyFocus = useRef<typeof focusBuddyDevice>(null);
+  useEffect(() => {
+    if (!focusBuddyDevice || handledBuddyFocus.current === focusBuddyDevice) return;
+    handledBuddyFocus.current = focusBuddyDevice;
+    setView({ kind: 'buddies', id: focusBuddyDevice.deviceId });
+  }, [focusBuddyDevice]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
-  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit) => {
     try {
-      await saveModelGroups(change);
+      await saveModelGroups(change, rowEdit);
       return true;
     } catch (error) {
       log.warn('save failed', error);
@@ -510,6 +527,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
         config={config}
         options={sourceOptions}
         localProvidersLoaded={localProvidersLoaded}
+        taskRouteIndex={taskRouteIndex}
         save={save}
         onBack={back}
         switchingKind={switchingKind}
@@ -767,9 +785,13 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                     ?? merged?.child?.candidates[0]
                     ?? candidate;
                   const displayNames = displayMember === candidate ? names : namesOf(displayMember);
-                  const mergedBalance = merged?.owner ? mergedBalances.get(routeBalanceKey(merged.owner.id)) : undefined;
+                  const mergedBalance = merged?.owner
+                    ? mergedBalances.get(referenceBalanceKey(candidate)) ?? mergedBalances.get(routeBalanceKey(merged.owner.id))
+                    : undefined;
                   const covered = coveredBy(candidate);
                   const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
+                  const credits = !merged ? sourceCreditsStatus(sourceOptions, candidate, candidate.model) : null;
+                  const poolUsesCredits = !merged && sourceUsesPoolCredits(sourceOptions, candidate);
                   const reason = !candidate.off && availability.candidate(route, candidate);
                   const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
                   return (
@@ -817,8 +839,15 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                           {` · ${t('modelGroups.settings.routeTypeProvider')}`}
                           {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
-                      ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}
-                      className={sourceRowClassName(candidate.off, !!reason)}
+                      ) : <>
+                        <ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}
+                        {credits && <SourceCreditsControl status={credits} checked={candidate.allowCredits === true}
+                          onChange={(checked) => void patchCandidate(key, (item) => ({
+                            ...item, allowCredits: checked ? true : undefined,
+                          }))} />}
+                        {poolUsesCredits && <SourcePoolCreditsNote />}
+                      </>, hintReason)}
+                      className={sourceRowClassName(candidate.off, !!reason || credits?.blocked === true)}
                       trailing={
                         <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
                           {mergedBalance && mergedBalance.left != null && (

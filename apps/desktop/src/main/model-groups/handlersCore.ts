@@ -2,6 +2,7 @@ import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import {
   MODEL_GROUP_LIMITS,
+  SOURCE_ROUTE_METADATA_FIELDS,
   modelGroupAccountId,
   modelGroupAgentDeviceId,
   modelGroupCandidateKey,
@@ -41,6 +42,7 @@ export interface ModelGroupHandlersPorts {
   isDeviceLink(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
+  readTaskAccount(sessionId: string, providerId: string): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
@@ -115,8 +117,16 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
       if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
+      const edits = 'sourceRouteEdits' in raw ? raw.sourceRouteEdits : undefined;
+      if (edits !== undefined && (!Array.isArray(edits) || !edits.every(edit =>
+        edit && typeof edit.id === 'string' && (['metadata', 'members', 'remove', 'order'].includes(edit.change)
+          || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier', 'allowCredits'].includes(edit.field)))
+        && (edit.metadataFields === undefined || (Array.isArray(edit.metadataFields)
+          && edit.metadataFields.every((key: unknown) => SOURCE_ROUTE_METADATA_FIELDS.some(field => field === key))))))) {
+        throwIpcError('INVALID_PARAMS', 'invalid source route edits');
+      }
       const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(raw, key));
-      return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep);
+      return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep, edits);
     },
 
     async resolve(raw: unknown, assertLocal?: () => void) {
@@ -271,6 +281,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
+        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
         pending,
       });
     },

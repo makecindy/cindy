@@ -299,6 +299,47 @@ const RUN_NOW_OPTIONS: HostIpcSchema = {
   properties: { expectedSchedule: { type: 'json', optional: true } },
 };
 
+const TEMPLATE: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    id: ID,
+    name: { type: 'string' },
+    description: { type: 'string' },
+    category: { type: 'string' },
+    icon: OPTIONAL_STRING,
+    source: { type: 'string', enum: ['builtin', 'user', 'project'] },
+    prompt: OPTIONAL_STRING,
+    cronExpr: OPTIONAL_STRING,
+    timezone: OPTIONAL_STRING,
+    recurring: { type: 'boolean', optional: true },
+    agentKind: { ...AGENT_KIND, optional: true },
+    model: OPTIONAL_STRING,
+    providerId: OPTIONAL_STRING,
+    effort: OPTIONAL_STRING,
+    fastMode: { ...FAST_MODE, nullable: false },
+    useWorktree: { type: 'boolean', optional: true },
+    persistentSession: { type: 'boolean', optional: true },
+    silentWhenIdle: { type: 'boolean', optional: true },
+    notify: { ...NOTIFY, optional: true },
+    parameters: {
+      type: 'array',
+      optional: true,
+      items: { type: 'object', properties: {
+        key: ID,
+        label: { type: 'string' },
+        type: { type: 'string', enum: ['string', 'number', 'boolean', 'select'] },
+        required: { type: 'boolean' },
+        default: OPTIONAL_STRING,
+        options: { type: 'array', items: { type: 'string' }, optional: true },
+        placeholder: OPTIONAL_STRING,
+      } },
+    },
+    capabilities: { type: 'array', items: { type: 'string', enum: ['worktree', 'pr', 'web', 'params'] }, optional: true },
+    createdAt: { type: 'number', optional: true },
+    updatedAt: { type: 'number', optional: true },
+  },
+};
+
 export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:schedule:create',
@@ -335,6 +376,18 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [ID],
     result: { type: 'void' },
+  },
+  {
+    channel: 'maker:schedule:feishu-delivery',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    params: [ID],
+    result: { type: 'object', nullable: true, properties: {
+      state: { type: 'string', enum: ['authorized', 'unavailable'] },
+    } },
   },
   {
     channel: 'maker:schedule:get',
@@ -431,6 +484,16 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     result: { type: 'array', items: SCHEDULE },
   },
   {
+    channel: 'maker:schedule:list-cost-summaries',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    params: [],
+    result: { type: 'array', maxItems: 0, items: { type: 'json' } },
+  },
+  {
     channel: 'maker:schedule:list-runs',
     contractVersion: 1,
     audience: ['local'],
@@ -463,6 +526,16 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
         inflightPolicies: { type: 'array', items: POLICY },
       },
     },
+  },
+  {
+    channel: 'maker:schedule:list-templates',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    params: [],
+    result: { type: 'array', items: TEMPLATE },
   },
   {
     channel: 'maker:schedule:list:v2',
@@ -528,6 +601,22 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     result: RUN_NOW_RESULT,
     timeoutMs: 270_000,
     awaitsAcceptedWork: true,
+  },
+  {
+    channel: 'maker:schedule:script-capability-status',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    params: [],
+    result: { type: 'object', properties: {
+      statuses: { type: 'array', items: { type: 'object', properties: {
+        capability: { type: 'string' },
+        state: { type: 'string', enum: ['ok', 'ghost-missing', 'ghost-asleep'] },
+        ghostName: OPTIONAL_STRING,
+      } } },
+    } },
   },
   {
     channel: 'maker:schedule:update',

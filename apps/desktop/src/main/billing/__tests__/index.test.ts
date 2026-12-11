@@ -7,17 +7,8 @@ import { ServerApiError } from '../../serverApiClient.desktop.js';
 import { createBillingHandlers } from '../index.js';
 
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: vi.fn() }));
-vi.mock('../../serverApiClient.desktop.js', () => {
-  class ServerApiError extends Error {
-    constructor(
-      public readonly code: string,
-      public readonly statusCode: number,
-      message: string,
-      public readonly retryAt?: number,
-    ) {
-      super(message);
-    }
-  }
+vi.mock('../../serverApiClient.desktop.js', async () => {
+  const { ServerApiError } = await vi.importActual<typeof import('../../serverApiClient.js')>('../../serverApiClient.js');
   return { ServerApiError, serverApiFetch: vi.fn() };
 });
 

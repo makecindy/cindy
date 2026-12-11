@@ -375,9 +375,11 @@ function bodyPeers() {
   let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void, toCallee!: (lane: SessionLane, bytes: Uint8Array) => void;
   let bodyToCaller!: (key: number, bytes: Uint8Array | null) => void;
   const requests: string[] = [];
+  const pushes: Array<[string, unknown]> = [];
   let toCallerBytes = 0;
   const caller = new SessionPeer({ bodies: true, laneFor: () => 'normal', wire: { write: (lane, bytes) => toCallee(lane, bytes),
-    bufferedAmount: 0, onData: (handler) => { toCaller = handler; }, onBody: (handler) => { bodyToCaller = handler; } } });
+    bufferedAmount: 0, onData: (handler) => { toCaller = handler; }, onBody: (handler) => { bodyToCaller = handler; } },
+    onPush: (channel, payload) => { pushes.push([channel, payload]); } });
   const callee: SessionPeer = new SessionPeer({ bodies: true, laneFor: () => 'normal',
     wire: { write: (lane, bytes) => { toCallerBytes += bytes.length; toCaller(lane, bytes); }, bufferedAmount: 0,
       onData: (handler) => { toCallee = handler; },
@@ -397,7 +399,7 @@ function bodyPeers() {
     }
     if (end) bodyToCaller(key, null);
   };
-  return { caller, callee, bodies, requests, trickle, sentToCaller: () => toCallerBytes };
+  return { caller, callee, bodies, requests, pushes, trickle, sentToCaller: () => toCallerBytes };
 }
 
 it('v2: lets a large result take as long as its bytes keep coming, and gives up on one that stalls', async () => {
@@ -423,12 +425,31 @@ it('v2: lets a large result take as long as its bytes keep coming, and gives up 
   await expect(echo).resolves.toEqual({ ok: true, result: 'echo' });
 });
 
-it('v2: keeps a complete result waiting behind a larger one still arriving, and fails it only when the session goes quiet', async () => {
+it('v2: delivers ready independent results without head-of-line blocking behind a larger body still arriving', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const { caller, callee, bodies, requests, trickle } = bodyPeers();
   const larger = { rows: 'r'.repeat(200_000) }, smaller = { rows: 's'.repeat(90_000) };
+  const first = caller.request('test:list', [], { timeoutMs: 10_000 });
+  const second = caller.request('test:list', [], { timeoutMs: 10_000 });
+  const tiny = caller.request('test:echo', [], { timeoutMs: 10_000 });
+  callee.respond(requests[0], { ok: true, result: larger });
+  callee.respond(requests[1], { ok: true, result: smaller });
+  callee.respond(requests[2], { ok: true, result: 'ok' });
+  const [a, b] = bodies.keys();
+  await expect(tiny).resolves.toEqual({ ok: true, result: 'ok' });
+  await trickle(b, 100, 0, true);
+  await expect(second).resolves.toEqual({ ok: true, result: smaller });
+  await trickle(a, 100, 5_000, true);
+  await expect(first).resolves.toEqual({ ok: true, result: larger });
+});
+
+it('v2: keeps a push and any later result waiting behind an earlier incomplete body, and fails only when the session goes quiet', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, pushes, trickle } = bodyPeers();
+  const larger = { rows: 'r'.repeat(200_000) }, smaller = { rows: 's'.repeat(90_000) };
   const first = caller.request('test:list', [], { timeoutMs: 10_000 }), second = caller.request('test:list', [], { timeoutMs: 10_000 });
   callee.respond(requests[0], { ok: true, result: larger });
+  callee.push('test:changed', { rev: 1 });
   callee.respond(requests[1], { ok: true, result: smaller });
   const [a, b] = bodies.keys();
   await trickle(b, 100, 0, true);
@@ -437,12 +458,15 @@ it('v2: keeps a complete result waiting behind a larger one still arriving, and 
   void second.then(() => { settled = true; });
   await vi.advanceTimersByTimeAsync(0);
   expect(settled).toBe(false);
+  expect(pushes).toEqual([]);
   await trickle(a, 100, 5_000, true);
   await expect(first).resolves.toEqual({ ok: true, result: larger });
   await expect(second).resolves.toEqual({ ok: true, result: smaller });
+  expect(pushes).toEqual([['test:changed', { rev: 1 }]]);
 
   const third = caller.request('test:list', []), fourth = caller.request('test:list', [], { timeoutMs: 10_000 });
   callee.respond(requests[2], { ok: true, result: larger });
+  callee.push('test:changed', { rev: 2 });
   callee.respond(requests[3], { ok: true, result: smaller });
   const [, , c, d] = bodies.keys();
   await trickle(d, 100, 0, true);
@@ -455,6 +479,32 @@ it('v2: keeps a complete result waiting behind a larger one still arriving, and 
   await vi.advanceTimersByTimeAsync(2_000);
   await expect(fourth).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
   void third;
+});
+
+it('v2: delivers later background results immediately while holding a normal-lane push behind an incomplete body', () => {
+  const { sender, streams, delivered, arrive, arriveBody } = bodyPair();
+  const largeA = { rows: 'a'.repeat(90_000) };
+  const largeB = { rows: 'b'.repeat(90_000) };
+  sender.send('background', 'result', largeA, { id: 'bg-1' });
+  sender.send('background', 'result', largeB, { id: 'bg-2' });
+  sender.send('background', 'result', 'bg-small', { id: 'bg-3' });
+  const [keyA, keyB] = [...streams.keys()];
+  arrive('background');
+  expect(delivered).toEqual(['bg-small']);
+  arriveBody(keyB, Infinity, true);
+  expect(delivered).toEqual(['bg-small', largeB]);
+  arriveBody(keyA, Infinity, true);
+  expect(delivered).toEqual(['bg-small', largeB, largeA]);
+
+  const largeNormal = { rows: 'n'.repeat(90_000) };
+  sender.send('normal', 'result', largeNormal, { id: 'n-1' });
+  sender.send('normal', 'push', 'n-push');
+  sender.send('normal', 'result', 'n-after-push', { id: 'n-2' });
+  const keyNormal = [...streams.keys()][2]!;
+  arrive('normal');
+  expect(delivered).toEqual(['bg-small', largeB, largeA]);
+  arriveBody(keyNormal, Infinity, true);
+  expect(delivered).toEqual(['bg-small', largeB, largeA, largeNormal, 'n-push', 'n-after-push']);
 });
 
 it('v2: does not send the result of a request its caller gave up on while the business ran it', async () => {

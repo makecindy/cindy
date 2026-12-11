@@ -27,6 +27,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   staleTail?: ReadonlySet<string>;
   isLocalUser?(message: T): boolean;
   isLocalMessage?(message: T): boolean;
+  placeBeforeLaterWork?(message: T): boolean;
   structure: {
     placeholder(summary: HistoryWorkSummary): T;
     children(item: TItem): readonly TItem[] | undefined;
@@ -155,6 +156,22 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       beforeClientId = row.clientId;
     }
   }
+  if (options.placeBeforeLaterWork && placeholders.size > 0) {
+    for (const row of orderedLiveMessages) {
+      if (!isLocal(row) || !options.placeBeforeLaterWork(row)) continue;
+      const current = rows.findIndex(item => item.clientId === row.clientId);
+      const time = Date.parse(row.createdAt);
+      const beforeWork = rows.findIndex((item, index) => {
+        if (index >= current || !placeholders.has(item.clientId)) return false;
+        const summary = references.get(item.clientId);
+        return summary && !snapshot.expanded.has(summary.key) && time < summary.endedAtMs;
+      });
+      if (beforeWork >= 0) {
+        const [moved] = rows.splice(current, 1);
+        rows.splice(beforeWork, 0, moved);
+      }
+    }
+  }
   if (options.onOrderedOverlayTail) {
     let index = rows.length - 1;
     while (index >= 0 && isEphemeral(rows[index])) index--;
@@ -194,6 +211,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     return structure.rebuild(item, next, {
       owner: view, key: summaries.map((summary) => summary.key).join('|'), expanded,
       revision: summaries.map((summary) => summary.revision).join('|'),
+      timelineBoundaries: summaries,
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(lines ? { lines } : {}),
       livePreview,

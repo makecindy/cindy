@@ -24,6 +24,7 @@ import {
   shouldShowRecoveryPreview,
   summarizePoolExpiring,
 } from '../quotaPoolMath';
+import { accountRemainingPercent, accountResetSoon } from '../mixedBalance';
 import { willLeaveQuotaUnused } from '../quotaLevel';
 
 const NOW = Date.UTC(2026, 11, 5, 9, 30, 0);
@@ -87,15 +88,15 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       NOW,
     );
 
-    expect(pool.usableNowPercent).toBe(5);
-    expect(pool.cycleRemainingPercent).toBe(5);
+    expect(pool.usableNowPercent).toBe(9);
+    expect(pool.cycleRemainingPercent).toBe(9);
     expect(pool.lockedByShortPercent).toBe(0);
     expect(pool.hasWeightedCapacity).toBe(true);
-    expect(pool.members.find((m) => m.id === 'max20')?.sharePercent).toBe(95);
-    expect(pool.members.find((m) => m.id === 'pro')?.sharePercent).toBe(5);
+    expect(pool.members.find((m) => m.id === 'max20')?.sharePercent).toBe(91);
+    expect(pool.members.find((m) => m.id === 'pro')?.sharePercent).toBe(9);
     expect(pool.recovery.nextWave).toMatchObject({
       kind: 'refill',
-      deltaPercent: 95,
+      deltaPercent: 91,
       projectedPercent: 100,
       memberCount: 1,
     });
@@ -639,7 +640,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
         { id: 'pro', family, plan: 'Pro' },
       ]).map((member) => Math.round(member.share * 100));
     for (const family of ['claude', 'anthropic', 'anthropic:account:work']) {
-      expect(shareOf(family)).toEqual([95, 5]);
+      expect(shareOf(family)).toEqual([91, 9]);
     }
 
     const kept = sanitizeSubscriptionCapacityEstimates([
@@ -656,7 +657,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     for (const id of [engine, `${engine}~a1b2c3d4`, `${engine}@anthropic`, `${engine}~a1b2c3d4@anthropic`, family]) {
       expect(normalizeCapacityPlanTier(id, 'Pro')).toEqual({ family, tierKey: 'pro', multiplier: 1, defaultWeeklyUsd: 600 });
     }
-    expect(normalizeCapacityPlanTier('acp-plugin:someone:agy~a1b2c3d4', 'Ultra')).toMatchObject({ family: 'plugin:agy', defaultWeeklyUsd: 1200 });
+    expect(normalizeCapacityPlanTier('acp-plugin:someone:agy~a1b2c3d4', 'Ultra')).toMatchObject({ family: 'plugin:agy', multiplier: 10, defaultWeeklyUsd: 6000 });
 
     const shares = (members: Parameters<typeof resolveMemberCapacityWeights>[0]) =>
       resolveMemberCapacityWeights(members).map((member) => [Math.round(member.share * 100), member.source]);
@@ -671,13 +672,13 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
   });
 
   it('weighs the two ChatGPT Pro sizes by their Codex allowance', () => {
-    expect(normalizeCapacityPlanTier('codex', 'promax')).toMatchObject({ tierKey: 'pro-max', multiplier: 20 });
-    expect(normalizeCapacityPlanTier('openai', 'Pro Lite')).toMatchObject({ tierKey: 'pro-lite', multiplier: 5 });
+    expect(normalizeCapacityPlanTier('codex', 'promax')).toMatchObject({ tierKey: 'pro-max', multiplier: 50 });
+    expect(normalizeCapacityPlanTier('openai', 'Pro Lite')).toMatchObject({ tierKey: 'pro-lite', multiplier: 10 });
     const shares = resolveMemberCapacityWeights([
       { id: 'max', family: 'codex', plan: 'promax', estimate: readyEst({ fullUsd: 2_000 }) },
       { id: 'lite', family: 'codex', plan: 'prolite', primaryWindowMinutes: 10_080 },
     ]).map((member) => [Math.round(member.share * 100), member.source]);
-    expect(shares).toEqual([[80, 'calibrated'], [20, 'tier-scaled']]);
+    expect(shares).toEqual([[83, 'calibrated'], [17, 'tier-scaled']]);
   });
 
   it('looks a plugin estimate up under the key it was stored under', () => {
@@ -726,7 +727,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       { ...member, dedupeKey: 'generic', model: { id: 'gpt-5.3-codex' } },
       { ...member, dedupeKey: 'spark', model: spark },
     ], NOW);
-    expect(pool).toMatchObject({ usableNowPercent: 94, calibrationCoverage: 'partial', totalFullTokens: null });
+    expect(pool).toMatchObject({ usableNowPercent: 96, calibrationCoverage: 'partial', totalFullTokens: null });
     expect(pool.members[0]).toMatchObject({ fullTokens: 20_000_000, weightSource: 'calibrated' });
     expect(pool.members[1]).toMatchObject({ fullTokens: null, weightSource: 'plan-prior' });
     expect(pool.recovery.nextWave).toMatchObject({ projectedPercent: 100, deltaTokens: null });
@@ -748,7 +749,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     { source: 'Claude', target: 'Gemini', plan: 'Pro', expectedWeight: 'plan-prior', expectedTokens: null },
     { source: 'Claude', target: 'Gemini', plan: 'Ultra', expectedWeight: 'plan-prior', expectedTokens: null },
     { source: 'Gemini', target: 'Gemini', plan: 'Pro', expectedWeight: 'tier-calibrated', expectedTokens: 20_000_000 },
-    { source: 'Gemini', target: 'Gemini', plan: 'Ultra', expectedWeight: 'tier-scaled', expectedTokens: 40_000_000 },
+    { source: 'Gemini', target: 'Gemini', plan: 'Ultra', expectedWeight: 'tier-scaled', expectedTokens: 200_000_000 },
     { source: 'account', target: 'Gemini', plan: 'Pro', expectedWeight: 'plan-prior', expectedTokens: null },
   ])('borrows calibration only for comparable quota groups ($source to $target, $plan)', ({ source, target, plan, expectedWeight, expectedTokens }) => {
     const window = (group: string, remainingPercent: number) => ({
@@ -791,6 +792,26 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
   });
 
   it.each([
+    { target: 'Claude & GPT', plan: 'Pro', weight: 15, weightSource: 'plan-prior' },
+    { target: 'Claude & GPT', plan: 'Ultra', weight: 150, weightSource: 'plan-prior' },
+    { target: 'Gemini', plan: 'Pro', weight: 900, weightSource: 'tier-calibrated' },
+  ])('uses the named Antigravity pool for calibration with one online group ($target, $plan)', ({ target, plan, weight, weightSource }) => {
+    const weekly = (label: string) => ({ label: `${label} · weekly`, remainingPercent: 50, resetsAt: NOW + DAY, windowMinutes: 10_080 });
+    const account = { family: 'plugin:agy', name: 'Antigravity' };
+    const measured = {
+      ...account, id: 'measured', plan: 'Pro', usage: { plugin: { windows: [weekly('Gemini')] } },
+      capacity: [readyEst({ fullUsd: 900 })],
+    };
+    const unmeasured = { ...account, id: 'unmeasured', plan, usage: { plugin: { windows: [weekly(target)] } } };
+    expect(extractAccountQuotaState(measured, NOW)).toMatchObject({ quotaGroupKey: null });
+    expect(extractAccountQuotaState(unmeasured, NOW)).toMatchObject({ quotaGroupKey: null });
+    const pool = computeWeightedQuotaPool([measured, unmeasured], NOW);
+    const targetMember = pool.members.find((member) => member.id === 'unmeasured');
+    expect(targetMember?.weightSource).toBe(weightSource);
+    expect(targetMember?.share).toBeCloseTo(weight / (900 + weight), 6);
+  });
+
+  it.each([
     { donor: 'Claude', donorMinutes: 10_080, expectedWeight: 60 },
     { donor: 'Gemini', donorMinutes: 43_200, expectedWeight: 60 },
     { donor: 'Gemini', donorMinutes: 10_080, expectedWeight: 100 },
@@ -807,7 +828,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     { plan: 'Plus', windowMinutes: 300, fullTokens: null, weightSource: 'plan-prior' },
     { plan: 'Pro', windowMinutes: 300, fullTokens: null, weightSource: 'plan-prior' },
     { plan: 'Plus', windowMinutes: 43_200, fullTokens: null, weightSource: 'plan-prior' },
-    { plan: 'Pro', windowMinutes: 10_080, fullTokens: 10_000_000_000, weightSource: 'tier-scaled' },
+    { plan: 'Pro', windowMinutes: 10_080, fullTokens: 20_000_000_000, weightSource: 'tier-scaled' },
     { plan: 'Plus', windowMinutes: 10_080, fullTokens: 1_000_000_000, weightSource: 'tier-calibrated' },
   ])('borrows Codex capacity only for the live cycle ($plan, $windowMinutes)', ({ plan, windowMinutes, fullTokens, weightSource }) => {
     const usage = (minutes: number, usedPercent: number, resetHours: number) => ({
@@ -1042,9 +1063,9 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       ],
       NOW,
     );
-    expect(pool.members[0]?.sharePercent).toBe(80);
-    expect(pool.members[1]?.sharePercent).toBe(20);
-    expect(pool.usableNowPercent).toBe(22);
+    expect(pool.members[0]?.sharePercent).toBe(67);
+    expect(pool.members[1]?.sharePercent).toBe(33);
+    expect(pool.usableNowPercent).toBe(31);
   });
 
   it('projects post-reset usable percentage accurately for 5h unlocks, weekly refills, and staggered pools', () => {
@@ -1114,7 +1135,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       NOW,
     );
     expect(weeklyExhausted.usableNowPercent).toBe(0);
-    expect(projectPoolPercentAt(weeklyExhausted, NOW + 1 * DAY, NOW)).toBe(20);
+    expect(projectPoolPercentAt(weeklyExhausted, NOW + 1 * DAY, NOW)).toBe(33);
     expect(projectPoolPercentAt(weeklyExhausted, NOW + 5 * DAY, NOW)).toBe(100);
 
     const expiringPartial = computeWeightedQuotaPool(
@@ -1137,7 +1158,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       NOW,
     );
     expect(expiringPartial.usableNowPercent).toBe(77);
-    expect(projectPoolPercentAt(expiringPartial, NOW + 5 * HOUR, NOW)).toBe(82);
+    expect(projectPoolPercentAt(expiringPartial, NOW + 5 * HOUR, NOW)).toBe(85);
   });
 
   it('shows recovery previews and bar waterlines only on demand or within the 5h horizon', () => {
@@ -1178,12 +1199,12 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
           name: 'Max 5×',
           family: 'claude',
           plan: 'Max 5×',
-          windows: [{ remainingPercent: 76, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080, kind: 'week' }],
+          windows: [{ remainingPercent: 60, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080, kind: 'week' }],
         },
       ],
       NOW,
     );
-    expect(lowDistant.usableNowPercent).toBe(22);
+    expect(lowDistant.usableNowPercent).toBe(25);
     expect(shouldShowRecoveryPreview(lowDistant, NOW)).toBe(true);
     expect(poolRecoveryTargetPercent(lowDistant, NOW)).toBeNull();
 
@@ -1265,5 +1286,67 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(shouldShowRecoveryPreview(shortBlocked, NOW)).toBe(true);
     expect(poolRecoveryTargetPercent(shortBlocked, NOW)).toBe(80);
     expect(memberRecoveryTargetPercent(shortBlocked.members[0], NOW)).toBe(80);
+  });
+
+  it.each([
+    { label: 'both Antigravity pools are live', geminiLive: true },
+    { label: 'only the Claude and GPT pool is live', geminiLive: false },
+  ])('gives an unmeasured Antigravity Claude and GPT pool a small share next to Claude Pro when $label', ({ geminiLive }) => {
+    const pool = computeWeightedQuotaPool([
+      {
+        id: 'claude', name: 'Claude', family: 'claude', plan: 'Pro',
+        usage: { claude: { sevenDay: { utilization: 0, resetsAt: (NOW + 3 * DAY) / 1000 } } },
+        model: { id: 'claude-opus-5-5' },
+      },
+      {
+        id: 'agy', name: 'Antigravity', family: 'acp-plugin:_root__cindy-antigravity-acp:agy', plan: 'Pro',
+        usage: { plugin: { windows: [
+          { label: 'Claude and GPT models · weekly', remainingPercent: 100, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080 },
+          ...(geminiLive ? [{ label: 'Gemini models · weekly', remainingPercent: 100, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080 }] : []),
+        ] } },
+        model: { id: 'claude-opus-5-5' },
+      },
+    ], NOW);
+    expect(pool.members.map((member) => [member.sharePercent, member.weightSource])).toEqual([[93, 'plan-prior'], [7, 'plan-prior']]);
+  });
+
+  it('rejects a lone legacy Claude and GPT window when querying a Gemini model on Antigravity', () => {
+    const claudeOnlyUsage = {
+      plugin: {
+        windows: [
+          {
+            label: 'Claude and GPT models · weekly',
+            remainingPercent: 0,
+            resetsAt: NOW + 2 * DAY,
+            windowMinutes: 10_080,
+          },
+        ],
+      },
+    };
+    const claudeExpiringUsage = {
+      plugin: {
+        windows: [
+          {
+            label: 'Claude and GPT models · weekly',
+            remainingPercent: 55,
+            resetsAt: NOW + 6 * HOUR,
+            windowMinutes: 10_080,
+          },
+        ],
+      },
+    };
+    const gemini = { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' };
+    const claude = { id: 'claude-opus-4-6-thinking', displayName: 'Claude Opus 4.6' };
+    const agyFamily = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+
+    expect(accountRemainingPercent(claudeOnlyUsage, NOW, gemini, { strictModelMatch: true, knownMultiPool: true })).toBeNull();
+    expect(accountRemainingPercent(claudeOnlyUsage, NOW, claude, { strictModelMatch: true, knownMultiPool: true })).toBe(0);
+    expect(accountResetSoon(claudeExpiringUsage, NOW, gemini, undefined, { strictModelMatch: true, knownMultiPool: true })).toBeNull();
+    expect(accountResetSoon(claudeExpiringUsage, NOW, claude, undefined, { strictModelMatch: true, knownMultiPool: true })).not.toBeNull();
+    expect(extractAccountQuotaState({ family: agyFamily, usage: claudeOnlyUsage, model: gemini }, NOW)).toBeNull();
+    expect(extractAccountQuotaState({ family: agyFamily, usage: claudeOnlyUsage, model: claude }, NOW)).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 0,
+    });
   });
 });

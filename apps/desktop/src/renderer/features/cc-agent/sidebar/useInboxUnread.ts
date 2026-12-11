@@ -6,12 +6,7 @@ import { sessionNaturalPriorityRank, type MainListPriorityContext } from '../lib
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import { remoteSidebarPriorityRank } from '../lib/sidebarPriorityContext';
 
-export function useInboxUnread(
-  sessions: readonly Session[],
-  priority: MainListPriorityContext,
-  isTeammateTask: (session: Session) => boolean,
-) {
-  const remoteRevision = useRemoteSessionActivityRevision();
+export function useTaskSnoozeClock(sessions: readonly Session[]): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const refresh = () => setNow(Date.now());
@@ -25,6 +20,16 @@ export function useInboxUnread(
       window.removeEventListener('focus', refresh);
     };
   }, [sessions, now]);
+  return now;
+}
+
+export function useInboxUnread(
+  sessions: readonly Session[],
+  priority: MainListPriorityContext,
+  isTeammateTask: (session: Session) => boolean,
+) {
+  const remoteRevision = useRemoteSessionActivityRevision();
+  const now = useTaskSnoozeClock(sessions);
   const hasUnread = useMemo(() => {
     const starting = getStartingSessionIds();
     return sessions.some(session => {

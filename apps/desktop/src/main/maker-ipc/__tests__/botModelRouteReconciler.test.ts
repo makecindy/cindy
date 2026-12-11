@@ -46,6 +46,20 @@ describe('permanent Bot model selection', () => {
     expect(saved).toHaveBeenCalledOnce();
   });
 
+  it('asks the model group for a local-only pick on a read-only guest lane and keeps other lanes unchanged', async () => {
+    const h = harness();
+    const route = { agentKind: 'codex' as const, model: 'luna', providerId: 'xd', effort: null, fastMode: false };
+    const pickModelGroup = vi.fn<NonNullable<Parameters<typeof createBotModelRouteReconciler>[0]['pickModelGroup']>>(
+      async () => ({ route, commit: () => undefined }));
+    const reconcileFor = (localOnly: boolean) => createBotModelRouteReconciler({ ownerEpoch: () => 'owner', apply: h.apply, pickModelGroup,
+      read: async () => ({ ...h.state, chain: [{ ...h.state.chain[0]!, modelGroup: 'group' }], ...(localOnly ? { localOnly } : {}) }),
+    });
+    await reconcileFor(true)('guest-ro-lane');
+    expect(pickModelGroup).toHaveBeenLastCalledWith('group', expect.anything(), expect.objectContaining({ localOnly: true }));
+    await reconcileFor(false)('owner-lane');
+    expect(pickModelGroup.mock.lastCall?.[2]).not.toHaveProperty('localOnly');
+  });
+
   it('keeps an empty-chain task choice retryable without accepting an old route after cancellation', async () => {
     const h = harness();
     h.state.chain = [];

@@ -14,9 +14,9 @@ If you already have sessions in other AI coding tools on this computer, Session 
 
 **Importing local history:**
 
-- Open **Settings > Session Import** (or import recent active tasks during the Get-Started Guide).
+- Open **Settings > Session Import** (or import recent active sessions during the Get-Started Guide).
 - Cindy performs a read-only scan of standard local history locations. Click **Rescan** to refresh at any time.
-- Filter by **Source**, **Time range** (All time / Last 7 days / Last 30 days), or search by title and folder. Use the quick-select chips to select the last 7 days or only tasks whose original folder still exists.
+- Filter by **Source**, **Time range** (All time / Last 7 days / Last 30 days), or search by title and folder. Use the quick-select chips to select the last 7 days or only sessions whose original folder still exists.
 - Tick individual sessions or a whole project group, then click **Import**. Progress runs in the background so you can leave the page and return anytime.
 - **Continuation harness:** Claude Code, Codex, and Pi continue natively; Antigravity and DeepSeek sessions prefer their matching local ACP plugin engine when installed and enabled; other tools continue with your selected local plugin engine or built-in harness via a structured handoff.
 

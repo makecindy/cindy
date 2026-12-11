@@ -9,6 +9,7 @@ import { MakerZIP } from '@electron-forge/maker-zip';
 import { PersonalNativeLaunchPlugin } from './forge-personal-launch';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
+import { serializeCiVitePackaging } from './scripts/ci/forge-ci-vite';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
 import { CindyMakerDeb, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {
@@ -226,7 +227,7 @@ function bundleNativeDeps(buildPath: string, targetPlatform: string, targetArch:
     parcelWatcherPlatformPkg(targetPlatform, targetArch),
     ...sharpPlatformPkgs(targetPlatform, targetArch),
     ...reviewPdfRuntimePackages(targetPlatform, targetArch),
-    ...(targetPlatform === 'win32' ? ['loudness'] : []),
+    ...(targetPlatform === 'win32' ? ['loudness', 'koffi', `@koromix/koffi-win32-${targetArch}`] : []),
     ...sherpaOnnxRuntimePackages(targetPlatform, targetArch),
   ];
   const nodePtyDir = resolvePackageDir('node-pty');
@@ -299,6 +300,8 @@ const isDev =
   process.env.NODE_ENV !== 'production' &&
   !process.argv.includes('make') &&
   !process.argv.includes('package');
+const serialCiVite = !isDev && process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' &&
+  process.env.CINDY_FORGE_CI_ARTIFACT === '1';
 const usePrebuiltPersonalInterface = isDev && /^[a-f0-9]{64}$/.test(process.env.CINDY_PERSONAL_ASSET_DIGEST ?? '') &&
   !!process.env.CINDY_PERSONAL_GENERATION && !!process.env.CINDY_PERSONAL_MONITOR_DIR;
 const isWin = process.platform === 'win32';
@@ -1662,7 +1665,7 @@ const config: ForgeConfig = {
   packagerConfig: {
     asar: {
       unpack:
-        '**/{@img/{sharp-libvips-*,sharp-win32-*},loudness,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
+        '**/{@img/{sharp-libvips-*,sharp-win32-*},@koromix/koffi-win32-*,loudness,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
     },
     name: CINDY_EXE,
     executableName: CINDY_EXE,
@@ -1889,8 +1892,8 @@ const config: ForgeConfig = {
   makers,
   plugins: [
     new PersonalNativeLaunchPlugin({}),
-    ...(usePrebuiltPersonalInterface ? [] : [new VitePlugin({
-      concurrent: isDev ? false : true,
+    ...(usePrebuiltPersonalInterface ? [] : [serializeCiVitePackaging(new VitePlugin({
+      concurrent: !isDev && !serialCiVite,
       build: [
         {
           entry: 'src/main/index.ts',
@@ -1929,6 +1932,11 @@ const config: ForgeConfig = {
         },
         {
           entry: 'src/main/im/imessage/archiveWorker.ts',
+          config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/session-import/importDirectoryProcess.ts',
           config: 'vite.node-worker.config.ts',
           target: 'preload',
         },
@@ -2100,7 +2108,7 @@ const config: ForgeConfig = {
           config: 'vite.renderer.config.ts',
         },
       ],
-    })]),
+    }), serialCiVite)]),
     ...(isDev
       ? []
       : [
