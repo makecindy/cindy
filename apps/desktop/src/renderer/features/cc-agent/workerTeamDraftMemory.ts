@@ -12,11 +12,21 @@ export interface WorkerTeamDraftScope {
   owner: DataOwnerGeneration;
 }
 
+interface FavoriteDraftBaseline {
+  revision: number;
+  signature: string;
+  justSavedSignature?: string;
+}
+
+export interface ParkedFavoriteDraft extends FavoriteDraftBaseline {
+  members: readonly WorkerMemberDraft[];
+}
+
 interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
   unsavedDraft?: readonly WorkerMemberDraft[];
-  favoriteDrafts?: ReadonlyMap<string, readonly WorkerMemberDraft[]>;
-  selection?: { favoriteId: string | null; signature: string; justSavedSignature?: string };
+  favoriteDrafts?: ReadonlyMap<string, ParkedFavoriteDraft>;
+  selection?: ({ favoriteId: string } & FavoriteDraftBaseline) | { favoriteId: null; signature: string };
 }
 
 const empty: WorkerTeamDraftMemory = {};

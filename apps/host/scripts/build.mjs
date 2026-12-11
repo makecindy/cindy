@@ -204,6 +204,8 @@ try {
     });
   }
   if (process.platform === 'win32') {
+    const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
+    buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
     const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
     const cacheDir = process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR
       ? path.resolve(process.env.CINDY_HOST_ATOMIC_RENAME_CACHE_DIR)
