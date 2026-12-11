@@ -306,6 +306,10 @@ const READ_OPS = new Set([
   'markdown-preview',
 ]);
 
+export function isGitReviewReadOp(op: unknown): op is string {
+  return typeof op === 'string' && READ_OPS.has(op);
+}
+
 export async function handleGitReviewRemoteOp(
   args: GitReviewRemoteOpArgs,
   dispatchRemoteOp: (op: string, payload: unknown) => Promise<unknown>,
@@ -313,7 +317,7 @@ export async function handleGitReviewRemoteOp(
   if (!args || typeof args.op !== 'string') {
     return bad('invalid remote-op args');
   }
-  if (!READ_OPS.has(args.op)) {
+  if (!isGitReviewReadOp(args.op)) {
     return bad(`unknown op: ${args.op}`);
   }
   try {
