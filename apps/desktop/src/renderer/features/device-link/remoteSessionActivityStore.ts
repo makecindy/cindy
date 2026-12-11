@@ -457,7 +457,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     if (host === undefined && !hostActivityBySessionId.has(sessionId)) {
       if (!absentMeansInactive) continue;
       if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
-      if (activity.phase === 'running' || activity.phase === 'needs-interaction') {
+      if (activity.phase === 'running') {
         removeRemoteSessionActivityEntry(sessionId, deviceId);
       }
       continue;

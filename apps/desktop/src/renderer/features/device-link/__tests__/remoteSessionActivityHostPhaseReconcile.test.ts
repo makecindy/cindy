@@ -241,6 +241,31 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     expect(remoteRowRightStatus('remote-task')).toBe('time');
   });
 
+  it('完整快照里没有这条会话时保留等待交互的条目（被控端那边没有运行时的待设置任务）', async () => {
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [hostActiveRow('other-task', 'running')],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'needs-interaction',
+      attention: false,
+      compactDetail: '',
+    });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('needs-interaction');
+    expect(remoteRowRightStatus('remote-task')).toBe('awaiting');
+  });
+
   it('未读终态不受对账影响', async () => {
     invoke.mockImplementation((_device: string, channel: string) => {
       if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
