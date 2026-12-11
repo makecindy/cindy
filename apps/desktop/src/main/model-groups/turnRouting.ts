@@ -335,7 +335,7 @@ export async function evaluateModelGroupBeforeSend(
     if (candidate && alignment.targetKey !== currentKey && !currentLocation && !sshHostId && !current.readOnlyLocal
       && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
       && modelGroupCandidateHasQuota(candidate, fact, now)
-      && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow)
+      && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
       && (!turn.hasImages || fact.acceptsImage === true)) {
       const planned = switchTo('alignment', { ...fullPick, index });
       if (planned.action === 'switch') return { ...planned, alignment };

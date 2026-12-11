@@ -37,7 +37,9 @@ export function modelGroupAlignmentFitsContext(
   contextTokens: number | null | undefined,
   currentWindow: number | null | undefined,
   targetWindow: number | null | undefined,
+  requiresKnownTarget = false,
 ): boolean {
+  if (requiresKnownTarget && !(typeof targetWindow === 'number' && Number.isFinite(targetWindow) && targetWindow > 0)) return false;
   if (typeof contextTokens === 'number' && Number.isFinite(contextTokens) && contextTokens > 0) {
     return modelGroupFitsContext(contextTokens, targetWindow);
   }
@@ -129,7 +131,8 @@ export function planModelGroupAlignment(
         return [];
       }
       for (const { source, reason } of task.blocked) {
-        if (shortage[sourceIndex.get(source) ?? -1] > 0) blocked.add(reason);
+        const to = sourceIndex.get(source);
+        if (to !== undefined && actual[to] < targets[to]) blocked.add(reason);
       }
       return task.targets.flatMap(target => {
         const to = sourceIndex.get(target.source);
