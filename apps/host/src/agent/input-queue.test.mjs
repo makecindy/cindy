@@ -2512,7 +2512,7 @@ test('panel holders retire independently and a queued compact rechecks the origi
   await h.queue.compactInput(id, { agentKind: 'claude-code' });
   assert.equal(h.maker.getSession(id), null);
   lease = makeLease();
-  await set(second.signal, false);
+  second.abort();
   await waitFor(() => h.queue.projection(id).error?.includes('admission changed'));
   assert.deepEqual(h.queue.projection(id).queueInteractionLocks, []);
   assert.equal(h.maker.getSession(id), null);
@@ -11688,7 +11688,15 @@ test('leased shared-task clear replays neither stop a newer turn nor clear the t
   await h.queue.enqueue(id, { clientId: 'first', text: 'first turn' });
   const firstSession = await first;
   const stamp = '2025-01-02T03:04:05.000Z';
+  const abort = firstSession.abort.bind(firstSession);
+  const stampKey = 'session-clear:controller:' + createHash('sha256').update(JSON.stringify([id, 1, 'peer'])).digest('hex');
+  let storedStampAtAbort;
+  t.mock.method(firstSession, 'abort', async () => {
+    storedStampAtAbort = (await unitDatabase.queryOne('SELECT value FROM migration_meta WHERE key = ?', [stampKey]))?.value;
+    await abort();
+  });
   await Promise.all([sharedClear(stamp), sharedClear(stamp)]);
+  assert.equal(storedStampAtAbort, String(Date.parse(stamp)));
   assert.equal(firstSession.aborted, 1);
   assert.equal(firstSession.isTurnRunning(), false);
   h.queue.orcaCoordinator().setExecutionPaused(id, false);
@@ -11727,6 +11735,42 @@ test('session writer clear advances the supplied boundary and invalidates old qu
   assert.equal(coordinator.getClearBoundaryMs(id), Date.parse(stamp));
 });
 
+test('a successor queue edit waits for an in-flight committed snapshot and uses its own writer', async t => {
+  const id = 'writer-snapshot-handoff';
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  let committed = [];
+  const oldCommitted = Promise.withResolvers();
+  const finishOldWrite = Promise.withResolvers();
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    persistQueueSnapshot: async (_id, rows, _stopped, _paused, beforeCommit) => {
+      beforeCommit();
+      committed = structuredClone(rows);
+      if (rows[0]?.text === 'previous writer') {
+        oldCommitted.resolve();
+        await finishOldWrite.promise;
+      }
+    },
+  });
+  t.after(() => { finishOldWrite.resolve(); return h.queue.dispose(); });
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'row', text: 'original' });
+  coordinator.updateText(id, 'row', 'previous writer');
+  await oldCommitted.promise;
+  lease = makeLease();
+  const edit = h.queue.updateText(id, 'row', 'successor');
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.queue.projection(id).pendingQueue[0].text, 'previous writer');
+  } finally {
+    finishOldWrite.resolve();
+    await edit;
+  }
+  assert.equal(committed[0].text, 'successor');
+});
+
 test('session writer resume rebuilds from committed input after the previous lease lost its write', async t => {
   const id = 'writer-recovery';
   const makeLease = () => ({ profile: 'test', assertCurrent() {} });
@@ -11755,6 +11799,8 @@ test('session writer resume rebuilds from committed input after the previous lea
   revoke = true;
   await assert.rejects(h.queue.updateText(id, 'saved', 'revoked'), /admission changed/);
   assert.deepEqual(committed.map(row => row.text), ['committed']);
+  await assert.rejects(h.queue.updateText(id, 'saved', 'too early'), /admission changed/);
+  assert.equal(h.queue.projection(id).pendingQueue[0].text, 'revoked');
   revokeDuringRead = true;
   await assert.rejects(h.queue.resume(id, { resumeExecution: false }), /admission changed/);
   assert.deepEqual(committed.map(row => row.text), ['committed']);

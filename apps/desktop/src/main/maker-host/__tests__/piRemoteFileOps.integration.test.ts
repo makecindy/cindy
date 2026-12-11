@@ -177,9 +177,13 @@ describe.skipIf(process.platform === 'win32')('remote Pi context filesystem erro
       )),
     );
     expect(concurrent.every((applied) => applied === true)).toBe(true);
-    expect(JSON.parse(await fs.readFile(localFile, 'utf8'))._writer).toMatch(/^c:[0-7]$/);
+    const { _writer: expectedWriter } = JSON.parse(await fs.readFile(localFile, 'utf8')) as { _writer: string };
+    expect(expectedWriter).toMatch(/^c:[0-7]$/);
+    const competing = await Promise.all([oldContent, successorContent, rollbackContent].map(content =>
+      ops.writeFileAtomic!(remoteFile, content, { expectedWriter })));
+    expect(competing.filter(Boolean)).toHaveLength(1);
     const runtimeEntries = await fs.readdir(path.join(root, 'runtime'));
-    expect(runtimeEntries).toEqual(['perm-cas.json']);
+    expect(runtimeEntries.sort()).toEqual(['perm-cas.json', 'perm-cas.json.lock.guard']);
 
     const unreadableLocal = path.join(root, 'unreadable-perm.json');
     await fs.writeFile(unreadableLocal, oldContent, { mode: 0o600 });
@@ -189,6 +193,22 @@ describe.skipIf(process.platform === 'win32')('remote Pi context filesystem erro
       .rejects.toThrow('remote write failed');
     await expect(ops.rmFileIfWriterMatches!('$HOME/unreadable-perm.json', 'old-h:1'))
       .rejects.toThrow('remote rm failed');
+  });
+
+  it('releases the permission lock after the remote writer is killed inside the critical section', async () => {
+    const remoteFile = '$HOME/perm-killed.json';
+    const oldContent = '{"_writer":"old:1"}\n';
+    const newContent = '{"_writer":"new:1"}\n';
+    await expect(ops.writeFileAtomic!(remoteFile, oldContent)).resolves.toBe(true);
+    const testBin = path.join(root, 'bin');
+    await fs.mkdir(testBin);
+    await fs.writeFile(path.join(testBin, 'mv'), '#!/bin/bash\nkill -KILL "$PPID"\nexit 1\n', { mode: 0o700 });
+    remotePath = [testBin, process.env.PATH].join(path.delimiter);
+    await expect(ops.writeFileAtomic!(remoteFile, newContent)).rejects.toThrow('remote write failed');
+    remotePath = undefined;
+    expect(await fs.readFile(path.join(root, 'perm-killed.json'), 'utf8')).toBe(oldContent);
+    await expect(ops.writeFileAtomic!(remoteFile, newContent, { expectedWriter: 'old:1' })).resolves.toBe(true);
+    await expect(ops.rmFileIfWriterMatches!(remoteFile, 'new:1')).resolves.toBe(true);
   });
 
   it('keeps the same PiSessionRegistry PID on same-config remote reattach and protects successor permissions on rollback/delete', async () => {

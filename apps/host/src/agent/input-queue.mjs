@@ -759,6 +759,14 @@ export function createInputQueue(deps) {
     }
     async function mutate(id, fn, boundary, readAfterUnlock = false) {
       return command(id, async (state, admission) => {
+        if (writerAdmission && state.snapshotWriter && (state.pendingSnapshotWrites || state.persistenceError)
+            && state.snapshotLease !== writerAdmission.current()) {
+          await flushed(id);
+          assertCurrent();
+          if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+          assertTaskNotBeingRemoved(id);
+          if (state.persistenceError) throwIpcError('PRECONDITION_FAILED', 'Resume the queue before editing after a writer change');
+        }
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
         const pausedBeforeWrite = pauseForWrite(id);
@@ -2089,10 +2097,8 @@ export function createInputQueue(deps) {
           checkWriter();
           assertEditBoundary(id, boundary);
           const clearedAt = coordinator.getClearBoundaryMs(id);
-          panelLockHolders.change(id, lease, clearedAt, lifetime, locked, () => {
-            if (closing || !isCurrent() || stateFor(id).closed || coordinator.getClearBoundaryMs(id) !== clearedAt) return false;
-            try { checkWriter(); return true; } catch { return false; }
-          }, value => {
+          panelLockHolders.change(id, lease, clearedAt, lifetime, locked, () =>
+            !closing && isCurrent() && !stateFor(id).closed && coordinator.getClearBoundaryMs(id) === clearedAt, value => {
             setInteractionLock(id, 'pending-queue-panel', value);
           });
           return project(coordinator.getProjection(id));
@@ -2152,11 +2158,9 @@ export function createInputQueue(deps) {
               at: typeof requested === 'number' ? requested : explicitAt,
               explicitAt, controllerId: controller.controllerDeviceId, liveBoundary: coordinator.getClearBoundaryMs(id),
             };
-            if (explicitAt !== undefined && !commit(request, 'preview').applied) return api.projection(id);
-            const projection = await stop(id, { keepQueue: true }, undefined, assertClearAuthority,
+            if (explicitAt !== undefined && !commit(request, 'controller-only').applied) return api.projection(id);
+            return stop(id, { keepQueue: true }, undefined, assertClearAuthority,
               () => coordinatorDeps.abortSession(id, assertClearAuthority));
-            if (explicitAt !== undefined) commit({ ...request, liveBoundary: coordinator.getClearBoundaryMs(id) }, 'controller-only');
-            return projection;
           });
           const settled = run.then(() => {}, () => {});
           sharedClearChains.set(id, settled);

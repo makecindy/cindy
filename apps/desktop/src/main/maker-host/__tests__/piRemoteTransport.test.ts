@@ -208,7 +208,7 @@ describe('pi remote file ops command hygiene', () => {
       { expectedWriter: 'w1:1' },
     )).resolves.toBe(true);
     expect(appliedHost.calls).toHaveLength(1);
-    expect(appliedHost.calls[0].cmd).toContain('LOCK="${P}.lock"');
+    expect(appliedHost.calls[0].cmd).toContain('LOCK="${P}.lock.guard"');
     expect(appliedHost.calls[0].cmd).toContain('mv -f "$TMP" "$P"');
     expect(appliedHost.calls[0].cmd).toContain("EXPECTED='\\''w1:1'\\''");
     expect(appliedHost.calls[0].input).toBe('{"mode":"ask","_writer":"w1:2"}\n');
@@ -246,7 +246,7 @@ describe('pi remote file ops command hygiene', () => {
       'w1:1',
     )).resolves.toBe(true);
     expect(removedHost.calls).toHaveLength(1);
-    expect(removedHost.calls[0].cmd).toContain('LOCK="${P}.lock"');
+    expect(removedHost.calls[0].cmd).toContain('LOCK="${P}.lock.guard"');
     expect(removedHost.calls[0].cmd).toContain('rm -f "$P"');
 
     const skippedRmHost = makeHostExec('SKIPPED\n', 0, '');
