@@ -1770,6 +1770,41 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     });
   });
 
+  it('reuses staged files and ingested media after busy rejection, but not across requests', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-busy-attachment-'));
+    try {
+      const session = makeFakeSession('sess-new');
+      session.send.mockRejectedValueOnce(Object.assign(new Error('Session is already running a turn'), {
+        code: 'SESSION_RUNNING',
+      }));
+      fakeMaker.createSession.mockResolvedValueOnce(session).mockResolvedValueOnce(session).mockResolvedValueOnce(session);
+      const runner = createSessionRunner({ log, attachmentRoot: () => root });
+      const req = baseReq({
+        isNew: false,
+        attachmentPreparationKey: {},
+        attachments: [
+          { name: 'example.txt', mimeType: 'text/plain', dataBase64: Buffer.from('example').toString('base64') },
+          { name: 'shot.png', mimeType: 'image/png', dataBase64: Buffer.from('image').toString('base64') },
+        ],
+      });
+
+      expect(await runner.run({ ...req })).toMatchObject({ errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH });
+      expect(h.createMessage).not.toHaveBeenCalled();
+      expect((await runner.run({ ...req })).status).toBe('ok');
+      expect(h.createMessage).toHaveBeenCalledOnce();
+      expect(cindyMock.ingestMedia).toHaveBeenCalledOnce();
+      const attachmentDir = path.join(root, 'sess-new');
+      expect(await fs.readdir(attachmentDir)).toHaveLength(1);
+      expect(session.send.mock.calls[1][0]).toEqual(session.send.mock.calls[0][0]);
+
+      expect((await runner.run({ ...req, attachmentPreparationKey: {} })).status).toBe('ok');
+      expect(cindyMock.ingestMedia).toHaveBeenCalledTimes(2);
+      expect(await fs.readdir(attachmentDir)).toHaveLength(2);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('stages a plain file under the injected host attachment root', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-attachment-'));
     try {

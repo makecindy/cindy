@@ -851,10 +851,132 @@ function refineHookTaskTitle(req: HookRunRequest, subject: string): void {
   });
 }
 
+async function prepareInboundAttachments(
+  ports: Pick<HookSessionRunnerPorts, 'attachmentRoot' | 'ingestMedia' | 'isCindyMediaMime' | 'resolveCindyMediaUrl'>,
+  sessionId: string,
+  attachments: HookRunRequest['attachments'],
+  log: { warn(msg: string): void },
+) {
+  const decoded =
+    attachments && attachments.length > 0
+      ? decodeAttachments(attachments, log)
+      : { images: [], files: [], skipped: 0 };
+  let inboundAttachmentFailures = decoded.skipped;
+  const readOnlyAttachmentPaths: string[] = [];
+  const imageBlocks: UserContentBlock[] = [];
+  const imageRefs: Array<{ url: string; mimeType: string; originalName: string }> = [];
+  for (const img of decoded.images) {
+    try {
+      const { url } = await ports.ingestMedia({
+        buffer: img.bytes,
+        mimeType: img.mimeType,
+        refs: [
+          {
+            refKind: 'session-attachment',
+            refId: sessionId,
+            originSessionId: sessionId,
+            originKind: 'user',
+          },
+        ],
+      });
+      const { absPath } = ports.resolveCindyMediaUrl(url);
+      imageBlocks.push({ type: 'image', path: absPath, mimeType: img.mimeType });
+      readOnlyAttachmentPaths.push(absPath);
+      imageRefs.push({
+        url,
+        mimeType: img.mimeType,
+        originalName: sanitizeAttachmentName(img.name ?? 'image'),
+      });
+    } catch (err) {
+      inboundAttachmentFailures += 1;
+      log.warn(
+        `hook image ingest failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  const fileBlocks: UserContentBlock[] = [];
+  const fileRefs: Array<{ name: string; path: string; mimeType?: string }> = [];
+  const plainFiles: typeof decoded.files = [];
+  for (const file of decoded.files) {
+    const mimeType = file.mimeType.trim().toLowerCase().split(';', 1)[0] ?? '';
+    if (!ports.isCindyMediaMime(mimeType)) {
+      if (/^(?:image|audio|video|model)\//.test(mimeType)) {
+        inboundAttachmentFailures += 1;
+        log.warn(`hook media attachment skipped (unsupported cindy-media MIME ${mimeType})`);
+      } else {
+        plainFiles.push(file);
+      }
+      continue;
+    }
+    try {
+      const { url } = await ports.ingestMedia({
+        buffer: file.bytes,
+        mimeType,
+        refs: [
+          {
+            refKind: 'session-attachment',
+            refId: sessionId,
+            originSessionId: sessionId,
+            originKind: 'user',
+          },
+        ],
+      });
+      const { absPath } = ports.resolveCindyMediaUrl(url);
+      fileBlocks.push({ type: 'file', path: absPath, mimeType });
+      readOnlyAttachmentPaths.push(absPath);
+      const safeName = sanitizeAttachmentName(file.name);
+      fileRefs.push({ name: safeName, path: url, mimeType });
+    } catch (err) {
+      inboundAttachmentFailures += 1;
+      log.warn(
+        `hook media ingest failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  if (plainFiles.length > 0) {
+    const attachRoot = ports.attachmentRoot();
+    const attachDir = path.join(attachRoot, sessionId);
+    if (!attachDir.startsWith(attachRoot + path.sep)) {
+      inboundAttachmentFailures += plainFiles.length;
+      log.warn(
+        `hook attachment dir escapes root (sessionId=${sessionId}), skipping file attachments`,
+      );
+    } else
+      try {
+        await fs.mkdir(attachDir, { recursive: true });
+        for (const file of plainFiles) {
+          const safeName = sanitizeAttachmentName(file.name);
+          const absPath = path.join(attachDir, `${randomUUID().slice(0, 8)}-${safeName}`);
+          try {
+            await fs.writeFile(absPath, file.bytes);
+            fileBlocks.push({ type: 'file', path: absPath, mimeType: file.mimeType });
+            readOnlyAttachmentPaths.push(absPath);
+            fileRefs.push({ name: safeName, path: absPath, mimeType: file.mimeType });
+          } catch (err) {
+            inboundAttachmentFailures += 1;
+            log.warn(
+              `hook file attachment write failed (${safeName}): ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      } catch (err) {
+        inboundAttachmentFailures += plainFiles.length;
+        log.warn(
+          `hook attachment dir create failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+  }
+  return { inboundAttachmentFailures, readOnlyAttachmentPaths, imageBlocks, imageRefs, fileBlocks, fileRefs };
+}
+
 export function createMakerHookSessionRunner(
   ports: HookSessionRunnerPorts & { log: { info(msg: string): void; warn(msg: string): void } },
 ): HookSessionRunner {
   const { log } = ports;
+  const preparedAttachments = new WeakMap<object, {
+    sessionId: string;
+    result: Awaited<ReturnType<typeof prepareInboundAttachments>>;
+  }>();
 
   const formatHookFailureMessage = async (
     req: HookRunRequest,
@@ -1608,115 +1730,14 @@ export function createMakerHookSessionRunner(
         ...(req.source?.im ? { surface: 'im' as const } : {}),
       } as const;
 
-      const decoded =
-        req.attachments && req.attachments.length > 0
-          ? decodeAttachments(req.attachments, log)
-          : { images: [], files: [], skipped: 0 };
-      let inboundAttachmentFailures = decoded.skipped;
-      const readOnlyAttachmentPaths: string[] = [];
-      const imageBlocks: UserContentBlock[] = [];
-      const imageRefs: Array<{ url: string; mimeType: string; originalName: string }> = [];
-      for (const img of decoded.images) {
-        try {
-          const { url } = await ports.ingestMedia({
-            buffer: img.bytes,
-            mimeType: img.mimeType,
-            refs: [
-              {
-                refKind: 'session-attachment',
-                refId: session.id,
-                originSessionId: session.id,
-                originKind: 'user',
-              },
-            ],
-          });
-          const { absPath } = ports.resolveCindyMediaUrl(url);
-          imageBlocks.push({ type: 'image', path: absPath, mimeType: img.mimeType });
-          readOnlyAttachmentPaths.push(absPath);
-          imageRefs.push({
-            url,
-            mimeType: img.mimeType,
-            originalName: sanitizeAttachmentName(img.name ?? 'image'),
-          });
-        } catch (err) {
-          inboundAttachmentFailures += 1;
-          log.warn(
-            `hook image ingest failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
+      const attachmentKey = req.isNew ? undefined : req.attachmentPreparationKey;
+      let preparation = attachmentKey ? preparedAttachments.get(attachmentKey) : undefined;
+      if (!preparation || preparation.sessionId !== session.id) {
+        preparation = { sessionId: session.id, result: await prepareInboundAttachments(ports, session.id, req.attachments, log) };
+        if (attachmentKey) preparedAttachments.set(attachmentKey, preparation);
       }
-      const fileBlocks: UserContentBlock[] = [];
-      const fileRefs: Array<{ name: string; path: string; mimeType?: string }> = [];
-      const plainFiles: typeof decoded.files = [];
-      for (const file of decoded.files) {
-        const mimeType = file.mimeType.trim().toLowerCase().split(';', 1)[0] ?? '';
-        if (!ports.isCindyMediaMime(mimeType)) {
-          if (/^(?:image|audio|video|model)\//.test(mimeType)) {
-            inboundAttachmentFailures += 1;
-            log.warn(`hook media attachment skipped (unsupported cindy-media MIME ${mimeType})`);
-          } else {
-            plainFiles.push(file);
-          }
-          continue;
-        }
-        try {
-          const { url } = await ports.ingestMedia({
-            buffer: file.bytes,
-            mimeType,
-            refs: [
-              {
-                refKind: 'session-attachment',
-                refId: session.id,
-                originSessionId: session.id,
-                originKind: 'user',
-              },
-            ],
-          });
-          const { absPath } = ports.resolveCindyMediaUrl(url);
-          fileBlocks.push({ type: 'file', path: absPath, mimeType });
-          readOnlyAttachmentPaths.push(absPath);
-          const safeName = sanitizeAttachmentName(file.name);
-          fileRefs.push({ name: safeName, path: url, mimeType });
-        } catch (err) {
-          inboundAttachmentFailures += 1;
-          log.warn(
-            `hook media ingest failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-      if (plainFiles.length > 0) {
-        const attachRoot = ports.attachmentRoot();
-        const attachDir = path.join(attachRoot, session.id);
-        if (!attachDir.startsWith(attachRoot + path.sep)) {
-          inboundAttachmentFailures += plainFiles.length;
-          log.warn(
-            `hook attachment dir escapes root (sessionId=${session.id}), skipping file attachments`,
-          );
-        } else
-          try {
-            await fs.mkdir(attachDir, { recursive: true });
-            for (const file of plainFiles) {
-              const safeName = sanitizeAttachmentName(file.name);
-              const absPath = path.join(attachDir, `${randomUUID().slice(0, 8)}-${safeName}`);
-              try {
-                await fs.writeFile(absPath, file.bytes);
-                fileBlocks.push({ type: 'file', path: absPath, mimeType: file.mimeType });
-                readOnlyAttachmentPaths.push(absPath);
-                fileRefs.push({ name: safeName, path: absPath, mimeType: file.mimeType });
-              } catch (err) {
-                inboundAttachmentFailures += 1;
-                log.warn(
-                  `hook file attachment write failed (${safeName}): ${err instanceof Error ? err.message : String(err)}`,
-                );
-              }
-            }
-          } catch (err) {
-            inboundAttachmentFailures += plainFiles.length;
-            log.warn(
-              `hook attachment dir create failed: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-      }
+      const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs } = preparation.result;
+      const readOnlyAttachmentPaths = [...preparation.result.readOnlyAttachmentPaths];
       const contextImageBlocks: UserContentBlock[] = [];
       for (const img of req.contextImages ?? []) {
         contextImageBlocks.push({ type: 'image', path: img.absPath, mimeType: img.mimeType });

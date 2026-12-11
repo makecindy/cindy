@@ -155,6 +155,7 @@ export interface HookRunRequest {
   title: string | null;
   prompt: string;
   attachments?: TaskAttachment[];
+  attachmentPreparationKey?: object;
   contextImages?: Array<{
     absPath: string;
     originalName: string;
@@ -1826,6 +1827,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       try {
         outcome = await runner.run({
           ...task.run,
+          ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
