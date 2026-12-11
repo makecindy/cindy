@@ -238,6 +238,10 @@ test('工作流运行两组合同并同步双架构产物契约',async () => {
   assert.match(workflow,/\$env:CINDY_QUALIFICATION_SECOND_VOLUME = \$scratch/);
   const desktopPackage = await read('../../.github/workflows/desktop-package.yml');
   assert.match(desktopPackage,/name: windows-managed-stop-\$\{\{ matrix\.target \}\}-\$\{\{ env\.DESKTOP_REGION \}\}/);
+  const doc = await read('../../docs/testing/windows-package-qualification.md');
+  assert.match(doc,/windows-managed-stop-<target>-<region>\/windows-lifecycle\.json/);
+  assert.match(doc,/target: "win32-arm64"/);
+  assert.doesNotMatch(doc,/windows-managed-stop-区域/);
 });
 test('写者筛选限于本轮安装及目录',async () => {
   const ps = await readFile(new URL('run-ownership.ps1',import.meta.url),'utf8'); assert.doesNotMatch(ps,/\$p\.Name -eq 'Cindy.exe'/i); assert.match(ps,/\$p\.ExecutablePath -eq \$q\.setup/);
