@@ -116,6 +116,7 @@ export function pinHookDirectory(directory: string) {
     if (!stat.isDirectory() || !stat.ino) throw Error('Invalid hook directory');
     const anchor = identity(stat);
     return {
+      directoryIdentity: depth === parts.length ? anchor : null,
       close: () => fs.closeSync(fd),
       access(name: string, mode: Mode, content?: string): string | null {
         if (name !== path.basename(name) || !name.endsWith('.mjs') || /[\\/:\0]/.test(name)) throw Error('Invalid hook script name');

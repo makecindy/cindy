@@ -879,6 +879,23 @@ describe('hook installation ownership and admission', () => {
     expect(result.test.status).toBe('passed');
   });
 
+  it.runIf(process.platform === 'win32')('edits the existing hook when its Windows directory differs only by case', { timeout: 30_000 }, async () => {
+    const workingDir = path.join(root, 'Project');
+    const hooksDir = path.join(workingDir, 'scripts', 'schedule-checks');
+    mkdirSync(hooksDir, { recursive: true });
+    const previous = path.join(root, 'project', 'Scripts', 'schedule-checks', 'check.mjs');
+    writeFileSync(path.join(hooksDir, 'check.mjs'), 'process.exit(2)\n');
+
+    const result = await installHookScript({ maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true }, {
+      workingDir, currentCommand: buildHookCommand(previous), scheduleName: 'check', script: 'process.exit(0)',
+    });
+
+    expect(result.command).toBe(buildHookCommand(previous));
+    expect(readFileSync(path.join(hooksDir, 'check.mjs'), 'utf8')).toBe('process.exit(0)\n');
+    expect(existsSync(path.join(hooksDir, 'check-2.mjs'))).toBe(false);
+    expect(result.test.status).toBe('passed');
+  });
+
   it('checks the lease after model completion before creating any directories', async () => {
     let current = true;
     await expect(generateHookScript({

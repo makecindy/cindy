@@ -230,13 +230,15 @@ async function withHookScript(
     throw Error('Hook script is outside the approved directory');
   }
   const target = outside ? null : previousTarget;
-  const reusable = !!target && path.dirname(target) === generatedDir;
+  const targetDir = target ? path.dirname(target) : null;
 
   deps.assertCurrent?.();
   const generated = pinHookDirectory(generatedDir);
   let existing: ReturnType<typeof pinHookDirectory> | undefined;
   try {
-    existing = target ? pinHookDirectory(path.dirname(target)) : undefined;
+    existing = targetDir ? pinHookDirectory(targetDir) : undefined;
+    const reusable = targetDir !== null && path.relative(generatedDir, targetDir) === '' &&
+      generated.directoryIdentity !== null && generated.directoryIdentity === existing?.directoryIdentity;
     const old = existing && target ? existing.access(path.basename(target), 'read') : null;
     const startedAt = Date.now();
     const content = await stabilizeHookScriptContent(await produce(old?.slice(0, CURRENT_SCRIPT_CAP)));
