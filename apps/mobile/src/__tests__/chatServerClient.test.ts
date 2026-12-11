@@ -2146,6 +2146,20 @@ describe('topic mode projection, optional title send, and delete capability', ()
     ]);
   });
 
+  it('exposes a retired companion for roster reconciliation without treating disabled sync as a retirement', async () => {
+    const rows = [
+      { id: id(50), kind: 'bot', externalId: 'retired', homeDeviceId: null, disabled: true },
+      { id: id(51), kind: 'bot', externalId: 'local', homeDeviceId: 'mac', disabled: true },
+      { id: id(52), kind: 'bot', externalId: 'live', homeDeviceId: 'mac', disabled: false },
+    ];
+    const request = vi.fn(async () => rows);
+    const client = createChatServerClient(request as never);
+    expect((await client.actors()).map(actor => actor.externalId)).toEqual(['live']);
+    expect(await client.actors({ includeRetiredCompanions: true })).toMatchObject([
+      { externalId: 'retired', retired: true }, { externalId: 'live' },
+    ]);
+  });
+
   it('retries retirement only when the stored deletion disposition matches the request', async () => {
     const actorId = id(50);
     const key = `companion.deleted.v2:${actorId}`;

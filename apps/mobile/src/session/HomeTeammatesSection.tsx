@@ -129,18 +129,18 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
-  const items = useMemo(() => cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items,
-    [cloud.actors, cloud.deviceNames, cloud.supported, roster.items]);
+  const items = useMemo(() => cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames, cloud.retiredBotIds) : roster.items,
+    [cloud.actors, cloud.deviceNames, cloud.retiredBotIds, cloud.supported, roster.items]);
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
   const refreshCloud = cloud.refresh;
   useEffect(() => { if (cloud.supported) void refreshCloud(); }, [cloud.supported, listedCompanions, refreshCloud, refreshKey]);
-  const cloudActor = (row: HostedRemoteCollectionItem) => cloud.supported && row.item.revision === CLOUD_ROW_REVISION ? cloudActorForRow(cloud.actors, row) : null;
   const quietPresence = (row: HostedRemoteCollectionItem) => cloud.supported && !!cloudActorForRow(cloud.actors, row);
   const showGroups = groups.supported || groups.items.length > 0;
   const search = query.trim();
   const entries = useTeammateEntries(items, showGroups ? groups.items : undefined, search);
   const openTeammate = (row: HostedRemoteCollectionItem) => {
-    const actor = cloudActor(row);
+    const actor = cloud.supported && (row.item.revision === CLOUD_ROW_REVISION || !roster.isOnline(row.host))
+      ? cloudActorForRow(cloud.actors, row) : null;
     if (actor) { Keyboard.dismiss(); push(cloudCompanionRoute(row, actor.id, i18n.language)); }
     else void navigation.openTeammate(row);
   };

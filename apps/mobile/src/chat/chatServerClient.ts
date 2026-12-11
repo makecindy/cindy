@@ -128,7 +128,7 @@ export interface ChatLoadOptions {
   maxBackfillNetworkPages?: number;
 }
 export type ChatRequest = <T>(path: string, method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, actorId?: string, signal?: AbortSignal) => Promise<T>;
-export interface ChatActor { id: string; kind: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null }
+export interface ChatActor { id: string; kind: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null; retired?: true }
 export interface ChatCapabilities { companionHome: boolean; companionDeleteDisposition?: boolean }
 export type ChatSetHomeResult = { ok: true; homeDeviceId: string } | { ok: false; homeDeviceId: string | null };
 export interface ChatHistoryPage { messages: ChatMessage[]; before: string | null; historyRevision?: string; messageUpdates?: ChatMessage[] }
@@ -1311,15 +1311,17 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         ...(companionHome && me.capabilities?.companionDeleteDisposition === 1 ? { companionDeleteDisposition: true } : {}),
       };
     },
-    async actors(): Promise<ChatActor[]> {
+    async actors(options?: { includeRetiredCompanions?: boolean }): Promise<ChatActor[]> {
       const rows = await request<Array<ChatActor & { disabled?: unknown }>>('/actors');
       if (!Array.isArray(rows)) throw new Error('INVALID_CHAT_ACTORS');
       return rows.flatMap(row => {
-        if (row.disabled === true) return [];
+        const retired = row.disabled === true && row.kind === 'bot' && row.homeDeviceId === null;
+        if (row.disabled === true && !(retired && options?.includeRetiredCompanions)) return [];
         try { chatId(row.id); } catch { return []; }
         if (typeof row.externalId !== 'string' && row.externalId != null) return [];
         return [{ id: row.id, kind: String(row.kind), externalId: row.externalId ?? '', name: typeof row.name === 'string' ? row.name : '',
-          avatar: typeof row.avatar === 'string' ? row.avatar : null, homeDeviceId: typeof row.homeDeviceId === 'string' && row.homeDeviceId ? row.homeDeviceId : null }];
+          avatar: typeof row.avatar === 'string' ? row.avatar : null, homeDeviceId: typeof row.homeDeviceId === 'string' && row.homeDeviceId ? row.homeDeviceId : null,
+          ...(retired ? { retired: true as const } : {}) }];
       });
     },
     async cindyCompanionIds(actors: readonly ChatActor[], previous: readonly string[] = [], current = () => true): Promise<string[]> {

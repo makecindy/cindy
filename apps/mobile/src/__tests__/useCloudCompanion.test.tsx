@@ -127,4 +127,19 @@ it('evicts the deleted companion immediately from cached cloud home', async () =
   await act(async () => result.deleteCompanion('actor', { keepLocalProject: true }));
   expect(h.deleteCompanion).toHaveBeenCalledWith('actor', 'keep_project');
   expect(result.actors).toEqual([]);
+  expect([...result.retiredBotIds]).toEqual(['writer']);
+});
+
+it('filters cached copies after a cloud retirement and restores the actor when enabled again', async () => {
+  await render();
+  h.actors.mockResolvedValue([{ ...actor, homeDeviceId: null, retired: true }]);
+  await act(async () => result.refresh());
+  expect(h.actors).toHaveBeenLastCalledWith({ includeRetiredCompanions: true });
+  expect(result.actors).toEqual([]);
+  expect([...result.retiredBotIds]).toEqual(['writer']);
+
+  h.actors.mockResolvedValue([actor]);
+  await act(async () => result.refresh());
+  expect(result.actors).toEqual([actor]);
+  expect(result.retiredBotIds.size).toBe(0);
 });

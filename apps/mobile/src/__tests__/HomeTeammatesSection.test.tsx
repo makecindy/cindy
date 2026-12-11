@@ -238,6 +238,14 @@ it.each(['cloud', 'group', 'created-group'] as const)('defers the %s route until
   expect(h.push).toHaveBeenCalledExactlyOnceWith(kind === 'cloud' ? '/cloud-chat' : '/group-chat');
 });
 
+it('opens the cloud screen for a cached cloud companion whose computer is offline', async () => {
+  h.cloudActor = { id: 'actor' };
+  await render(0, { context: { navigation: null, route: null, shared: { roster: { ...roster, isOnline: () => false }, groups } } as any });
+  await act(async () => byId('row.bot')!.click());
+  expect(h.push).toHaveBeenCalledExactlyOnceWith('/cloud-chat');
+  expect(h.openTeammate).not.toHaveBeenCalled();
+});
+
 it('keeps a 50-companion strip quiet through ten refreshes and updates only the affected cell', async () => {
   h.collapsed = true; h.showAvatars = true;
   const items = Array.from({ length: 50 }, (_, index) => ({ ...item, key: `host:bot${index}`,

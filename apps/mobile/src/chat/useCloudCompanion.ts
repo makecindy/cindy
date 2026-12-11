@@ -13,6 +13,7 @@ import { forgetCloudConversation } from './cloudConversationCache';
 const NO_ACTORS: ChatActor[] = [];
 const NO_CINDY_IDS: string[] = [];
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
+const NO_RETIRED: ReadonlySet<string> = new Set();
 
 export function useCloudCompanionHome(enabled: boolean) {
   const api = useChatClient();
@@ -20,6 +21,14 @@ export function useCloudCompanionHome(enabled: boolean) {
   const getSnapshot = useCallback(() => peekCachedCloudHome(api.userId, api.realm), [api.userId, api.realm]);
   const cached = useSyncExternalStore(subscribeRemoteResourceCache, getSnapshot, getSnapshot);
   const deviceNames = useMemo(() => cached ? new Map(cached.deviceNames) : NO_NAMES, [cached]);
+  const cachedActors = cached?.actors;
+  const actors = useMemo(() => cachedActors?.filter(actor => actor.retired !== true) ?? NO_ACTORS, [cachedActors]);
+  const retiredBotIds = useMemo(() => {
+    if (!cachedActors) return NO_RETIRED;
+    const activeBotIds = new Set(actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId));
+    return new Set(cachedActors.filter(actor => actor.retired === true && !activeBotIds.has(actor.externalId))
+      .map(actor => actor.externalId));
+  }, [actors, cachedActors]);
   const [failure, setFailure] = useState<{ owner: string; error: string } | null>(null);
   const generation = useRef(0);
   useEffect(() => { if (api.enabled) void readCachedCloudHome(api.userId, api.realm); }, [api]);
@@ -29,17 +38,24 @@ export function useCloudCompanionHome(enabled: boolean) {
     const current = () => run === generation.current && api.current();
     try {
       const { companionHome } = await api.client.capabilities();
-      const actors = companionHome ? await api.client.actors() : NO_ACTORS;
+      const actorRows = companionHome ? await api.client.actors({ includeRetiredCompanions: true }) : NO_ACTORS;
+      const actors = actorRows.filter(actor => actor.retired !== true);
       if (!current()) return;
       const previous = peekCachedCloudHome(api.userId, api.realm);
       const previousNames = previous?.deviceNames ?? [];
+      const returnedIds = new Set(actorRows.map(actor => actor.id));
+      const missingRetired = companionHome
+        ? (previous?.actors ?? []).filter(actor => actor.retired === true && !returnedIds.has(actor.id)).slice(-200)
+        : [];
       if (companionHome) {
         const ids = new Set(actors.map(actor => actor.id));
-        await Promise.all((previous?.actors ?? []).filter(actor => !ids.has(actor.id)).map(actor => forgetCloudConversation(actor.id)));
+        await Promise.all((previous?.actors ?? []).filter(actor => actor.retired !== true && !ids.has(actor.id)).map(actor => forgetCloudConversation(actor.id)));
         if (!current()) return;
       }
       const cindyIds = (previous?.cindyIds ?? []).filter(id => actors.some(actor => actor.externalId === id));
-      await cacheCloudHome(api.userId, api.realm, { supported: companionHome, actors, cindyIds, deviceNames: previousNames }, current);
+      await cacheCloudHome(api.userId, api.realm, {
+        supported: companionHome, actors: [...actorRows, ...missingRetired], cindyIds, deviceNames: previousNames,
+      }, current);
       if (!current()) return;
       setFailure(null);
       if (companionHome && actors.length) {
@@ -86,11 +102,12 @@ export function useCloudCompanionHome(enabled: boolean) {
   }, [api]);
   const deleteCompanion = useCallback(async (actorId: string, options?: { keepLocalProject?: boolean }): Promise<void> => {
     await api.client.deleteCompanion(actorId, options?.keepLocalProject ? 'keep_project' : 'purge');
+    generation.current += 1;
     await forgetCloudConversation(actorId).catch(() => undefined);
     const previous = peekCachedCloudHome(api.userId, api.realm);
     if (previous) {
-      const nextActors = previous.actors.filter(actor => actor.id !== actorId);
-      const nextCindyIds = (previous.cindyIds ?? []).filter(id => nextActors.some(actor => actor.externalId === id));
+      const nextActors = previous.actors.map(actor => actor.id === actorId ? { ...actor, homeDeviceId: null, retired: true as const } : actor);
+      const nextCindyIds = (previous.cindyIds ?? []).filter(id => nextActors.some(actor => actor.retired !== true && actor.externalId === id));
       await cacheCloudHome(api.userId, api.realm, {
         ...previous,
         actors: nextActors,
@@ -99,6 +116,6 @@ export function useCloudCompanionHome(enabled: boolean) {
     }
     void refresh();
   }, [api, refresh]);
-  return { supported: cached?.supported === true, actors: cached?.actors ?? NO_ACTORS,
+  return { supported: cached?.supported === true, actors, retiredBotIds,
     cindyIds: cached?.cindyIds ?? NO_CINDY_IDS, deviceNames, error: failure?.owner === api.owner ? failure.error : null, refresh, setHome, readHome, deleteCompanion };
 }

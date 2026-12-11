@@ -40,6 +40,13 @@ describe('cloud companion rows', () => {
     expect(cloudCompanionRows(items, []).map(item => item.key)).toEqual(items.map(item => item.key));
   });
 
+  it('hides cached copies of retired cloud companions and keeps other rows', () => {
+    const items = [row('retired', 'mac-a'), row('retired', 'mac-b'), row('local', 'mac-a'), row('retired', 'mac-a', 'bot-group')];
+    const retired = new Set(['retired']);
+    expect(cloudCompanionRows(items, [], undefined, retired)).toEqual(items.slice(2));
+    expect(cloudCompanionRows(items, [actor(1, 'retired', 'mac-b')], undefined, retired)).toEqual(items.slice(1));
+  });
+
   it('offers online controllable computers except the current main computer and phones', () => {
     const device = (deviceId: string, canOpen: boolean, platform: string | null = 'darwin') =>
       ({ canOpen, device: { deviceId, name: `Name ${deviceId}`, platform } });
