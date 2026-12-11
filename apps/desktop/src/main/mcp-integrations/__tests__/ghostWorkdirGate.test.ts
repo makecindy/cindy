@@ -22,6 +22,7 @@ import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSna
 import { createIpcError } from '../../../shared/ipc-errors';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
+import type { startPluginPublish } from '../../plugin-publisher/host.js';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
 import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } from '../../cindy-brain/agentPluginUninstall';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
@@ -59,7 +60,7 @@ const {
 } = vi.hoisted(() => ({
   publishTicketConsumeMock: vi.fn(),
   releaseForgePackStagingMock: vi.fn(),
-  startPluginPublishMock: vi.fn(() => ({ transferId: 'transfer-1', uploadId: null })),
+  startPluginPublishMock: vi.fn<typeof startPluginPublish>(() => ({ transferId: 'transfer-1', uploadId: null })),
   currentPublisherIdentityMock: vi.fn<
     () => { membershipId: string; orgSlug: string; orgName: string } | null
   >(() => ({
@@ -850,7 +851,7 @@ describe('Forge session workdir gate', () => {
     expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1', publishTargets: ['organization', 'public'] });
   });
 
-  it('consumes the publish token and binds publisher input to ticket id, SHA and cleanup', async () => {
+  it('binds the consumed publish ticket and confirmation to the originating task instance', async () => {
     const audienceHint = { departments: ['技术部'], members: ['王一鸣'] };
     const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceHint });
     expect(result).toMatchObject({ ok: true, transferId: 'transfer-1', uploadId: null });
@@ -864,15 +865,14 @@ describe('Forge session workdir gate', () => {
         onTerminal: expect.any(Function),
       }),
       audienceHint,
+      { sessionId: 's1', isCurrent: expect.any(Function) },
     );
-    const binding = (
-      startPluginPublishMock.mock.calls as unknown as Array<[
-        string,
-        null,
-        { onTerminal: () => void },
-      ]>
-    )[0]?.[2];
-    binding?.onTerminal();
+    const [, , binding, , task] = startPluginPublishMock.mock.calls[0]!;
+    expect(task?.isCurrent()).toBe(true);
+    expect(liveGrantStateMock).toHaveBeenLastCalledWith('s1', 's1-instance');
+    liveGrantStateMock.mockReturnValue(null);
+    expect(task?.isCurrent()).toBe(false);
+    await binding?.onTerminal?.();
     expect(releaseForgePackStagingMock).toHaveBeenCalledWith('/host/staging/demo.cindy');
   });
 
