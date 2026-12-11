@@ -442,41 +442,53 @@ describe('plugin engine account pool', () => {
     }
   });
 
-  it('uses the last successful quota read to decide when an ordinary send consults the registry again', async () => {
+  it('keeps a newer registry snapshot when an account refresh fails and retries after backoff', async () => {
+    const { createPluginHarnessRegistry, PLUGIN_USAGE_WORKER_FAILURE } =
+      await vi.importActual<typeof pluginHarnesses>('../../cindy-brain/pluginHarnesses.js');
+    const { validateGhostManifest } = await import('../../../shared/ghost.js');
+    const manifest = validateGhostManifest({
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'dsh-plugin', name: 'DSH', version: '1.0.0', entry: 'main.js',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'engine.js' }],
+    });
+    if (!manifest.ok) throw new Error(manifest.reason);
     h.harnesses[0]!.reportsUsage = true;
+    h.status.set('default', { state: 'signed-in' });
     const start = Date.now();
     let now = start;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const snapshot = { updatedAt: start, windows: [{ label: 'Weekly', remainingPercent: 70 }] };
-    const registrySnapshot = { updatedAt: start + 10_000, windows: [{ label: 'Weekly', remainingPercent: 0 }] };
-    const recovered = { updatedAt: start + 320_000, windows: [{ label: 'Weekly', remainingPercent: 0 }] };
-    const read = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async (_key, _dir, options) => {
-      if (now >= start + 20_000 && now < recovered.updatedAt) {
-        options?.onWorkerFailure?.();
-        return registrySnapshot;
-      }
-      const usage = now >= recovered.updatedAt ? recovered : snapshot;
-      options?.onProbeResult?.(usage, now);
-      return usage;
+    const depleted = { updatedAt: start + 20_000, windows: [{ label: 'Weekly', remainingPercent: 0 }] };
+    const worker = vi.fn().mockResolvedValueOnce(snapshot).mockResolvedValueOnce(depleted)
+      .mockResolvedValueOnce(PLUGIN_USAGE_WORKER_FAILURE).mockResolvedValueOnce(snapshot);
+    const registry = createPluginHarnessRegistry({
+      listGhosts: () => [{ manifest: manifest.manifest, dir: '/plugins/dsh', enabled: true,
+        approvedHarnesses: ['dsh'], approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' } }],
+      isAvailable: () => true, uiLocale: () => 'en', spawn: vi.fn(),
+      readAvailability: () => ({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] }),
+      now: () => now, readUsage: worker,
     });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const read = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(registry.readUsage);
     try {
-      const send = () => refreshPluginEngineAccountForSend(ENGINE, B);
+      const send = () => refreshPluginEngineAccountForSend(ENGINE, 'default');
       await send();
       now += 20_000;
-      const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, refreshUsageAccountId: B });
-      expect(view.accounts.find(account => account.id === B)?.usage?.plugin).toEqual(registrySnapshot);
+      expect(await registry.readUsage(ENGINE, undefined, { force: true })).toEqual(depleted);
+      now += 20_000;
+      const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, refreshUsageAccountId: 'default' });
+      expect(view.accounts.find(account => account.id === 'default')?.usage?.plugin).toEqual(depleted);
       now = start + 59_999;
       await send();
       expect(read).toHaveBeenCalledTimes(2);
       now++;
       await send();
       expect(read).toHaveBeenCalledTimes(3);
-      now = recovered.updatedAt - 1;
+      now = start + 339_999;
       await send();
+      expect(worker).toHaveBeenCalledTimes(3);
       now++;
       await send();
-      expect(read).toHaveBeenCalledTimes(5);
-      expect(listPluginEnginePoolSources(PROVIDER, 'default')?.find(account => account.id === B)?.usable).toBe(false);
+      expect(worker).toHaveBeenCalledTimes(4);
     } finally {
       read.mockRestore();
       clock.mockRestore();
