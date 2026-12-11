@@ -20,7 +20,7 @@ import {
   retainCachePath,
   settleCachePathRemovals,
 } from './cacheLease.js';
-import { discoverMarketplace, type DiscoveredMarketplace, type DiscoverError } from './discover.js';
+import { discoverMarketplace, type MarketDiscoveryReads, type DiscoveredMarketplace, type DiscoverError } from './discover.js';
 import {
   MarketGitError,
   cloneMarketplace,
@@ -32,7 +32,7 @@ import {
   type GitExecutor,
 } from './git.js';
 import { fetchedSourceId, readFetchIdentity, writeFetchIdentity } from './fetchIdentity.js';
-import type { MarketSourceIdOf } from './sourceId.js';
+import { createMarketSourceIdOf, SOURCE_ID_KEY_DIR, type MarketSourceIdOf } from './sourceId.js';
 import { checkGitPreflight as checkGitPreflightImpl } from './preflight.js';
 import { parseMarketSource } from './parse.js';
 import { MarketSourceStore } from './store.js';
@@ -44,6 +44,8 @@ export interface MarketSourceManagerDeps {
   homeDir?: string;
   now?: () => string;
   sourceIdOf?: MarketSourceIdOf;
+  readOnly?: true;
+  discoveryReads?(root: string): MarketDiscoveryReads;
   assertCurrent?: () => void;
 }
 
@@ -122,7 +124,7 @@ export class MarketSourceManager {
     const pointer = this.currentPointer(slot);
     if (fs.existsSync(pointer) || fs.existsSync(`${pointer}.bak`)) {
       try {
-        const version = (readAtomicFileSync(pointer) ?? '').trim();
+        const version = (readAtomicFileSync(pointer, { repair: !this.deps.readOnly }) ?? '').trim();
         if (
           version &&
           !version.includes('/') &&
@@ -144,6 +146,7 @@ export class MarketSourceManager {
       }
     }
     if (this.looksLikeLegacyCache(slot)) {
+      if (this.deps.readOnly) return slot;
       const version = `legacy-${crypto.randomUUID()}`;
       const dir = path.join(this.versionsDir(slot), version);
       try {
@@ -201,6 +204,13 @@ export class MarketSourceManager {
     config: Pick<MarketSourceConfig, 'name' | 'source'>,
     fn: (dir: string | null) => Promise<T>,
   ): Promise<T> {
+    if (this.deps.readOnly) {
+      const root = this.resolveCurrentVersionSync(config);
+      const result = await fn(root);
+      this.deps.assertCurrent?.();
+      if (this.resolveCurrentVersionSync(config) !== root) throw new Error('Market source changed during discovery');
+      return result;
+    }
     const dir = this.acquireCurrentVersion(config);
     if (!dir) return fn(null);
     try {
@@ -525,7 +535,7 @@ export class MarketSourceManager {
   }
 
   getConfig(name: string): MarketSourceConfig | null {
-    return this.deps.store.get(name);
+    return this.deps.store.get(name, this.deps.readOnly ? { repair: false } : undefined);
   }
 
   localSourceIdOf(sourceKey: string): string | null {
@@ -547,7 +557,9 @@ export class MarketSourceManager {
   ): Promise<Pick<DiscoveredSource, 'sourceIdentity' | 'sourceId'>> {
     this.deps.assertCurrent?.();
     await this.deps.sourceIdOf?.prepare?.();
+    if (this.deps.readOnly) this.deps.assertCurrent?.();
     const record = config.source.type === 'git' ? await readFetchIdentity(root, expectedRevision) : null;
+    if (this.deps.readOnly) this.deps.assertCurrent?.();
     const sourceId = config.source.type === 'local'
       ? this.localSourceIdOf(marketSourceKey(config.source))
       : this.currentKeySourceId(record);
@@ -606,7 +618,7 @@ export class MarketSourceManager {
     fn: (discovered: DiscoveredSource) => Promise<T>,
     options?: { verifyGitRevision: boolean },
   ): Promise<T> {
-    const config = this.deps.store.get(name);
+    const config = this.deps.store.get(name, this.deps.readOnly ? { repair: false } : undefined);
     if (!config) {
       throwIpcError('NOT_FOUND', 'The marketplace source is not added');
     }
@@ -626,7 +638,7 @@ export class MarketSourceManager {
           throwIpcError('PRECONDITION_FAILED', 'The selected marketplace revision changed');
         this.deps.assertCurrent?.();
       }
-      const discovered = await discoverMarketplace(root);
+      const discovered = await discoverMarketplace(root, this.deps.discoveryReads?.(root));
       return fn({
         config: config!,
         ...(await this.sourceFactsAt(config!, root, options?.verifyGitRevision ? config.lastRevision ?? undefined : undefined)),
@@ -662,7 +674,7 @@ export class MarketSourceManager {
   }
 
   async forEachDiscoveredSource(fn: (entry: DiscoveredSource) => Promise<void>): Promise<void> {
-    const configs = this.deps.store.list();
+    const configs = this.deps.store.list(this.deps.readOnly ? { repair: false } : undefined);
     for (const config of configs) {
       await this.withMarketRoot(config, async (root) => {
         if (!root || !fs.existsSync(root)) {
@@ -674,7 +686,7 @@ export class MarketSourceManager {
           });
           return;
         }
-        const discovered = await discoverMarketplace(root);
+        const discovered = await discoverMarketplace(root, this.deps.discoveryReads?.(root));
         await fn({
           config,
           ...(await this.sourceFactsAt(config, root)),
@@ -691,7 +703,7 @@ export class MarketSourceManager {
   }
 
   async discoverAll(): Promise<DiscoveredSource[]> {
-    const configs = this.deps.store.list();
+    const configs = this.deps.store.list(this.deps.readOnly ? { repair: false } : undefined);
     const results: DiscoveredSource[] = [];
     for (const config of configs) {
       await this.withMarketRoot(config, async (root) => {
@@ -704,7 +716,7 @@ export class MarketSourceManager {
           });
           return;
         }
-        const discovered = await discoverMarketplace(root);
+        const discovered = await discoverMarketplace(root, this.deps.discoveryReads?.(root));
         results.push({
           config,
           ...(await this.sourceFactsAt(config, root)),
@@ -725,6 +737,17 @@ export class MarketSourceManager {
     config: MarketSourceConfig,
     fn: (root: string | null) => Promise<T>,
   ): Promise<T> {
+    if (this.deps.readOnly) {
+      const check = () => {
+        this.deps.assertCurrent?.();
+        const live = this.deps.store.get(config.name, { repair: false });
+        if (!live || JSON.stringify(live) !== JSON.stringify(config)) throwIpcError('PRECONDITION_FAILED', 'Market source changed');
+      };
+      check();
+      const value = config.source.type === 'local' ? await fn(config.source.path) : await this.withCurrentVersion(config, fn);
+      check();
+      return value;
+    }
     if (config.source.type === 'local') return fn(config.source.path);
     return this.withCurrentVersion(config, fn);
   }
@@ -742,4 +765,13 @@ export class MarketSourceManager {
       errorCode: null,
     };
   }
+}
+
+export function readOnlyMarketSources(directory: string, check: () => void, discoveryReads: (root: string) => MarketDiscoveryReads,
+  store = new MarketSourceStore(path.join(directory, 'sources.v1.json'))) {
+  check();
+  return new MarketSourceManager({
+    store, cloneRoot: path.join(directory, 'sources'), assertCurrent: check, readOnly: true, discoveryReads,
+    sourceIdOf: createMarketSourceIdOf(path.join(directory, SOURCE_ID_KEY_DIR), check, { readOnly: true }),
+  });
 }
