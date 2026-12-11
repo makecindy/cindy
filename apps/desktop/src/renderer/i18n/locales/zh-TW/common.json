@@ -3999,6 +3999,7 @@
         "imported": "已經匯入過的任務",
         "sourceError": "{{name}} 的記錄讀不出來"
       },
+      "directoryUnconfirmed": "資料夾狀態尚未確認",
       "missingDir": "原資料夾已不存在",
       "groupTasks_other": "{{count}} 個任務",
       "dialogue": "對話",
@@ -14883,6 +14884,7 @@
         "description": "遇到需要你本人輸入的登入資訊、密碼或驗證碼時，允許這位夥伴請你在任意裝置上填寫。你填寫的內容不會交給它。"
       },
       "intro": "選擇這位夥伴能用的技能、工具和 MCP，從下一則訊息開始生效。",
+      "projectIntro": "這位夥伴會從所屬專案繼承本機插件技能。",
       "alwaysOn": "始終開啟",
       "core": {
         "group": "核心技能",
@@ -18024,6 +18026,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理閒置 worktree 與分支",
+      "branchOnlyTitle": "本機分支較多",
+      "branchOnlyEmpty": "這次提醒來自本機分支數量。目前沒有可直接清理的 worktree。",
       "entryUrgentTitle": "建議清理閒置 worktree",
       "entrySub": "已累計 {{cindyBranches}} 個歷史分支與 {{idleWorktrees}} 個閒置副本",
       "entrySubWithFailed": "含 {{cindyBranches}} 個歷史分支、{{idleWorktrees}} 個閒置副本及 {{failed}} 處回收殘留",
@@ -18517,6 +18521,7 @@
       "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
+      "requestBudgetExceeded": "本次請求超出可用預算。",
       "upstreamServerError": "模型供應商服務回傳異常（server_error），本次回覆未完成。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
       "messageNotSent": "這則訊息未送出。",
@@ -19544,6 +19549,7 @@
     },
     "turnChanges": {
       "title": "已更改 {{count}} 個檔案",
+      "recordedTitle": "已記錄 {{count}} 個檔案",
       "partialTitle": "本條訊息的檔案變更未完整記錄",
       "review": "審查",
       "undo": "撤銷",
