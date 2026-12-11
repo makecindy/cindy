@@ -48,7 +48,7 @@ export function ProviderTaskPill({ summary, onClick }: { summary: Summary; onCli
     ? t(`${key}.${tipKey}AtLeast`, { amount: summary.total, running: summary.counts.running })
     : t(`${key}.${tipKey}`, { count: summary.total, running: summary.counts.running });
   return <Tip text={label} delay={350}>
-    <Button data-settings-search-action="Opens the list of tasks using this provider; changes no setting" size="xxs" variant="primary" className="relative pl-2.5 pr-2 text-11 font-medium [--button-face-bg:var(--settings-btn-secondary-bg)] [--button-face-border:transparent] text-[var(--settings-section-desc)] after:absolute after:inset-x-0 after:-inset-y-[3px] after:content-['']" aria-haspopup="dialog" aria-label={label} onClick={onClick}>
+    <Button data-settings-search-action="Opens the list of tasks using this provider; changes no setting" size="sm" variant="primary" className="pl-2.5 pr-2 text-11 font-medium [--button-face-bg:var(--settings-btn-secondary-bg)] [--button-face-border:transparent] text-[var(--settings-section-desc)] before:my-[3px]" aria-haspopup="dialog" aria-label={label} onClick={onClick}>
       <TaskStatusLabel summary={summary} />
       <ChevronRight size={10} className="text-[var(--text-tertiary)]" />
     </Button>

@@ -4276,7 +4276,7 @@
       "imagesOnly": "Images uniquement",
       "tasksInUse": {
         "nextTurnTarget": "Prochain tour → {{target}}",
-        "nextTurnSourceDisabled": "Une autre source sera essayée au prochain tour",
+        "nextTurnSourceDisabled": "La source changera automatiquement au prochain tour",
         "count": {
           "running_many": "{{count}} en cours",
           "running_one": "{{count}} en cours",

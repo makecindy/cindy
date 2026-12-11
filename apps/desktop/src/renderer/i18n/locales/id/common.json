@@ -4214,7 +4214,7 @@
       "imagesOnly": "Hanya gambar",
       "tasksInUse": {
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
-        "nextTurnSourceDisabled": "Akan mencoba sumber lain pada giliran berikutnya",
+        "nextTurnSourceDisabled": "Sumber akan berganti otomatis pada giliran berikutnya",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",
