@@ -17,6 +17,7 @@ export type DesktopDevInstanceState = 'starting' | 'ready' | 'failed';
 export interface DesktopDevInstanceRecord {
   schemaVersion: 1;
   worktreeLeaseProtocol?: 1;
+  writerAdmissionProtocol?: 1;
   quitRequestProtocol?: 1;
   instanceId: string;
   pid: number;
@@ -147,6 +148,7 @@ export async function beginDesktopDevInstance(
   const record: DesktopDevInstanceRecord = {
     schemaVersion: 1,
     worktreeLeaseProtocol: 1,
+    writerAdmissionProtocol: 1,
     instanceId: options.instanceId ?? randomUUID(),
     pid,
     startedAtMs,

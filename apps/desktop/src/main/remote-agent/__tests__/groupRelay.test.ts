@@ -387,6 +387,38 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  it('keeps a relay transport failure with account text unconfirmed after the executor received the send', async () => {
+    const message = { type: 'user', content: 'accepted before the reply was lost' };
+    const diagnostic = '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';
+    const accepted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const env = setup({
+      plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO }],
+      mini: { async onSend() { accepted.resolve(); await release.promise; } },
+      intercept: async (_device, request, forward) => {
+        const response = await forward();
+        if (request.op !== 'call' || request.method !== 'send') return response;
+        await accepted.promise;
+        throw new Error(diagnostic);
+      },
+    });
+    try {
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      await expect(guest.client.call('send', [message])).rejects.toMatchObject({
+        info: { code: 'AGENT_ERROR', message: diagnostic },
+      });
+      expect(env.memberStarted.mini[0].sends).toEqual([message]);
+      expect(switchTokenIn(guest.stream)).toBeUndefined();
+      expect(env.memberStarted.studio).toHaveLength(0);
+      release.resolve();
+      await guest.client.close('close', 'navigation');
+    } finally {
+      release.resolve();
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   it.each(['removed-before-local-start', 'removed-before-started', 'budget-rejected-after-reserve', 'local-auth-rejected', 'local-limited'] as const)(
     'checks local relay replacement authority and failure (%s)', async scenario => {
       const limited = new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] fixture'));

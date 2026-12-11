@@ -621,7 +621,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect' | 'relay-cold',
     { disconnectHandoff = false, replayAttachments = false, orcaInput,
       stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
-      quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false }: {
+      quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false, relayLiveFailure, relayLiveCancel }: {
+        relayLiveFailure?: 'paused' | 'removed' | 'login' | 'member';
+        relayLiveCancel?: 'stop' | 'new-input';
         pausedOriginal?: boolean;
         reviewNew?: 'direct-fifo' | 'mcp-unconfirmed' | 'mcp-transport-error' | 'direct-no-offer' | 'initial-transport-error' | 'clear-inflight' | 'admission-pause' | 'prepare-failed';
         reviewSetting?: 'permission' | 'plan';
@@ -637,7 +639,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         quotaInputStage?: 'prepare' | 'upload' | 'call';
         quotaInvalidation?: typeof quotaInvalidations[number];
         liveQuotaInput?: 'session' | 'scheduler' | 'plugin' | 'report';
-        liveQuotaBoundary?: 'single' | 'replacement-start' | 'stop' | 'stop-after-offer' | 'quota-reset' | 'runtime-quota' | 'non-limited';
+        liveQuotaBoundary?: 'single' | 'replacement-start' | 'stop' | 'stop-after-offer' | 'quota-reset' | 'runtime-quota' | 'login-no-replacement';
         relayQuota?: boolean;
         relayAccountFailure?: 'quota' | 'paused' | 'removed' | 'auth';
         namedPoolAccount?: 'owner' | 'member';
@@ -922,6 +924,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     let reviewDirectPermit: string | undefined;
     const reviewRequestDirectSwitch = vi.fn(async () => reviewDirectPermit);
     const reviewDisposeDirect = vi.fn();
+    let onRelayLiveOffer: (() => void) | undefined;
     const open = async (resume?: string) => {
       try {
         const executingHost = row.agentDeviceId === otherDevice ? otherHost! : host;
@@ -985,6 +988,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             order.push('token');
             if (reviewEdge?.startsWith('direct-permit')) reviewDirectPermit = token;
             else guestSwitch.offer(task, token);
+            onRelayLiveOffer?.();
             if (liveQuotaBoundary === 'stop-after-offer') {
               orcaCoordinator?.stop(task);
               service.noteUserAction(task);
@@ -1121,7 +1125,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       const originalDir = accountDirectory('anthropic', accounts[original]);
       const hostTask = hostSessionIdFor(guest, task);
       expect(readAccountBinding(`native:${oldNative}`, 'anthropic')?.accountId).toBe(accounts[original]);
-      if (relayCold) {
+      if (relayCold && !relayLiveFailure) {
         const publishHandoff = vi.spyOn(pending, 'set');
         await live?.close();
         live = undefined;
@@ -1470,17 +1474,24 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         hostNow += 13 * 60 * 60_000;
         if (liveQuotaBoundary === 'runtime-quota') {
           failOriginal = true;
-        } else if (liveQuotaBoundary === 'non-limited') {
+        } else if (liveQuotaBoundary === 'login-no-replacement' || relayLiveFailure === 'login') {
+          if (liveQuotaBoundary === 'login-no-replacement') {
+            poolCli.limited.add(accountDirectory('anthropic', accounts[replacement]));
+          }
           poolCli.signedOut.add(originalDir);
           await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
             ? { ...account, reloginIdentity: 'previous@example.invalid' } : account) }));
-        } else if (pausedOriginal) {
+        } else if (relayLiveFailure === 'removed') {
+          await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== accounts[original]) }));
+        } else if (relayLiveFailure === 'member') {
+          relayHarness!.removeMember(otherDevice);
+        } else if (pausedOriginal || relayLiveFailure === 'paused') {
           await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
             ? { ...account, paused: true } : account) }));
         } else {
           if (!ordinarySend) poolCli.limited.add(originalDir);
         }
-        await refreshSubscriptionPool(published, true);
+        await refreshSubscriptionPool(relayLiveFailure ? donor : published, true);
         const clientId = randomUUID();
         const originalSession = live;
         const makerListeners = new Set<Parameters<Maker['on']>[0]>();
@@ -1752,6 +1763,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           }
         });
         const attemptAutomaticResume = vi.fn(() => null);
+        const visibleErrors: string[] = [];
         const persistTerminalSendError = vi.fn();
         const onAutomaticEnqueue = vi.fn(wiring.onAutomaticEnqueue);
         coordinator = new AgentInputCoordinator({
@@ -1780,7 +1792,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           isTurnRunning: () => live?.isTurnRunning() ?? false, hasPendingInteraction: () => false,
           getAgentKind: () => 'claude-code', getSdkSessionId: async () => live?.sdkSessionId,
           getTurnGeneration: () => live?.getTurnGeneration() ?? null, getTurnSessionIdentity: () => live ?? null,
-          emitProjection: () => {},
+          emitProjection: projection => {
+            if (relayLiveFailure && projection.error && !projection.autoResumePending) visibleErrors.push(projection.error);
+          },
         }, () => {
           if (!liveQuota || !live || live.hasReclaimedSharedRun() || !live.sdkSessionId) return undefined;
           const recovery = wiring.captureSharedReconnectRecovery?.(live);
@@ -1796,6 +1810,62 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           chatMessage: { clientId, role: 'user' as const, content: continuation, isStreaming: false, createdAt: new Date().toISOString() },
         };
         if (liveQuota) orcaCoordinator = coordinator;
+        if (relayLiveFailure) {
+          expect(opens).toHaveLength(1);
+          expect(relayHarness!.opens).toHaveLength(1);
+          if (relayLiveCancel) onRelayLiveOffer = () => {
+            onRelayLiveOffer = undefined;
+            if (relayLiveCancel === 'stop') coordinator.stop(task);
+            else {
+              coordinator.setInteractionLock(task, 'hold-user-input', true);
+              coordinator.enqueue(task, { ...input, clientId: 'new-input', text: followUp,
+                persistedContent: followUp, chatMessage: { ...input.chatMessage, clientId: 'new-input', content: followUp },
+              }, { manualUiSend: true });
+            }
+          };
+          coordinator.enqueue(task, input, { manualUiSend: true });
+          if (!relayLiveCancel) {
+            for (const label of ['first', 'second']) {
+              const id = `queue-${label}`;
+              const text = `${followUp} ${label}`;
+              coordinator.enqueue(task, { ...input, clientId: id, text, persistedContent: text,
+                origin: label === 'first' ? { kind: 'session', senderSessionId: 'fixture-source', displayText: text }
+                  : { kind: 'scheduler', scheduleId: 'fixture-tail', scheduleName: 'Fixture tail' },
+                chatMessage: { ...input.chatMessage, clientId: id, content: text },
+              });
+            }
+          }
+          await vi.waitFor(() => expect(send).toHaveBeenCalled());
+          const sent = send.mock.results[0].value;
+          if (relayLiveCancel) {
+            await sent.catch(() => undefined);
+            expect(onRelayLiveOffer).toBeUndefined();
+            expect(opens).toHaveLength(1);
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(writeHandoff).not.toHaveBeenCalled();
+            return;
+          }
+          await expect(sent).resolves.toMatchObject({ dispatched: true });
+          await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(4));
+          const latestUserText = observations.map(({ body }) => {
+            const users = (JSON.parse(body).messages as Array<{ role: string; content: unknown }>).filter(m => m.role === 'user');
+            return contentText(users.at(-1)?.content);
+          });
+          expect(latestUserText.filter(text => text.trimEnd().endsWith(continuation))).toHaveLength(1);
+          expect(latestUserText.flatMap(text => Array.from(
+            text.matchAll(/Check that I can send a new message\. (first|second)/g), match => match[1],
+          ))).toEqual(['first', 'second']);
+          expect(oldRequestsWithContinuation()).toBe(0);
+          expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+          expect(opens).toHaveLength(2);
+          expect(opens[1]?.options.resumeSessionId).toBeUndefined();
+          expect(relayHarness!.opens).toHaveLength(1);
+          expect(readAccountBinding(`native:${active.id}`, 'anthropic')?.accountId).toBe(accounts.c);
+          expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] });
+          expect(events.filter(event => event.type === 'error')).toEqual([]);
+          expect(visibleErrors).toEqual([]);
+          return;
+        }
         if (roster) rememberOrcaSessionRole(task, 'lead');
         if (reviewEdge === 'upload-cancel') {
           const ipc = new IpcHarness();
@@ -2378,15 +2448,16 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
                 .toHaveLength(inputBeforeQuotaReply === 'stop' && quotaInputStage === 'prepare' ? 0 : 1);
               return;
             }
-            if (liveQuotaBoundary === 'runtime-quota' || liveQuotaBoundary === 'non-limited') {
+            if (liveQuotaBoundary === 'runtime-quota' || liveQuotaBoundary === 'login-no-replacement') {
               if (liveQuotaBoundary === 'runtime-quota') {
                 await expect(sent).resolves.toMatchObject({ dispatched: true });
                 await vi.waitFor(() => expect(oldRequestsWithContinuation()).toBeGreaterThan(0), { timeout: 15_000 });
+                await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
               } else {
                 await expect(sent).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
                 expect(oldRequestsWithContinuation()).toBe(0);
+                await vi.waitFor(() => expect(coordinator.getProjection(task).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'));
               }
-              await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
               expect(opens).toHaveLength(1);
               expect(sends).toBe(2);
               expect(writeHandoff).not.toHaveBeenCalled();
@@ -2681,6 +2752,14 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     async () => exercise('a', 'live-quota-reconnect', { inputBeforeQuotaReply: 'stop', quotaInputStage: 'upload' }));
   it('keeps the queue head when a later plugin arrives during live message preparation', { timeout: 90_000 },
     async () => exercise('a', 'live-quota-reconnect', { inputBeforeQuotaReply: 'plugin', quotaInputStage: 'prepare' }));
+  it.each(['paused', 'removed', 'login', 'member'] as const)(
+    'switches a live Claude relay after a pre-dispatch %s refusal', { timeout: 90_000 },
+    async relayLiveFailure => exercise('a', 'live-quota-reconnect', { relayCold: 'other-device', relayLiveFailure }),
+  );
+  it.each(['stop', 'new-input'] as const)(
+    'does not redeem a live Claude relay offer cancelled by %s before the result', { timeout: 90_000 },
+    async relayLiveCancel => exercise('a', 'live-quota-reconnect', { relayCold: 'other-device', relayLiveFailure: 'paused', relayLiveCancel }),
+  );
   it('recovers live shared quota by relaying to a second Host', { timeout: 90_000 },
     async () => exercise('a', 'live-quota-reconnect', { relayQuota: true }));
   it.each(['single', 'replacement-start', 'stop', 'stop-after-offer', 'quota-reset'] as const)(
@@ -2690,7 +2769,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     async () => exercise('a', 'live-quota-reconnect', { pausedOriginal: true }));
   it('switches automatically when the bound shared account is paused after idle reclaim', { timeout: 90_000 },
     async () => exercise('a', 'reconnect', { pausedOriginal: true }));
-  it.each(['runtime-quota', 'non-limited'] as const)(
+  it.each(['runtime-quota', 'login-no-replacement'] as const)(
     'leaves the existing error path in place for %s', { timeout: 90_000 },
     async liveQuotaBoundary => exercise('a', 'live-quota-reconnect', { liveQuotaBoundary }));
   it('continues the original input once after an idle shared run is reclaimed', { timeout: 90_000 }, async () => {
