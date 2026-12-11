@@ -40,7 +40,10 @@ export class AcpConnectionClosedError extends Error {
 
 export class AcpRequestTimeoutError extends Error {
   constructor(readonly method: string, readonly timeoutMs: number) {
-    super(`ACP ${method} did not answer within ${timeoutMs} ms`);
+    const detail = `ACP ${method} did not answer within ${timeoutMs} ms`;
+    super(method === 'session/resume' || method === 'session/load'
+      ? `[PLUGIN_ENGINE_RESUME_TIMEOUT] ${detail}. Check your network or proxy settings and retry in this task.`
+      : detail);
     this.name = 'AcpRequestTimeoutError';
   }
 }

@@ -19777,6 +19777,7 @@
       "REMOTE_AGENT_UNSUPPORTED": "Este Agent no está disponible en la otra computadora. Instálalo o inicia sesión allí, o elige otro Agent.",
       "REMOTE_AGENT_INVALID": "Se produjo un error al comunicarse con la computadora que ejecuta el Agent. Vuelve a intentarlo; si sigue ocurriendo, actualiza Cindy en ambas computadoras.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "El motor del complemento no ha podido restaurar la conversación anterior. Tus mensajes se conservan. Elige otro motor o inicia una tarea nueva.",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "El motor del complemento no respondió a tiempo. Comprueba la configuración de red o del proxy y vuelve a intentarlo en esta tarea.",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este motor de complemento no puede usar las herramientas de la computadora donde está la tarea, así que por ahora no puede ejecutarla desde otra computadora. Elige otro motor o modelo.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Este motor de complemento solo puede ejecutar tareas de esta computadora. Otras computadoras todavía no pueden usarlo.",
       "REMOTE_AGENT_RESUME_REJECTED": "El ordenador que ejecuta el modelo no puede reanudar esta tarea. Crea una nueva tarea desde la lista de tareas y copia el contenido que necesites para continuar. La tarea original y los mensajes en cola se conservan.",

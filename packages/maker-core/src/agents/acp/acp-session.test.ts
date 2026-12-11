@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -506,6 +507,34 @@ describe('openAcpSession handshake', () => {
     expect(session.resumeOutcome).toBe(outcome);
     await Promise.resolve();
     expect(events).toEqual([]);
+  });
+
+  it.each([
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } }, outcome: 'resumed' },
+    { method: 'session/load', caps: { loadSession: true }, outcome: 'loaded' },
+  ])('can retry the original session after $method times out', async ({ method, caps, outcome }) => {
+    vi.useFakeTimers();
+    try {
+      const opts = { resumeSessionId: 'old-1', requestTimeoutMs: 100 };
+      const stalled = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => deferred().promise } });
+      const failure = open(stalled, opts).then(() => null, (error: Error) => error);
+      await vi.advanceTimersByTimeAsync(opts.requestTimeoutMs);
+      const error = await failure;
+      expect(error).toMatchObject({ name: 'AcpRequestTimeoutError', method, timeoutMs: opts.requestTimeoutMs });
+      expect(parseAgentErrorCode(`LAZY_CREATE_FAILED: ${error?.message}`)?.code).toBe('PLUGIN_ENGINE_RESUME_TIMEOUT');
+      expect(stalled.closedByClient).toBe(true);
+      const recovered = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({}) } });
+      const { session } = await open(recovered, opts);
+      expect(session.id).toBe(opts.resumeSessionId);
+      expect(session.resumeOutcome).toBe(outcome);
+      for (const agent of [stalled, recovered]) {
+        expect(agent.methods()).toEqual(['initialize', method]);
+        expect(agent.sent[1].params).toMatchObject({ sessionId: opts.resumeSessionId });
+      }
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('turns an account classification on session/new into an account error the host can switch on', async () => {
