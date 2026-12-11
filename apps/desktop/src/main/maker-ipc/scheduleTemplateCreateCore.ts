@@ -96,12 +96,13 @@ function jsonSize(value: unknown, level = 0): number {
       (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) return invalid();
   const keys = Reflect.ownKeys(value);
   if (keys.length > 40) return invalid();
-  let bytes = 2 + Math.max(0, keys.length - 1);
+  let bytes = 2, written = 0;
   for (const key of keys) {
     if (typeof key !== 'string' || key.length > 128 || ['__proto__', 'constructor', 'prototype'].includes(key)) return invalid();
     const property = Object.getOwnPropertyDescriptor(value, key)!;
     if (!property.enumerable || !('value' in property)) return invalid();
-    bytes += Buffer.byteLength(JSON.stringify(key)) + 1 + jsonSize(property.value, level + 1);
+    if (property.value === undefined) continue;
+    bytes += (written++ ? 1 : 0) + Buffer.byteLength(JSON.stringify(key)) + 1 + jsonSize(property.value, level + 1);
     if (bytes > maxBytes) return invalid();
   }
   return bytes;

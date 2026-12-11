@@ -32,6 +32,15 @@ it('rejects external hooks and invalid template inputs before scheduler admissio
   expect(scheduler).not.toHaveBeenCalled();
 });
 
+it('accepts unset optional fields that structured clone keeps as undefined', async () => {
+  const raw = { ...builtin, paramValues: undefined, overrides: { model: undefined, notify: undefined, preRunHook: undefined } };
+  const result = await prepareTemplate(structuredClone(raw), trusted, resources);
+  expect(result.input).toMatchObject({ kind: 'cron', notify: { desktop: true, feishu: false } });
+  expect(result.input.preRunHook).toBeUndefined();
+  for (const invalidRaw of [undefined, { ...builtin, overrides: { unknown: undefined } }, { ...builtin, overrides: { preRunHook: undefined, scriptConfig: { language: 'js' } } }])
+    await expect(prepareTemplate(structuredClone(invalidRaw), trusted, resources)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+});
+
 it('keeps parameters in the prompt and pins the selected physical project', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'schedule-project-'));
   const project = path.join(home, 'project');
