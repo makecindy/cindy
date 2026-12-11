@@ -13379,6 +13379,7 @@
       "hintWork": "Une fois terminé, {{appName}} poursuivra la tâche automatiquement",
       "hintService": "Les services restent en cours d'exécution et ne s’arrêtent pas d’eux-mêmes",
       "hintEnded": "{{appName}} a reçu ce résultat",
+      "outputMissingRecord": "Aucun enregistrement de tâche ne permet de lire la sortie de cette commande.",
       "outputUnavailableTitle": "Sortie indisponible"
     },
     "resourceUsage": {

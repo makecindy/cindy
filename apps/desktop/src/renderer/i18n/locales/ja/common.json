@@ -13197,6 +13197,7 @@
       "hintWork": "終了すると {{appName}} が自動でタスクを続けます",
       "hintService": "サービスは自動では終了しません",
       "hintEnded": "{{appName}} はこの結果を受け取りました",
+      "outputMissingRecord": "このコマンドの出力を読み取るためのタスク記録がありません。",
       "outputUnavailableTitle": "出力を表示できません"
     },
     "resourceUsage": {
