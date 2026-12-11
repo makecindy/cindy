@@ -357,6 +357,22 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
   };
 }
 
+export function legacyCustomMcpList(result: CustomMcpListResult): CustomMcpListResult {
+  return {
+    ...result,
+    servers: result.servers
+      .filter((server) => server.transport !== 'stdio')
+      .map((server) => ({
+        id: server.id,
+        name: server.name,
+        transport: server.transport,
+        url: server.url,
+        headers: server.headers,
+        ...(server.available === undefined ? {} : { available: server.available }),
+      })),
+  };
+}
+
 export function makerMcpIpcBindings(
   deps: MakerMcpDeps,
 ): Record<string, HostIpcBinding> {
@@ -486,6 +502,7 @@ export function makerMcpIpcBindings(
   return {
     ...bindings,
     'maker:mcp:custom:create:v2': bindings['maker:mcp:custom:create'],
+    'maker:mcp:custom:list': async (args, ctx) => legacyCustomMcpList(await bindings['maker:mcp:custom:list'](args, ctx) as CustomMcpListResult),
     'maker:mcp:custom:list:v2': bindings['maker:mcp:custom:list'],
     'maker:mcp:custom:update:v2': bindings['maker:mcp:custom:update'],
   };
