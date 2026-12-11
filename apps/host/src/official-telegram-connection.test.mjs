@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -24,7 +24,7 @@ const CURRENT = {
 };
 
 async function hookRelay(t, options = {}) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-official-telegram-'));
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'cindy-host-official-telegram-'));
   let upgrades = 0;
   let refreshes = 0;
   let currentOwner = true;
@@ -33,9 +33,14 @@ async function hookRelay(t, options = {}) {
     verifyClient(_info, accept) { accept(++upgrades > (options.unauthorizedUpgrades ?? 0), 401); },
   });
   const accountFingerprint = 'host-fixture-account';
+  const lease = options.admission ? {
+    current: !options.admissionLostBeforeStart,
+    assertCurrent() { if (!this.current) throw Object.assign(new Error('Writer admission lost'), { code: 'WRITER_ADMISSION_LOST' }); },
+  } : undefined;
+  const settingsFile = path.join(root, options.explicitSettings ? 'slack-hook.json' : 'official-hook-settings.json');
   if (options.enabled) {
     createSlackHookStore({
-      filePath: path.join(root, 'official-hook-settings.json'), defaultUrl: () => '',
+      filePath: settingsFile, defaultUrl: () => '',
       getAccountFingerprint: () => accountFingerprint, log: { warn() {} },
     }).setProviderEnabled('telegram', true);
   }
@@ -68,6 +73,8 @@ async function hookRelay(t, options = {}) {
       }
       if (frame.type === 'provider.bind.start') {
         if (options.retireOwnerOnBindStart) currentOwner = false;
+        if (options.revokeAdmissionOnBindStart) lease.current = false;
+        if (options.revokeAdmissionOnReplacement) lease.current = false;
         send(socket, makeProviderBindUpdate({
           ...CURRENT,
           replyTo: frame.payload.requestId,
@@ -92,6 +99,8 @@ async function hookRelay(t, options = {}) {
     refreshAuthToken: async () => ++refreshes > 1 && options.refreshRecovers === true,
     deviceInfo: () => ({ deviceId: 'fixture-cloud-host', deviceName: 'Fixture device' }),
     agents: ['codex'],
+    ...(lease && { admission: lease }),
+    ...(options.explicitSettings && { settingsFile }),
   });
   t.after(async () => {
     host.close();
@@ -100,7 +109,8 @@ async function hookRelay(t, options = {}) {
     await rm(root, { force: true, recursive: true });
   });
   host.start();
-  return { host, root, frames, cancelled, relay, refreshes: () => refreshes, upgrades: () => upgrades };
+  await host.preparation?.();
+  return { host, lease, root, frames, cancelled, relay, refreshes: () => refreshes, upgrades: () => upgrades };
 }
 
 test('expired official Telegram link closes the connection and stays disabled after restart', { timeout: 5_000 }, async t => {
@@ -137,6 +147,47 @@ test('account change during official Telegram connect clears the pending enabled
     getAccountFingerprint: () => 'host-fixture-account', log: { warn() {} },
   });
   assert.equal(store.get().telegramEnabled, false);
+});
+
+test('a Host whose writer admission is already lost does not connect official channels on start', { timeout: 5_000 }, async t => {
+  const { upgrades } = await hookRelay(t, {
+    admission: true, enabled: true, explicitSettings: true, admissionLostBeforeStart: true,
+  });
+  // real-wait: an absent loopback connection has no event to await.
+  await delay(100);
+  assert.equal(upgrades(), 0);
+});
+
+test('a resumed Host whose writer admission was lost does not reconnect official channels', { timeout: 5_000 }, async t => {
+  const { host, upgrades, lease } = await hookRelay(t, { admission: true, enabled: true, explicitSettings: true });
+  // real-wait: the loopback relay accepts the first connection asynchronously.
+  for (let i = 0; i < 100 && upgrades() === 0; i++) await delay(10);
+  assert.equal(upgrades(), 1);
+  await host.pause();
+  lease.current = false;
+  host.start();
+  // real-wait: an absent loopback connection has no event to await.
+  await delay(100);
+  assert.equal(upgrades(), 1);
+});
+
+test('a replacement confirmation seen after the writer admission was lost sends no cancel', { timeout: 5_000 }, async t => {
+  const { host, frames } = await hookRelay(t, { admission: true, replacement: true, revokeAdmissionOnReplacement: true });
+  await assert.rejects(host.control('official-connect'), /Writer admission lost/);
+  // real-wait: a cancel that is never sent has no event to await.
+  await delay(100);
+  assert.ok(!frames.some(frame => frame.type === 'provider.bind.cancel'));
+});
+
+test('losing the writer admission during official Telegram connect leaves the shared settings as they were', { timeout: 5_000 }, async t => {
+  const { host, root } = await hookRelay(t, { admission: true, revokeAdmissionOnBindStart: true });
+  await assert.rejects(host.control('official-connect'), /Writer admission lost/);
+  const store = createSlackHookStore({
+    filePath: path.join(root, 'slack-hook.json'), defaultUrl: () => '',
+    getAccountFingerprint: () => 'host-fixture-account', log: { warn() {} },
+  });
+  assert.equal(store.get().telegramEnabled, true);
+  assert.deepEqual(await readdir(root), ['slack-hook.json']);
 });
 
 test('an official Telegram authorization link is returned only by its local connect operation', { timeout: 5_000 }, async t => {
