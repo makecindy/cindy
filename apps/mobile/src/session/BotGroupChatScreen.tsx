@@ -347,7 +347,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const locatingMention = useRef(false);
   const mentionPositionLocked = useRef(false);
   const positioningGeneration = useRef(-1);
-  const estimatedMentionPosition = useRef<{ generation: number; origin: number } | null>(null);
+  const estimatedMentionPosition = useRef<{ generation: number; origin: number; completion?: Promise<void> } | null>(null);
   const personalLocate = useRef<string | null>(mentionLocate ? messageId ?? null : null);
   const jumpAttempts = useRef(0);
   const messagePositions = useRef(new Map<string, number>());
@@ -867,8 +867,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         else mentionPositionLocked.current = false;
         setJumpTarget('');
       };
-      const origin = estimatedMentionPosition.current?.generation === generation ? estimatedMentionPosition.current.origin : undefined;
-      void revealNativeGroupOriginal(list, node, top, origin, () => previewVisibility.layoutFor(personalMentionVisibilityKey(id)),
+      const estimate = estimatedMentionPosition.current?.generation === generation ? estimatedMentionPosition.current : undefined;
+      void revealNativeGroupOriginal(list, node, top, estimate, () => previewVisibility.layoutFor(personalMentionVisibilityKey(id)),
         () => active() && intent === mentionReadIntent.current).then(finish, () => finish(false));
     } else {
       personalLocate.current = null;
@@ -978,10 +978,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           const before = known ? position + size <= state.scroll + top : index < state.start;
           const after = known ? position >= state.scroll + state.scrollLength : index > state.end;
           if (!before && !after) return;
-          estimatedMentionPosition.current = { generation, origin: state.scroll };
+          const estimate: { generation: number; origin: number; completion?: Promise<void> } = { generation, origin: state.scroll };
+          estimatedMentionPosition.current = estimate;
           const alignTop = size > state.scrollLength - top ? after : before;
           mobileDebugLog('debug', 'scroll', 'personal mention mount estimate', { scroll: state.scroll, index, position, size, alignTop });
-          void list.scrollToItem({ item: state.data[index], animated: false, viewPosition: alignTop ? 0 : 1, viewOffset: alignTop ? top : 0 });
+          estimate.completion = list.scrollToItem({ item: state.data[index], animated: false, viewPosition: alignTop ? 0 : 1, viewOffset: alignTop ? top : 0 });
+          void estimate.completion?.catch(() => {});
         }, 180);
         return () => clearTimeout(timer);
       } else if (y !== undefined) positionAtMessage(jumpTarget, y);
@@ -1953,22 +1955,30 @@ function measureGroupWindow(node: unknown): Promise<{ y: number; height: number 
 }
 
 async function revealNativeGroupOriginal(
-  list: LegendListRef, node: NativeMessageView, insetTop: number, originOffset: number | undefined,
+  list: LegendListRef, node: NativeMessageView, insetTop: number, estimate: { origin: number; completion?: Promise<void> } | undefined,
   layoutFor: () => { y: number; height: number } | undefined,
   active: () => boolean,
 ): Promise<boolean> {
   const settle = (scroll: Promise<void>) => Promise.race([scroll, new Promise<void>(resolve => setTimeout(resolve, 600))]);
-  for (let attempt = 0; attempt < 4 && active(); attempt++) {
+  if (estimate?.completion) await settle(estimate.completion);
+  let moved = 0;
+  for (let attempt = 0; attempt < 8 && active(); attempt++) {
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     const [message, view] = await Promise.all([measureGroupWindow(node), measureGroupWindow(list.getNativeScrollRef?.())]);
     if (!active() || !view) return false;
     const state = list.getState();
     const layout = layoutFor();
     const viewport = { top: view.y + insetTop, bottom: view.y + view.height };
-    const measured = message ?? (layout && { y: view.y + layout.y - state.scroll, height: layout.height });
+    const positioned = layout && { y: view.y + layout.y - state.scroll, height: layout.height };
+    if ((estimate || moved > 0) && message && positioned && Math.abs(message.y - positioned.y) > 12) {
+      mobileDebugLog('debug', 'scroll', 'personal mention awaiting native position', { scroll: state.scroll, y: message.y, expectedY: positioned.y });
+      await new Promise<void>(resolve => setTimeout(resolve, 40));
+      continue;
+    }
+    const measured = message ?? positioned;
     if (!measured) return false;
     const original = { top: measured.y, bottom: measured.y + measured.height };
-    const reference = originOffset ?? state.scroll;
+    const reference = estimate?.origin ?? state.scroll;
     const shift = state.scroll - reference;
     const desired = groupMentionRevealDelta({ top: original.top + shift, bottom: original.bottom + shift }, viewport);
     const delta = desired === null ? null : reference + desired - state.scroll;
@@ -1977,11 +1987,12 @@ async function revealNativeGroupOriginal(
     if (Math.abs(delta) <= 1) return !!message;
     const offset = Math.max(0, Math.min(state.scroll + delta, state.contentLength - state.scrollLength));
     if (!Number.isFinite(offset)) return false;
-    if (Math.abs(offset - state.scroll) <= 1 || attempt === 3) {
+    if (Math.abs(offset - state.scroll) <= 1 || moved >= 3) {
       return !!message && hasReadableGroupMention(
         Math.max(0, Math.min(original.bottom, viewport.bottom) - Math.max(original.top, viewport.top)),
         measured.height, viewport.bottom - viewport.top);
     }
+    moved++;
     await settle(list.scrollToOffset({ offset, animated: false }));
   }
   return false;

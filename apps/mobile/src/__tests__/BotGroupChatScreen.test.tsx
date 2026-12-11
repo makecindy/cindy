@@ -62,10 +62,11 @@ const h = vi.hoisted(() => ({
   cloudRows: null as any[] | null,
   uuid: 0,
   scroll: null as any,
-  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number; contentLength?: number; invalid?: boolean },
+  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number; contentLength?: number; invalid?: boolean; staleOnScroll?: boolean; staleOffset?: number },
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
   retainListCells: false,
+  omitPinnedCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
   speakerDisclosure: false,
@@ -124,18 +125,21 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
   useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
-      positionAtIndex: (index: number) => positions.get(props.keyExtractor(data[index], index)),
+      positionAtIndex: (index: number) => positions.get(props.keyExtractor(data[index], index)) ?? (data[index]?.value?.id === h.nativeMentionLayout?.id ? h.nativeMentionLayout?.contentY : undefined),
       sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : state,
     getNativeScrollRef: h.nativeMentionLayout ? () => ({
       measureInWindow: (callback: any) => callback(0, h.nativeMentionLayout!.viewportY, 400, h.nativeMentionLayout!.viewportHeight),
     }) : undefined,
     scrollToEnd: h.scrollToEnd,
     scrollToOffset: ({ offset, animated }: any) => {
-      if (h.nativeMentionLayout) h.nativeMentionLayout.offset = offset;
+      if (h.nativeMentionLayout) {
+        if (h.nativeMentionLayout.staleOnScroll) h.nativeMentionLayout.staleOffset = h.nativeMentionLayout.offset;
+        h.nativeMentionLayout.offset = offset;
+      }
       return h.scrollTo({ y: offset, animated });
     }, scrollToItem: h.scrollToItem, }));
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
-    h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) && !props.alwaysRender?.indices?.includes(index) ? [] : [el('div',
+    h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) && (h.omitPinnedCells || !props.alwaysRender?.indices?.includes(index)) ? [] : [el('div',
       { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
     [data, props.extraData, h.rowWindow, props.alwaysRender?.indices?.join(','), h.retainListCells ? null : renderItem, h.retainListCells ? null : props.keyExtractor]);
   return el('div', { 'data-testid': props.testID }, ListHeaderComponent, cells, ListFooterComponent);
@@ -150,7 +154,9 @@ vi.mock('react-native', () => {
           node.measureInWindow = (callback: any) => {
             const native = h.nativeMentionLayout;
             if (native && testID === 'botGroup.original.' + native.id) {
-              callback(0, native.viewportY + native.contentY - native.offset, native.invalid ? 0 : 402, native.height);
+              const offset = native.staleOffset ?? native.offset;
+              native.staleOffset = undefined;
+              callback(0, native.viewportY + native.contentY - offset, native.invalid ? 0 : 402, native.height);
             } else callback(0, 62, 402, 812);
           };
           node.measureLayout = (_cell: unknown, callback: any) => {
@@ -595,7 +601,7 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 
 beforeEach(() => {
   h.translate = null; h.themeMode = 'light';
-  h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.speakerDisclosure = false; h.nativeMentionLayout = null;
+  h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
   h.retainListCells = false;
   h.nativeMenus = true;
   shareSelectionStore.exit();
@@ -2728,7 +2734,9 @@ describe('group settings', () => {
     ['inside', 'android', 'list', 600, 60, 500, 500, false],
     ['top clipped', 'android', 'hint', 470, 80, 500, 470, false],
     ['bottom clipped', 'android', 'list', 850, 90, 500, 540, false],
+    ['stale native frame after scroll', 'android', 'list', 850, 90, 500, 540, false],
     ['offscreen above', 'android', 'list', 100, 80, 500, 100, true],
+    ['mount estimate waits for native frame', 'android', 'list', 100, 80, 500, 100, true],
     ['offscreen below', 'android', 'hint', 1200, 80, 500, 880, true],
     ['oversized covering viewport', 'android', 'list', 400, 600, 500, 500, false],
     ['oversized above', 'android', 'hint', 0, 450, 500, 50, true],
@@ -2741,8 +2749,18 @@ describe('group settings', () => {
     h.chat.server = true; h.chat.verified = true;
     const room = 'personal-mention-reveal-' + label;
     const item = message('qa-single-original', 1, { authorKind: 'user', isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@我 原文' });
-    h.nativeMentionLayout = { id: item.id, contentY, height, viewportY: 100, viewportHeight: 400, offset: initialOffset, contentLength: label === 'ios singleton' ? 400 : 2400 };
+    h.nativeMentionLayout = { id: item.id, contentY, height, viewportY: 100, viewportHeight: 400, offset: initialOffset, contentLength: label === 'ios singleton' ? 400 : 2400, staleOnScroll: label === 'stale native frame after scroll' };
     if (offscreen) h.rowWindow = [1, 2];
+    const estimatedMount = label === 'mount estimate waits for native frame';
+    if (estimatedMount) {
+      h.omitPinnedCells = true;
+      h.scrollToItem.mockImplementationOnce(async () => {
+        h.nativeMentionLayout!.staleOffset = initialOffset;
+        h.nativeMentionLayout!.offset = expectedOffset;
+        h.rowWindow = null;
+      });
+    }
+
     const mention = { messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content };
     const receipts: string[][] = [];
     h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
@@ -2777,14 +2795,20 @@ describe('group settings', () => {
     } else await click('botGroup.mentions');
     expect(receipts).toEqual([]);
     expect(h.scroll.alignItemsAtEnd).toBe(alignItemsAtEnd);
+    if (estimatedMount) {
+      expect(byId('botGroup.original.' + item.id)).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(181); });
+      expect(h.scrollToItem).toHaveBeenCalledTimes(1);
+      await render(data, 'ready', undefined, 'mac', room);
+    }
     if (offscreen) {
       expect(byId('botGroup.original.' + item.id)).not.toBeNull();
       await act(async () => layout());
     }
-    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
-    expect(h.scrollTo.mock.calls).toEqual(initialOffset === expectedOffset ? [] : [[{ y: expectedOffset, animated: false }]]);
-    expect(h.scrollToItem).not.toHaveBeenCalled();
+    expect(h.scrollTo.mock.calls).toEqual(estimatedMount || initialOffset === expectedOffset ? [] : [[{ y: expectedOffset, animated: false }]]);
+    expect(h.scrollToItem).toHaveBeenCalledTimes(estimatedMount ? 1 : 0);
     expect(h.scrollToEnd).not.toHaveBeenCalled();
     await act(async () => scroll(expectedOffset));
     expect(receipts).toEqual([]);
@@ -2795,7 +2819,7 @@ describe('group settings', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
     expect(byId('botGroup.highlight.' + item.id)).toBeNull();
     expect(h.nativeMentionLayout?.offset).toBe(expectedOffset);
-    expect(h.scrollTo.mock.calls).toEqual(initialOffset === expectedOffset ? [] : [[{ y: expectedOffset, animated: false }]]);
+    expect(h.scrollTo.mock.calls).toEqual(estimatedMount || initialOffset === expectedOffset ? [] : [[{ y: expectedOffset, animated: false }]]);
     expect(h.scrollToEnd).not.toHaveBeenCalled();
   });
 
