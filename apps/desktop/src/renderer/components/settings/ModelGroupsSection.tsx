@@ -1,4 +1,4 @@
-import { candidateStatus, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { candidateStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -72,7 +72,7 @@ import {
 import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -790,6 +790,8 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                     : undefined;
                   const covered = coveredBy(candidate);
                   const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
+                  const credits = !merged ? sourceCreditsStatus(sourceOptions, candidate, candidate.model) : null;
+                  const poolUsesCredits = !merged && sourceUsesPoolCredits(sourceOptions, candidate);
                   const reason = !candidate.off && availability.candidate(route, candidate);
                   const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
                   return (
@@ -837,8 +839,15 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBud
                           {` · ${t('modelGroups.settings.routeTypeProvider')}`}
                           {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
-                      ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}
-                      className={sourceRowClassName(candidate.off, !!reason)}
+                      ) : <>
+                        <ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}
+                        {credits && <SourceCreditsControl status={credits} checked={candidate.allowCredits === true}
+                          onChange={(checked) => void patchCandidate(key, (item) => ({
+                            ...item, allowCredits: checked ? true : undefined,
+                          }))} />}
+                        {poolUsesCredits && <SourcePoolCreditsNote />}
+                      </>, hintReason)}
+                      className={sourceRowClassName(candidate.off, !!reason || credits?.blocked === true)}
                       trailing={
                         <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
                           {mergedBalance && mergedBalance.left != null && (

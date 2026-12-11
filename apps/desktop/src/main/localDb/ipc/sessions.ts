@@ -192,21 +192,25 @@ export function setSideChatArchiveCleanup(cleanup: typeof finishSideChatArchive)
 const initialSessionListLogged = new Set<string>();
 const SLOW_SESSION_LIST_MS = 250;
 
-export async function promoteSideChatLeadInDb(sessionId: string, teamId: string, workerId: string): Promise<void> {
+export async function promoteSideChatLeadInDb(
+  sessionId: string, teamId: string, workerId: string, assertCurrent?: () => Promise<void>, assertLease?: () => void,
+): Promise<void> {
   const dbClient = getDbClient();
   const ownerScope = captureOwnerScope();
+  const assertCommit = () => {
+    assertLease?.();
+    if (!isOwnerScopeCurrent(ownerScope) || getDbClient() !== dbClient) {
+      throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+    }
+  };
   return withSessionRouteLock(sessionId, async () => {
-    if (!isOwnerScopeCurrent(ownerScope) || getDbClient() !== dbClient) return;
-    const changed = await dbClient.drizzle.update(sessions)
-      .set({ sideChatPromoted: true })
-      .where(and(eq(sessions.id, sessionId), eq(sessions.source, 'side-chat'),
-        eq(sessions.sideChatPromoted, false), ne(sessions.status, 'deleted'), sql`EXISTS (
-          SELECT 1 FROM orca_teams team JOIN orca_workers worker ON worker.team_id = team.id
-          WHERE team.id = ${teamId} AND team.lead_session_id = ${sessionId} AND worker.id = ${workerId}
-        )`))
-      .returning({ parentSessionId: sessions.parentSessionId });
-    if (!changed.length || !isOwnerScopeCurrent(ownerScope)) return;
-    broadcastSessionPatched(sessionId, { source: 'desktop', sideChatPromoted: true, parentSessionId: changed[0].parentSessionId }, ownerScope);
+    await assertCurrent?.();
+    assertCommit();
+    const changed = await dbClient.tx('orca.promoteSideChatLead', { sessionId, teamId, workerId }, [], assertCommit);
+    if (!changed) return;
+    await assertCurrent?.();
+    assertCommit();
+    broadcastSessionPatched(sessionId, { source: 'desktop', sideChatPromoted: true, parentSessionId: changed.parentSessionId }, ownerScope);
   });
 }
 
