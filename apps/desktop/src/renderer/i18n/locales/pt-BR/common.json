@@ -6562,11 +6562,11 @@
     "streamFade": {
       "title": "Animação de resposta",
       "label": "Exibir texto gradualmente",
-      "hint": "Quando ativado, o texto das novas respostas aparece gradualmente; quando desativado, aparece imediatamente. Este efeito permanece desativado quando o sistema reduz animações.",
+      "hint": "Quando ativado, o texto das novas respostas aparece gradualmente; quando desativado, aparece imediatamente. Este efeito permanece desativado quando as animações estão reduzidas.",
       "toggleAria": "Alternar exibição gradual do texto das respostas",
       "runningIndicator": {
         "label": "Animação de status",
-        "hint": "A animação ao lado do status, acima da caixa de entrada, enquanto a Cindy responde. Ela muda a cada etapa. Uma imagem estática aparece quando o sistema reduz animações.",
+        "hint": "A animação ao lado do status, acima da caixa de entrada, enquanto a Cindy responde. Ela muda a cada etapa. Uma imagem estática aparece quando as animações estão reduzidas.",
         "aria": "Escolher a animação de status",
         "options": {
           "sparkle": "Brilho",
@@ -6613,6 +6613,17 @@
         "hex": "Código da cor",
         "custom": "Cor personalizada",
         "customSelected": "Cor personalizada: {{color}}"
+      },
+      "motionPreference": {
+        "label": "Animações da interface",
+        "hint": "Escolha se a Cindy segue a redução de animações do sistema. Escolha Sempre ativadas para manter as animações de carregamento e da interface mesmo com a redução de movimento do sistema ativada.",
+        "aria": "Escolher preferência de animações da interface",
+        "saveFailed": "Não foi possível salvar a preferência de animações",
+        "options": {
+          "system": "Seguir o sistema",
+          "always": "Sempre ativadas",
+          "reduce": "Reduzir animações"
+        }
       }
     },
     "chatEmbedding": {

@@ -11,8 +11,11 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useStreamFadePreference } from '@/hooks/useStreamFadePreference';
+import { useMotionPreference } from '@/hooks/useMotionPreference';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useInViewport } from '@/hooks/useInViewport';
+import { toast } from '@/lib/toast';
+import type { MotionPreference } from '../../../shared/appearanceSettings';
 import { useHueDrag } from './useHueDrag';
 import {
   useMatrixColorPreference,
@@ -203,14 +206,35 @@ function IndicatorColorSwatches({ style }: { style: ColorableStyle }) {
 
 export function StreamFadeSection() {
   const { t } = useTranslation();
+  const { motionPreference, setMotionPreference } = useMotionPreference();
   const { preference, setPreference } = useStreamFadePreference();
   const { style, setStyle } = useRunningIndicatorPreference();
   const enabled = preference === 'on';
+  const motionSetting = appearanceSettings.motionPreferenceLabel;
   const indicatorSetting = appearanceSettings.runningIndicatorLabel;
 
   return (
     <SettingsSection title={t('settings.streamFade.title')} headingLevel={3}>
       <SettingsCard>
+        <SettingsRow
+          id={motionSetting.targetId}
+          title={t(motionSetting.titleKey)}
+          hint={t(motionSetting.descriptionKey)}
+          trailing={
+            <Select
+              data-setting-id={motionSetting.id}
+              label={t('settings.streamFade.motionPreference.aria')}
+              width="sm"
+              value={motionPreference}
+              onValueChange={(next) => {
+                void setMotionPreference(next as MotionPreference).then((ok) => {
+                  if (!ok) toast.error(t('settings.streamFade.motionPreference.saveFailed'));
+                });
+              }}
+              options={motionSetting.options.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+            />
+          }
+        />
         <SettingsRow
           title={t(appearanceSettings.streamFadeLabel.titleKey)}
           hint={t(appearanceSettings.streamFadeLabel.descriptionKey)}

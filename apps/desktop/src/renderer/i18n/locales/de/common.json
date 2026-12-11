@@ -6483,11 +6483,11 @@
     "streamFade": {
       "title": "Antwortanimation",
       "label": "Text einblenden",
-      "hint": "Wenn aktiviert, wird neuer Antworttext sanft eingeblendet, andernfalls erscheint er sofort. Dieser Effekt bleibt deaktiviert, wenn dein System Bewegungen reduziert.",
+      "hint": "Wenn aktiviert, wird neuer Antworttext sanft eingeblendet, andernfalls erscheint er sofort. Dieser Effekt bleibt deaktiviert, wenn Bewegungen reduziert sind.",
       "toggleAria": "Sanftes Einblenden von Antworttext umschalten",
       "runningIndicator": {
         "label": "Statusanimation",
-        "hint": "Die Animation neben dem Status über dem Eingabefeld, während Cindy antwortet. Sie wechselt mit jedem Schritt. Wenn dein System Bewegungen reduziert, wird ein Standbild angezeigt.",
+        "hint": "Die Animation neben dem Status über dem Eingabefeld, während Cindy antwortet. Sie wechselt mit jedem Schritt. Wenn Bewegungen reduziert sind, wird ein Standbild angezeigt.",
         "aria": "Statusanimation auswählen",
         "options": {
           "sparkle": "Funkeln",
@@ -6534,6 +6534,17 @@
         "hex": "Hex-Farbwert",
         "custom": "Eigene Farbe",
         "customSelected": "Eigene Farbe: {{color}}"
+      },
+      "motionPreference": {
+        "label": "Bewegung der Oberfläche",
+        "hint": "Lege fest, ob Cindy der Systemeinstellung für reduzierte Bewegung folgt. Mit „Immer an“ bleiben Lade- und Oberflächenanimationen auch bei aktivierter Systemoption erhalten.",
+        "aria": "Bewegungseinstellung der Oberfläche auswählen",
+        "saveFailed": "Bewegungseinstellung konnte nicht gespeichert werden",
+        "options": {
+          "system": "System folgen",
+          "always": "Immer an",
+          "reduce": "Bewegung reduzieren"
+        }
       }
     },
     "chatEmbedding": {

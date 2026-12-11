@@ -4,6 +4,25 @@ import Combine
 import CoreText
 import SwiftUI
 
+private func cindyEffectiveReduceMotion(system: Bool, preference: String?) -> Bool {
+  switch preference {
+  case "always": return false
+  case "reduce": return true
+  default: return system
+  }
+}
+
+private struct CindyMotionPreferenceKey: EnvironmentKey {
+  static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+  var cindyMotionPreference: String? {
+    get { self[CindyMotionPreferenceKey.self] }
+    set { self[CindyMotionPreferenceKey.self] = newValue }
+  }
+}
+
 struct MBSettings: Codable, Equatable {
   var enabled: Bool
   var order: [String]
@@ -385,6 +404,7 @@ enum PanelDesign {
 
 struct MBView: Decodable, Equatable {
   let presentation: MBPanelDesign?
+  let motionPreference: String?
   let locale: String
   let taskMoneySymbol: String?
   let moneySymbol: String
@@ -936,6 +956,13 @@ final class MenubarStore: ObservableObject {
 
   var locale: String { view?.locale ?? "en" }
 
+  var shouldReduceMotion: Bool {
+    cindyEffectiveReduceMotion(
+      system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+      preference: view?.motionPreference
+    )
+  }
+
   func resetMainPage() {
     tasksExpanded = false
     runningExpanded = false
@@ -947,7 +974,7 @@ final class MenubarStore: ObservableObject {
     let change = {
       if self.openPools.contains(id) { self.openPools.remove(id) } else { self.openPools.insert(id) }
     }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.page, change) }
+    if shouldReduceMotion { change() } else { withAnimation(Motion.page, change) }
   }
 
   func activityTime(_ activity: MBActivity, now: Date) -> String {
@@ -1025,7 +1052,7 @@ final class MenubarStore: ObservableObject {
 
   private func animateRoute(_ motion: RouteMotion, _ change: () -> Void) {
     routeMotion = motion
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+    if shouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
   }
 
   static let allModelsScope = "all"
@@ -1058,13 +1085,13 @@ final class MenubarStore: ObservableObject {
   func openExpiring() {
     guard !showingExpiring else { return }
     let change = { self.showingExpiring = true }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+    if shouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
   }
 
   func closeExpiring() {
     guard showingExpiring else { return }
     let change = { self.showingExpiring = false }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+    if shouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
   }
 
   func openDetail(_ id: String, groupId: String? = nil) {
@@ -1119,7 +1146,7 @@ final class MenubarStore: ObservableObject {
     let layer = view?.routing.flatMap { routeLayer($0) }
     let gathers = target == routePath.count - 1
       && layer.map { routeOrigin(of: $0) != nil && $0.nodes.contains { $0.cell.fill != nil } } == true
-      && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+      && !shouldReduceMotion
     guard gathers else { finishPop(to: target); return }
     withAnimation(Motion.routeMerge) { routeCollapsing = true }
     DispatchQueue.main.asyncAfter(deadline: .now() + Motion.routeMergeDuration) { [weak self] in
@@ -1585,7 +1612,7 @@ final class StatusController: NSObject, NSWindowDelegate {
     }
     let widthChanged = abs(panel.frame.width - target.width) > 0.5
     let heightChanged = abs(panel.frame.height - target.height) > 0.5
-    if animated && (widthChanged || heightChanged) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+    if animated && (widthChanged || heightChanged) && !store.shouldReduceMotion {
       NSAnimationContext.runAnimationGroup { context in
         context.duration = widthChanged ? 0.55 : 0.25
         context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
@@ -1716,6 +1743,7 @@ struct PanelRoot: View {
     .clipShape(RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: PanelGlass.on ? .continuous : .circular))
     .foregroundStyle(Palette.ink)
     .environment(\.locale, Locale(identifier: store.locale))
+    .environment(\.cindyMotionPreference, store.view?.motionPreference)
   }
 
   @ViewBuilder
@@ -1820,7 +1848,9 @@ struct InkPillButton: View {
 }
 
 private struct InkPillStyle: ButtonStyle {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   let title: String
   let shortcut: String?
   let height: CGFloat
@@ -1879,7 +1909,9 @@ struct BrandPrompt: Shape {
 
 struct BrandPromptMark: View {
   let replayToken: Int
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   @State private var shown = true
 
   var body: some View {
@@ -1985,7 +2017,9 @@ struct TubeView: View {
   var stackCount: Int = 1
   var entry: TubeEntry = .rise
   var fillAnimation: Animation = Motion.liquid
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   @State private var shown = true
   @State private var openedAt: Date?
   @State private var rippleFrom: CGFloat = 0
@@ -2921,7 +2955,9 @@ struct CellView: View {
   var liquidTint: Color? = nil
   var route: RouteCellContext? = nil
   let action: () -> Void
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   @State private var hovering = false
   @State private var labelsIn = true
   @State private var vesselIn = true
@@ -3090,7 +3126,9 @@ struct CellView: View {
 }
 
 struct CellPressStyle: ButtonStyle {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
@@ -3106,7 +3144,9 @@ struct CountUpText: View {
   var delay: Double = 0
   var countsOnAppear = true
   var from: Double = 0
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   @State private var progress: Double = 1
   @State private var start: Double = 0
 
@@ -3947,7 +3987,9 @@ struct RouteLayerView: View {
   let layer: RouteLayer
   let motion: RouteMotion
   let collapsing: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   @State private var rail: CGFloat = 1
 
   static let railHeight: CGFloat = 12
@@ -4179,7 +4221,9 @@ struct QuotaBar: View {
   var drained = false
   let index: Int
   let fillToken: Int
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   @State private var shown = true
 
   private static let inset: CGFloat = 1.5
@@ -4525,7 +4569,9 @@ struct TaskZone: View {
 }
 
 struct RunningGlyph: View {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   private static let period: TimeInterval = 1.1
 
   var body: some View {
@@ -4914,7 +4960,9 @@ struct RingsView: View {
   let rings: [MBRing]
   let fillToken: Int
   var size: CGFloat = 196
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
   @State private var shown = true
 
   var body: some View {
@@ -4953,7 +5001,9 @@ struct DetailGroupPicker: View {
   let selectedId: String
   let onSelect: (String) -> Void
   @Namespace private var pillSpace
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   var body: some View {
     HStack(spacing: 2) {
@@ -5198,7 +5248,9 @@ struct DetailPage: View {
 struct FactCard: View {
   let fact: MBFact
   @State private var expanded = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   private var hasDetail: Bool {
     guard let detail = fact.detail else { return false }
@@ -5651,7 +5703,9 @@ struct UsageTaskRow: View {
   let tokenUnit: String
   let action: () -> Void
   @State private var hovering = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   private var showsTokens: Bool {
     task.tokens > 0 || task.value <= 0

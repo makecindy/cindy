@@ -57,6 +57,7 @@ import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
 import { RemoteCardModelRequest, useRemoteCardPromptFor } from './RemoteCardPrompt';
 import { useGhostCardThemeVars } from '@/cindy-brain/useGhostCardThemeVars';
 import { alignFrameWithGate } from '@/lib/hiddenAnimationGate';
+import { applyMotionPreferenceToDocument, getMotionPreference, subscribeMotionPreference } from '@/lib/motionPreference';
 import { startGhostCardLiveIndicators } from '@/cindy-brain/ghostCardLive';
 import { fillGhostCardPrStatus, fillGhostCardTaskAutoArchiveHint, readPrStatusSlotKey } from '@/cindy-brain/ghostCardPrStatus';
 import {
@@ -130,7 +131,7 @@ function buildCardSrcDoc(sanitizedHtml: string, themeVars: string): string {
       body > div:last-child > div:not(:first-child):not(:last-child){grid-column:1 / -1;grid-row:3;margin-top:0!important;overflow-wrap:anywhere}
       body button[data-ghost-action]{transition:opacity 150ms ease}
     </style>` : '',
-    '<style>html,body{margin:0;padding:0;overflow:hidden;font-family:system-ui,-apple-system,sans-serif}img{max-width:100%;-webkit-user-drag:none;-webkit-user-select:none;user-select:none}@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}</style>',
+    '<style>html,body{margin:0;padding:0;overflow:hidden;font-family:system-ui,-apple-system,sans-serif}img{max-width:100%;-webkit-user-drag:none;-webkit-user-select:none;user-select:none}@media (prefers-reduced-motion:reduce){:where(:root:not([data-motion-preference="always"])),:where(:root:not([data-motion-preference="always"])) *{animation:none!important;transition:none!important}}:where(:root[data-motion-preference="reduce"]),:where(:root[data-motion-preference="reduce"]) *{animation:none!important;transition:none!important}</style>',
     `<style>${sliderCss}</style>`,
     '</head><body>',
     mailCardFooterHtml(sanitizedHtml),
@@ -837,6 +838,7 @@ function GhostCardCanvas({
       appliedSrcDocRef.current = cardSrcDoc;
     }
     syncSettingsButton(doc);
+    applyMotionPreferenceToDocument(doc, getMotionPreference());
     attachClickBridge();
     const current = busyRef.current;
     if (current) {
@@ -863,6 +865,10 @@ function GhostCardCanvas({
   useEffect(() => {
     attachClickBridge();
   }, [html, animatedHtml, running, themeVars, attachClickBridge]);
+
+  useEffect(() => subscribeMotionPreference((preference) => {
+    applyMotionPreferenceToDocument(iframeRef.current?.contentDocument, preference);
+  }), []);
 
   useEffect(() => {
     const doc = iframeRef.current?.contentDocument;

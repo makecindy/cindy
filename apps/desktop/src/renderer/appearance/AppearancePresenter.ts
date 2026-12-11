@@ -4,6 +4,7 @@ import type { PluginAppearanceColor } from '@cindy/plugin-protocol/appearance';
 import { themeService } from '../themes/theme-service';
 import type { Theme } from '../themes/types';
 import { SCALABLE_APPEARANCE_TOKENS } from '../styles/generated/token-mappings';
+import { applyMotionPreference } from '../lib/motionPreference';
 import { LOCAL_THEME_SUFFIX } from '../../shared/local-themes';
 import type { ThemeSelection } from '../../shared/appearanceDefinition';
 
@@ -91,7 +92,12 @@ function css(settings: AppearanceSettings, dark: boolean): string {
     }
   }
   if (spacing.length) rules.push(`:root{${spacing.join(';')}}`);
-  if (motion.length) rules.push(`@media (prefers-reduced-motion:no-preference){:root{${motion.join(';')}}}`);
+  if (motion.length) {
+    if (settings.motionPreference === 'always') rules.push(`:root{${motion.join(';')}}`);
+    else if (settings.motionPreference !== 'reduce') {
+      rules.push(`@media (prefers-reduced-motion:no-preference){:root{${motion.join(';')}}}`);
+    }
+  }
   if (settings.motion === 0) rules.push(':root[data-cindy-reduced-motion="true"] :is(*,*::before,*::after){animation-duration:0ms!important;animation-iteration-count:1!important;transition-duration:0ms!important;scroll-behavior:auto!important}');
   for (const [role, color] of Object.entries(settings.themeColors?.[dark ? 'dark' : 'light'] ?? {}))
     for (const variable of colorVariables[role as PluginAppearanceColor] ?? []) declarations.push(`${variable}:${color}`);
@@ -262,6 +268,7 @@ export function installAppearancePresenter(applyFonts: (settings: AppearanceSett
   const clearStyle = () => { observer?.disconnect(); observer = undefined; style?.remove(); style = null; };
   const apply = (raw: AppearanceSettings): Promise<'applied' | 'saved' | 'failed'> => {
     const settings = normalizeAppearanceSettings(raw);
+    applyMotionPreference(settings.motionPreference);
     if (settings.motion === 0) document.documentElement.dataset.cindyReducedMotion = 'true';
     else delete document.documentElement.dataset.cindyReducedMotion;
     const extended = settings.bodyFont || settings.reading || settings.contentStyle || settings.themeColors ||

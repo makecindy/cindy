@@ -30,6 +30,8 @@ import {
   isTurnContinuationBoundaryEvent,
 } from '@cindy/maker-shared/turn-continuation';
 import type { ApplicationMenuCommand } from '../../shared/applicationMenuCommands.js';
+import type { MotionPreference } from '../../shared/appearanceSettings.js';
+import { onAppearanceSettingsChanged, readAppearanceSettings } from '../appearance-settings-store.js';
 
 import {
   clearSessionAttention as clearAppBadgeSessionAttention,
@@ -333,6 +335,17 @@ export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslan
       liveActivity.dispose();
     });
   }
+  if (supportsNativeIsland) {
+    const stopAppearanceWatch = onAppearanceSettingsChanged(() => {
+      try {
+        service.setMotionPreference(readAppearanceSettings().motionPreference);
+      } catch {
+      }
+    });
+    app.on?.('will-quit', () => {
+      stopAppearanceWatch();
+    });
+  }
   setAgentIslandCompanionChangeSink({
     companionChanged: (botId) => service.handleCompanionProfileChanged(botId),
     groupChanged: (groupId) => service.handleBotGroupChanged(groupId),
@@ -483,8 +496,14 @@ export class AgentIslandService {
   private streamingPreviewPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cachedStrings: AgentIslandStrings | null = null;
   private cachedStringsLocale: string | null = null;
+  private motionPreference: MotionPreference = 'system';
 
   constructor(private readonly deps: AgentIslandServiceDeps) {
+    try {
+      this.motionPreference = readAppearanceSettings().motionPreference;
+    } catch {
+      this.motionPreference = 'system';
+    }
     this.sessionActivityRelay = new SessionActivityRelay((payload) => {
       tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, payload);
     }, { isOrcaWorker: isKnownOrcaWorkerSession });
@@ -512,6 +531,12 @@ export class AgentIslandService {
       onScreenMetrics: (metrics) => this.handleNativeScreenMetrics(metrics),
     });
     this.headless = this.nativeHost.headless === true;
+  }
+
+  setMotionPreference(preference: MotionPreference): void {
+    if (this.motionPreference === preference) return;
+    this.motionPreference = preference;
+    if (this.enabled) this.publish();
   }
 
   setPermissionResolver(
@@ -2433,12 +2458,12 @@ export class AgentIslandService {
     }
     const localizedStrings = this.getLocalizedStrings();
     const soundDisplayState = withAgentIslandConfig(
-      buildAgentIslandDisplayState(this.state, now), this.soundSettings, this.mascotSkin, this.quota, localizedStrings,
+      buildAgentIslandDisplayState(this.state, now), this.soundSettings, this.mascotSkin, this.quota, localizedStrings, this.motionPreference,
     );
     const chatDisplayState = this.companionChats.size > 0
       ? withAgentIslandConfig(
         buildAgentIslandDisplayState(this.state, now, this.companionChatProjections()),
-        this.soundSettings, this.mascotSkin, this.quota, localizedStrings,
+        this.soundSettings, this.mascotSkin, this.quota, localizedStrings, this.motionPreference,
       )
       : soundDisplayState;
     const { pillSnapshot } = chatDisplayState;
@@ -2569,7 +2594,7 @@ export class AgentIslandService {
     const displayState = withAgentIslandConfig(buildHiddenAgentIslandDisplayState({
       now,
       appFocused: this.state.appFocused,
-    }), this.soundSettings, this.mascotSkin, [], this.getLocalizedStrings());
+    }), this.soundSettings, this.mascotSkin, [], this.getLocalizedStrings(), this.motionPreference);
     const update = this.computeNativeDisplayUpdate(displayState);
     if (!this.nativeHost.publish(
       displayState,
@@ -3434,6 +3459,7 @@ function withAgentIslandConfig(
   mascotSkin: AgentIslandMascotSkin,
   quota: readonly AgentIslandQuotaItem[] = [],
   strings: AgentIslandStrings = buildAgentIslandStrings(),
+  motionPreference: MotionPreference = 'system',
 ): AgentIslandDisplayState {
   return {
     ...displayState,
@@ -3441,6 +3467,7 @@ function withAgentIslandConfig(
     strings,
     soundSettings: cloneAgentIslandSoundSettings(soundSettings),
     mascotSkin,
+    motionPreference,
   };
 }
 

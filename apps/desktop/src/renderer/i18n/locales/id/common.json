@@ -6468,11 +6468,11 @@
     "streamFade": {
       "title": "Animasi balasan",
       "label": "Teks muncul bertahap",
-      "hint": "Teks balasan baru muncul bertahap ketika aktif dan langsung tampil ketika nonaktif. Efek ini tidak dipakai jika sistem mengurangi animasi.",
+      "hint": "Teks balasan baru muncul bertahap ketika aktif dan langsung tampil ketika nonaktif. Efek ini tidak dipakai jika animasi dikurangi.",
       "toggleAria": "Alihkan efek teks balasan muncul bertahap",
       "runningIndicator": {
         "label": "Animasi status",
-        "hint": "Animasi di samping status di atas kotak input saat Cindy membalas. Animasi berubah di setiap langkah. Gambar diam ditampilkan jika sistem mengurangi animasi.",
+        "hint": "Animasi di samping status di atas kotak input saat Cindy membalas. Animasi berubah di setiap langkah. Gambar diam ditampilkan jika animasi dikurangi.",
         "aria": "Pilih animasi status",
         "options": {
           "sparkle": "Kilau",
@@ -6519,6 +6519,17 @@
         "hex": "Warna hex",
         "custom": "Warna kustom",
         "customSelected": "Warna kustom: {{color}}"
+      },
+      "motionPreference": {
+        "label": "Animasi antarmuka",
+        "hint": "Pilih apakah Cindy mengikuti pengaturan kurangi animasi sistem. Pilih Selalu aktif untuk mempertahankan animasi pemuatan dan antarmuka meski sistem mengurangi animasi.",
+        "aria": "Pilih preferensi animasi antarmuka",
+        "saveFailed": "Tidak dapat menyimpan preferensi animasi antarmuka",
+        "options": {
+          "system": "Ikuti sistem",
+          "always": "Selalu aktif",
+          "reduce": "Kurangi animasi"
+        }
       }
     },
     "chatEmbedding": {

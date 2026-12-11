@@ -1,6 +1,7 @@
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import type { BotAvatarHue } from './botAvatarHue.js';
+import type { MotionPreference } from './appearanceSettings.js';
 import { isSupportedBotAvatarValue } from './botAvatarValue.js';
 
 export type AgentIslandSessionPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
@@ -711,6 +712,7 @@ export interface AgentIslandDisplayState {
   strings: AgentIslandStrings;
   soundSettings: AgentIslandSoundSettings;
   mascotSkin: AgentIslandMascotSkin;
+  motionPreference?: MotionPreference;
   updatedAt: number;
 }
 

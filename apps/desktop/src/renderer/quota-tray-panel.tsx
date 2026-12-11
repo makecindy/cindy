@@ -15,6 +15,7 @@ import {
   resolveRouteLayer,
   type RoutingUiState,
 } from './quota-tray-routing';
+import { applyMotionPreference } from './lib/motionPreference';
 import './styles/quota-tray.css';
 
 declare global { interface Window { quotaTray: QuotaTrayBridge } }
@@ -278,6 +279,9 @@ export function QuotaTray() {
     window.quotaTray.ready();
     return () => { unsubscribe(); offHidden(); };
   }, []);
+  useEffect(() => {
+    applyMotionPreference(view?.motionPreference);
+  }, [view?.motionPreference]);
   useEffect(() => {
     if (!view) return;
     document.documentElement.lang = view.locale;

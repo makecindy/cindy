@@ -20,7 +20,8 @@ export const ROW_SELECTED_ANIMATION_PREFIX = 'cindy-decor-row-selected';
 const EDITABLE = '[contenteditable]:not([contenteditable="false"])';
 const READ_ONLY_TEXT = `:where(:not(input,textarea,${EDITABLE},${EDITABLE} *))`;
 const MOTION_ALLOWED = '@media (prefers-reduced-motion:no-preference)';
-const MOTION_ROOT = ':root:not([data-cindy-reduced-motion="true"])';
+const MOTION_ROOT = ':root:not([data-cindy-reduced-motion="true"]):not([data-motion-preference="reduce"])';
+const MOTION_ALWAYS_ROOT = ':root[data-motion-preference="always"]:not([data-cindy-reduced-motion="true"])';
 
 const CSS_COLOR = /^(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch|oklab|lab|lch|color)\([0-9a-zA-Z.,%\s/+-]*\)|[a-zA-Z]+)$/;
 
@@ -115,7 +116,11 @@ function rowRules(resolve: ThemeTokenResolver, selector: string, name: string, s
     rules.push(`@keyframes cindy-decor-${name}-fade{from{opacity:${state.fadeFrom ?? 0}}to{opacity:1}}`);
     animations.push(`cindy-decor-${name}-fade ${state.fadeMs}ms var(--motion-ease-out) both`);
   }
-  if (animations.length) rules.push(`${MOTION_ALLOWED}{${MOTION_ROOT} ${selector}::after{animation:${animations.join(',')}}}`);
+  if (animations.length) {
+    const animValue = animations.join(',');
+    rules.push(`${MOTION_ALLOWED}{${MOTION_ROOT} ${selector}::after{animation:${animValue}}}`);
+    rules.push(`${MOTION_ALWAYS_ROOT} ${selector}::after{animation:${animValue}}`);
+  }
   return rules;
 }
 

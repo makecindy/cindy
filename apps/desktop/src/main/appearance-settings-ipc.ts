@@ -13,6 +13,7 @@ import {
   clampAppearanceUiSize,
   clampAppearanceWindowZoom,
   isAppIcon,
+  isMotionPreference,
   type AppearanceOverrides,
   type AppearanceSettings,
   type WallpaperId,
@@ -376,6 +377,7 @@ function parsePatch(rawPatch: unknown): AppearanceOverrides {
     'desktopVisibility',
     'wallpaperBlur',
     'wallpaperMotion',
+    'motionPreference',
     'appIcon',
     'density',
     'motion',
@@ -444,6 +446,12 @@ function parsePatch(rawPatch: unknown): AppearanceOverrides {
       throwIpcError('INVALID_PARAMS', 'wallpaperMotion is not supported');
     }
     patch.wallpaperMotion = raw.wallpaperMotion;
+  }
+  if ('motionPreference' in raw) {
+    if (!isMotionPreference(raw.motionPreference)) {
+      throwIpcError('INVALID_PARAMS', 'motionPreference is not supported');
+    }
+    patch.motionPreference = raw.motionPreference;
   }
   if ('wallpaperVisibility' in raw) {
     patch.wallpaperVisibility =

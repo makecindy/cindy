@@ -41,7 +41,17 @@ import { buildMenubarDevices } from '../menubar/devices.js';
 import { buildMenubarView, isLowOnEverything, type MenubarBuildInput } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
+import { onAppearanceSettingsChanged, readAppearanceSettings } from '../appearance-settings-store.js';
+import type { MotionPreference } from '../../shared/appearanceSettings.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild, type QuotaOverviewService } from './service.js';
+
+function readCurrentMotionPreference(): MotionPreference {
+  try {
+    return readAppearanceSettings().motionPreference;
+  } catch {
+    return 'system';
+  }
+}
 
 const log = createLogger('quota-panel');
 
@@ -111,6 +121,12 @@ export class QuotaPanelController {
     const island = getAgentIslandService();
     if (island) this.disposers.push(island.subscribeTaskOverview(() => this.publishTaskOverview()));
     this.disposers.push(
+      onAppearanceSettingsChanged(() => {
+        if (!this.started || !this.lastView) return;
+        const motionPreference = readCurrentMotionPreference();
+        if (this.lastView.motionPreference === motionPreference) return;
+        this.show({ ...this.lastView, motionPreference });
+      }),
       onAppSessionInvalidated(() => this.publishUnavailableOverview()),
       onAuthStateChange(() => {
         if (this.overview.latest()) return;
@@ -225,7 +241,11 @@ export class QuotaPanelController {
   }
 
   private show(view: MenubarView): void {
-    this.lastView = { ...view, presentation: QUOTA_PANEL_DESIGN };
+    this.lastView = {
+      ...view,
+      presentation: QUOTA_PANEL_DESIGN,
+      motionPreference: view.motionPreference ?? readCurrentMotionPreference(),
+    };
     this.presenter.publish(this.lastView);
   }
 

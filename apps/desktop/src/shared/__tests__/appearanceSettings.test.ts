@@ -4,6 +4,7 @@ import {
   DEFAULT_APPEARANCE_SETTINGS,
   DEFAULT_TERMINAL_FONT_FAMILY,
   clampAppearanceTerminalSize,
+  isValidAppearanceSetting,
   normalizeAppearanceSettings,
 } from '../appearanceSettings';
 
@@ -34,5 +35,17 @@ describe('terminal appearance settings', () => {
     [9, 10], [25, 24], [13.6, 14], [NaN, 13], [Infinity, 13], [-Infinity, 13],
   ])('clamps terminal size %s to %s', (input, expected) => {
     expect(clampAppearanceTerminalSize(input)).toBe(expected);
+  });
+
+  it('normalizes and validates motionPreference with system default for legacy settings', () => {
+    expect(DEFAULT_APPEARANCE_SETTINGS.motionPreference).toBe('system');
+    expect(normalizeAppearanceSettings({}).motionPreference).toBe('system');
+    expect(normalizeAppearanceSettings({ motionPreference: 'always' }).motionPreference).toBe('always');
+    expect(normalizeAppearanceSettings({ motionPreference: 'reduce' }).motionPreference).toBe('reduce');
+    expect(normalizeAppearanceSettings({ motionPreference: 'invalid' }).motionPreference).toBe('system');
+    expect(isValidAppearanceSetting('motionPreference', 'system')).toBe(true);
+    expect(isValidAppearanceSetting('motionPreference', 'always')).toBe(true);
+    expect(isValidAppearanceSetting('motionPreference', 'reduce')).toBe(true);
+    expect(isValidAppearanceSetting('motionPreference', 'auto')).toBe(false);
   });
 });

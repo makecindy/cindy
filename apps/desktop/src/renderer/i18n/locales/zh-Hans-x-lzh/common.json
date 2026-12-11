@@ -6386,11 +6386,11 @@
     "streamFade": {
       "title": "应答动效",
       "label": "字渐现",
-      "hint": "应答中之新文字渐次显现。阖则径显；系统打开减少动态效果时不启。",
+      "hint": "应答中之新文字渐次显现。阖则径显；减动之时不启。",
       "toggleAria": "切换应答文字渐显之效",
       "runningIndicator": {
         "label": "状态动画",
-        "hint": "应答之际，输入框上方状态旁之动画，随当前步骤易其动作；系统打开减少动态效果时示静态之画。",
+        "hint": "应答之际，输入框上方状态旁之动画，随当前步骤易其动作；减动之时示静态之画。",
         "aria": "择状态动画",
         "options": {
           "sparkle": "闪光",
@@ -6437,6 +6437,17 @@
         "hex": "色值",
         "custom": "自定之色",
         "customSelected": "自定之色：{{color}}"
+      },
+      "motionPreference": {
+        "label": "界面动效",
+        "hint": "司 Cindy 顺从系统减少动态效果与否。择「恒启」，虽系统减动，犹存载入与界面动效。",
+        "aria": "择界面动效偏好",
+        "saveFailed": "未能存界面动效偏好",
+        "options": {
+          "system": "随系统",
+          "always": "恒启",
+          "reduce": "减动"
+        }
       }
     },
     "personalization": {
