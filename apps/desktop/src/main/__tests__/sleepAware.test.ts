@@ -591,6 +591,30 @@ describe('sleep-aware scheduler gate', () => {
     } finally { h.dispose(); }
   });
 
+  it.each(['shadow', 'enforce'] as const)('holds an overdue task after a wake is reverted in mode %s', async mode => {
+    const h = schedulerGate(mode);
+    try {
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('unlock-screen');
+      expect(h.canTick()).toBe(true);
+      await h.advance(SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS - SLEEP_SAMPLE_INTERVAL_MS);
+      h.jump(220_000);
+
+      expect(h.deps.log).toHaveBeenCalledWith('false wake reverted', { reason: 'unlock', durationMs: 220_000 });
+      expect(h.canTick(h.due)).toBe(false);
+      expect(h.probeConnectivity).not.toHaveBeenCalled();
+
+      h.emit('resume');
+      expect(h.canTick(h.due)).toBe(false);
+      h.emit('unlock-screen');
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(h.probeConnectivity).toHaveBeenCalledOnce();
+    } finally { h.dispose(); }
+  });
+
   it.each([5_000, -4_000])('clears partially confirmed input across a %i ms clock discontinuity', async gap => {
     const h = schedulerGate();
     try {
