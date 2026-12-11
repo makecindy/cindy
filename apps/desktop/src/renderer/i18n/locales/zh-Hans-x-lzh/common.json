@@ -4169,7 +4169,8 @@
       "imagesOnly": "唯生图",
       "tasksInUse": {
         "modelFilter": "依模型筛之",
-        "modelFilterAll": "悉数",
+        "modelFilterAll": "诸模型",
+        "modelFilterTotal": "{{shown}} / {{total}} 项",
         "nextTurnTarget": "次轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 件方行",

@@ -11,7 +11,7 @@ import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/
 import { makerChatStore, type AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import type { ProviderView } from '@cindy/model-providers';
-import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, providerTaskKey, providerTaskAutoRouteSelection, providerTaskPendingLocalRouteSelection, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, providerTaskKey, providerTaskAutoRouteSelection, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 
 interface ProviderTaskLocalDetails {
   pendingIssueConfirm: boolean;
@@ -102,8 +102,8 @@ function useProviderTaskUsages(
       if (!attribution) continue;
       const nextTurn = resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null, routeTime || undefined);
       const entry: ProviderTaskRow = {
-        ...row, modelName: attribution.modelName, pluginEngine: attribution.pluginEngine,
-        nextTurn, filterModelName: nextTurn?.modelName ?? attribution.modelName,
+        ...row, pluginEngine: attribution.pluginEngine,
+        ...providerTaskModels(row.session, attribution.modelName, nextTurn),
       };
       const providerRows = rowsByProvider.get(attribution.key);
       if (providerRows) providerRows.push(entry);

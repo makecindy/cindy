@@ -1,10 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronRight, ListTodo, MoreHorizontal, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, ChevronUp, ListTodo, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
-import { Select } from '@/components/ui/select';
+import { SelectParts } from '@/components/ui/select';
 import { VendorIcon } from '@/components/sidebar/VendorIcon';
 import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
@@ -13,7 +13,6 @@ import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTi
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { localizedModelName } from '@/lib/modelDisplayNames';
 import { providerDisplayName } from '@/lib/providerDisplayName';
-import { displayNameOfStoredModelId } from '@cindy/model-providers';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -23,7 +22,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { getAgentSwitchWriteSeq, hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { isAgentSwitchResponseFresh } from '@/components/new-chat/agentSwitchConfirmation';
-import { providerTaskSummary, type ProviderTaskRow, type ProviderTaskStatus, type ProviderTaskUsage } from './providerTaskRows';
+import { providerTaskSummary, type ProviderTaskModel, type ProviderTaskRow, type ProviderTaskStatus, type ProviderTaskUsage } from './providerTaskRows';
 import './provider-tasks-in-use.css';
 
 type Summary = ReturnType<typeof providerTaskSummary>;
@@ -113,7 +112,7 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
 
 const BATCH_SIZE = 20;
 const ALL_MODELS = 'all';
-const modelOptionValue = (name: string) => `model:${name}`;
+const modelOptionValue = (model: ProviderTaskModel) => JSON.stringify([model.modelName, Boolean(model.routing)]);
 
 function ProviderTaskRowFrame({ sessionId, readIntent, children }: { sessionId: string; readIntent: boolean; children: ReactNode }) {
   useEffect(() => {
@@ -146,6 +145,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
   const [searchParams, setSearchParams] = useSearchParams();
   const [limit, setLimit] = useState(BATCH_SIZE);
   const [modelFilter, setModelFilter] = useState(ALL_MODELS);
+  const [dialogNode, setDialogNode] = useState<HTMLDivElement | null>(null);
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
   const scrollFocusRef = useRef<HTMLDivElement | null>(null);
   const attachScrollNode = useCallback((node: HTMLDivElement | null) => {
@@ -153,14 +153,20 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
     setScrollNode(node);
   }, []);
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null);
-  const modelCounts = new Map<string, number>();
-  for (const row of rows) modelCounts.set(row.filterModelName, (modelCounts.get(row.filterModelName) ?? 0) + 1);
-  const modelOptions = [...modelCounts].map(([name, count]) => {
-    const model = localizedModelName(name, t);
-    return { value: modelOptionValue(name), model, count };
-  });
+  const locale = i18n?.resolvedLanguage ?? i18n?.language;
+  const countLabel = (count: number) => `${count.toLocaleString(locale)}${summary.truncated ? '+' : ''}`;
+  const options = new Map<string, { value: string; name: string; routed: boolean; count: number }>();
+  for (const { filterModel } of rows) {
+    const value = modelOptionValue(filterModel);
+    const option = options.get(value);
+    if (option) option.count++;
+    else options.set(value, { value, name: localizedModelName(filterModel.modelName, t), routed: Boolean(filterModel.routing), count: 1 });
+  }
+  const modelOptions = [...options.values()].sort((a, b) =>
+    b.count - a.count || a.name.localeCompare(b.name, locale) || Number(b.routed) - Number(a.routed));
   const selectedModel = modelOptions.length > 1 && modelOptions.find(option => option.value === modelFilter);
-  const matchingRows = selectedModel ? rows.filter(row => modelOptionValue(row.filterModelName) === selectedModel.value) : rows;
+  if (modelFilter !== ALL_MODELS && !selectedModel) setModelFilter(ALL_MODELS);
+  const matchingRows = selectedModel ? rows.filter(row => modelOptionValue(row.filterModel) === selectedModel.value) : rows;
   const matchingSummary = selectedModel ? providerTaskSummary(matchingRows, summary.truncated) : summary;
   useEffect(() => {
     if (limit >= matchingRows.length || !sentinelNode || !scrollNode || typeof IntersectionObserver === 'undefined') return;
@@ -204,11 +210,8 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
   }
 
   function renderRow(row: ProviderTaskRow) {
-    const { session, status, activityAt, agentKind, pluginEngine, nextTurn } = row;
-    const binding = session.modelGroupBinding;
-    const selection = binding?.pendingSwitch ? undefined : binding?.selection;
+    const { session, status, activityAt, agentKind, pluginEngine, currentModel, nextTurn } = row;
     const route = session.runtimeEffective ?? session;
-    const modelName = row.modelName ?? displayNameOfStoredModelId(route.model);
     const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
     const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
@@ -230,8 +233,8 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
         </button>
         <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
           <div className="flex max-w-full items-center gap-1.5">
-            <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
-            {selection && renderRoutingLabel(selection.deviceId ? undefined : selection.id)}
+            <span className="truncate" title={route.model}>{localizedModelName(currentModel.modelName, t)}</span>
+            {currentModel.routing && renderRoutingLabel(currentModel.routing.routeId)}
           </div>
           <div className="flex max-w-full items-center gap-2 text-[var(--text-tertiary)]">
             <span className="inline-flex min-w-0 items-center gap-1" title={engineName} data-provider-task-engine={agentKind}>
@@ -244,7 +247,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
       </div>
       {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
         <span className="min-w-0 break-words">{nextTurnText}</span>
-        {nextTurn && nextTurn.kind !== 'pendingSwitch' && renderRoutingLabel(nextTurn.routeId)}
+        {nextTurn?.routing && renderRoutingLabel(nextTurn.routing.routeId)}
       </div>}
     </ProviderTaskRowFrame>;
   }
@@ -261,7 +264,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-      <Dialog.Content onPointerDownOutside={event => event.preventDefault()} onOpenAutoFocus={event => {
+      <Dialog.Content ref={setDialogNode} onPointerDownOutside={event => event.preventDefault()} onOpenAutoFocus={event => {
         event.preventDefault();
         scrollFocusRef.current?.focus({ preventScroll: true });
       }} onCloseAutoFocus={event => {
@@ -272,28 +275,53 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
           <div className="min-w-0 flex-1">
             <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}</Dialog.Title>
             <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
-              {summary.status !== 'idle' && <><TaskStatusLabel summary={summary} /><span aria-hidden>·</span></>}
-              <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
+              {matchingSummary.status !== 'idle' && <><TaskStatusLabel summary={matchingSummary} /><span aria-hidden>·</span></>}
+              <span className="tabular-nums">{selectedModel
+                ? t(`${key}.modelFilterTotal`, { shown: countLabel(matchingSummary.total), total: countLabel(summary.total) })
+                : summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
             </Dialog.Description>
           </div>
           <Dialog.Close asChild><Button data-settings-search-action="Closes the provider task list" size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
         </div>
         {modelOptions.length > 1 && (
-          <div className="flex shrink-0 items-center gap-2 px-5 pb-3 text-12 text-[var(--text-secondary)]">
-            <span className="shrink-0">{t(`${key}.modelFilter`)}</span>
-            <Select label={t(`${key}.modelFilter`)} size="inline" truncateOptions className="tabular-nums"
-              value={selectedModel ? selectedModel.value : ALL_MODELS}
-              options={[
-                { value: ALL_MODELS, label: t(`${key}.modelFilterAll`) },
-                ...modelOptions.map(({ value, model, count }) => ({
-                  value, label: `${model} (${count.toLocaleString(i18n?.resolvedLanguage ?? i18n?.language)}${summary.truncated ? '+' : ''})`,
-                })),
-              ]}
-              onValueChange={value => {
-                setModelFilter(value);
-                setLimit(BATCH_SIZE);
-                if (scrollNode) scrollNode.scrollTop = 0;
-              }} />
+          <div className="flex shrink-0 px-5 pb-3 text-12">
+            <SelectParts.Root value={selectedModel ? selectedModel.value : ALL_MODELS} onValueChange={value => {
+              setModelFilter(value);
+              setLimit(BATCH_SIZE);
+              if (scrollNode) scrollNode.scrollTop = 0;
+            }}>
+              <SelectParts.Trigger asChild>
+                <Button size="xs" variant="secondary" pressFeedback={false} aria-label={t(`${key}.modelFilter`)}
+                  title={selectedModel ? selectedModel.name : t(`${key}.modelFilterAll`)}
+                  className="min-w-0 max-w-full justify-between gap-2 px-2 text-12 font-normal">
+                  <SelectParts.Value asChild>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate">{selectedModel ? selectedModel.name : t(`${key}.modelFilterAll`)}</span>
+                      {selectedModel && selectedModel.routed && renderRoutingLabel()}
+                    </span>
+                  </SelectParts.Value>
+                  <SelectParts.Icon asChild><ChevronDown size={12} aria-hidden="true" /></SelectParts.Icon>
+                </Button>
+              </SelectParts.Trigger>
+              <SelectParts.Portal>
+                <SelectParts.Content align="start" collisionBoundary={dialogNode ?? undefined}
+                  className="w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(22rem,calc(var(--radix-select-content-available-width)-1.25rem))] border border-[var(--border-default)] bg-[var(--surface-elevated)] text-13 text-[var(--text-primary)]">
+                  <SelectParts.ScrollUpButton className="flex h-6 items-center justify-center"><ChevronUp size={14} aria-hidden="true" /></SelectParts.ScrollUpButton>
+                  <SelectParts.Viewport className="max-h-64 min-w-0">
+                    {[{ value: ALL_MODELS, name: t(`${key}.modelFilterAll`), routed: false, count: undefined }, ...modelOptions].map(option => (
+                      <SelectParts.Item key={option.value} value={option.value} title={option.name}
+                        className="flex min-h-8 cursor-pointer select-none items-center gap-1.5 rounded-lg py-1 pl-2 pr-6 outline-none">
+                        <SelectParts.ItemText asChild><span className="min-w-0 truncate">{option.name}</span></SelectParts.ItemText>
+                        {option.routed && renderRoutingLabel()}
+                        {option.count !== undefined && <span className="shrink-0 px-0.5 tabular-nums text-[var(--text-tertiary)]">{countLabel(option.count)}</span>}
+                        <SelectParts.ItemIndicator className="absolute right-1 flex"><Check size={14} aria-hidden="true" /></SelectParts.ItemIndicator>
+                      </SelectParts.Item>
+                    ))}
+                  </SelectParts.Viewport>
+                  <SelectParts.ScrollDownButton className="flex h-6 items-center justify-center"><ChevronDown size={14} aria-hidden="true" /></SelectParts.ScrollDownButton>
+                </SelectParts.Content>
+              </SelectParts.Portal>
+            </SelectParts.Root>
           </div>
         )}
         <div ref={attachScrollNode} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]">

@@ -4,6 +4,7 @@ import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/compo
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import { sessionsStore } from '../../../src/renderer/lib/sessionsStore';
 import { providerTaskKey, type ProviderTaskRouteIndex } from '../../../src/renderer/components/settings/providerTaskRows';
 import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../../../src/main/model-groups/pick';
@@ -106,8 +107,23 @@ const modelFilterSessions: Session[] = [
       profile: { model: 'gpt-6.2-astra', providerId: 'byok-1', agentKind: 'codex', effort: null, fastMode: false },
     },
   },
+  {
+    ...fixtureSessions[0]!, id: 'manual-next-session', title: '复核接口性能',
+    runtimePending: {
+      generation: 1, source: 'agent',
+      profile: { model: 'gpt-6.2-sol', providerId: 'openai', agentKind: 'codex', effort: null, fastMode: false },
+    },
+  },
   { ...fixtureSessions[1]!, id: 'shared-same-model-session', title: '复核发布记录' },
 ];
+
+const longModel = 'GPT-6.2-Enterprise-Long-Context-Model-For-Large-Document-Review-And-Audit';
+const longModelSession: Session = { ...fixtureSessions[0]!, id: 'long-model-session', title: '复核跨季度账目', model: longModel };
+
+Object.assign(window, {
+  settleTaskModelFilterSwitch: () => sessionsStore.patchLocal('next-model-session', { runtimePending: null }),
+  addLongModelFilterTask: () => sessionsStore.prependCreated(longModelSession),
+});
 
 const creditsWindow = () => ({ usedPercent: 100, resetAtMs: Date.now() + 86_400_000, windowMs: 604_800_000 });
 

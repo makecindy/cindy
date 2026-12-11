@@ -4215,7 +4215,8 @@
       "imagesOnly": "Hanya gambar",
       "tasksInUse": {
         "modelFilter": "Filter menurut model",
-        "modelFilterAll": "Semua",
+        "modelFilterAll": "Semua model",
+        "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
         "count": {
           "running_other": "{{count}} berjalan",

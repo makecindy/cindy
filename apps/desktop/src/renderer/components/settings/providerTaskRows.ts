@@ -23,17 +23,37 @@ export type ProviderTaskNextTurn = { modelName: string } & (
   | { kind: 'sourceDisabled'; routeId: string }
 );
 
+export interface ProviderTaskModel {
+  modelName: string;
+  routing?: { routeId?: string };
+}
+
 export interface ProviderTaskRow {
   session: Session;
   status: ProviderTaskStatus;
   activityAt: string;
   agentKind: ModelGroupAgentKind;
-  modelName?: string;
-  filterModelName: string;
+  currentModel: ProviderTaskModel;
+  filterModel: ProviderTaskModel;
   pluginEngine?: PluginEngineIdentity;
-  nextTurn?: ProviderTaskNextTurn;
+  nextTurn?: ProviderTaskNextTurn & ProviderTaskModel;
 }
 export interface ProviderTaskUsage { rows: readonly ProviderTaskRow[]; summary: ReturnType<typeof providerTaskSummary> }
+
+export function providerTaskModels(
+  session: Session, modelName: string, nextTurn: ProviderTaskNextTurn | undefined,
+): Pick<ProviderTaskRow, 'currentModel' | 'nextTurn' | 'filterModel'> {
+  const binding = session.modelGroupBinding;
+  const selection = binding?.pendingSwitch ? undefined : binding?.selection;
+  const currentModel: ProviderTaskModel = {
+    modelName,
+    ...(selection ? { routing: { routeId: selection.deviceId ? undefined : selection.id } } : {}),
+  };
+  const next = nextTurn && (nextTurn.kind === 'pendingSwitch' ? nextTurn : {
+    ...nextTurn, routing: { routeId: nextTurn.routeId },
+  });
+  return { currentModel, nextTurn: next, filterModel: next ?? currentModel };
+}
 
 const priority: Record<ProviderTaskStatus, number> = { running: 0, awaiting: 1, error: 1, idle: 2 };
 

@@ -4169,7 +4169,8 @@
       "imagesOnly": "이미지 전용",
       "tasksInUse": {
         "modelFilter": "모델별로 필터링",
-        "modelFilterAll": "전체",
+        "modelFilterAll": "모든 모델",
+        "modelFilterTotal": "{{shown}} / {{total}}개",
         "nextTurnTarget": "다음 턴 → {{target}}",
         "count": {
           "running_other": "{{count}}개 실행 중",

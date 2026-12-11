@@ -4169,7 +4169,8 @@
       "imagesOnly": "僅生圖",
       "tasksInUse": {
         "modelFilter": "按模型篩選",
-        "modelFilterAll": "全部",
+        "modelFilterAll": "全部模型",
+        "modelFilterTotal": "{{shown}} / {{total}} 個",
         "nextTurnTarget": "下一輪 → {{target}}",
         "count": {
           "running_other": "{{count}} 個執行中",

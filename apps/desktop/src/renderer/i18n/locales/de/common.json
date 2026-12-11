@@ -4218,7 +4218,8 @@
       "imagesOnly": "Nur Bilder",
       "tasksInUse": {
         "modelFilter": "Nach Modell filtern",
-        "modelFilterAll": "Alle",
+        "modelFilterAll": "Alle Modelle",
+        "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Nächster Zug → {{target}}",
         "count": {
           "running_one": "{{count}} aktiv",
