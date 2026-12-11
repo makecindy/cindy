@@ -47,6 +47,7 @@ import { bindNativeProviderAuth, isNativeProviderAuthBound } from '../../../desk
 import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import type { AuxiliaryModelHealth, AuxiliaryModelHealthSnapshot } from '../../../desktop/src/shared/auxiliaryModelHealth.ts';
 import type { AuxiliaryModelSettingsState } from '../../../desktop/src/shared/auxiliaryModelSettings.ts';
+import type { ModelGroupTraceEntry } from '../../../desktop/src/shared/modelGroups.ts';
 
 type Maker = ReturnType<Parameters<typeof createHostAutoReview>[0]['getMaker']>;
 interface Push { channel: string; payload: any }
@@ -470,7 +471,7 @@ function subscriptionThenManaged(modelId: string, modelName: string): ProviderVi
   }));
 }
 
-test('Host smart routing uses a local subscription with credits after sources with quota', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('Host smart routing always reads subscription quota and uses credits fallback only with opt-in', { timeout: TEST_TIMEOUT_MS }, async t => {
   const providers = subscriptionThenManaged('fixture/first', 'Fixture First');
   const h = await createHarness(t, { realRoutes: true, providers });
   assert.ok(h.groups);
@@ -489,30 +490,32 @@ test('Host smart routing uses a local subscription with credits after sources wi
   assert.equal(stored.usage?.codex?.buckets.codex.primary?.usedPercent, 100);
   const route = {
     id: ROUTE_ID, name: 'Fixture route', strategy: 'order', candidates: providers.map(provider => ({
-      agentKind: 'codex', providerId: provider.id, model: 'fixture/first', off: false,
-      ...(provider.id === 'openai' ? { allowCredits: true as const } : {}),
+      agentKind: 'codex', providerId: provider.id, model: 'fixture/first',
     })),
   };
-  h.groups.handlers.set({ routes: [route] });
   const req = { selection: { type: 'route', id: ROUTE_ID }, dryRun: true } as const;
-  const normal = await h.groups.handlers.resolve(req);
-  assert.equal(normal.outcome, 'routed');
-  if (normal.outcome === 'routed') assert.equal(normal.route.providerId, 'xd', JSON.stringify(normal.trace));
+  for (const allowCredits of [undefined, true] as const) {
+    const candidates = route.candidates.map(candidate => candidate.providerId === 'openai'
+      ? { ...candidate, allowCredits }
+      : candidate);
+    h.groups.handlers.set({ routes: [{ ...route, candidates }] });
+    const normal = await h.groups.handlers.resolve(req);
+    assert.equal(normal.outcome, 'routed');
+    if (normal.outcome === 'routed') {
+      assert.equal(normal.route.providerId, 'xd', JSON.stringify(normal.trace));
+      const exhausted: ModelGroupTraceEntry | undefined = normal.trace.find(entry => entry.providerId === 'openai');
+      assert.equal(exhausted?.why, 'limited');
+      assert.equal(exhausted.limitedUntilMs, primary.resetsAt * 1000);
+    }
 
-  route.candidates[1].off = true;
-  h.groups.handlers.set({ routes: [{ ...route, candidates: route.candidates.map(candidate => ({
-    ...candidate, allowCredits: undefined,
-  })) }] });
-  const withoutOptIn = await h.groups.handlers.resolve(req);
-  assert.equal(withoutOptIn.outcome, 'routed');
-  if (withoutOptIn.outcome === 'routed') assert.equal(withoutOptIn.why, 'only');
-
-  h.groups.handlers.set({ routes: [route] });
-  const fallback = await h.groups.handlers.resolve(req);
-  assert.equal(fallback.outcome, 'routed');
-  if (fallback.outcome === 'routed') {
-    assert.equal(fallback.route.providerId, 'openai');
-    assert.equal(fallback.why, 'creditsFallback');
+    h.groups.handlers.set({ routes: [{ ...route, candidates: candidates.filter(candidate => candidate.providerId === 'openai') }] });
+    const fallback = await h.groups.handlers.resolve(req);
+    assert.equal(fallback.outcome, 'routed');
+    if (fallback.outcome === 'routed') {
+      assert.equal(fallback.route.providerId, 'openai');
+      assert.equal(fallback.why, allowCredits ? 'creditsFallback' : 'only');
+      assert.equal(fallback.trace.find(entry => entry.state === 'picked')?.limitedUntilMs, primary.resetsAt * 1000);
+    }
   }
 });
 
