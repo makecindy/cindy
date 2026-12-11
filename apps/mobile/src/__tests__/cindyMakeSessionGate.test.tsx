@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { Profiler, act, createElement, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { Profiler, act, createElement, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CindyMakeSessionGate, SESSION_ENTRY_LOOKUP_TIMEOUT_MS } from '@/session/CindyMakeSessionGate';
+import { CindyMakeSessionGate, CompanionHomeEntryResolver, SESSION_ENTRY_LOOKUP_TIMEOUT_MS } from '@/session/CindyMakeSessionGate';
+import { clearRememberedCompanionSessions } from '@/session/companionHomeResolution';
 import type { NewSessionCreationTask } from '@/session/newSessionCreation';
 import type { MainWindowAction } from '@/components/MobilePrimitives';
 import { createDurableOutbox, isPendingHostDialogueCreation, type DurableOutboxRecord, type DurableOutboxStore } from '@/session/durableOutbox';
@@ -21,6 +22,8 @@ const state = vi.hoisted(() => ({
   sessions: [] as Array<{ id: string; source?: string | null; deviceLinkDeviceId?: string; canonicalDeviceId?: string }>,
   listeners: new Set<() => void>(),
   maker: { getSession: vi.fn() },
+  invoke: vi.fn(),
+  getRemoteResource: vi.fn(),
   openLink: vi.fn(),
   unsubscribe: vi.fn(),
   connectionEpoch: 0,
@@ -43,7 +46,14 @@ vi.mock('@/session/useCachedSessionHistory', () => ({
   useCachedSessionHistory: (_deviceId: string, _sessionId: string, enabled = true) => enabled && state.cachedHistory,
   forgetCachedSessionHistory: (...args: unknown[]) => state.forgetCachedSessionHistory(...args),
 }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ forgetRemoteResource: vi.fn() }));
+vi.mock('@/device-link/remoteResourceCache', () => ({
+  forgetRemoteResource: vi.fn(),
+  peekCachedCloudHome: () => null,
+  peekRemoteResourceSnapshot: () => undefined,
+}));
+vi.mock('@/device-link/remoteResources', () => ({
+  getRemoteResource: (...args: unknown[]) => state.getRemoteResource(...args),
+}));
 vi.mock('@/session/newSessionCreation', () => ({
   useNewSessionCreationTask: () => state.task,
   usePendingHostDialogueCreation: (sessionId: string, deviceId: string) => useSyncExternalStore(state.outbox!.subscribe,
@@ -103,6 +113,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: stat
   user: { id: getMobileAuthOwner().accountId } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   openLink: state.openLink,
+  invoke: state.invoke,
   unsubscribe: state.unsubscribe,
   connectionEpoch: state.connectionEpoch,
   status: state.status,
@@ -132,8 +143,11 @@ beforeEach(async () => {
   state.screenOptions = [];
   state.forgetCachedSessionHistory.mockReset();
   state.maker.getSession.mockReset().mockResolvedValue(null);
+  state.invoke.mockReset().mockResolvedValue(null);
+  state.getRemoteResource.mockReset().mockResolvedValue(null);
   state.openLink.mockReset().mockResolvedValue(undefined);
   state.unsubscribe.mockReset().mockResolvedValue(undefined);
+  clearRememberedCompanionSessions();
   state.connectionEpoch = 0;
   state.status = 'online';
   state.presence = null;
@@ -861,4 +875,72 @@ it('ignores unrelated task updates while still enforcing own source changes', ()
   });
   expect(container.textContent).toBe('redirect:/');
   expect(commit).toHaveBeenCalled();
+});
+
+it('fetches the companion canonical session id before querying the gate when cache only knows the new home device', async () => {
+  const resourceDeferred = deferred<{
+    links: Array<{ rel: string; target: { kind: string; sessionId: string } }>;
+    blocks: Array<{ id: string; primitive: string; data?: Record<string, unknown> }>;
+  }>();
+  state.getRemoteResource.mockReturnValueOnce(resourceDeferred.promise);
+  state.maker.getSession.mockResolvedValue({ id: 'new-main', source: 'bot' });
+
+  function EntryFlow() {
+    const [resolvedSessionId, setResolvedSessionId] = useState<string | null>(null);
+    if (!resolvedSessionId) {
+      return createElement(CompanionHomeEntryResolver, {
+        deviceId: 'new-mini',
+        deviceName: 'New Mini',
+        botId: 'bot-1',
+        routeSessionId: 'old-main',
+        onResolved: setResolvedSessionId,
+      });
+    }
+    return (
+      <CindyMakeSessionGate sessionId={resolvedSessionId} deviceId="new-mini" ownsSessionSubscription>
+        <span>{`Mounted:${resolvedSessionId}`}</span>
+      </CindyMakeSessionGate>
+    );
+  }
+
+  await act(async () => root.render(createElement(EntryFlow)));
+  expect(state.openLink).toHaveBeenCalledWith('new-mini');
+  expect(state.getRemoteResource).toHaveBeenCalledWith(
+    state.invoke,
+    { deviceId: 'new-mini', deviceName: 'New Mini' },
+    { collectionId: 'teammates', id: 'bot-1', kind: 'bot' },
+    undefined,
+  );
+  expect(state.maker.getSession).not.toHaveBeenCalled();
+  expect(container.textContent).toContain('session.entry.loading');
+
+  await act(async () => resourceDeferred.resolve({
+    links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'new-main' } }],
+    blocks: [],
+  }));
+  expect(state.maker.getSession).toHaveBeenCalledTimes(1);
+  expect(state.maker.getSession).toHaveBeenCalledWith('new-main');
+  expect(container.textContent).toBe('Mounted:new-main');
+});
+
+it('retries transient failures and falls back to the route session id when an older host lacks remote-resources', async () => {
+  const onResolved = vi.fn();
+  state.getRemoteResource
+    .mockRejectedValueOnce(new Error('temporary disconnect'))
+    .mockRejectedValueOnce(Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' }));
+
+  await act(async () => root.render(createElement(CompanionHomeEntryResolver, {
+    deviceId: 'new-mini',
+    deviceName: 'New Mini',
+    botId: 'bot-1',
+    routeSessionId: 'old-main',
+    onResolved,
+  })));
+  expect(container.textContent).toContain('session.entry.failed');
+  expect(onResolved).not.toHaveBeenCalled();
+
+  const retryButton = container.querySelector('[data-testid="session.entryRetry"]') as HTMLButtonElement | null;
+  expect(retryButton).not.toBeNull();
+  await act(async () => retryButton!.click());
+  expect(onResolved).toHaveBeenCalledWith('old-main');
 });

@@ -12,6 +12,7 @@ import { createRemoteSyncCoordinator, retryRemoteSyncRead, type RemoteSyncRun } 
 import { isAutoRecoveringRemoteError, formatRemoteError } from '@/device-link/remoteStatus';
 import { forgetRemoteResource, markRemoteResourceRead } from '@/device-link/remoteResourceCache';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
+import { rememberResolvedCompanionSession } from './companionHomeResolution';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteSession } from './types';
 import { useCachedCompanionSession } from './useCachedCompanionSession';
@@ -156,6 +157,9 @@ export function useRemoteResourceSession(
             if (!rebound) throw new Error(t('devices.resources.noConversation'));
           } else {
             remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+          }
+          if (resourceKind === 'bot') {
+            rememberResolvedCompanionSession(session.id, { deviceId, deviceName, botId: resourceId });
           }
           onCanonicalRedirect?.({ collectionId, kind: resourceKind, id: resourceId });
           router.setParams({ sessionId: session.id });

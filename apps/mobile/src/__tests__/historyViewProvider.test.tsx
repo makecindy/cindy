@@ -640,6 +640,42 @@ it.each(scenarios)('$name', async info => {
   }
 });
 
+it.each([
+  { name: 'both thread root params', extra: { resourceThreadRootSessionId: 'old-main', resourceThreadRootClientId: 'root-1' } },
+  { name: 'only resourceThreadRootSessionId', extra: { resourceThreadRootSessionId: 'old-main' } },
+  { name: 'only resourceThreadRootClientId', extra: { resourceThreadRootClientId: 'root-1' } },
+])('pins companion threads to their creating computer in both layout and page when $name is set', ({ extra }) => {
+  const topicId = 'topic-on-old-mac';
+  const params = {
+    deviceId: 'old-mac',
+    resourceCollectionId: 'teammates',
+    resourceKind: 'bot',
+    resourceId: 'bot-1',
+    ...extra,
+  };
+  const getCompanionHomeDeviceId = vi.fn(() => 'new-mini');
+  const fixtureStore = {
+    getSessions: () => [{ id: topicId, canonicalDeviceId: 'old-mac', deviceLinkDeviceId: 'old-mac', source: 'bot' }],
+    getSessionDeviceId: () => 'old-mac',
+    getCompanionHomeDeviceId,
+  };
+  const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
+  const readRouteParam = (value: string | undefined) => value ?? null;
+  const routed = wirePage(params, topicId, fixtureStore, readRouteParam, resolveSessionLinkDeviceId, doSelect, isScopedPeer);
+  const layout = wireLayout(
+    params,
+    topicId,
+    fixtureStore,
+    readRouteParam,
+    resolveSessionLinkDeviceId,
+    () => fixtureStore.getSessions()[0],
+    (device: string, id: string) => [device, id],
+  );
+  expect(layout).toEqual({ deviceId: 'old-mac', session: ['old-mac', topicId] });
+  expect(routed.deviceId).toBe('old-mac');
+  expect(getCompanionHomeDeviceId).not.toHaveBeenCalled();
+});
+
 it.each(['after the first selection', 'during a newer selection'])(
   'routes an authoritative credential-failure patch %s',
   async (when) => {

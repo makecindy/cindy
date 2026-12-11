@@ -1218,7 +1218,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedSessionId }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const renderMessageScroll = useCallback(
@@ -1237,6 +1237,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     resourceHistorySessionId?: string;
     resourceCollectionId?: string;
     resourceId?: string;
+    resourceThreadRootSessionId?: string;
+    resourceThreadRootClientId?: string;
     deviceId?: string;
     deviceIdSource?: string;
     deviceName?: string;
@@ -1254,7 +1256,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     visualSearchQuery?: string;
     companionSettings?: string;
   }>();
-  const sessionId = readRouteParam(params.sessionId) ?? '';
+  const sessionId = resolvedSessionId || (readRouteParam(params.sessionId) ?? '');
   const notificationResponse = readRouteParam(params.notificationResponse);
   const syncedNotificationResponseRef = useRef<string | null>(null);
   const shareSelectionActive = useShareSelectionActive(sessionId);
@@ -1269,10 +1271,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     linkedDeviceId,
     deviceIdSource: readRouteParam(params.deviceIdSource),
     resourceKind: readRouteParam(params.resourceKind),
-    companionHomeDeviceId: remoteSessionStore.getCompanionHomeDeviceId?.(
-      sessionId,
-      readRouteParam(params.resourceKind) === 'bot' ? readRouteParam(params.resourceId) : undefined,
+    isCompanionThread: Boolean(
+      readRouteParam(params.resourceThreadRootSessionId)
+      || readRouteParam(params.resourceThreadRootClientId),
     ),
+    companionHomeDeviceId: (
+      readRouteParam(params.resourceThreadRootSessionId)
+      || readRouteParam(params.resourceThreadRootClientId)
+      || readRouteParam(params.resourceHistorySessionId) === sessionId
+    )
+      ? null
+      : remoteSessionStore.getCompanionHomeDeviceId?.(
+          sessionId,
+          readRouteParam(params.resourceKind) === 'bot' ? readRouteParam(params.resourceId) : undefined,
+        ),
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
   }) ?? '';
   const rewindRequestSeqRef = useRef(0);
@@ -2459,7 +2471,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
     if (!resolved || !resolved.deviceId) return;
     const needsDeviceUpdate = resolved.deviceId !== linkedDeviceId;
-    const needsSessionUpdate = Boolean(resolved.sessionId && resolved.sessionId !== sessionId);
+    const knownOnResolved = remoteSessionStore.getSessions?.().some(
+      (item) => item.id === sessionId
+        && (item.deviceLinkDeviceId === resolved.deviceId || item.canonicalDeviceId === resolved.deviceId),
+    ) ?? false;
+    if (needsDeviceUpdate && !resolved.sessionId && !knownOnResolved) return;
+    const needsSessionUpdate = Boolean(needsDeviceUpdate && resolved.sessionId && resolved.sessionId !== sessionId);
     const needsResourceParams = routeResourceKind !== 'bot'
       || routeResourceId !== resolved.botId
       || routeResourceCollectionId !== 'teammates';

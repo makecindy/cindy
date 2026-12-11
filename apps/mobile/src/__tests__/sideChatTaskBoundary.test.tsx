@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   back: vi.fn(),
   canGoBack: true,
   replace: vi.fn(),
+  setParams: vi.fn(),
   dismissKeyboard: vi.fn(),
   listeners: new Set<(deviceId: string, sessionId: string) => void>(),
   route: { deviceId: 'host', sessionId: 'child' } as Record<string, string>,
@@ -31,6 +32,10 @@ const state = vi.hoisted(() => ({
   replaceParams: vi.fn(),
   outboxRecords: [] as DurableOutboxRecord[],
   outboxListeners: new Set<() => void>(),
+  companionHomeTarget: null as { deviceId: string; deviceName?: string; botId: string; sessionId?: string } | null,
+  sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; canonicalDeviceId?: string; source?: string }>,
+  gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
+  resolverCalls: [] as Array<{ deviceId: string; deviceName: string; botId: string; routeSessionId: string; onResolved: (sessionId: string) => void }>,
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   mobileDurableOutbox: {
@@ -55,14 +60,18 @@ vi.mock('expo-router', () => ({
   usePathname: () => `/sessions/${state.route.sessionId}`,
   useNavigation: () => ({ replaceParams: state.replaceParams, isFocused: () => state.focused }),
   useRouter: () => ({
-    back: state.back, canGoBack: () => state.canGoBack, replace: state.replace,
+    back: state.back, canGoBack: () => state.canGoBack, replace: state.replace, setParams: state.setParams,
   }),
 }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused }));
 vi.mock('@/session/useSessionHeaderHeight', () => ({ useSessionHeaderHeight: () => 44 }));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
-    getSessionDeviceId: () => 'host',
+    getSessions: () => state.sessions,
+    getSessionDeviceId: (sessionId: string) =>
+      state.sessions.find((item) => item.id === sessionId)?.deviceLinkDeviceId ?? 'host',
+    getCompanionHomeTarget: () => state.companionHomeTarget,
+    getCompanionHomeDeviceId: () => state.companionHomeTarget?.deviceId ?? null,
     onSessionRemoved: (listener: (deviceId: string, sessionId: string) => void) => {
       state.listeners.add(listener);
       return () => { state.listeners.delete(listener); };
@@ -73,7 +82,16 @@ vi.mock('../session/remoteSessionStore', () => ({
 }));
 vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }));
 vi.mock('../session/CindyMakeSessionGate', () => ({
-  CindyMakeSessionGate: ({ children }: { children: React.ReactNode }) => children,
+  CindyMakeSessionGate: ({ sessionId, deviceId, children }: { sessionId: string; deviceId?: string; children: React.ReactNode }) => {
+    state.gateCalls.push({ sessionId, deviceId });
+    return children;
+  },
+  CompanionHomeEntryResolver: (props: {
+    deviceId: string; deviceName: string; botId: string; routeSessionId: string; onResolved: (sessionId: string) => void;
+  }) => {
+    state.resolverCalls.push(props);
+    return null;
+  },
 }));
 vi.mock('../session/RecentMessageHistories', () => ({
   MessageHistoryOverlay: ({ children }: { children: React.ReactNode }) => children,
@@ -114,11 +132,16 @@ describe('side chat task lifecycle', () => {
     state.back.mockClear();
     state.canGoBack = true;
     state.replace.mockClear();
+    state.setParams.mockClear();
     state.dismissKeyboard.mockClear();
     state.source = 'local';
     state.route = { deviceId: 'host', sessionId: 'child' };
     state.replaceParams.mockReset();
     state.outboxRecords = [];
+    state.companionHomeTarget = null;
+    state.sessions = [];
+    state.gateCalls = [];
+    state.resolverCalls = [];
     host = document.createElement('div');
     root = createRoot(host);
   });
@@ -658,5 +681,107 @@ describe('side chat task lifecycle', () => {
     remove('host', 'child');
     expect(host.querySelector('textarea')).toBeNull();
     expect(state.back).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<{ name: string; extra: Record<string, string> }>([
+    { name: 'both thread root params', extra: { resourceThreadRootSessionId: 'old-main', resourceThreadRootClientId: 'root-1' } },
+    { name: 'only resourceThreadRootSessionId', extra: { resourceThreadRootSessionId: 'old-main' } },
+    { name: 'only resourceThreadRootClientId', extra: { resourceThreadRootClientId: 'root-1' } },
+  ])('keeps companion threads on their creating computer in SessionTaskLayout when $name is present', ({ extra }) => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = {
+      deviceId: 'old-mac',
+      sessionId: 'topic-1',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+      ...extra,
+    };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="Thread" />}</SessionTaskLayout>));
+    expect(state.gateCalls).toEqual([{ deviceId: 'old-mac', sessionId: 'topic-1' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it('passes both the new home device and new canonical session id to the gate before querying when both are cached', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main' };
+    let receivedResolvedSessionId: string | undefined;
+    act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        receivedResolvedSessionId = chrome.resolvedSessionId;
+        return <textarea aria-label="Companion" />;
+      }}</SessionTaskLayout>,
+    ));
+    expect(state.gateCalls).toEqual([{ deviceId: 'new-mini', sessionId: 'new-main' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(receivedResolvedSessionId).toBe('new-main');
+    expect(state.setParams).toHaveBeenCalledWith({
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      sessionId: 'new-main',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    });
+  });
+
+  it('resolves the canonical session id from the companion resource before mounting the gate when cache only has the new home device', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main', resourceKind: 'bot', resourceId: 'bot-1' };
+    let receivedResolvedSessionId: string | undefined;
+    act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        receivedResolvedSessionId = chrome.resolvedSessionId;
+        return <textarea aria-label="Companion" />;
+      }}</SessionTaskLayout>,
+    ));
+    expect(state.gateCalls).toEqual([]);
+    expect(state.resolverCalls).toHaveLength(1);
+    expect(state.resolverCalls[0]).toMatchObject({
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      botId: 'bot-1',
+      routeSessionId: 'old-main',
+    });
+    expect(state.setParams).not.toHaveBeenCalled();
+
+    act(() => state.resolverCalls[0]!.onResolved('new-main'));
+    expect(state.gateCalls).toEqual([{ deviceId: 'new-mini', sessionId: 'new-main' }]);
+    expect(receivedResolvedSessionId).toBe('new-main');
+    expect(state.setParams).toHaveBeenCalledWith({
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      sessionId: 'new-main',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    });
+  });
+
+  it('does not revert a live canonical redirect back to a stale cached session id on the same home device', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'stale-chat-v1' };
+    state.route = {
+      deviceId: 'new-mini',
+      sessionId: 'live-chat-v2',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    };
+    let receivedResolvedSessionId: string | undefined;
+    act(() => root.render(
+      <SessionTaskLayout>{(chrome) => {
+        receivedResolvedSessionId = chrome.resolvedSessionId;
+        return <textarea aria-label="LiveCompanion" />;
+      }}</SessionTaskLayout>,
+    ));
+    expect(state.gateCalls).toEqual([{ deviceId: 'new-mini', sessionId: 'live-chat-v2' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(receivedResolvedSessionId).toBeUndefined();
+    expect(state.setParams).not.toHaveBeenCalled();
   });
 });

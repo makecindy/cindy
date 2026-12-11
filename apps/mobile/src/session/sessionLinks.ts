@@ -103,6 +103,7 @@ export function resolveSessionLinkDeviceId({
   deviceIdSource,
   resourceKind,
   companionHomeDeviceId,
+  isCompanionThread,
 }: {
   listedDeviceId?: string | null;
   listedPhysicalDeviceId?: string | null;
@@ -111,8 +112,15 @@ export function resolveSessionLinkDeviceId({
   deviceIdSource?: string | null;
   resourceKind?: string | null;
   companionHomeDeviceId?: string | null;
+  isCompanionThread?: boolean;
 }): string | null {
   if (linkedDeviceId && (deviceIdSource === 'mcp-app' || isSharedTaskPeer(linkedDeviceId))) return linkedDeviceId;
+  if (isCompanionThread) {
+    if (linkedDeviceId && (!listedPhysicalDeviceId || listedPhysicalDeviceId !== linkedDeviceId)) {
+      return linkedDeviceId;
+    }
+    return listedDeviceId || linkedDeviceId || currentDeviceId || null;
+  }
   if (companionHomeDeviceId) return companionHomeDeviceId;
   if (
     resourceKind === 'bot'

@@ -8,12 +8,45 @@ import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/dev
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 
 const TEAMMATES_COLLECTION_ID = 'teammates';
+const MAX_REMEMBERED_COMPANION_SESSIONS = 32;
+
+const rememberedCompanionSessions = new Map<string, ResolvedCompanionHomeTarget>();
 
 export interface ResolvedCompanionHomeTarget {
   deviceId: string;
   deviceName?: string;
   botId: string;
   sessionId?: string;
+}
+
+function rememberedSessionKey(accountId: string, accountGeneration: number, sessionId: string): string {
+  return JSON.stringify([accountId, accountGeneration, sessionId]);
+}
+
+export function rememberResolvedCompanionSession(
+  sessionId: string,
+  target: Omit<ResolvedCompanionHomeTarget, 'sessionId'>,
+): void {
+  if (!sessionId || !target.deviceId || !target.botId) return;
+  const owner = getMobileAuthOwner();
+  if (!owner.accountId || owner.switching) return;
+  const key = rememberedSessionKey(owner.accountId, owner.generation, sessionId);
+  rememberedCompanionSessions.delete(key);
+  rememberedCompanionSessions.set(key, {
+    deviceId: target.deviceId,
+    botId: target.botId,
+    sessionId,
+    ...(target.deviceName ? { deviceName: target.deviceName } : {}),
+  });
+  while (rememberedCompanionSessions.size > MAX_REMEMBERED_COMPANION_SESSIONS) {
+    const oldest = rememberedCompanionSessions.keys().next().value;
+    if (oldest === undefined) break;
+    rememberedCompanionSessions.delete(oldest);
+  }
+}
+
+export function clearRememberedCompanionSessions(): void {
+  rememberedCompanionSessions.clear();
 }
 
 export function companionRowConversationSessionId(row: HostedRemoteCollectionItem): string | null {
@@ -169,7 +202,7 @@ export function readCachedCompanionHomeTarget(
   const teammateRows = memoryRows.length
     ? [...memoryRows, ...diskRows.filter((row) => !memoryRows.some((cached) => cached.key === row.key))]
     : diskRows;
-  return resolveCompanionHomeTarget({
+  const resolved = resolveCompanionHomeTarget({
     sessionId,
     routeBotId,
     cloudSupported: cloud?.supported === true,
@@ -178,4 +211,27 @@ export function readCachedCompanionHomeTarget(
     isDeviceOnline,
     isDeviceRevoked: (deviceId) => revokedDevicesStore.has(deviceId),
   });
+  if (resolved?.sessionId || !sessionId) return resolved;
+  const remembered = rememberedCompanionSessions.get(
+    rememberedSessionKey(owner.accountId, owner.generation, sessionId),
+  );
+  if (!remembered || revokedDevicesStore.has(remembered.deviceId)) return resolved;
+  if (resolved) {
+    if (resolved.botId === remembered.botId && resolved.deviceId === remembered.deviceId) {
+      return {
+        ...resolved,
+        sessionId: remembered.sessionId,
+        ...(resolved.deviceName ? {} : remembered.deviceName ? { deviceName: remembered.deviceName } : {}),
+      };
+    }
+    return resolved;
+  }
+  const cloudActor = cloud?.supported === true
+    ? cloud.actors.find((candidate) => candidate.kind === 'bot' && candidate.externalId === remembered.botId && !!candidate.homeDeviceId)
+    : undefined;
+  if (cloudActor?.homeDeviceId && cloudActor.homeDeviceId !== remembered.deviceId) {
+    if (revokedDevicesStore.has(cloudActor.homeDeviceId)) return null;
+    return { deviceId: cloudActor.homeDeviceId, botId: remembered.botId };
+  }
+  return remembered;
 }

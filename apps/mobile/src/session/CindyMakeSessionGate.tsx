@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Redirect, useIsFocused } from 'expo-router';
+import { Redirect, useIsFocused, useRouter } from 'expo-router';
 import { AppState } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -7,8 +7,10 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { getRemoteResource } from '@/device-link/remoteResources';
 import { retryRemoteSyncRead } from '@/device-link/remoteSyncTask';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
+import { rememberResolvedCompanionSession } from './companionHomeResolution';
 import { remoteSessionStore } from './remoteSessionStore';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { useNewSessionCreationTask, usePendingHostDialogueCreation } from './newSessionCreation';
@@ -151,4 +153,128 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
     </SessionEntryStatus>;
   }
   return children;
+}
+
+export function CompanionHomeEntryResolver({
+  deviceId,
+  deviceName,
+  botId,
+  routeSessionId,
+  onResolved,
+}: {
+  deviceId: string;
+  deviceName: string;
+  botId: string;
+  routeSessionId: string;
+  onResolved: (sessionId: string) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const { accountGeneration } = useAuth();
+  const authOwner = getMobileAuthOwner();
+  const { openLink, invoke, connectionEpoch, status: relayStatus, getPresenceAvailability } = useDeviceLink();
+  const focused = useIsFocused();
+  const router = useRouter();
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+  const onResolvedRef = useRef(onResolved);
+  onResolvedRef.current = onResolved;
+  const presence = getPresenceAvailability(deviceId);
+  const [attempt, setAttempt] = useState(0);
+  const language = i18n?.language;
+  const key = JSON.stringify([
+    deviceId, botId, routeSessionId, accountGeneration, connectionEpoch, relayStatus, presence, focused, foreground, attempt, language ?? '',
+  ]);
+  const [lookup, setLookup] = useState<Lookup>({ key, status: 'loading' });
+
+  useEffect(() => {
+    if (!focused || !foreground) return;
+    if (!deviceId || !botId) {
+      setLookup({ key, status: 'failed' });
+      return;
+    }
+    const controller = new AbortController();
+    const cancelled = () => controller.signal.aborted || !isMobileAuthOwnerCurrent(authOwner);
+    setLookup({ key, status: 'loading' });
+    const timeout = setTimeout(() => {
+      controller.abort();
+      setLookup({ key, status: 'timedOut' });
+    }, SESSION_ENTRY_LOOKUP_TIMEOUT_MS);
+    if (relayStatus !== 'online' || (presence === false && !isSharedTaskPeer(deviceId))) {
+      return () => {
+        controller.abort();
+        clearTimeout(timeout);
+      };
+    }
+    void retryRemoteSyncRead({ signal: controller.signal, isStale: cancelled }, async () => {
+      await openLink(deviceId);
+      if (cancelled()) return null;
+      return getRemoteResource(
+        invoke,
+        { deviceId, deviceName },
+        { collectionId: 'teammates', id: botId, kind: 'bot' },
+        language,
+      );
+    })
+      .then((resource) => {
+        if (cancelled()) return;
+        const stage = (resource?.blocks?.find(
+          (block) => block.id === 'invitation' && block.primitive === 'status',
+        )?.data as { stage?: string } | undefined)?.stage;
+        if (stage && stage !== 'ready') {
+          router.replace({
+            pathname: '/resources/[collectionId]/[resourceId]',
+            params: { collectionId: 'teammates', resourceId: botId, resourceKind: 'bot', deviceId, deviceName },
+          });
+          return;
+        }
+        const target = resource?.links.find((link) => link.rel === 'conversation')?.target;
+        const canonicalSessionId = target?.kind === 'session' && target.sessionId ? target.sessionId : null;
+        if (!canonicalSessionId) {
+          setLookup({ key, status: 'missing' });
+          return;
+        }
+        rememberResolvedCompanionSession(canonicalSessionId, { deviceId, deviceName, botId });
+        onResolvedRef.current(canonicalSessionId);
+      })
+      .catch((error) => {
+        if (cancelled()) return;
+        const code = (error as { code?: string })?.code;
+        if (code === 'CHANNEL_NOT_ALLOWED' || String(error).includes('[CHANNEL_NOT_ALLOWED]')) {
+          onResolvedRef.current(routeSessionId);
+          return;
+        }
+        const deniedCodes = ['NOT_FOUND', 'FORBIDDEN', 'PERMISSION_DENIED', 'ACCESS_REVOKED', 'DEVICE_REVOKED'];
+        const denied = deniedCodes.includes(code ?? '') || deniedCodes.some((value) => String(error).includes(`[${value}]`));
+        setLookup({ key, status: denied ? 'missing' : 'failed' });
+      })
+      .finally(() => clearTimeout(timeout));
+    return () => {
+      controller.abort();
+      clearTimeout(timeout);
+    };
+  }, [attempt, authOwner, botId, connectionEpoch, deviceId, deviceName, focused, foreground, invoke, key, language, openLink, presence, relayStatus, routeSessionId, router]);
+
+  const status = lookup.key === key ? lookup.status : 'loading';
+  return (
+    <SessionEntryStatus
+      title={t('session.entry.title')}
+      copy={t(`session.entry.${status}`)}
+      loading={status === 'loading'}
+      resetHeader
+    >
+      {status !== 'loading' ? (
+        <MainWindowActionButton
+          action={{
+            label: t('session.entry.retry'),
+            testID: 'session.entryRetry',
+            onPress: () => setAttempt((value) => value + 1),
+          }}
+          numberOfLines={0}
+        />
+      ) : null}
+    </SessionEntryStatus>
+  );
 }

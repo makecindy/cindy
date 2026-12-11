@@ -1,7 +1,7 @@
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
-import { readCachedCompanionHomeTarget } from './companionHomeResolution';
+import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
@@ -3921,13 +3921,21 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
+  getCompanionHomeTarget(
+    sessionId: string,
+    routeBotId?: string | null,
+    collectionOwner?: string,
+  ): ResolvedCompanionHomeTarget | null {
+    const onlineLookup = (id: string) => deviceDirectory?.devices.find((device) => device.deviceId === id)?.online ?? null;
+    return readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner);
+  },
+
   getCompanionHomeDeviceId(
     sessionId: string,
     routeBotId?: string | null,
     collectionOwner?: string,
   ): string | null {
-    const onlineLookup = (id: string) => deviceDirectory?.devices.find((device) => device.deviceId === id)?.online ?? null;
-    return readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner)?.deviceId ?? null;
+    return this.getCompanionHomeTarget(sessionId, routeBotId, collectionOwner)?.deviceId ?? null;
   },
 
   rebindCompanionSessionDevice(deviceId: string, deviceName: string, rawSession: RemoteSession): boolean {
