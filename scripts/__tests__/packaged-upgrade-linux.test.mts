@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -63,9 +63,12 @@ test('linux log yields ordered launch attempts and rejects forced exit, foreign 
   const read = await linuxUpdateLog(file);
   await appendFile(file, failed.join('\n') + '\n');
   assert.deepEqual(linuxOutcome(await read(), 4242), outcome(failed));
+  await writeFile(file, at(0) + 'changed! run\n' + failed.join('\n') + '\n');
+  await assert.rejects(read(), /update log boundary changed/);
   await truncate(file, 4);
   await assert.rejects(read(), /replaced or truncated/);
-  await unlink(file); await writeFile(file, at(0) + 'previous run\n' + failed.join('\n') + '\n');
+  await rename(file, file + '.previous');
+  await writeFile(file, at(0) + 'previous run\n' + failed.join('\n') + '\n');
   await assert.rejects(read(), /replaced or truncated/);
 });
 
