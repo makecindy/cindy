@@ -27393,6 +27393,7 @@
       "notConnected": "Belum tersambung",
       "remove": "Keluarkan dari mode ini",
       "allowCredits": "Lanjutkan dengan credits saat kuota habis",
+      "poolCreditsNote": "Grup akun menggunakan credits sesuai aturan grup. Pengaturan ini tidak dapat diubah secara terpisah di sini.",
       "useSource": "Biarkan mode ini memakai {{name}}",
       "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
       "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",

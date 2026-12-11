@@ -27432,6 +27432,7 @@
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "allowCredits": "Nach Verbrauch des Kontingents mit Credits fortfahren",
+      "poolCreditsNote": "Kontogruppen nutzen credits nach ihren eigenen Regeln. Das lässt sich hier nicht separat einstellen.",
       "useSource": "Diese Route {{name}} verwenden lassen",
       "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
       "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",

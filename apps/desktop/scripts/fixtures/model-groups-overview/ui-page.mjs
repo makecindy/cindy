@@ -19,6 +19,9 @@ export default {
   cases: {
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
+    'credits-enabled-narrow': { about: 'An opted-in account on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 560, height: 1080 } },
+    'credits-pool': { about: 'A local account pool manages whether it uses credits', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsPool: true }, viewport: { width: 1024, height: 1080 } },
+    'credits-pool-narrow': { about: 'A local account pool on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsPool: true }, viewport: { width: 560, height: 1080 } },
     'credits-disabled': { about: 'Exhausted subscription account whose smart routes have not enabled its credits', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true }, viewport: { width: 1024, height: 1080 } },
     'credits-disabled-narrow': { about: 'The full disabled credits balance on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true }, viewport: { width: 560, height: 1080 } },
     'credits-quota-ready': { about: 'Credits do not change the map when subscription quota is available', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true, creditsQuotaReady: true }, viewport: { width: 1024, height: 1080 } },
@@ -68,7 +71,7 @@ export default {
           ? await ui.t('modelGroups.overview.balance.creditsDisabled', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31) })
           : await ui.t('modelGroups.overview.balance.creditsLeft', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31) });
         assert.equal(await left.textContent(), balanceText);
-        if (ui.role !== 'before' || ui.case !== 'credits-disabled-narrow') assert.ok(await left.evaluate(el => {
+        if (ui.role !== 'before' || !ui.case.endsWith('-narrow')) assert.ok(await left.evaluate(el => {
           const bounds = el.closest('button').getBoundingClientRect();
           const range = document.createRange();
           range.selectNodeContents(el);
@@ -77,23 +80,33 @@ export default {
         }), 'the entire balance must fit inside the account node');
         assert.doesNotMatch(await spent.getAttribute('aria-label'), /\d{2}:\d{2}/);
         assert.equal(await spent.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '1');
-        if (disabled && ui.case === 'credits-disabled-narrow') {
+        const ordinary = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'daily@example.com' });
+        const ordinaryLeft = ordinary.locator('[data-model-group-node-left]');
+        await ordinaryLeft.waitFor();
+        assert.equal(await ordinaryLeft.textContent(), '70%');
+        assert.equal(await ordinaryLeft.evaluate(el => getComputedStyle(el.parentElement).flexDirection), 'row');
+        if (ui.role !== 'before') {
           const email = spent.getByText('week@example.com', { exact: true });
-          assert.deepEqual(await email.evaluate(el => {
+          const nameLayout = await email.evaluate(el => {
             const { textOverflow, whiteSpace } = getComputedStyle(el);
-            return { textOverflow, whiteSpace, isTruncated: el.scrollWidth > el.clientWidth };
-          }), { textOverflow: 'ellipsis', whiteSpace: 'nowrap', isTruncated: true });
+            return { textOverflow, whiteSpace, bottom: el.getBoundingClientRect().bottom, left: el.getBoundingClientRect().left };
+          });
+          const balanceLayout = await left.evaluate(el => ({ top: el.getBoundingClientRect().top, left: el.getBoundingClientRect().left }));
+          assert.equal(nameLayout.textOverflow, 'ellipsis');
+          assert.equal(nameLayout.whiteSpace, 'nowrap');
+          assert.ok(balanceLayout.top >= nameLayout.bottom, 'Credits must be below the account name');
+          assert.equal(balanceLayout.left, nameLayout.left);
         }
         await ui.capture('subscription-map');
         await spent.hover();
         const tooltip = page.locator('[data-smart-routing-quota-tooltip]:visible');
         await tooltip.getByTestId('quota-hover-card').first().waitFor();
         if (ui.role !== 'before') {
-          const hintText = await ui.t('modelGroups.overview.balance.creditsDisabledHint');
-          const hint = tooltip.getByText(hintText, { exact: true });
-          if (disabled) {
-            const card = tooltip.getByTestId('quota-hover-card').first();
-            const note = card.getByText(hintText, { exact: true });
+          const disabledText = await ui.t('modelGroups.overview.balance.creditsDisabledHint');
+          const poolText = await ui.t('modelGroups.settings.poolCreditsNote');
+          const card = tooltip.getByTestId('quota-hover-card').first();
+          if (disabled || ui.data.creditsPool) {
+            const note = card.getByText(disabled ? disabledText : poolText, { exact: true });
             await note.waitFor();
             const balance = await ui.t('todaySpend.codex.creditsLine', {
               credits: new Intl.NumberFormat(ui.locale, { maximumFractionDigits: 2 }).format(33804.31),
@@ -103,18 +116,23 @@ export default {
               above: el.previousElementSibling?.getBoundingClientRect().bottom <= el.getBoundingClientRect().top,
             }));
             assert.deepEqual(previousLine, { text: balance, above: true });
-          } else {
-            assert.equal(await hint.count(), 0);
           }
+          if (!disabled) assert.equal(await card.getByText(disabledText, { exact: true }).count(), 0);
+          if (!ui.data.creditsPool) assert.equal(await card.getByText(poolText, { exact: true }).count(), 0);
         }
         await ui.capture('subscription-tip');
-        if (ui.data.creditsDisabled) return;
         await page.mouse.move(4, 4);
         await page.locator('[data-model-group-node="route:auto:openai"]').click();
         const row = page.locator('[data-source-route-member="0"]');
         await row.getByRole('switch').waitFor();
-        assert.equal(await row.getByText(/\d{2}:\d{2}/).count(), 0);
-        assert.equal(await row.locator(':scope > span').first().evaluate(el => getComputedStyle(el).opacity), '1');
+        if (ui.role !== 'before' && ui.data.creditsPool) {
+          await row.getByText(await ui.t('modelGroups.settings.poolCreditsNote'), { exact: true }).waitFor();
+          assert.equal(await row.getByRole('checkbox').count(), 0);
+        } else if (!ui.data.creditsPool) {
+          assert.equal(await row.getByText(/\d{2}:\d{2}/).count(), 0);
+          const checkbox = row.getByRole('checkbox', { name: await ui.t('modelGroups.settings.allowCredits') });
+          assert.equal(await checkbox.isChecked(), !ui.data.creditsDisabled);
+        }
         await ui.capture('subscription-detail');
         return;
       }

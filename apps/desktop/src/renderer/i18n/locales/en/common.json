@@ -27430,6 +27430,7 @@
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "allowCredits": "Continue with credits when quota runs out",
+      "poolCreditsNote": "Account groups use credits according to their own rules. You can’t configure this here.",
       "useSource": "Let this route use {{name}}",
       "sourceOffHint": "When turned off, new sessions stop using it. Sessions already using it aren’t interrupted and switch to another source automatically from their next message.",
       "sourceOffHintNoAlternative": "No other source can take over right now. When turned off, sessions using it keep using it for now and switch away automatically once another source is available; new sessions use the model you originally chose.",

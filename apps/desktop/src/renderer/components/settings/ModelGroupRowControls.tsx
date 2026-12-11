@@ -61,6 +61,11 @@ export function SourceCreditsControl({ status, checked, onChange }: {
   );
 }
 
+export function SourcePoolCreditsNote() {
+  const { t } = useTranslation();
+  return <span className="block text-[var(--text-secondary)]">{t('modelGroups.settings.poolCreditsNote')}</span>;
+}
+
 export type RouteKind = 'model' | 'provider';
 
 export function RouteTypeSection({

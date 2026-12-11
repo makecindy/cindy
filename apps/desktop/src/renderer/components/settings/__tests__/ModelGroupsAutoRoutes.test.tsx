@@ -901,6 +901,23 @@ it('marks a removed local provider and named account once their catalogs are kno
   expect(row(2).textContent).not.toContain('modelGroups.settings.notConnected');
 });
 
+it.each([true, false])('shows the pool credits note only while an account has credits (%s)', hasCredits => {
+  const source = { providerId: 'pool' };
+  const options: SourceOption[] = [{
+    key: modelGroupSourceKey(source), ...source, label: 'Pool', usable: true,
+    pool: { providerId: 'pool', kind: 'openai', configured: true, strategy: 'order', accounts: [
+      { id: 'sub', status: 'limited', weight: 1, limit: 1, paused: false, running: 0, directory: '',
+        usage: { codex: { buckets: {}, credits: { hasCredits, unlimited: false, balance: hasCredits ? '10' : '0' } } } },
+      { id: 'other', status: 'ready', weight: 1, limit: 1, paused: false, running: 0, directory: '' },
+    ] },
+  }];
+  render(<SourceRouteDetail config={{ routes: [] }}
+    route={{ id: 'auto:pool', name: 'Pool', strategy: 'order', sources: [source] }}
+    options={options} save={async () => true} onBack={() => {}} />);
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(Boolean(screen.queryByText('modelGroups.settings.poolCreditsNote'))).toBe(hasCredits);
+});
+
 it('shows the quota reset until the subscription recovers', () => {
   const source = { providerId: 'pool', accountId: 'sub' };
   const ready = { providerId: 'other' };

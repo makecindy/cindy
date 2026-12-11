@@ -39,6 +39,12 @@ function runsOnLocalCredits(options: readonly SourceOption[], source: ModelGroup
   return !source.agentDeviceId && !!creditsBackupOf(poolAccountOf(options, source).account);
 }
 
+export function sourceUsesPoolCredits(options: readonly SourceOption[], source: ModelGroupSource): boolean {
+  if (source.agentDeviceId || source.accountId) return false;
+  const accounts = poolAccountOf(options, source).pool?.accounts;
+  return !!accounts && accounts.length > 1 && accounts.some(account => creditsBackupOf(account) !== null);
+}
+
 export function sourceCreditsStatus(
   options: readonly SourceOption[], source: ModelGroupSource, model?: string,
 ): { credits: CreditsBackup; left: number | null; blocked: boolean } | null {

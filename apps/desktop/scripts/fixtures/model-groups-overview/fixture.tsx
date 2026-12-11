@@ -157,7 +157,7 @@ if (page.data.customBilling) billingConfig.routes.unshift({
 const exhaustedProvider = page.data.codex ? 'openai' : 'demo-claude';
 const exhaustedName = page.data.codex ? 'Demo OpenAI' : 'Demo Claude';
 const exhaustedModel = page.data.codex ? 'gpt-6-sol' : 'claude-opus';
-const exhaustedSources = ['spent', 'ready'].map(accountId => ({
+const exhaustedSources = (page.data.creditsPool ? [undefined] : ['spent', 'ready']).map(accountId => ({
   providerId: exhaustedProvider,
   accountId,
   ...(accountId === 'spent' && page.data.credits && !page.data.creditsDisabled ? { allowCredits: true as const } : {}),
