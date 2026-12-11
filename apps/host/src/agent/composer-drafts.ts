@@ -33,6 +33,11 @@ export type HostDraftAttachmentDownloader = (
 const listeners = new Set<(event: ComposerDraftChangedEvent) => void>();
 const writes = new Set<Promise<unknown>>();
 let captureWriteAdmission: (() => () => void) | undefined;
+let profileRoot: () => string = getUserDataDir;
+
+export function pinHostComposerDraftProfile(root: string): void {
+  profileRoot = () => root;
+}
 
 export function configureHostComposerDraftWrites(capture: () => () => void): void {
   captureWriteAdmission = capture;
@@ -66,7 +71,7 @@ export function configureHostComposerDraftAttachmentDownloader(
 }
 
 const store = createComposerDraftStore({
-  withMediaLock: createMediaPublicationLock(getUserDataDir).withMediaLock,
+  withMediaLock: createMediaPublicationLock(() => profileRoot()).withMediaLock,
   assertMediaAvailable: url => {
     const ref = hostBlobStore.parseBlobUrl(url);
     if (ref && !hostBlobStore.hasContainedBlobSync(ref.hash, ref.ext)) {
@@ -74,7 +79,7 @@ const store = createComposerDraftStore({
     }
   },
   resolveOwnerScope: activeOwnerScopeKey,
-  resolveProfileRoot: getUserDataDir,
+  resolveProfileRoot: () => profileRoot(),
   resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
   hasDataOwner: hasCommittedOwner,
   isBoundaryPending: isOwnerBoundaryPending,
@@ -208,5 +213,6 @@ export function getHostProtectedDraftMediaUrlsSync(ownerId: string): string[] {
 export function resetHostComposerDraftsCacheForTest(): void {
   store.resetCache();
   captureWriteAdmission = undefined;
+  profileRoot = getUserDataDir;
   attachmentDownloader = null;
 }

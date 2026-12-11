@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import { enrollTokenReporting, reportingWindowId, type TokenEnrollment } from './enrollmentCore.js';
+import { clearTokenGrants, deleteTokenReportingWindow, TOKEN_GRANTS_FILE } from './revocationCore.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { getActiveAuthRealm, getCurrentUserId, isLocalMode } from '../authManager.js';
@@ -27,7 +28,7 @@ import {
 
 const log = createLogger('product-token-usage');
 const day = (time: number) => new Date(time).toISOString().slice(0, 10);
-const file = () => path.join(app.getPath('userData'), 'product-token-grants-v1.json');
+const file = () => path.join(app.getPath('userData'), TOKEN_GRANTS_FILE);
 interface AccountGrant extends Grant {
   startsAt: number;
   choices: Record<string, string[]>;
@@ -53,15 +54,10 @@ export function interruptTokenReporting() {
 }
 export function revokeAllTokenReporting() {
   interruptTokenReporting();
-  if (readAtomicFileSync(file()) !== null) atomicWriteFileSync(file(), '{}');
+  clearTokenGrants(file());
   const snapshot = getCurrentDbClientSnapshot();
   if (snapshot)
-    void snapshot.client
-      .exec('DELETE FROM token_reporting_window WHERE id=1')
-      .then(() =>
-        snapshot.client.exec(`DELETE FROM token_reporting_first_day WHERE generation NOT IN
-        (SELECT generation FROM token_reporting_window)`),
-      )
+    void deleteTokenReportingWindow(snapshot.client)
       .catch(() => log.warn('Local first-day window cleanup deferred'));
 }
 let enrollment:
