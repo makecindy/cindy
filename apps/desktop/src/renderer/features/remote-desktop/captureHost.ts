@@ -441,11 +441,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           moving = next;
           if (current === generation) void applyEncoder?.();
         };
+        const captureFps = Math.max(60, fps);
         const capture = () =>
           navigator.mediaDevices.getDisplayMedia({
             audio: command.settings?.audio === true && !command.nativeAudio,
             video: {
-              frameRate: { ideal: fps, max: fps },
+              frameRate: { ideal: captureFps, max: captureFps },
             },
           });
         let currentSourceId = command.sourceId;

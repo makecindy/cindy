@@ -323,6 +323,20 @@ it.each([
   },
 );
 
+it('captures display video at 60Hz even when sender maxFramerate is 30fps', async () => {
+  const h = setup();
+  h.offer(false, false, false, 'auto', 30);
+  await flush();
+  expect(h.capture).toHaveBeenCalledWith({
+    audio: false,
+    video: { frameRate: { ideal: 60, max: 60 } },
+  });
+  const lastCall = h.peers[0].video.setParameters.mock.calls.at(-1)?.[0] as {
+    encodings: Array<{ maxFramerate?: number }>;
+  };
+  expect(lastCall.encodings[0].maxFramerate).toBe(30);
+});
+
 it.each([
   ['auto', 1.5],
   ['saver', 2],
