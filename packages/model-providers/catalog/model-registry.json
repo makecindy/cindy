@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-10T21:42:41.000Z",
+  "updatedAt": "2026-12-11T21:25:00.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -810,6 +810,50 @@
         },
         "claude-code": {
           "contextWindow": 272000
+        }
+      }
+    },
+    {
+      "id": "openai/gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "openai",
+          "modelId": "gpt-6.3-astra",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global",
+          "defaults": {
+            "supportsFastMode": true
+          }
+        }
+      ],
+      "nativeApi": "openai-responses",
+      "modelRef": "openai/gpt-6.3-astra",
+      "perAgent": {
+        "codex": {
+          "contextWindow": 272000,
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ]
+        },
+        "claude-code": {
+          "contextWindow": 272000,
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
         }
       }
     },
@@ -2346,12 +2390,7 @@
           "defaults": {
             "supportsFastMode": false
           },
-          "referencePriceGroup": "global",
-          "forceOverrides": {
-            "supportsImageInput": true
-          },
-          "overrideReason": "DeepSeek documents the legacy deepseek-v4-flash ID as an alias routed to DeepSeek V4.1 Flash, which accepts image input. The Cindy AI Gateway currently reports text-only modalities for this route, so correct that stale capability for the XD route only.",
-          "overrideVerifiedAt": "2026-11-26"
+          "referencePriceGroup": "global"
         }
       ],
       "nativeApi": "openai-completions",
@@ -15279,9 +15318,86 @@
     "version": 1,
     "featuredIds": [
       "qwen38-flash-next",
+      "qwen4-35b-a3b",
       "qwen38-27b"
     ],
     "models": [
+      {
+        "id": "qwen4-35b-a3b",
+        "name": "Qwen4 35B A3B",
+        "aliases": [
+          "qwen",
+          "qwen4",
+          "tongyi",
+          "通义",
+          "通義",
+          "千问",
+          "千問",
+          "moe"
+        ],
+        "variants": [
+          {
+            "libraryName": "qwen4:35b-a3b-nvfp4",
+            "sizeBytes": 35891786424,
+            "minUnifiedMemoryGb": 48,
+            "appleSiliconOnly": true
+          },
+          {
+            "libraryName": "qwen4:35b-a3b-q4_K_M",
+            "sizeBytes": 36981025185,
+            "minUnifiedMemoryGb": 48,
+            "appleSiliconOnly": false
+          }
+        ],
+        "descriptions": {
+          "en": "Native multimodal MoE with 1M context (35B total, 3B active); top independent benchmark pick below 192 GB. Local speed and peak memory still need testing.",
+          "zh-CN": "原生多模态 MoE 与 1M 上下文（总 35B、激活 3B），192 GB 以下独立评测首选；本机速度与峰值内存仍待实测。",
+          "zh-TW": "原生多模態 MoE 與 1M 上下文（總 35B、啟用 3B），192 GB 以下獨立評測首選；本機速度與峰值記憶體仍待實測。",
+          "ja": "ネイティブ 1M コンテキスト対応のマルチモーダル MoE（総 35B・活性 3B）。192 GB 未満の独立評価で最有力ですが、ローカルの速度とピークメモリは要検証です。",
+          "ko": "네이티브 1M 컨텍스트를 지원하는 멀티모달 MoE(총 35B, 활성 3B)로 192 GB 미만 독립 평가 최우선 후보입니다. 로컬 속도와 최대 메모리는 추가 검증이 필요합니다."
+        },
+        "evidence": [
+          {
+            "url": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+            "verifiedAt": "2026-12-04",
+            "status": "measured"
+          },
+          {
+            "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+            "verifiedAt": "2026-12-04",
+            "status": "measured"
+          },
+          {
+            "url": "https://ollama.com/library/qwen4/tags",
+            "verifiedAt": "2026-12-04",
+            "status": "pending"
+          }
+        ],
+        "modelRef": "qwen/qwen4-35b-a3b",
+        "llamacpp": [
+          {
+            "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+            "file": "Qwen4-35B-A3B-Q8_0.gguf",
+            "quantization": "Q8_0",
+            "sizeBytes": 59402710432,
+            "verifiedAt": "2026-12-04"
+          },
+          {
+            "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+            "file": "Qwen4-35B-A3B-Q6_K.gguf",
+            "quantization": "Q6_K",
+            "sizeBytes": 51009596832,
+            "verifiedAt": "2026-12-04"
+          },
+          {
+            "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+            "file": "Qwen4-35B-A3B-Q4_K_M.gguf",
+            "quantization": "Q4_K_M",
+            "sizeBytes": 36007915136,
+            "verifiedAt": "2026-12-04"
+          }
+        ]
+      },
       {
         "id": "qwen38-27b",
         "name": "Qwen3.8 27B",
@@ -15299,7 +15415,7 @@
         "variants": [
           {
             "libraryName": "qwen3.8:27b-mxfp8",
-            "sizeBytes": 31655335990,
+            "sizeBytes": 30372823695,
             "minUnifiedMemoryGb": 64,
             "appleSiliconOnly": true
           },
@@ -15327,12 +15443,12 @@
         "evidence": [
           {
             "url": "https://artificialanalysis.ai/models/qwen3-8-27b",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "measured"
           },
           {
             "url": "https://ollama.com/library/qwen3.8/tags",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "pending"
           }
         ],
@@ -15342,8 +15458,8 @@
             "repo": "ggml-org/Qwen3.8-27B-GGUF",
             "file": "Qwen3.8-27B-Q4_K_M.gguf",
             "quantization": "Q4_K_M",
-            "sizeBytes": 18973870528,
-            "verifiedAt": "2026-09-25"
+            "sizeBytes": 19403678976,
+            "verifiedAt": "2026-12-04"
           }
         ]
       },
@@ -15367,7 +15483,7 @@
           },
           {
             "libraryName": "qwen3.5:4b-q4_K_M",
-            "sizeBytes": 3389983260,
+            "sizeBytes": 3324173757,
             "minUnifiedMemoryGb": 8
           }
         ],
@@ -15381,12 +15497,12 @@
         "evidence": [
           {
             "url": "https://artificialanalysis.ai/models/qwen3-5-4b",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "estimated"
           },
           {
             "url": "https://ollama.com/library/qwen3.5/tags",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "pending"
           }
         ],
@@ -15397,7 +15513,7 @@
             "file": "Qwen_Qwen3.5-4B-Q4_K_M.gguf",
             "quantization": "Q4_K_M",
             "sizeBytes": 3013027808,
-            "verifiedAt": "2026-09-25"
+            "verifiedAt": "2026-12-04"
           }
         ]
       },
@@ -15421,7 +15537,7 @@
           },
           {
             "libraryName": "qwen3.5:9b-q4_K_M",
-            "sizeBytes": 6594474236,
+            "sizeBytes": 6550825373,
             "minUnifiedMemoryGb": 16
           }
         ],
@@ -15435,12 +15551,12 @@
         "evidence": [
           {
             "url": "https://artificialanalysis.ai/models/qwen3-5-9b",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "estimated"
           },
           {
             "url": "https://ollama.com/library/qwen3.5/tags",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "pending"
           }
         ],
@@ -15451,7 +15567,7 @@
             "file": "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
             "quantization": "Q4_K_M",
             "sizeBytes": 6169341984,
-            "verifiedAt": "2026-09-25"
+            "verifiedAt": "2026-12-04"
           }
         ]
       },
@@ -15474,7 +15590,7 @@
           },
           {
             "libraryName": "gemma4:12b-it-q4_K_M",
-            "sizeBytes": 7556507848,
+            "sizeBytes": 8021618699,
             "minUnifiedMemoryGb": 16
           }
         ],
@@ -15488,12 +15604,12 @@
         "evidence": [
           {
             "url": "https://artificialanalysis.ai/models/gemma-4-12b",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "estimated"
           },
           {
             "url": "https://ollama.com/library/gemma4/tags",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "pending"
           }
         ],
@@ -15504,112 +15620,7 @@
             "file": "gemma-4-12B-it-Q4_K_M.gguf",
             "quantization": "Q4_K_M",
             "sizeBytes": 7662533088,
-            "verifiedAt": "2026-09-25"
-          }
-        ]
-      },
-      {
-        "id": "qwen36-35b",
-        "name": "Qwen3.6 35B A3B",
-        "aliases": [
-          "qwen",
-          "qwen3.6",
-          "通义",
-          "通義",
-          "moe"
-        ],
-        "variants": [
-          {
-            "libraryName": "qwen3.6:35b-mlx",
-            "sizeBytes": 23598465441,
-            "minUnifiedMemoryGb": 32,
-            "appleSiliconOnly": true
-          },
-          {
-            "libraryName": "qwen3.6:35b-a3b-q4_K_M",
-            "sizeBytes": 23938333115,
-            "minUnifiedMemoryGb": 32
-          }
-        ],
-        "descriptions": {
-          "en": "Speed candidate; a comparison with Nemotron is pending.",
-          "zh-CN": "速度候选，待与 Nemotron 做同条件比较。",
-          "zh-TW": "速度候選，待與 Nemotron 做相同條件比較。",
-          "ja": "速度重視の候補。Nemotron との同条件比較待ち。",
-          "ko": "속도 후보. Nemotron과 동일 조건 비교가 필요합니다."
-        },
-        "evidence": [
-          {
-            "url": "https://artificialanalysis.ai/models/qwen3-6-35b-a3b",
-            "verifiedAt": "2026-09-24",
-            "status": "measured"
-          },
-          {
-            "url": "https://ollama.com/library/qwen3.6/tags",
-            "verifiedAt": "2026-09-24",
-            "status": "pending"
-          }
-        ],
-        "modelRef": "qwen/qwen36-35b",
-        "llamacpp": [
-          {
-            "repo": "ggml-org/Qwen3.6-35B-A3B-GGUF",
-            "file": "Qwen3.6-35B-A3B-Q4_K_M.gguf",
-            "quantization": "Q4_K_M",
-            "sizeBytes": 20419565568,
-            "verifiedAt": "2026-09-25"
-          }
-        ]
-      },
-      {
-        "id": "nemotron35-30b",
-        "name": "Nemotron 3.5 Lightning 30B",
-        "aliases": [
-          "nemotron",
-          "nvidia",
-          "lightning",
-          "moe"
-        ],
-        "variants": [
-          {
-            "libraryName": "nemotron-3.5-lightning:30b-mlx",
-            "sizeBytes": 22666641292,
-            "minUnifiedMemoryGb": 48,
-            "appleSiliconOnly": true
-          },
-          {
-            "libraryName": "nemotron-3.5-lightning:30b",
-            "sizeBytes": 25430749137,
-            "minUnifiedMemoryGb": 48
-          }
-        ],
-        "descriptions": {
-          "en": "Speed candidate; a comparison with Qwen3.6 is pending.",
-          "zh-CN": "速度候选，待与 Qwen3.6 做同条件比较。",
-          "zh-TW": "速度候選，待與 Qwen3.6 做相同條件比較。",
-          "ja": "速度重視の候補。Qwen3.6 との同条件比較待ち。",
-          "ko": "속도 후보. Qwen3.6과 동일 조건 비교가 필요합니다."
-        },
-        "evidence": [
-          {
-            "url": "https://artificialanalysis.ai/models/nemotron-3-5-lightning",
-            "verifiedAt": "2026-09-24",
-            "status": "measured"
-          },
-          {
-            "url": "https://ollama.com/library/nemotron-3.5-lightning/tags",
-            "verifiedAt": "2026-09-24",
-            "status": "pending"
-          }
-        ],
-        "modelRef": "nvidia/nemotron-3.5-lightning",
-        "llamacpp": [
-          {
-            "repo": "bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
-            "file": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_K_M.gguf",
-            "quantization": "Q4_K_M",
-            "sizeBytes": 25477403616,
-            "verifiedAt": "2026-09-25"
+            "verifiedAt": "2026-12-04"
           }
         ]
       },
@@ -15626,7 +15637,7 @@
         "variants": [
           {
             "libraryName": "qwen3.8-flash-next:125b-mlx",
-            "sizeBytes": 104852025885,
+            "sizeBytes": 104852541577,
             "minUnifiedMemoryGb": 192,
             "appleSiliconOnly": true
           },
@@ -15646,17 +15657,17 @@
         "evidence": [
           {
             "url": "https://artificialanalysis.ai/models/qwen3-8-flash-next",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "measured"
           },
           {
             "url": "https://ollama.com/library/qwen3.8-flash-next/tags",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "pending"
           },
           {
             "url": "https://huggingface.co/rapid-mlx/Qwen3.8-Flash-Next-4bit",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "measured"
           }
         ],
@@ -15667,7 +15678,7 @@
             "file": "Qwen3.8-Flash-Next-Q4_K_M/Qwen3.8-Flash-Next-Q4_K_M-00001-of-00004.gguf",
             "quantization": "Q4_K_M",
             "sizeBytes": 119599030080,
-            "verifiedAt": "2026-09-25"
+            "verifiedAt": "2026-12-04"
           }
         ]
       },
@@ -15705,17 +15716,17 @@
         "evidence": [
           {
             "url": "https://huggingface.co/poolside/Laguna-S-2.1",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "pending"
           },
           {
             "url": "https://ollama.com/library/laguna-s-2.1/tags",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "pending"
           },
           {
             "url": "https://github.com/tanishq-dubey/macos-laguna-s2.1/blob/main/BENCHMARK_RESULTS.md",
-            "verifiedAt": "2026-09-24",
+            "verifiedAt": "2026-12-04",
             "status": "measured"
           }
         ],
@@ -15725,7 +15736,7 @@
             "file": "laguna-s-2.1-Q4_K_M.gguf",
             "quantization": "Q4_K_M",
             "sizeBytes": 96031829760,
-            "verifiedAt": "2026-09-25"
+            "verifiedAt": "2026-12-04"
           }
         ]
       }
@@ -17166,6 +17177,90 @@
               "cacheReadPerMtok": 2,
               "cacheWritePerMtok": 25,
               "maxInputTokens": 272001
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "openai/gpt-6.3-astra",
+      "aliases": [
+        "gpt-6.3-astra"
+      ],
+      "defaults": {
+        "name": "GPT-6.3 Astra",
+        "group": "gpt",
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "supportsImageInput": true,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 8,
+              "outputPerMtok": 40,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.4,
+              "cacheWritePerMtok": 10,
+              "maxInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "fast",
+              "inputPerMtok": 16,
+              "outputPerMtok": 80,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.8,
+              "cacheWritePerMtok": 20,
+              "maxInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 4,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.2,
+              "cacheWritePerMtok": 5,
+              "maxInputTokens": 272001,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              }
             }
           ]
         }
