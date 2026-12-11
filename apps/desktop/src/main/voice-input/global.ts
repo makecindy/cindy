@@ -193,7 +193,12 @@ const windowsFunctionKeyShortcutListener = new WindowsFunctionKeyShortcutListene
 const WAYLAND_PORTAL_MAX_HOLD_MS = 120_000;
 const waylandPortalHoldController = new ShortcutHoldPhaseController({
   maxHoldMs: WAYLAND_PORTAL_MAX_HOLD_MS,
-  onTrigger: (phase) => handleNativeGlobalShortcutPhase(phase, 'shortcut'),
+  onTrigger: (phase) => {
+    if (phase === 'end') {
+      waylandGlobalShortcutsService.clearActiveShortcuts();
+    }
+    handleNativeGlobalShortcutPhase(phase, 'shortcut');
+  },
 });
 let disposeWaylandPortalShortcut: (() => void) | null = null;
 
@@ -229,6 +234,7 @@ function scheduleHyprlandClipboardRestore(
 export function releaseActiveGlobalVoiceInputShortcut(): void {
   macModifierShortcutListener.releaseActiveTrigger();
   windowsFunctionKeyShortcutListener.releaseActiveTrigger();
+  waylandGlobalShortcutsService.clearActiveShortcuts();
   waylandPortalHoldController.releaseIfPressed();
 }
 
@@ -874,11 +880,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     disposeWaylandPortalShortcut?.();
     disposeWaylandPortalShortcut = waylandGlobalShortcutsService.registerShortcutHandler('voice-input', {
       onActivated: () => {
-        if (waylandPortalHoldController.isPressed()) {
-          log.warn('Wayland GlobalShortcuts Activated arrived while already pressed; releasing stale hold');
-          waylandPortalHoldController.releaseIfPressed();
-          return;
-        }
+        if (waylandPortalHoldController.isPressed()) return;
         waylandPortalHoldController.setPressed(true);
       },
       onDeactivated: () => waylandPortalHoldController.setPressed(false),

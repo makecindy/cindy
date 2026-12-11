@@ -262,6 +262,9 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.shortcut.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.shortcut.hint',
+    keywordKeys: [
+      'settings.voiceInput.shortcut.waylandPortalHyprlandHint',
+    ],
     descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported, waylandGlobalShortcuts }) => {
       const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
       if (supported) return undefined;

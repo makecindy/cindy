@@ -96,3 +96,138 @@ export function resolveWaylandVoicePreferredTrigger(
   }
   return trigger;
 }
+
+const WAYLAND_MODIFIER_LABELS: Readonly<Record<string, 'Ctrl' | 'Alt' | 'Shift' | 'Meta'>> = {
+  control: 'Ctrl',
+  ctrl: 'Ctrl',
+  primary: 'Ctrl',
+  alt: 'Alt',
+  mod1: 'Alt',
+  shift: 'Shift',
+  super: 'Meta',
+  meta: 'Meta',
+  mod4: 'Meta',
+  logo: 'Meta',
+  win: 'Meta',
+};
+
+const WAYLAND_MODIFIER_ORDER: ReadonlyArray<'Ctrl' | 'Alt' | 'Shift' | 'Meta'> = [
+  'Ctrl',
+  'Alt',
+  'Shift',
+  'Meta',
+];
+
+const WAYLAND_KEYSYM_LABELS: Readonly<Record<string, string>> = {
+  space: 'Space',
+  return: 'Enter',
+  enter: 'Enter',
+  kp_enter: 'Enter',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  del: 'Delete',
+  escape: 'Esc',
+  esc: 'Esc',
+  tab: 'Tab',
+  iso_left_tab: 'Tab',
+  insert: 'Insert',
+  ins: 'Insert',
+  home: 'Home',
+  end: 'End',
+  page_up: 'PageUp',
+  pageup: 'PageUp',
+  prior: 'PageUp',
+  pgup: 'PageUp',
+  page_down: 'PageDown',
+  pagedown: 'PageDown',
+  next: 'PageDown',
+  pgdn: 'PageDown',
+  up: '↑',
+  arrowup: '↑',
+  down: '↓',
+  arrowdown: '↓',
+  left: '←',
+  arrowleft: '←',
+  right: '→',
+  arrowright: '→',
+  minus: '-',
+  equal: '=',
+  plus: '+',
+  bracketleft: '[',
+  bracketright: ']',
+  backslash: '\\',
+  semicolon: ';',
+  apostrophe: "'",
+  grave: '`',
+  comma: ',',
+  period: '.',
+  slash: '/',
+};
+
+const WAYLAND_PUNCTUATION_KEYS = new Set(['-', '=', '[', ']', '\\', ';', "'", '`', ',', '.', '/']);
+
+function formatWaylandTriggerKey(rawKey: string): string | null {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const mapped = WAYLAND_KEYSYM_LABELS[lower];
+  if (mapped) return mapped;
+  const fnMatch = /^f([1-9]|1[0-9]|2[0-4])$/i.exec(trimmed);
+  if (fnMatch) return `F${fnMatch[1]}`;
+  if (/^[a-zA-Z]$/.test(trimmed)) return trimmed.toUpperCase();
+  if (/^[0-9]$/.test(trimmed)) return trimmed;
+  if (WAYLAND_PUNCTUATION_KEYS.has(trimmed)) return trimmed;
+  return null;
+}
+
+function formatNormalizedWaylandCombo(
+  rawModifiers: readonly string[],
+  rawKey: string,
+): string | null {
+  const modifiers = new Set<'Ctrl' | 'Alt' | 'Shift' | 'Meta'>();
+  for (const mod of rawModifiers) {
+    const label = WAYLAND_MODIFIER_LABELS[mod.trim().toLowerCase()];
+    if (!label) return null;
+    modifiers.add(label);
+  }
+  const keyLabel = formatWaylandTriggerKey(rawKey);
+  if (!keyLabel) return null;
+  const parts: string[] = WAYLAND_MODIFIER_ORDER.filter((mod) => modifiers.has(mod));
+  parts.push(keyLabel);
+  return parts.join(' + ');
+}
+
+export function formatWaylandTriggerDescription(
+  raw: string | null | undefined,
+): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const stripped = trimmed.replace(/^press\s+/i, '').trim();
+  if (!stripped) return trimmed;
+
+  const gtkMatch = /^((?:<[^<>\s]+>)+)([^<>\s]+)$/.exec(stripped);
+  if (gtkMatch) {
+    const modBlock = gtkMatch[1]!;
+    const rawKey = gtkMatch[2]!;
+    const rawMods = Array.from(modBlock.matchAll(/<([^<>\s]+)>/g), (match) => match[1]!);
+    return formatNormalizedWaylandCombo(rawMods, rawKey) ?? trimmed;
+  }
+
+  if (stripped.includes('+')) {
+    const tokens = stripped.split('+').map((part) => part.trim());
+    if (tokens.length >= 2 && tokens.every((token) => token.length > 0)) {
+      const rawMods = tokens.slice(0, -1);
+      const rawKey = tokens[tokens.length - 1]!;
+      return formatNormalizedWaylandCombo(rawMods, rawKey) ?? trimmed;
+    }
+    return trimmed;
+  }
+
+  if (!/\s/.test(stripped)) {
+    const standaloneKey = formatWaylandTriggerKey(stripped);
+    if (standaloneKey) return standaloneKey;
+  }
+
+  return trimmed;
+}

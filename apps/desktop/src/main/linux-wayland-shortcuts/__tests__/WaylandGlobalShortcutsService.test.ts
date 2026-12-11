@@ -15,6 +15,7 @@ vi.mock('../../logger.js', () => ({
 
 import {
   DEFAULT_WAYLAND_VOICE_PREFERRED_TRIGGER,
+  formatWaylandTriggerDescription,
   resolveWaylandVoicePreferredTrigger,
   voiceShortcutToXdgPreferredTrigger,
 } from '../../../shared/waylandGlobalShortcuts.js';
@@ -683,5 +684,125 @@ describe('WaylandGlobalShortcutsService', () => {
     expect(env.WAYLAND_DISPLAY).toBe('wayland-0');
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.CINDY_ACCESS_TOKEN).toBeUndefined();
+  });
+
+  it('ignores repeated Activated events until Deactivated and clears pressed state on session-closed, rebind, and system release', async () => {
+    vi.useFakeTimers();
+    try {
+      const first = createFakeChild();
+      const second = createFakeChild();
+      const spawnProcess = vi
+        .fn<(command: string, args: string[]) => ChildProcessWithoutNullStreams>()
+        .mockReturnValueOnce(first.child)
+        .mockReturnValueOnce(second.child);
+      const service = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'GNOME' },
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
+        spawnProcess,
+      });
+      const onActivated = vi.fn();
+      const onDeactivated = vi.fn();
+      const onInterrupted = vi.fn();
+      service.registerShortcutHandler('voice-input', { onActivated, onDeactivated, onInterrupted });
+
+      const p1 = service.start();
+      first.stdout.write(
+        JSON.stringify({
+          type: 'ready',
+          available: true,
+          version: 2,
+          shortcuts: [{ id: 'voice-input', description: 'Voice Input', triggerDescription: 'Press <Control><Alt>space' }],
+        }) + '\n',
+      );
+      await expect(p1).resolves.toBe(true);
+
+      for (let i = 0; i < 15; i += 1) {
+        first.stdout.write(
+          JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 1000 + i * 30 }) + '\n',
+        );
+      }
+      expect(onActivated).toHaveBeenCalledTimes(1);
+      expect(onActivated).toHaveBeenCalledWith(1000);
+      expect(onDeactivated).not.toHaveBeenCalled();
+
+      first.stdout.write(JSON.stringify({ type: 'deactivated', id: 'voice-input', timestamp: 2500 }) + '\n');
+      first.stdout.write(JSON.stringify({ type: 'deactivated', id: 'voice-input', timestamp: 2550 }) + '\n');
+      expect(onDeactivated).toHaveBeenCalledTimes(1);
+      expect(onDeactivated).toHaveBeenCalledWith(2500);
+
+      onActivated.mockClear();
+      onDeactivated.mockClear();
+      onInterrupted.mockClear();
+
+      first.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 3000 }) + '\n');
+      expect(onActivated).toHaveBeenCalledTimes(1);
+      first.stdout.write(JSON.stringify({ type: 'status', available: false, reason: 'session-closed' }) + '\n');
+      first.raw.exitCode = 0;
+      first.raw.emit('exit', 0, null);
+      expect(onInterrupted).toHaveBeenCalledTimes(1);
+      expect(onInterrupted).toHaveBeenCalledWith('session-closed');
+
+      await vi.advanceTimersByTimeAsync(1_600);
+      second.stdout.write(
+        JSON.stringify({
+          type: 'ready',
+          available: true,
+          version: 2,
+          shortcuts: [{ id: 'voice-input', description: 'Voice Input', triggerDescription: 'Press <Control><Alt>space' }],
+        }) + '\n',
+      );
+      second.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 5000 }) + '\n');
+      expect(onActivated).toHaveBeenCalledTimes(2);
+      expect(onActivated).toHaveBeenLastCalledWith(5000);
+
+      const bindPromise = service.configureShortcuts([
+        { id: 'voice-input', description: 'Voice Input', preferredTrigger: 'CTRL+ALT+space' },
+      ]);
+      await Promise.resolve();
+      expect(onInterrupted).toHaveBeenCalledTimes(2);
+      expect(onInterrupted).toHaveBeenLastCalledWith('rebind');
+      const req = JSON.parse(second.written[0]);
+      second.stdout.write(
+        JSON.stringify({
+          id: req.id,
+          ok: true,
+          shortcuts: [{ id: 'voice-input', description: 'Voice Input', triggerDescription: 'Press <Control><Alt>space' }],
+        }) + '\n',
+      );
+      await expect(bindPromise).resolves.toMatchObject({ ok: true });
+
+      second.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 6000 }) + '\n');
+      expect(onActivated).toHaveBeenCalledTimes(3);
+      service.clearActiveShortcuts();
+      second.stdout.write(JSON.stringify({ type: 'deactivated', id: 'voice-input', timestamp: 6100 }) + '\n');
+      expect(onDeactivated).not.toHaveBeenCalled();
+      second.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 6200 }) + '\n');
+      expect(onActivated).toHaveBeenCalledTimes(4);
+      second.stdout.write(JSON.stringify({ type: 'deactivated', id: 'voice-input', timestamp: 6800 }) + '\n');
+      expect(onDeactivated).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('formats GNOME, KDE, and XDG trigger descriptions consistently while preserving unrecognized formats', () => {
+    expect(formatWaylandTriggerDescription('Press <Control><Alt>space')).toBe('Ctrl + Alt + Space');
+    expect(formatWaylandTriggerDescription('<Control><Shift>v')).toBe('Ctrl + Shift + V');
+    expect(formatWaylandTriggerDescription('Press <Primary><Alt>Return')).toBe('Ctrl + Alt + Enter');
+    expect(formatWaylandTriggerDescription('Press <Super>space')).toBe('Meta + Space');
+    expect(formatWaylandTriggerDescription('Press <Mod1><Mod4>Up')).toBe('Alt + Meta + ↑');
+    expect(formatWaylandTriggerDescription('Press F16')).toBe('F16');
+    expect(formatWaylandTriggerDescription('Ctrl+Alt+Space')).toBe('Ctrl + Alt + Space');
+    expect(formatWaylandTriggerDescription('CTRL+ALT+space')).toBe('Ctrl + Alt + Space');
+    expect(formatWaylandTriggerDescription('Meta+V')).toBe('Meta + V');
+    expect(formatWaylandTriggerDescription('Press <UnknownMod>space')).toBe('Press <UnknownMod>space');
+    expect(formatWaylandTriggerDescription('Press <Control>XF86AudioMicMute')).toBe(
+      'Press <Control>XF86AudioMicMute',
+    );
+    expect(formatWaylandTriggerDescription('Custom three-finger gesture')).toBe('Custom three-finger gesture');
+    expect(formatWaylandTriggerDescription('')).toBe('');
+    expect(formatWaylandTriggerDescription(undefined)).toBe('');
   });
 });
