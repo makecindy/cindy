@@ -540,6 +540,41 @@ describe('RoutedDeviceLinkClient', () => {
     h.client.stop();
   });
 
+  it('forwards Orca member writes to peers that omit orca-member-write-v1 from link-accept capabilities', async () => {
+    const h = await onlineSelfHosted();
+    const peer = 'same-account-device';
+    const socket = h.socketTo(RELAY);
+    const opening = h.client.openLink(peer, { controllerName: 'Test', protocolVersion: 1, appVersion: '1' });
+    await h.tick();
+    const request = socket.sent.filter(frame => frame.kind === 'link-open').at(-1)!;
+    socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: peer,
+      payload: { appVersion: '0.1.173', allowlistHash: 'hash', capabilities: ['history-view-v1', 'github-read-v1'] } });
+    await opening;
+
+    const memberWrites = [
+      { channel: 'maker:worker:switch-focus', args: [{ leadSessionId: 'lead-1', workerIdOrLabel: 'w-1' }] },
+      { channel: 'maker:worker:update', args: [{ leadSessionId: 'lead-1', workerId: 'w-1', label: 'review' }] },
+      { channel: 'maker:mark-orca-role', args: ['s-1', 'worker'] },
+    ];
+    for (const payload of memberWrites) {
+      const pending = h.client.invoke(peer, payload);
+      await h.tick();
+      const invoke = socket.sent.filter(frame => frame.kind === 'invoke').at(-1)!;
+      expect(invoke.payload).toMatchObject(payload);
+      socket.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: invoke.id, src: peer,
+        payload: { ok: true, result: { ok: true, channel: payload.channel } } });
+      expect(await pending).toMatchObject({ ok: true, result: { ok: true, channel: payload.channel } });
+    }
+
+    const rejected = h.client.invoke(peer, { channel: 'maker:worker:update', args: [{ leadSessionId: 'lead-1', workerId: 'w-1', label: 'old' }] });
+    await h.tick();
+    const rejectedInvoke = socket.sent.filter(frame => frame.kind === 'invoke').at(-1)!;
+    socket.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: rejectedInvoke.id, src: peer,
+      payload: { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'maker:worker:update' not allowed remotely" } } });
+    expect(await rejected).toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    h.client.stop();
+  });
+
   it('never lets a same-account peer reach this device through the official connection', async () => {
     const h = await onlineSelfHosted();
     const frames: Envelope[] = [];

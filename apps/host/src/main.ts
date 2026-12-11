@@ -5101,10 +5101,13 @@ function startDeviceLink(): void {
         };
       },
       getRegisteredWorktree: (sessionId) => getForSession(sessionId),
-      bindWorktreeToSession: async (sessionId, meta) => {
+      bindWorktreeToSession: async (sessionId, meta, assertCurrent) => {
         await withSessionRouteLock(sessionId, async () => {
-          await getDbClient()
-            .drizzle.update(sessionTable)
+          assertCurrent?.();
+          const client = getDbClient();
+          if (assertCurrent && !client.drizzleWithPreSend) throwIpcError('PRECONDITION_FAILED', 'Guarded worktree binding is unavailable');
+          const db = assertCurrent ? client.drizzleWithPreSend!(assertCurrent) : client.drizzle;
+          await db.update(sessionTable)
             .set({ workingDir: meta.path, worktreePath: meta.path, updatedAt: Date.now() })
             .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.status, 'active')))
             .run();
@@ -5116,10 +5119,11 @@ function startDeviceLink(): void {
       setProvisioningLock: (sessionId, locked) => {
         inputQueue.setWorktreeProvisioningLock(sessionId, locked);
       },
-      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected }) => {
+      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected, assertWriteAllowed: assertLease }) => {
         const owner = getCurrentDbClientSnapshot();
         const holdGen = inputQueue.profileHoldGeneration();
         const assertWriteAllowed = () => {
+          assertLease?.();
           if (!owner || getCurrentDbClientSnapshot() !== owner || isAppSessionBoundaryPending()) {
             throwIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
           }
@@ -5158,8 +5162,9 @@ function startDeviceLink(): void {
           },
         );
       },
-      discardOrphanWorktree: async (sessionId, worktreePath) => {
+      discardOrphanWorktree: async (sessionId, worktreePath, assertLease) => {
         await worktree.discardPrecreatedWorktree(sessionId, worktreePath, {
+          assertWriteAllowed: assertLease,
           canRemove: async () => !inputQueue.profileHoldReason(),
         });
       },
