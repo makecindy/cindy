@@ -3354,7 +3354,7 @@ describe('task snooze persistence', () => {
       projectScheduledPreferences: projection.projectScheduledPreferences,
       runtimePluginsSelected: () => false,
       projectModelGroupBinding: (_id, current) =>
-        projectModelGroupSessionBinding({ binding: bindingEntry, config, current }) ?? undefined,
+        projectModelGroupSessionBinding({ binding: bindingEntry, config, current, readTaskAccount: () => undefined }) ?? undefined,
     });
     setSessionRuntimeProjector(projector);
     try {

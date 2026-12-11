@@ -42,7 +42,7 @@ export interface ModelGroupHandlersPorts {
   isDeviceLink(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount(sessionId: string, providerId: string): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
@@ -281,7 +281,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
-        readTaskAccount: (providerId) => ports.readTaskAccount?.(sessionId, providerId),
+        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
         pending,
       });
     },

@@ -51,6 +51,30 @@ describe('provider tasks in use', () => {
     expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, { ...intent, model: session.model })).toBeUndefined();
   });
 
+  it('resolves the next turn against the destination catalogue in a projected cross-device switch', () => {
+    const model = 'gpt-5.5';
+    const namedProvider = (name: string, displayName: string) => provider('openai', { name, models: {
+      codex: [{ id: model, name: displayName, mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: null }],
+    } });
+    const local = namedProvider('Local OpenAI', 'Local model');
+    const remote = namedProvider('Remote OpenAI', 'Remote model');
+    const index = {
+      ...localProviderTaskIndex([local], providerTaskKey(null, local.id), 'self'),
+      remote: new Map([['remote', { providers: [remote] }]]),
+    };
+    const next = (currentDevice: string | null, agentDeviceId?: string | null, currentModel = model) =>
+      resolveProviderTaskNextTurn(task('device-switch', {
+        agentDeviceId: currentDevice, model: currentModel, runtimePending: { generation: 1, source: 'agent', profile: {
+          agentKind: 'codex', providerId: local.id, model, effort: null, fastMode: false, agentDeviceId,
+        } },
+      }), index, { routes: [] }, null);
+    expect(next(null, 'remote')).toEqual({ kind: 'pendingSwitch', modelName: 'Remote model', source: remote });
+    expect(next(null, 'remote', 'old-model')).toEqual({ kind: 'pendingSwitch', modelName: 'Remote model' });
+    expect(next('remote', null)).toEqual({ kind: 'pendingSwitch', modelName: 'Local model', source: local });
+    expect(next('remote', 'self')).toEqual({ kind: 'pendingSwitch', modelName: 'Local model', source: local });
+    expect(next('remote')).toBeUndefined();
+  });
+
   it('reports a disabled current source without guessing a destination or changing route weights', () => {
     const key = providerTaskKey(null, 'openai');
     const index = localProviderTaskIndex(providers, key, 'self');

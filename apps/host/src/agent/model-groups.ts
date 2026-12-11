@@ -62,6 +62,7 @@ import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-mode
 
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
@@ -254,6 +255,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     isDeviceLink: () => isDeviceLinkInvoke(),
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
+    readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
@@ -317,6 +319,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         binding,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -342,6 +345,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
           model: row.model ?? createOpts?.model ?? null,
           agentDeviceId: row.agentDeviceId ?? null,
         },
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
       let projected = project();

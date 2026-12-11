@@ -414,7 +414,7 @@ export function projectModelGroupSessionBinding(params: {
   config: ModelGroupsConfig;
   current?: ModelGroupSessionTarget | null;
   pending?: PendingModelGroupTarget | null;
-  readTaskAccount?: (providerId: string) => string | undefined;
+  readTaskAccount: (providerId: string) => string | undefined;
   deferredRoute?: ModelGroupSelection;
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
@@ -443,7 +443,7 @@ export function projectModelGroupSessionBinding(params: {
   const recordedAccountId = matchedCurrent && route.parent && isAutoModelGroupId(route.parent.id)
     ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
   const currentAccountId = recordedAccountId && current?.providerId && !current.agentDeviceId
-    ? params.readTaskAccount?.(current.providerId) ?? recordedAccountId
+    ? params.readTaskAccount(current.providerId) ?? recordedAccountId
     : recordedAccountId;
   const currentAccountFields = currentAccountId ? { currentAccountId } : {};
   if (pending) {

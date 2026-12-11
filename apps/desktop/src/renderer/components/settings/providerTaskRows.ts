@@ -170,10 +170,12 @@ export function resolveProviderTaskNextTurn(
 ): ProviderTaskNextTurn | undefined {
   const current = session.runtimeEffective ?? session;
   const currentDeviceId = providerTaskDeviceId(session.agentDeviceId, index);
+  const pendingProfile = session.runtimePending?.source === 'agent' ? session.runtimePending.profile : null;
   const pending = intent?.preparation !== 'failed' && intent
     ? { agentKind: intent.target, model: intent.model, providerId: intent.providerId,
       deviceId: intent.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(intent.agentDeviceId, index) }
-    : session.runtimePending?.source === 'agent' ? { ...session.runtimePending.profile, deviceId: currentDeviceId } : null;
+    : pendingProfile ? { ...pendingProfile,
+      deviceId: pendingProfile.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(pendingProfile.agentDeviceId, index) } : null;
   if (pending && (
     pending.model !== current.model || pending.providerId !== (current.providerId ?? null) ||
     normalizeDbEngineKind(pending.agentKind) !== normalizeDbEngineKind(current.agentKind) || pending.deviceId !== currentDeviceId

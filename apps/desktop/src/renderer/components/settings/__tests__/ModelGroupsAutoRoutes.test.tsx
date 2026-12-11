@@ -1174,6 +1174,7 @@ it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider
     return { providerId: 'openai', configured: true, strategy: 'order', accounts: slots };
   });
   const handlers = createModelGroupHandlers({
+    readTaskAccount: () => undefined,
     isDeviceLink: () => false,
     runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn(), autoModelPriorities: vi.fn() }),
   } as unknown as Parameters<typeof createModelGroupHandlers>[0]);

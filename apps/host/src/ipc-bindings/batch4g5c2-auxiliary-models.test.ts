@@ -33,13 +33,16 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { encodeAuxiliaryRouteRef } from '../../../desktop/src/shared/auxiliaryModelChain.ts';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
-import { updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
 import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
 import { readProviderOrder } from '../../../desktop/src/main/maker-host/provider-order-store.ts';
 import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-access/credentialsStore.ts';
@@ -469,6 +472,35 @@ function subscriptionThenManaged(modelId: string, modelName: string): ProviderVi
     models: { codex: [{ id: modelId, name: modelName, mode: 'chat', contextWindow: 128_000, defaultEffort: null, efforts: [] }] },
   }));
 }
+
+test('Host session reads and binding updates both project the live account for an automatic route', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const model = 'gpt-5.5';
+  const [subscription, managed] = subscriptionThenManaged(model, 'Fixture model');
+  const providers: ProviderView[] = [
+    { ...subscription, logoKind: 'openai' },
+    { ...managed, id: 'openai-api-fixture', logoKind: 'openai', auth: { method: 'apiKey' },
+      routing: { codex: { upstream: 'https://api-fixture.example.invalid', authStrategy: 'none' } } },
+  ];
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const config = await h.groups.handlers.get({ includeSourceRoutes: true });
+  const route = config.routes.find(item => item.parent?.id === 'auto:openai'
+    && item.candidates.some(candidate => candidate.providerId === 'openai' && candidate.model === model));
+  assert.ok(route, 'fixture builds an automatic OpenAI route');
+  const sessionId = 'account-projection';
+  const target = { agentKind: 'codex' as const, providerId: 'openai', model };
+  await getDbClient().drizzle.insert(sessions).values({ id: sessionId, createdAt: 1, updatedAt: 1, ...target }).run();
+  const recorded = 'cindy-abcdef123456-12345678-1234-1234-1234-123456789abc';
+  assert.equal(bindModelGroupSession(sessionId, { type: 'route', id: route.id },
+    modelGroupCandidateKey({ ...target, accountId: recorded })), true);
+  assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, recorded);
+
+  await writeAccountBindings([`task:${sessionId}`], 'openai', 'default');
+  assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, 'default');
+  assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, 'default');
+});
 
 test('Host smart routing uses a local subscription with credits after sources with quota', { timeout: TEST_TIMEOUT_MS }, async t => {
   const providers = subscriptionThenManaged('fixture/first', 'Fixture First');
