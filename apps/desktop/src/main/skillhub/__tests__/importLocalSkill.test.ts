@@ -1,4 +1,4 @@
-import { configureAppDataDir } from '../../userDataPath';
+import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import JSZip from 'jszip';
 
 const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-import-local-skill-test-'));
 configureAppDataDir(path.join(TEST_ROOT, 'userData'));
+configureUserDataDir(path.join(TEST_ROOT, 'userData'));
 
 function removeTestRoot(): void {
   fs.rmSync(TEST_ROOT, {
@@ -204,7 +205,7 @@ description: A demo skill
         vi.mocked(auth.getCurrentUserId).mockReturnValue('user-1');
         vi.mocked(auth.getCurrentDataOwnerId).mockReturnValue('user-1');
       };
-      return { importLocalSkill, registryService, shared, boundary, skillsDir, switchAccount, owner, filePath, restore };
+      return { importLocalSkill, registryService, shared, boundary, fakeHome, skillsDir, switchAccount, owner, filePath, restore };
     }
 
     it('publishes nothing and registers nothing when the account switches while unpacking', async () => {
@@ -242,6 +243,106 @@ description: A demo skill
         expect(t.shared.prepareSharedGlobalSkillLinks).not.toHaveBeenCalled();
       } finally {
         t.restore();
+      }
+    });
+
+    it('preserves a destination that appears after the initial conflict check', async () => {
+      const test = await setupBoundImport('late-destination-skill');
+      const destination = path.join(test.skillsDir, 'late-destination-skill');
+      const writeFile = fs.promises.writeFile;
+      const spy = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file, ...args) => {
+        await writeFile.call(fs.promises, file, ...args);
+        if (String(file).includes('.xdt-importing-late-destination-skill')) fs.mkdirSync(destination, { recursive: true });
+      });
+      try {
+        await expect(test.importLocalSkill({ filePath: test.filePath, force: false, owner: test.owner }))
+          .resolves.toMatchObject({ success: false, errorCode: 'CONFLICT_USER_OWNED' });
+        expect(fs.readdirSync(destination)).toEqual([]);
+        expect(test.registryService.addInstall).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+        test.restore();
+      }
+    });
+
+    it('does not remove a different directory when rolling back after publication', async () => {
+      const test = await setupBoundImport('rollback-destination-skill');
+      const destination = path.join(test.skillsDir, 'rollback-destination-skill');
+      const moved = path.join(test.fakeHome, 'displaced-skill');
+      vi.mocked(test.registryService.addInstall).mockImplementationOnce(async (_name, _path, _entry, options) => {
+        fs.renameSync(destination, moved);
+        fs.mkdirSync(destination);
+        fs.writeFileSync(path.join(destination, 'keep.txt'), 'keep');
+        test.switchAccount();
+        options?.check?.();
+      });
+      try {
+        await expect(test.importLocalSkill({ filePath: test.filePath, owner: test.owner }))
+          .rejects.toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+        expect(fs.readFileSync(path.join(destination, 'keep.txt'), 'utf8')).toBe('keep');
+        expect(fs.existsSync(path.join(moved, 'SKILL.md'))).toBe(true);
+      } finally {
+        test.restore();
+      }
+    });
+
+    it('does not replace a Claude link after the account switches while checking projection preferences', async () => {
+      const test = await setupBoundImport('switch-claude-skill');
+      const { ensureSymlinkToShared } = await import('../installService');
+      const actual = await vi.importActual<typeof import('../installService')>('../installService');
+      const link = path.join(test.fakeHome, '.claude', 'skills', 'switch-claude-skill');
+      const existing = path.join(test.fakeHome, 'existing');
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.mkdirSync(existing);
+      fs.symlinkSync(existing, link, process.platform === 'win32' ? 'junction' : 'dir');
+      vi.mocked(ensureSymlinkToShared).mockImplementationOnce(actual.ensureSymlinkToShared);
+      vi.mocked(test.shared.shouldProjectToClaudeSkills).mockImplementationOnce(async () => {
+        test.switchAccount();
+        return true;
+      });
+      try {
+        await expect(test.importLocalSkill({ filePath: test.filePath, owner: test.owner }))
+          .rejects.toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+        expect(fs.realpathSync(link)).toBe(fs.realpathSync(existing));
+        expect(test.shared.prepareSharedGlobalSkillLinks).not.toHaveBeenCalled();
+      } finally {
+        test.restore();
+      }
+    });
+
+    it('rejects when the real global projection boundary changes while the import is waiting', async () => {
+      const test = await setupBoundImport('switch-global-skill');
+      const actual = await vi.importActual<typeof import('../../authBoundaryQuarantine.js')>('../../authBoundaryQuarantine.js');
+      const reachedProjection = Promise.withResolvers<void>();
+      const releaseOwnerCommit = Promise.withResolvers<void>();
+      await actual.withGhostSkillProjectionOwnerCommit({
+        previousOwnerId: null, nextOwnerId: 'user-1', prepareTransition: async () => {}, commit: () => {},
+      });
+      const holdingBoundary = Promise.withResolvers<void>();
+      const ownerCommit = actual.withGhostSkillProjectionOwnerCommit({
+        previousOwnerId: 'user-1', nextOwnerId: 'user-2',
+        prepareTransition: async () => {
+          holdingBoundary.resolve();
+          await releaseOwnerCommit.promise;
+        },
+        commit: test.switchAccount,
+      });
+      vi.mocked(test.boundary.withSharedGlobalSkillProjectionMutation).mockImplementationOnce((ownerId, mutation) => {
+        const result = actual.withSharedGlobalSkillProjectionMutation(ownerId, mutation);
+        reachedProjection.resolve();
+        return result;
+      });
+      try {
+        await Promise.race([holdingBoundary.promise, ownerCommit]);
+        const importing = test.importLocalSkill({ filePath: test.filePath, owner: test.owner });
+        await Promise.race([reachedProjection.promise, importing]);
+        releaseOwnerCommit.resolve();
+        await expect(importing).rejects.toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+        expect(test.shared.prepareSharedGlobalSkillLinks).not.toHaveBeenCalled();
+      } finally {
+        releaseOwnerCommit.resolve();
+        await ownerCommit;
+        test.restore();
       }
     });
 

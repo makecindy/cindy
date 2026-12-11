@@ -168,6 +168,10 @@ async function movePersistentBackup(tempDir: string, skillName: string, userData
   await moveDir(tempDir, dest);
 }
 
+function directoryIdentity(entry: fs.BigIntStats | undefined): string | undefined {
+  return entry?.isDirectory() && entry.ino ? [entry.dev, entry.ino, entry.birthtimeNs].join(':') : undefined;
+}
+
 interface LoadedPackage {
   metadata: SkillImportMetadata;
   materialize: (stagingDir: string, check?: () => void) => Promise<void>;
@@ -450,24 +454,26 @@ export async function importLocalSkill(
 
   const stagingDir = path.join(path.dirname(finalDir), `.xdt-importing-${name}-${rand()}`);
   let replaceDir: string | null = null;
-  let finalDirCreated = false;
+  let replacementIdentity: string | undefined;
+  let publishedIdentity: string | undefined;
   let releaseShared: SkillMutationRelease | null = null;
 
   const rollback = async () => {
-    if (finalDirCreated) {
-      await fs.promises.rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
+    try {
+      const current = fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false });
+      if (publishedIdentity && directoryIdentity(current) === publishedIdentity && !fs.lstatSync(stagingDir, { throwIfNoEntry: false })) {
+        fs.renameSync(finalDir, stagingDir);
+      }
+      if (replaceDir && replacementIdentity && !fs.lstatSync(finalDir, { throwIfNoEntry: false })
+        && directoryIdentity(fs.lstatSync(replaceDir, { bigint: true, throwIfNoEntry: false })) === replacementIdentity) {
+        fs.renameSync(replaceDir, finalDir);
+      }
+      if (!publishedIdentity || directoryIdentity(fs.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false })) === publishedIdentity) {
+        await fs.promises.rm(stagingDir, { recursive: true, force: true });
+      }
+    } catch (err) {
+      log.error('[importLocal] rollback failed:', err);
     }
-    if (replaceDir) {
-      await fs.promises.rename(replaceDir, finalDir).catch(async (err) => {
-        log.error('[importLocal] restore replaced dir failed:', err);
-        try {
-          await moveDir(replaceDir!, finalDir);
-        } catch (restoreErr) {
-          log.error('[importLocal] EXDEV restore failed:', restoreErr);
-        }
-      });
-    }
-    await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
   };
   let ownerChange: unknown = null;
   const assertOwner = () => {
@@ -501,20 +507,26 @@ export async function importLocalSkill(
       };
     }
 
-    await assertOwnerOrRollback();
     try {
-      if (await pathExists(finalDir)) {
+      const stagingIdentity = directoryIdentity(fs.lstatSync(stagingDir, { bigint: true }));
+      if (!stagingIdentity) throw new Error('Could not identify staged skill directory');
+      const existing = fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false });
+      assertOwner();
+      if (existing) {
+        if (!params.force) {
+          await rollback();
+          return { success: false, errorCode: 'CONFLICT_USER_OWNED', message: `目标位置已存在 ${name}/` };
+        }
+        replacementIdentity = directoryIdentity(existing);
+        if (!replacementIdentity) throw new Error('Could not identify installed skill directory');
         replaceDir = path.join(path.dirname(finalDir), `.xdt-replacing-${name}-${rand()}`);
-        await moveDir(finalDir, replaceDir);
-        await moveDir(stagingDir, finalDir);
-        finalDirCreated = true;
-      } else {
-        await fs.promises.mkdir(path.dirname(finalDir), { recursive: true });
-        await moveDir(stagingDir, finalDir);
-        finalDirCreated = true;
+        fs.renameSync(finalDir, replaceDir);
       }
+      fs.renameSync(stagingDir, finalDir);
+      publishedIdentity = stagingIdentity;
     } catch (err) {
       await rollback();
+      if (ownerChange) throw ownerChange;
       return {
         success: false,
         errorCode: 'WRITE_FAILED',
@@ -563,8 +575,10 @@ export async function importLocalSkill(
     if (!params.installPath && await shouldProjectToClaudeSkills()) {
       const claudeLink = path.join(os.homedir(), '.claude', 'skills', name);
       try {
-        await ensureSymlinkToShared(claudeLink, finalDir);
+        if (owner) await ensureSymlinkToShared(claudeLink, finalDir, assertOwner);
+        else await ensureSymlinkToShared(claudeLink, finalDir);
       } catch (err) {
+        if (ownerChange) throw ownerChange;
         log.warn('[importLocal] claude symlink failed (non-fatal):', claudeLink, err);
       }
     }
@@ -586,10 +600,14 @@ export async function importLocalSkill(
         log.warn('[importLocal] shared global skill link warning:', warning);
       }
     } catch (err) {
-      if (ownerChange) throw ownerChange;
+      if (owner) {
+        assertOwner();
+        throw err;
+      }
       log.warn('[importLocal] prepare shared global skill links failed:', err);
     }
 
+    assertOwner();
     return {
       success: true,
       name,
