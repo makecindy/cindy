@@ -154,16 +154,18 @@ function restoreOwnedFileIfAbsent(dir: string, trustedRoot: string, dirIdentity:
   }
 }
 
-function removeOwnedEntry(dir: string, trustedRoot: string, dirIdentity: string | null, name: string): void {
-  if (dirIdentity === null || physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return;
+function removeOwnedEntry(dir: string, trustedRoot: string, dirIdentity: string | null, name: string): boolean {
+  if (dirIdentity === null || physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return false;
   const file = path.join(dir, name);
   let stat: fs.BigIntStats;
   try {
     stat = fs.lstatSync(file, { bigint: true });
   } catch {
-    return;
+    return false;
   }
-  if (stat.isFile() || stat.isSymbolicLink()) fs.rmSync(file, { force: true });
+  if (!stat.isFile() && !stat.isSymbolicLink()) return false;
+  fs.rmSync(file, { force: true });
+  return true;
 }
 
 export function createCodexAccountAuth(ports: {
@@ -412,30 +414,41 @@ async function loginCodexAccount(
     const trustedRoot = ports.getUserDataDir();
     const homeIdentity = physicalDirectoryIdentity(home, trustedRoot);
     const previousModelCache = identityChanged ? readOwnedRegularFile(home, trustedRoot, homeIdentity, 'models_cache.json') : null;
+    let cacheRemoved = false;
     const published = new Map<string, string | null>();
-    const publish = (file: string, write: (target: string, expected: string | null) => boolean | void) => {
+    const publish = (file: string, source?: string) => {
       const target = path.join(home, file);
       const expected = before.get(file)?.identity ?? null;
-      if (credentialFileIdentity(target) !== expected || write(target, expected) === false) throw new Error('Codex credential file changed before publication');
-      const written = credentialFileIdentity(target);
-      if (written === false) throw new Error('Codex credential publication no longer owns the file');
+      const written = source === undefined ? null : credentialFileIdentity(source);
+      if (written === false || (source !== undefined && written === null) || credentialFileIdentity(target) !== expected) {
+        throw new Error('Codex credential file changed before publication');
+      }
+      if (source !== undefined) fs.renameSync(source, target);
+      else if (expected !== null) fs.rmSync(target);
       published.set(file, written);
+    };
+    const ownsPublication = () => [...published].every(([file, identity]) => credentialFileIdentity(path.join(home, file)) === identity);
+    const restorePublication = () => {
+      let restored = true;
+      for (const [file, identity] of [...published].reverse()) {
+        const previous = before.get(file);
+        if (!previous && identity === null) continue;
+        const target = path.join(home, file);
+        try {
+          if (credentialFileIdentity(target) !== identity) restored = false;
+          else if (previous) {
+            if (!writeCredentialBytes(target, previous.bytes, identity)) restored = false;
+          } else fs.rmSync(target);
+        } catch {
+          restored = false;
+        }
+      }
+      if (cacheRemoved && previousModelCache !== null) restoreOwnedFileIfAbsent(home, trustedRoot, homeIdentity, 'models_cache.json', previousModelCache);
+      return restored;
     };
     const rollbackCredentials = () => {
       try {
-        for (const [file, identity] of published) {
-          if (credentialFileIdentity(path.join(home, file)) !== identity) return false;
-        }
-        for (const [file, identity] of published) {
-          const previous = before.get(file);
-          const target = path.join(home, file);
-          if (!previous) {
-            if (identity === null) continue;
-            if (credentialFileIdentity(target) !== identity) return false;
-            fs.rmSync(target, { force: true });
-          } else if (!writeCredentialBytes(target, previous.bytes, identity)) return false;
-        }
-        if (previousModelCache !== null) restoreOwnedFileIfAbsent(home, trustedRoot, homeIdentity, 'models_cache.json', previousModelCache);
+        if (!ownsPublication() || !restorePublication()) return false;
         if (getActiveAppSession().generation === owner.generation) {
           broadcastCodexAccountAuthStarted(providerId);
           broadcastCodexAccountAuthReady(providerId);
@@ -445,12 +458,22 @@ async function loginCodexAccount(
         return false;
       }
     };
-    if (identityChanged) removeOwnedEntry(home, trustedRoot, homeIdentity, 'models_cache.json');
-    publish('account.json', (target, expected) => writeCredentialBytes(target, Buffer.from(JSON.stringify(identity)), expected));
-    publish('config.toml', (target, expected) => writeCredentialBytes(target, Buffer.from('cli_auth_credentials_store = "file"\n'), expected));
-    publish('auth.json', target => fs.renameSync(path.join(staging, 'auth.json'), target));
-    publish('disconnected', target => fs.rmSync(target, { force: true }));
-    publish('invalidated', target => fs.rmSync(target, { force: true }));
+    const stagedAccount = path.join(staging, 'publish-account.json');
+    const stagedConfig = path.join(staging, 'publish-config.toml');
+    fs.writeFileSync(stagedAccount, JSON.stringify(identity), { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(stagedConfig, 'cli_auth_credentials_store = "file"\n', { flag: 'wx', mode: 0o600 });
+    try {
+      if (identityChanged) cacheRemoved = removeOwnedEntry(home, trustedRoot, homeIdentity, 'models_cache.json');
+      publish('account.json', stagedAccount);
+      publish('config.toml', stagedConfig);
+      publish('auth.json', path.join(staging, 'auth.json'));
+      publish('disconnected');
+      publish('invalidated');
+      if (!ownsPublication()) throw new Error('Codex credential publication no longer owns the files');
+    } catch (error) {
+      if (!restorePublication()) throw new Error('Codex credential publication failed and could not be fully restored', { cause: error });
+      throw error;
+    }
     broadcastCodexAccountAuthReady(providerId);
     accountAuthReadySent = true;
     return { ok: true, firstLogin: previous === null, previousIdentity: previous?.label, identityChanged, rollbackCredentials };

@@ -488,6 +488,33 @@ describe('native Codex account credentials', () => {
     expect(fs.readFileSync(shared, 'utf8')).toBe(state.raw);
     expect(fs.readFileSync(auth, 'utf8')).toBe(state.raw);
   });
+  it.each(['auth.json', 'invalidated'])('restores the previous login before announcing a publication failure at %s', async (failedFile) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const marker = path.join(home, 'disconnected');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(marker, 'previous marker');
+    fs.writeFileSync(cache, '{"models":[]}');
+    const files = ['auth.json', 'account.json', 'config.toml', 'disconnected', 'models_cache.json'];
+    const readAccountFiles = () => files.map(file => fs.readFileSync(path.join(home, file)));
+    const original = readAccountFiles();
+    const announced = vi.fn(readAccountFiles);
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(announced);
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (failedFile === 'auth.json' && target === path.join(home, failedFile)) throw new Error('publication failed');
+      rename(source, target);
+      if (failedFile === 'invalidated' && target === path.join(home, 'auth.json')) {
+        fs.writeFileSync(path.join(home, failedFile), 'independent invalidation');
+      }
+    });
+    state.raw = credential('person-b');
+    await expect(loginCodexAccount('account-a', () => true)).rejects.toThrow(/publication/);
+    expect(readAccountFiles()).toEqual(original);
+    expect(announced).toHaveBeenCalledOnce();
+    expect(announced.mock.results[0]?.value).toEqual(original);
+    if (failedFile === 'invalidated') expect(fs.readFileSync(path.join(home, failedFile), 'utf8')).toBe('independent invalidation');
+  });
   it('keeps a later login of the same account with identical credentials', async () => {
     const stale = await loginCodexAccount('account-a', () => true);
     const latest = await loginCodexAccount('account-a', () => true);
