@@ -146,6 +146,71 @@ describe('gift card amounts written at a longer scale', () => {
 });
 
 describe('GiftCardPurchaseDialog', () => {
+  it('offers WeChat Pay from the catalog and submits its purchase option', async () => {
+    api.getGiftCardPurchasePolicy.mockResolvedValue(policy);
+    const selectedOffer = offer('100').offer;
+    const offers = giftCardOffersOf({ products: [{
+      code: 'gift_card', name: 'Gift card', kind: 'GIFT_CARD', level: null, sortOrder: 3,
+      offers: [{ ...selectedOffer, purchaseOptions: [
+        ...selectedOffer.purchaseOptions,
+        { id: 'listing_wechat_pay', provider: 'wechat_pay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' },
+      ] }],
+    }] });
+    const { onSubmit } = open('小鱼', offers);
+    await screen.findByText(/billing\.giftCardPurchase\.quantityHint/);
+
+    const alipay = button('billing.providers.alipay');
+    const wechatPay = button('billing.providers.wechat_pay');
+    expect(alipay.querySelector('svg')).toBeTruthy();
+    expect(wechatPay.querySelector('svg')).toBeTruthy();
+    fireEvent.click(wechatPay);
+    expect(wechatPay.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(button('billing.giftCardPurchase.pay'));
+
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      offerCode: 'gift_card_100', purchaseOptionId: 'listing_wechat_pay',
+    }), '100');
+  });
+
+  it('preserves the chosen provider when switching face values and falls back when unsupported', async () => {
+    api.getGiftCardPurchasePolicy.mockResolvedValue(policy);
+    const offer100 = offer('100').offer;
+    const offer500 = offer('500').offer;
+    const offer1000 = offer('1000').offer;
+    const offers = giftCardOffersOf({ products: [{
+      code: 'gift_card', name: 'Gift card', kind: 'GIFT_CARD', level: null, sortOrder: 3,
+      offers: [
+        { ...offer100, purchaseOptions: [
+          { id: 'listing_alipay_100', provider: 'alipay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' },
+          { id: 'listing_wechat_100', provider: 'wechat_pay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' },
+        ] },
+        { ...offer500, purchaseOptions: [
+          { id: 'listing_alipay_500', provider: 'alipay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' },
+          { id: 'listing_wechat_500', provider: 'wechat_pay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' },
+        ] },
+        { ...offer1000, purchaseOptions: [
+          { id: 'listing_alipay_1000', provider: 'alipay', capability: 'ONE_TIME_PAYMENT', paymentAction: 'QR_CODE' },
+        ] },
+      ],
+    }] });
+    const { onSubmit } = open('小鱼', offers);
+    await screen.findByText(/billing\.giftCardPurchase\.quantityHint/);
+
+    fireEvent.click(button('billing.providers.wechat_pay'));
+    fireEvent.click(button(/^\D*500(\.00)?$/));
+    expect(button('billing.providers.wechat_pay').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(button('billing.giftCardPurchase.pay'));
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
+      offerCode: 'gift_card_500', purchaseOptionId: 'listing_wechat_500',
+    }), '500');
+
+    fireEvent.click(button(/^\D*1,000(\.00)?$/));
+    fireEvent.click(button('billing.giftCardPurchase.pay'));
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
+      offerCode: 'gift_card_1000', purchaseOptionId: 'listing_alipay_1000',
+    }), '1000');
+  });
+
   it('submits the chosen design, amount, quantity, sender and message', async () => {
     api.getGiftCardPurchasePolicy.mockResolvedValue(policy);
     const { onSubmit } = open();

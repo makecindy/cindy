@@ -24582,7 +24582,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "위챗페이"
     },
     "currentSubscription": {
       "title": "현재 구독",

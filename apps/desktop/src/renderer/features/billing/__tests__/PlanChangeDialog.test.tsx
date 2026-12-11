@@ -47,10 +47,13 @@ function quoteReadyState(overrides: Partial<PlanChangeState> = {}): PlanChangeSt
 }
 
 describe('PlanChangeStatusDialog stale snapshot handling', () => {
-  it('renders a logo QR code with high error correction while awaiting Alipay payment', async () => {
+  it.each([
+    ['Alipay', 'https://u.alipay.cn/fixture'],
+    ['WeChat Pay', 'weixin://wxpay/bizpayurl?pr=fixture'],
+  ])('renders a logo QR code with high error correction while awaiting %s payment', async (_provider, value) => {
     const paymentAction = {
       type: 'QR_CODE' as const,
-      value: 'https://u.alipay.cn/fixture',
+      value,
       expiresAt: '2099-01-01T00:00:00.000Z',
     };
     const quoted = quoteReadyState().planChange!;

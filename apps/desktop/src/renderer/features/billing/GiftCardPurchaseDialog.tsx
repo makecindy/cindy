@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Minus, Plus, X } from 'lucide-react';
+import { CircleDollarSign, CreditCard, Minus, Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { giftCardFaceName } from '@cindy/maker-shared/gift-card';
 
@@ -14,9 +14,12 @@ import type {
   BillingGiftCardPurchasePolicy,
   CreateBillingGiftCardOrderRequest,
 } from '../../../shared/billing';
+import { AlipayIcon } from './AlipayIcon';
 import { billingApi } from './api';
 import { GiftCardFace } from './GiftCardFace';
 import { GiftCardStack } from './GiftCardStack';
+import type { SupportedBillingProvider } from './purchaseSupport';
+import { WechatPayIcon } from './WechatPayIcon';
 import {
   GIFT_CARD_FACES,
   customGiftCardRange,
@@ -59,6 +62,7 @@ export function GiftCardPurchaseDialog({
   const [sender, setSender] = useState('');
   const [message, setMessage] = useState('');
   const [purchaseOptionId, setPurchaseOptionId] = useState<string | null>(null);
+  const [preferredProvider, setPreferredProvider] = useState<SupportedBillingProvider | null>(null);
   const [customAmount, setCustomAmount] = useState('');
   const customInputRef = useRef<HTMLInputElement>(null);
   const focusCustomRef = useRef(false);
@@ -101,6 +105,7 @@ export function GiftCardPurchaseDialog({
     setQuantity(1);
     setMessage('');
     setPurchaseOptionId(null);
+    setPreferredProvider(null);
     setCustomAmount('');
     void loadPolicy();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -132,6 +137,9 @@ export function GiftCardPurchaseDialog({
   const effectiveQuantity = Math.max(1, Math.min(quantity, Math.max(1, maxQuantity)));
   const option =
     selected?.purchaseOptions.find((item) => item.id === purchaseOptionId) ??
+    (preferredProvider
+      ? selected?.purchaseOptions.find((item) => item.provider === preferredProvider)
+      : undefined) ??
     selected?.purchaseOptions[0] ??
     null;
   const senderName = sender.trim();
@@ -484,17 +492,28 @@ export function GiftCardPurchaseDialog({
                     {t('billing.giftCardPurchase.fields.paymentMethod')}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2" role="group" aria-labelledby="gift-card-payment-label">
-                    {selected.purchaseOptions.map((item) => (
-                      <Button
-                        key={item.id}
-                        variant="secondary"
-                        aria-pressed={item.id === option?.id}
-                        className={cn(item.id === option?.id && '[--button-face-border:var(--text-primary)]')}
-                        onClick={() => setPurchaseOptionId(item.id)}
-                      >
-                        {t(`billing.providers.${item.provider}`)}
-                      </Button>
-                    ))}
+                    {selected.purchaseOptions.map((item) => {
+                      const Icon = {
+                        alipay: AlipayIcon,
+                        stripe: item.paymentAction === 'QR_CODE' ? CircleDollarSign : CreditCard,
+                        wechat_pay: WechatPayIcon,
+                      }[item.provider];
+                      return (
+                        <Button
+                          key={item.id}
+                          variant="secondary"
+                          aria-pressed={item.id === option?.id}
+                          className={cn(item.id === option?.id && '[--button-face-border:var(--text-primary)]')}
+                          onClick={() => {
+                            setPurchaseOptionId(item.id);
+                            setPreferredProvider(item.provider);
+                          }}
+                        >
+                          <Icon className="size-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+                          {t(`billing.providers.${item.provider}`)}
+                        </Button>
+                      );
+                    })}
                   </div>
                 </section>
               )}

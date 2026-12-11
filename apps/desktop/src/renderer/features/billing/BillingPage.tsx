@@ -60,6 +60,7 @@ import type {
 import { CreditPoolRowView } from './CreditPoolRowView';
 import { PlanComparison } from './PlanComparison';
 import { AlipayIcon } from './AlipayIcon';
+import { WechatPayIcon } from './WechatPayIcon';
 import { billingApi } from './api';
 import {
   isSupportedBillingProvider,
@@ -855,7 +856,7 @@ export function BillingSettingsSection({
     currentSubscription !== null &&
     PLAN_CHANGE_ENTRY_STATUSES.includes(currentSubscription.status) &&
     (!currentSubscription.cancelAtPeriodEnd ||
-      (currentProvider === 'alipay' &&
+      ((currentProvider === 'alipay' || currentProvider === 'wechat_pay') &&
         currentSubscription.currentPeriodEndAt !== null &&
         Date.parse(currentSubscription.currentPeriodEndAt) > Date.now())) &&
     currentPlan.offer.interval === 'MONTH';
@@ -3249,7 +3250,11 @@ function PaymentOptionRow({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
-  const Icon = option.paymentAction === 'QR_CODE' ? CircleDollarSign : CreditCard;
+  const Icon = {
+    alipay: AlipayIcon,
+    stripe: option.paymentAction === 'QR_CODE' ? CircleDollarSign : CreditCard,
+    wechat_pay: WechatPayIcon,
+  }[option.provider];
   return (
     <button
       type="button"
@@ -3265,11 +3270,7 @@ function PaymentOptionRow({
           : 'bg-[var(--surface-elevated)] enabled:hover:bg-[var(--surface-hover-soft)]',
       )}
     >
-      {option.provider === 'alipay' ? (
-        <AlipayIcon className="size-4 shrink-0 text-[var(--text-secondary)]" />
-      ) : (
-        <Icon size={16} className="shrink-0 text-[var(--text-secondary)]" />
-      )}
+      <Icon className="size-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <p className="break-words text-13 font-medium text-[var(--text-primary)]">
