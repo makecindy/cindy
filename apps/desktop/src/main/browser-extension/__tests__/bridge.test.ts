@@ -431,6 +431,53 @@ describe('bridge · 连接与身份', () => {
     expect((bridge as unknown as { pins: Array<{ extensionId: string }> }).pins.map((p) => p.extensionId)).toEqual([EXT_ID]);
   });
 
+  it('keeps a paired client unavailable while its challenge is pending', async () => {
+    const { bridge, client } = await fixture();
+    const browser = await client({ paired: true });
+    await browser.request('/health');
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false, trusted: false }] });
+    expect(bridge.connectedClients()).toHaveLength(0);
+    await browser.health();
+    expect(bridge.connectedClients()).toMatchObject([{ authenticationPending: false, connected: true }]);
+  });
+
+  it('allows a short automatic native bind before reporting that pairing is needed', async () => {
+    let now = Date.now();
+    const { bridge, client } = await fixture({ now: () => now });
+    const browser = await client({ native: false });
+    await browser.request('/health');
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, trusted: false }] });
+    await browser.health();
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false }] });
+    now += 1_500;
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: false, trusted: false }] });
+  });
+
+  it('allows native rebinding when a connected browser changes keys within its heartbeat window', async () => {
+    let now = Date.now();
+    const { bridge, client } = await fixture({ now: () => now });
+    const browser = await client();
+    await browser.health();
+    now += 2_000;
+    const rotated = await client({ identity: { id: browser.id, key: await credential() } });
+    await rotated.request('/health');
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false }] });
+    await rotated.health();
+    expect(bridge.connectedClients()).toMatchObject([{ authenticationPending: false, connected: true }]);
+  });
+
+  it('allows native rebinding when a previously connected browser wakes after expiry', async () => {
+    let now = Date.now();
+    const { bridge, client } = await fixture({ now: () => now });
+    const browser = await client();
+    await browser.health();
+    now += 181_000;
+    await browser.request('/health');
+    expect(await bridge.status()).toMatchObject({ clients: [{ authenticationPending: true, connected: false }] });
+    await browser.health();
+    expect(bridge.connectedClients()).toMatchObject([{ authenticationPending: false, connected: true }]);
+  });
+
   it('官方扩展经 native 绑定后无需手工配对即可认证;伪造调用方不能自称官方', async () => {
     const { bridge, client } = await fixture();
     for (const extensionId of [EXT_ID, STORE_ID]) {

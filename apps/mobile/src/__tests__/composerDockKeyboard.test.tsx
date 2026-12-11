@@ -8,6 +8,7 @@ import type {
 } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useComposerDockKeyboardHeight } from "@/session/useComposerDockKeyboardHeight";
+import { dockKeyboardLiftDistance } from "@/session/ComposerDockKeyboardFollow";
 import { __resetDockedKeyboardHeightsForTest } from "@/session/keyboardOverlap";
 
 const native = vi.hoisted(() => ({
@@ -214,4 +215,13 @@ it("does not restore the keyboard reservation from frame events after dismissal"
   native.keyboard.state.value = 2;
   emit("keyboardDidShow");
   expect(result.value).toBe(350);
+});
+
+it("keeps viewport spacer lift equal to dock lift so keyboard open does not double-count resting safe area", () => {
+  expect(dockKeyboardLiftDistance(0, 42, 8)).toBe(0);
+  expect(dockKeyboardLiftDistance(20, 42, 8)).toBe(0);
+  expect(dockKeyboardLiftDistance(34, 42, 8)).toBe(0);
+  expect(dockKeyboardLiftDistance(336, 42, 8)).toBe(302);
+  expect(dockKeyboardLiftDistance(336, 0, 0)).toBe(336);
+  expect(dockKeyboardLiftDistance(336, 8, 8)).toBe(336);
 });

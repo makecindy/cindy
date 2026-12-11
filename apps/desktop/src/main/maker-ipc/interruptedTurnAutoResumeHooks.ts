@@ -16,6 +16,7 @@ import {
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
   isUnexpectedWorkerStreamEnd,
+  UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS,
   type InterruptedTurnAutoResumeGuard,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -24,7 +25,7 @@ import {
   isRemoteLocationUnavailableError, isStartupTakeoverReason,
   modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
-import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
 import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
@@ -205,10 +206,15 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const ordinaryReconnect = groupScope === null && signals.reason === 'codex_reconnect_stalled';
       const repeatReconnect = ordinaryReconnect && item.autoResume === true &&
         item.autoResumeInfo?.reason === signals.reason;
+      const boundedReasonMaxAttempts =
+        acpTransientMaxAttempts ??
+        (signals.reason === UPSTREAM_SERVER_ERROR_REASON
+          ? UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS
+          : undefined);
       const maxConsecutiveAttempts = repeatReconnect
         ? 1
-        : groupScope === null && acpTransientMaxAttempts !== undefined
-          ? acpTransientMaxAttempts
+        : groupScope === null && boundedReasonMaxAttempts !== undefined
+          ? boundedReasonMaxAttempts
           : undefined;
       const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
         ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }

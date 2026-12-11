@@ -1,3 +1,4 @@
+import type { BindOrcaCatalogTarget } from '../../../desktop/src/main/device-link/orcaCatalogAuthority.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readMemberProjectLabel } from '../../../desktop/src/main/maker-ipc/orcaMemberProjectsCore.js';
 import { throwOrcaServiceFailure } from '../../../desktop/src/main/maker-ipc/orcaServiceFailure.js';
@@ -8,7 +9,10 @@ import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
 
 declare module './family-ports.js' {
-  interface HostFamilySources { readonly memberOrca?: () => HostOrca | null; }
+  interface HostFamilySources {
+    readonly memberOrca?: () => HostOrca | null;
+    readonly memberCatalogAccess?: () => BindOrcaCatalogTarget | undefined;
+  }
 }
 
 type MemberRead = (orca: HostOrca, args: readonly unknown[], request: Parameters<HostIpcBinding>[1],
@@ -41,11 +45,16 @@ const PROBE_RESULT_FIELDS = {
 const PROJECT_RESULT_FIELDS = { path: 'required', name: 'required', description: 'required', missing: 'required' } as const;
 
 export const orcaMembersAssembly = {
-  family: 'orca-members', ports: { memberOrca: 'lazy' },
-  replyChannels: ['maker:mark-orca-role', 'maker:worker:project-context', 'maker:worker:project-label', 'maker:worker:switch-focus',
-    'maker:worker:update'],
+  family: 'orca-members', ports: { memberOrca: 'lazy', memberCatalogAccess: 'lazy' },
+  replyChannels: ['maker:orca:execution-devices', 'maker:mark-orca-role', 'maker:worker:project-context',
+    'maker:worker:project-label', 'maker:worker:switch-focus', 'maker:worker:update'],
   replyScope: ctx => captureReplyIdentity(() => ctx.memberOrca?.()),
   resultFields: {
+    'maker:orca:execution-devices': {
+      result: { devices: 'required' },
+      'result.devices[]': { deviceId: 'required', name: 'required', platform: 'required', supported: 'required',
+        supportsAgentDevice: 'optional', supportsModelGroup: 'optional', supportsCompanionWorker: 'optional' },
+    },
     'maker:worker:project-context': {
       'result|0': PROBE_RESULT_FIELDS,
       'result|1': { recordedDirectory: 'required', inherited: 'required', selected: 'required', dialogue: 'required', projects: 'required' },
@@ -58,6 +67,14 @@ export const orcaMembersAssembly = {
     'maker:worker:update': { result: { ok: 'required', workerId: 'required', role: 'required', label: 'required' } },
   },
   bind: ctx => ({
+    'maker:orca:execution-devices': bind(ctx, async (orca, _args, request) => {
+      const bindTarget = ctx.memberCatalogAccess?.();
+      if (!bindTarget) throwIpcError('PRECONDITION_FAILED', 'Device directory is unavailable');
+      const devices = await orca.remoteWorkers.listExecutionDevices();
+      const guards = devices.map(device => ({ device, current: bindTarget(device.deviceId) })).filter(row => row.current?.());
+      request.registerReplyCheck?.(() => guards.every(row => row.current?.()));
+      return { devices: guards.map(row => row.device) };
+    }),
     'maker:mark-orca-role': bind(ctx, (orca, [id, role]) => orca.markMemberRole(id, role)),
     'maker:worker:project-context': bind(ctx, (orca, [id, directory], request) => orca.projectContext(id, directory, request)),
     'maker:worker:project-label': bind(ctx, (_orca, [id], request, check, db) =>

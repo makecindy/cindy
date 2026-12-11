@@ -65,6 +65,8 @@ import {
 } from '@/theme/tokens';
 import {
   expireHomeSessionPr,
+  guardPrReads,
+  prReadLinkGeneration,
   readHomeSessionPr,
   refreshHomeSessionPr,
   subscribeHomeSessionPr,
@@ -139,19 +141,21 @@ export function useSessionPrStrip(
     && link.status === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
   const getRefreshKey = useEffectEvent(() => refreshKey);
+  const linkGeneration = useEffectEvent((target: string) => prReadLinkGeneration(link, scope, target));
   const refreshCurrent = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let pending: ReturnType<typeof loadSessionPrStrip> | undefined;
     let editPending = false;
+    const invoke = guardPrReads(link.invoke, linkGeneration);
     const refresh = (eventful = false) => {
       if (AppState.currentState !== 'active') return;
       const retryIn = refreshHomeSessionPr(
         key,
         (previous, load) => {
           editPending = false;
-          const next = loadSessionPrStrip(link.invoke, deviceId, sessionId, previous, load?.reuseStatuses);
+          const next = loadSessionPrStrip(invoke, deviceId, sessionId, previous, load?.reuseStatuses);
           pending = next;
           const clearPending = () => { if (pending === next) pending = undefined; };
           void next.then(clearPending, clearPending);
