@@ -17,10 +17,12 @@ const BACKDROPS: readonly SvgOriginalBackdrop[] = ['light', 'dark', 'checker'];
 export const SvgFenceBlock = memo(function SvgFenceBlock({
   text,
   source,
+  renderSource,
   interactive = true,
 }: {
   text: string;
-  source: ReactNode;
+  source?: ReactNode;
+  renderSource?: (text: string) => ReactNode;
   interactive?: boolean;
 }) {
   const { t } = useTranslation();
@@ -98,7 +100,7 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
           )}
         </Pressable>
       ) : (
-        source
+        renderSource ? renderSource(text) : source
       )}
       {!result.ok ? (
         <Text style={[textStyles.caption, styles.note, { color: colors.textTertiary }]} testID="message.svgUnsupported">
