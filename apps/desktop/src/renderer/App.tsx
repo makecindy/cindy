@@ -46,6 +46,9 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
 import { useVimModeEnabled } from '@/lib/vimModePreference';
 import { ProjectAutomationNotifyBridge } from '@/features/scheduler/components/ProjectAutomationNotifyBridge';
+import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
+import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
+import { PluginModelPickerHost } from '@/cindy-brain/PluginModelPickerHost';
 import { LocalAgentConfirmationHost } from '@/components/LocalAgentConfirmationHost';
 import { MainConfirmationHost } from '@/components/MainConfirmationHost';
 import { RemoteControlConsentHost } from '@/components/RemoteControlConsentHost';
@@ -59,21 +62,6 @@ const LegacyMigrationDialog = lazy(() =>
 const VimiumHintOverlay = lazy(() =>
   import('@/components/shortcuts/VimiumHintOverlay').then((module) => ({
     default: module.VimiumHintOverlay,
-  })),
-);
-const GhostConfirmDialogHost = lazy(() =>
-  import('@/cindy-brain/GhostConfirmDialogHost').then((module) => ({
-    default: module.GhostConfirmDialogHost,
-  })),
-);
-const GhostFormDialogHost = lazy(() =>
-  import('@/cindy-brain/GhostFormDialogHost').then((module) => ({
-    default: module.GhostFormDialogHost,
-  })),
-);
-const PluginModelPickerHost = lazy(() =>
-  import('@/cindy-brain/PluginModelPickerHost').then((module) => ({
-    default: module.PluginModelPickerHost,
   })),
 );
 const PluginUiHost = lazy(() => import('@/cindy-brain/PluginUiHost').then(module => ({ default: module.PluginUiHost })));
@@ -549,15 +537,9 @@ export function App() {
                               <AppWindowSync />
                               {!isSecondaryWindow() && !isSidebarWindow() && <RemoteDesktopHost />}
                               <ProjectAutomationNotifyBridge />
-                              <Suspense fallback={null}>
-                                <GhostConfirmDialogHost />
-                              </Suspense>
-                              <Suspense fallback={null}>
-                                <GhostFormDialogHost />
-                              </Suspense>
-                              <Suspense fallback={null}>
-                                <PluginModelPickerHost />
-                              </Suspense>
+                              <GhostConfirmDialogHost />
+                              <GhostFormDialogHost />
+                              <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
                               <MainConfirmationHost />
                               <RemoteControlConsentHost />

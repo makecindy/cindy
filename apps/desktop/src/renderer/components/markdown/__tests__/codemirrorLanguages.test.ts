@@ -57,6 +57,16 @@ describe('CodeMirror dynamic language loader', () => {
     expect(await loadCodeMirrorLanguage(undefined)).toBeNull();
     expect(await loadCodeMirrorLanguage('plaintext')).toBeNull();
   });
+
+  it.each(['constructor', 'toString', '__proto__', 'valueOf', 'hasOwnProperty'])(
+    'treats inherited Object.prototype property name %s as an unknown language',
+    async (alias) => {
+      expect(resolveCodeMirrorLanguageKey(alias)).toBeNull();
+      expect(hasCodeMirrorLanguage(alias)).toBe(false);
+      expect(getLoadedCodeMirrorLanguage(alias)).toBeNull();
+      await expect(loadCodeMirrorLanguage(alias)).resolves.toBeNull();
+    },
+  );
 });
 
 describe.each([

@@ -43,76 +43,78 @@ export type CodeMirrorLanguageKey =
   | 'http'
   | 'graphql';
 
-const LANGUAGE_ALIASES: Record<string, CodeMirrorLanguageKey> = {
-  python: 'python',
-  py: 'python',
-  json: 'json',
-  yaml: 'yaml',
-  yml: 'yaml',
-  javascript: 'jsx',
-  js: 'jsx',
-  jsx: 'jsx',
-  typescript: 'typescript',
-  ts: 'typescript',
-  tsx: 'tsx',
-  html: 'html',
-  xhtml: 'html',
-  css: 'css',
-  scss: 'css',
-  less: 'css',
-  markdown: 'markdown',
-  md: 'markdown',
-  cpp: 'cpp',
-  c: 'cpp',
-  'c++': 'cpp',
-  java: 'java',
-  rust: 'rust',
-  rs: 'rust',
-  go: 'go',
-  sql: 'sql',
-  xml: 'xml',
-  php: 'php',
-  csharp: 'csharp',
-  cs: 'csharp',
-  'c#': 'csharp',
-  solidity: 'solidity',
-  sol: 'solidity',
-  kotlin: 'kotlin',
-  kt: 'kotlin',
-  dart: 'dart',
-  scala: 'scala',
-  swift: 'swift',
-  ruby: 'ruby',
-  rb: 'ruby',
-  lua: 'lua',
-  bash: 'shell',
-  sh: 'shell',
-  zsh: 'shell',
-  shell: 'shell',
-  powershell: 'powershell',
-  ps1: 'powershell',
-  ps: 'powershell',
-  toml: 'toml',
-  ini: 'ini',
-  properties: 'ini',
-  perl: 'perl',
-  pl: 'perl',
-  groovy: 'groovy',
-  gradle: 'groovy',
-  haskell: 'haskell',
-  hs: 'haskell',
-  r: 'r',
-  dockerfile: 'dockerfile',
-  docker: 'dockerfile',
-  diff: 'diff',
-  patch: 'diff',
-  protobuf: 'protobuf',
-  proto: 'protobuf',
-  fsharp: 'fsharp',
-  vbnet: 'vbnet',
-  http: 'http',
-  graphql: 'graphql',
-};
+const LANGUAGE_ALIASES = new Map<string, CodeMirrorLanguageKey>(
+  Object.entries({
+    python: 'python',
+    py: 'python',
+    json: 'json',
+    yaml: 'yaml',
+    yml: 'yaml',
+    javascript: 'jsx',
+    js: 'jsx',
+    jsx: 'jsx',
+    typescript: 'typescript',
+    ts: 'typescript',
+    tsx: 'tsx',
+    html: 'html',
+    xhtml: 'html',
+    css: 'css',
+    scss: 'css',
+    less: 'css',
+    markdown: 'markdown',
+    md: 'markdown',
+    cpp: 'cpp',
+    c: 'cpp',
+    'c++': 'cpp',
+    java: 'java',
+    rust: 'rust',
+    rs: 'rust',
+    go: 'go',
+    sql: 'sql',
+    xml: 'xml',
+    php: 'php',
+    csharp: 'csharp',
+    cs: 'csharp',
+    'c#': 'csharp',
+    solidity: 'solidity',
+    sol: 'solidity',
+    kotlin: 'kotlin',
+    kt: 'kotlin',
+    dart: 'dart',
+    scala: 'scala',
+    swift: 'swift',
+    ruby: 'ruby',
+    rb: 'ruby',
+    lua: 'lua',
+    bash: 'shell',
+    sh: 'shell',
+    zsh: 'shell',
+    shell: 'shell',
+    powershell: 'powershell',
+    ps1: 'powershell',
+    ps: 'powershell',
+    toml: 'toml',
+    ini: 'ini',
+    properties: 'ini',
+    perl: 'perl',
+    pl: 'perl',
+    groovy: 'groovy',
+    gradle: 'groovy',
+    haskell: 'haskell',
+    hs: 'haskell',
+    r: 'r',
+    dockerfile: 'dockerfile',
+    docker: 'dockerfile',
+    diff: 'diff',
+    patch: 'diff',
+    protobuf: 'protobuf',
+    proto: 'protobuf',
+    fsharp: 'fsharp',
+    vbnet: 'vbnet',
+    http: 'http',
+    graphql: 'graphql',
+  }) as [string, CodeMirrorLanguageKey][],
+);
 
 const LANGUAGE_LOADERS: Record<CodeMirrorLanguageKey, () => Promise<Extension>> = {
   python: async () => (await import('@codemirror/lang-python')).python(),
@@ -202,7 +204,7 @@ export function resolveCodeMirrorLanguageKey(
   alias: string | undefined,
 ): CodeMirrorLanguageKey | null {
   if (!alias) return null;
-  return LANGUAGE_ALIASES[alias.toLowerCase()] ?? null;
+  return LANGUAGE_ALIASES.get(alias.toLowerCase()) ?? null;
 }
 
 export function hasCodeMirrorLanguage(alias: string | undefined): boolean {
@@ -217,12 +219,14 @@ export function getLoadedCodeMirrorLanguage(alias: string | undefined): Extensio
 
 export function loadCodeMirrorLanguage(alias: string | undefined): Promise<Extension | null> {
   const key = resolveCodeMirrorLanguageKey(alias);
-  if (!key) return Promise.resolve(null);
+  if (!key || !Object.hasOwn(LANGUAGE_LOADERS, key)) return Promise.resolve(null);
   const cached = loadedLanguageCache.get(key);
   if (cached) return Promise.resolve(cached);
   const inflight = pendingLanguageLoads.get(key);
   if (inflight) return inflight;
-  const loading = LANGUAGE_LOADERS[key]()
+  const loader = LANGUAGE_LOADERS[key];
+  const loading = Promise.resolve()
+    .then(() => loader())
     .then((extension) => {
       loadedLanguageCache.set(key, extension);
       return extension;
