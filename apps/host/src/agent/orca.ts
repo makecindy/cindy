@@ -834,9 +834,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
     confirm.cleanupForSession(id, 'session_closed');
   }
 
-  async function endTeam(id: string, options?: { persistRole?: boolean }) {
-    const assertCurrent = captureAuthority();
-    const persistRole = options?.persistRole ?? true;
+  async function endTeam(id: string, optionsOrCheck?: { persistRole?: boolean } | (() => void)) {
+    const check = typeof optionsOrCheck === 'function' ? optionsOrCheck : undefined;
+    const assertCurrent = captureAuthority(check);
+    const persistRole = typeof optionsOrCheck === 'object' ? optionsOrCheck.persistRole ?? true : true;
     const inProgress = closingTeams.get(id);
     if (inProgress) {
       const result = await inProgress;
