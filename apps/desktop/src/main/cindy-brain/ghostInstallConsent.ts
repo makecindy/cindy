@@ -39,7 +39,7 @@ export type GhostInstallConsentPrompt = ((
   ) => Promise<GhostInstallConsentOutcome>;
 };
 
-export type GhostInstallConsentPolicy =
+export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
   | {
       mode: 'prompt';
       prompt: GhostInstallConsentPrompt;
@@ -57,12 +57,16 @@ export type GhostInstallConsentPolicy =
       allowDeferAfterEngineTurns?: true;
     }
   | { mode: 'automatic' }
-  | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' };
+  | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' }
+);
 
-export type GhostInstallConsentDecision =
+type ByokDownloadUpdate = { retainByokDownloadConfirmation?: true };
+
+export type GhostInstallConsentDecision = ByokDownloadUpdate & (
   | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true }
   | { mode: 'unprompted' }
-  | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' };
+  | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' }
+);
 
 const pendingPromptAborts = new Set<AbortController>();
 
@@ -239,11 +243,38 @@ export function assertByokAcpBridgePermissions(manifest: GhostManifest): void {
   if (byokAcpBridgeHasExtraPermissions(manifest)) throw new ByokAcpBridgePermissionsError();
 }
 
-function assertByokBindingConsent(installed: InstalledGhost | null | undefined, manifest: GhostManifest): void {
+function managedDownloadHosts(installed: InstalledGhost | null | undefined, next: GhostManifest): string[] {
+  if (installed?.approval.state !== 'approved' || !isByokAcpBridgeManifest(installed.manifest)
+      || !byokBindingMayDeferNetwork(next)) return [];
+  return next.network!.hosts.filter(host => !installed.manifest.network?.hosts.includes(host));
+}
+
+function updateConsentFacts(
+  installed: InstalledGhost | null | undefined, manifest: GhostManifest, force: boolean, retainDownloads: boolean,
+): GhostInstallConsentFacts | null {
+  const facts = evaluateGhostInstallConsent(installed, manifest, force);
+  if (!retainDownloads || facts?.kind !== 'update') return facts;
+  const deferred = new Set(managedDownloadHosts(installed, manifest));
+  const previous = new Set(installed?.deferredDownloadHosts);
+  let unchangedCount = facts.unchangedCount;
+  const added = facts.added.flatMap(item => {
+    const host = item.labelArgs?.host;
+    if (item.labelKey !== 'networkHost' || !host || !deferred.has(host)) return [item];
+    if (previous.has(host)) {
+      unchangedCount++;
+      return [];
+    }
+    return [{ ...item, key: `network:download:${host}`, labelKey: 'downloadHost', detailKey: 'downloadHostApproval' }];
+  });
+  return { ...facts, added, unchangedCount };
+}
+
+function assertByokBindingConsent(installed: InstalledGhost | null | undefined, manifest: GhostManifest, retainDownloads = false): void {
   assertByokAcpBridgePermissions(manifest);
-  const facts = evaluateGhostInstallConsent(installed, manifest);
+  const facts = updateConsentFacts(installed, manifest, false, retainDownloads);
   if (!facts) return;
-  if (!isByokAcpBridgeManifest(manifest) || (facts.kind === 'update' && facts.builtinOauthClientChanged)) {
+  if (!isByokAcpBridgeManifest(manifest) || (facts.kind === 'update' &&
+      (facts.builtinOauthClientChanged || (retainDownloads && facts.added.some(item => item.labelKey === 'downloadHost'))))) {
     throw new GhostInstallConsentRequiredError(facts);
   }
 }
@@ -254,12 +285,14 @@ export async function obtainGhostInstallConsent(
   manifest: GhostManifest,
   packageSha256: string,
 ): Promise<GhostInstallConsentDecision> {
+  const retained = policy.retainByokDownloadConfirmation && managedDownloadHosts(installed, manifest).length > 0
+    ? { retainByokDownloadConfirmation: true as const } : {};
   if (policy.mode === 'exempt') {
     if (policy.reason === 'byok-binding') {
-      assertByokBindingConsent(installed, manifest);
+      assertByokBindingConsent(installed, manifest, retained.retainByokDownloadConfirmation);
       if (!isByokAcpBridgeManifest(manifest)) return { mode: 'unprompted' };
     }
-    return { mode: 'exempt', reason: policy.reason };
+    return { mode: 'exempt', reason: policy.reason, ...retained };
   }
   const rawRunningEngineTurnCount = policy.mode === 'prompt' && installed
     ? (policy.runningEngineTurnCount ?? countRunningPluginEngineTurns(installedGhostStoragePart(installed)))
@@ -271,8 +304,10 @@ export async function obtainGhostInstallConsent(
   const localReplacement = policy.mode === 'prompt' && (policy.origin === 'local-file' || policy.origin === 'forge') &&
     policy.target?.sourceChanged === true;
   const freshGrant = policy.mode === 'prompt' && (policy.freshGrant === true || localReplacement);
-  const facts = evaluateGhostInstallConsent(freshGrant ? null : installed, manifest, forced);
-  if (!facts) return { mode: 'unprompted' };
+  const updateDownloads = freshGrant ? {} : retained;
+  const facts = updateConsentFacts(freshGrant ? null : installed, manifest, forced,
+    updateDownloads.retainByokDownloadConfirmation === true);
+  if (!facts) return { mode: 'unprompted', ...updateDownloads };
   if (policy.mode === 'automatic') throw new GhostInstallConsentRequiredError(facts);
   const nextUi = describeConsentUi(manifest);
   const previousUi = describeConsentUi(installed?.manifest);
@@ -324,6 +359,7 @@ export async function obtainGhostInstallConsent(
   const deferred = canDefer && outcome === 'defer';
   return {
     mode: 'confirmed',
+    ...updateDownloads,
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),
@@ -347,13 +383,15 @@ export function assertGhostInstallConsent(
   packageSha256: string,
 ): void {
   if (decision.mode === 'exempt') {
-    if (decision.reason === 'byok-binding') assertByokBindingConsent(installedNow, manifest);
+    if (decision.reason === 'byok-binding')
+      assertByokBindingConsent(installedNow, manifest, decision.retainByokDownloadConfirmation);
     return;
   }
-  const facts = evaluateGhostInstallConsent(
+  const facts = updateConsentFacts(
     consentBaseline(decision, installedNow),
     manifest,
     decision.mode === 'confirmed' && decision.forced === true,
+    decision.retainByokDownloadConfirmation === true,
   );
   if (!facts) {
     if (decision.mode === 'unprompted') return;
@@ -402,8 +440,9 @@ export function verifyGhostPackageApproval(
   packageSha256: string,
 ) {
   assertGhostInstallConsent(decision, receiver, manifest, packageSha256);
-  const deferredDownloadHosts = decision.mode === 'exempt' && decision.reason === 'byok-binding'
-    && byokBindingMayDeferNetwork(manifest)
+  const deferredDownloadHosts = decision.retainByokDownloadConfirmation
+    ? managedDownloadHosts(receiver, manifest)
+    : decision.mode === 'exempt' && decision.reason === 'byok-binding' && byokBindingMayDeferNetwork(manifest)
     ? manifest.network!.hosts.filter(host => receiver?.approval.state !== 'approved' || !receiver.manifest.network?.hosts.includes(host))
     : undefined;
   return {

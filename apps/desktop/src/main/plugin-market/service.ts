@@ -3194,6 +3194,7 @@ export class PluginMarketService {
                 consent: { mode: 'prompt', initiator: 'user', origin: 'market', prompt: explicit.prompt },
                 byokBindingId: pluginId,
                 byokBindingProviderIds: eligible.map(p => p.id).sort(),
+                grantByokNetwork: record.releaseId === detail.currentRelease.id,
                 installSource: 'organization_assignment',
                 expectedInstalled: true,
                 expectedInstalledApproval: ghostInstallApprovalToken(existing.approval),
@@ -4095,6 +4096,7 @@ export class PluginMarketService {
       byokBindingId?: string;
       byokBindingProviderIds?: string[];
       byokPrompt?: GhostInstallConsentPrompt;
+      grantByokNetwork?: boolean;
       installSource?: PluginInstallSource;
       expectedInstalledApproval?: string;
       sourceReplacementMode?: ServerSourceReplacementMode;
@@ -4243,17 +4245,21 @@ export class PluginMarketService {
         options.expectedInstalled &&
         Boolean(consentInstalled) &&
         !reviewSourceChanged;
+      const retainDownloads = currentRecord?.byokManaged && currentRecord.installed && consentInstalled
+        && sourceReplacementMode === 'preserve-existing-source' && !options.grantByokNetwork
+        ? { retainByokDownloadConfirmation: true as const } : {};
       const consent: GhostInstallConsentDecision = 'rejection' in inspected
           ? { mode: 'unprompted' }
           : await obtainGhostInstallConsent(
               options.consent.mode === 'prompt'
                 ? {
                     ...options.consent,
+                    ...retainDownloads,
                     trust: inspected.trust.level,
                     ...(allowDeferAfterEngineTurns ? { allowDeferAfterEngineTurns: true as const } : {}),
                     ...(reviewSourceChanged ? { force: true, freshGrant: true, originSourceChanged: true as const } : {}),
                   }
-                : options.consent,
+                : { ...options.consent, ...retainDownloads },
               consentInstalled,
               inspected.manifest,
               inspected.packageSha256,
@@ -4262,6 +4268,7 @@ export class PluginMarketService {
               assertInstallIdentityCurrent();
               return obtainGhostInstallConsent({
                 mode: 'prompt', prompt: options.byokPrompt, initiator: 'user', origin: 'market', trust: inspected.trust.level,
+                ...retainDownloads,
                 target: { namespace: plugin.namespace ?? null, sourceChanged: false,
                   otherCopies: local.ghosts.filter(ghost => ghost.manifest.id === plugin.ghostId && ghost !== consentInstalled).length },
               }, consentInstalled, inspected.manifest, inspected.packageSha256);

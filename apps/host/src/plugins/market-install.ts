@@ -82,6 +82,7 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
           marketRecord: { ...next, approvedPackageSha256: inspected.packageSha256 }, trustedSource: null,
         }))) throwIpcError('PERMISSION_DENIED', 'Plugin is not authorized to use the token broker');
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', prompt, origin: custom ? 'custom-market' : 'market',
+      ...(managed ? { retainByokDownloadConfirmation: true as const } : {}),
       originSource, originLabel: custom?.marketName, communityMarket: communityMarket || undefined, trust: inspected.trust.level,
       ...(sourceChanged ? { originSourceChanged: true, force: true, freshGrant: true } : {}),
     }, existing, inspected.manifest, inspected.packageSha256);

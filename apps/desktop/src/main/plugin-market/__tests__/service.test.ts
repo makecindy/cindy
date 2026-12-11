@@ -1193,7 +1193,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  it.each(['new install', 'old receipt', 'default install', 'bound downloads'] as const)('projects only authorized routes for a bridge manifest (%s)', async scenario => {
+  it.each(['new install', 'old receipt', 'default install', 'bound downloads', 'bound download changes', 'manual download update'] as const)('projects only authorized routes for a bridge manifest (%s)', async scenario => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-market-bridge-'));
     roots.push(root);
     const manager = new GhostManager({
@@ -1212,7 +1212,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     };
     const item = summary({ ghostId: raw.id, name: raw.name, description: null, author: null,
       scope: 'organization', organizationId: 'org-1', namespace: 'acme', defaultInstall: scenario === 'default install' });
-    const file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
+    let file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
       'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
     });
     const bytes = fs.readFileSync(file);
@@ -1223,10 +1223,11 @@ describe('PluginMarketService migration and defaultInstall', () => {
         ? { key: target.key, status: 'available', plugin: item, matchesQuery: true }
         : { key: target.key, status: 'unavailable' }),
     }));
-    h.api.detail.mockImplementation(async () => parsedDetail(item, { ...raw, namespace: 'acme' }));
-    h.api.download.mockResolvedValue({ url: 'https://downloads.test.invalid/plugin.cindy', expiresAt: '2099-01-01T00:00:00.000Z',
-      sha256: item.currentRelease.sha256, sizeBytes: bytes.length, pluginId: item.id, releaseId: item.currentRelease.id,
-      ghostId: item.ghostId, namespace: 'acme' });
+    let latest = raw;
+    h.api.detail.mockImplementation(async () => parsedDetail(item, { ...latest, namespace: 'acme' }));
+    h.api.download.mockImplementation(async () => ({ url: 'https://downloads.test.invalid/plugin.cindy', expiresAt: '2099-01-01T00:00:00.000Z',
+      sha256: item.currentRelease.sha256, sizeBytes: item.currentRelease.sizeBytes, pluginId: item.id, releaseId: item.currentRelease.id,
+      ghostId: item.ghostId, namespace: 'acme' }));
     vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, target) => { fs.copyFileSync(file, target); });
     runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision; assertCurrent?: () => void }) => {
       opts.assertCurrent?.();
@@ -1237,6 +1238,32 @@ describe('PluginMarketService migration and defaultInstall', () => {
       if ('rejection' in result) throw new Error(result.rejection.reason);
       return result.ghost;
     });
+    const publishUpdate = async (version: string, hosts: string[], releaseDigit: string) => {
+      latest = { ...raw, version, network: { hosts } };
+      file = await writeTestCindyPackage(path.join(root, 'bridge-' + version + '.cindy'), latest, {
+        'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+      });
+      const next = fs.readFileSync(file);
+      item.currentRelease = { ...item.currentRelease, id: 'c' + releaseDigit.repeat(24), version,
+        sha256: crypto.createHash('sha256').update(next).digest('hex'), sizeBytes: next.length };
+    };
+    const updateInstall = () => {
+      runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision }) => {
+        const inspected = await manager.inspect(packagePath, 'stored-release');
+        if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+        const existing = manager.list()[0]!;
+        const approved = verifyGhostPackageApproval(opts.consent, existing, inspected.manifest, inspected.packageSha256);
+        const result = await manager.update(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release',
+          expectedInstalledApproval: ghostInstallApprovalToken(existing.approval) });
+        if ('rejection' in result) throw new Error(result.rejection.reason);
+        return result.ghost;
+      });
+    };
+    const manualUpdate = (approve: typeof TEST_INSTALL_CONTEXT.consent.prompt) => h.service.install(item.id, {
+      expectedReleaseId: item.currentRelease.id,
+      expectedInstalledApproval: ghostInstallApprovalToken(manager.list()[0]!.approval),
+    }, { consent: { initiator: 'user', prompt: approve } });
+    const boundDownloads = scenario === 'bound downloads' || scenario === 'bound download changes';
     const prompt = vi.fn(async (request: Parameters<typeof TEST_INSTALL_CONTEXT.consent.prompt>[0]) => {
       expect(request.facts).toMatchObject({ kind: 'install', permissions: expect.arrayContaining([{ key: 'harnesses', kind: 'agent',
         labelKey: 'harnesses', labelArgs: expect.any(Object), detailKey: 'harnessesDetail' }]) });
@@ -1253,14 +1280,27 @@ describe('PluginMarketService migration and defaultInstall', () => {
       expect(runtime.install).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
         consent: { mode: 'exempt', reason: 'server-default-install' },
       }));
-    } else if (scenario !== 'bound downloads') {
+    } else if (!boundDownloads) {
       const detail = await h.service.detail(item.id);
       await h.service.install(item.id, { expectedReleaseId: detail.releaseId, expectedManifest: detail.manifest }, { consent: { initiator: 'user', prompt } });
       expect(prompt).toHaveBeenCalledOnce();
       expect(h.api.catalog).not.toHaveBeenCalled();
       expect(h.api.detail).toHaveBeenCalledWith(item.id, expect.anything());
     }
-    if (scenario === 'bound downloads') {
+    if (scenario === 'manual download update') {
+      updateInstall();
+      await publishUpdate('0.1.1', ['downloads.factory.ai', 'factory.ai'], 'e');
+      const approve = vi.fn(async () => true);
+      await manualUpdate(approve);
+      expect(approve).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update',
+        added: [expect.objectContaining({ key: 'network:host:factory.ai', labelKey: 'networkHost' })],
+      }) }));
+      expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai', 'factory.ai']);
+      expect(manager.list()[0]?.deferredDownloadHosts).toBeUndefined();
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).not.toHaveProperty('byokManaged');
+      return;
+    }
+    if (boundDownloads) {
       const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
         pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
         models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
@@ -1281,31 +1321,53 @@ describe('PluginMarketService migration and defaultInstall', () => {
           { ...managed.manifest, network: { hosts: ['downloads.factory.ai', 'factory.ai'] } }, item.currentRelease.sha256);
         expect(approvedBeforeBinding.deferredDownloadHosts).toEqual(['factory.ai']);
 
-        setByokPluginInstallState([supplier], 'confirmation-required');
-        const decline = vi.fn(async () => false);
-        await h.service.retryByokBinding(item.id, decline);
-        expect(decline).toHaveBeenCalledOnce();
-        expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
-        expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'confirmation-required' });
+        updateInstall();
+        if (scenario === 'bound downloads') {
+          await publishUpdate('0.1.1', ['downloads.factory.ai'], 'e');
+          const approve = vi.fn(async () => true);
+          await manualUpdate(approve);
+          const updated = manager.list()[0]!;
+          expect(updated.manifest.version).toBe('0.1.1');
+          expect(updated.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+          expect(updated.manifest.network).toBeUndefined();
+          expect(approve).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update', added: [] }) }));
 
-        runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision }) => {
-          const inspected = await manager.inspect(packagePath, 'stored-release');
-          if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
-          const existing = manager.list()[0]!;
-          const approved = verifyGhostPackageApproval(opts.consent, existing, inspected.manifest, inspected.packageSha256);
-          const result = await manager.update(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release',
-            expectedInstalledApproval: ghostInstallApprovalToken(existing.approval) });
-          if ('rejection' in result) throw new Error(result.rejection.reason);
-          return result.ghost;
-        });
-        const approve = vi.fn(async () => true);
-        await h.service.retryByokBinding(item.id, approve);
-        expect(approve).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update',
-          added: expect.arrayContaining([expect.objectContaining({ key: 'network:host:downloads.factory.ai' })]),
-        }) }));
-        expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai']);
-        expect(manager.list()[0]?.deferredDownloadHosts).toBeUndefined();
-        expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'installed' });
+          setByokPluginInstallState([supplier], 'confirmation-required');
+          await h.service.retryByokBinding(item.id, vi.fn(async () => false));
+          expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+          const grantNetwork = vi.fn(async () => true);
+          await h.service.retryByokBinding(item.id, grantNetwork);
+          expect(grantNetwork).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update',
+            added: [expect.objectContaining({ key: 'network:host:downloads.factory.ai' })],
+          }) }));
+          expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai']);
+          expect(manager.list()[0]?.deferredDownloadHosts).toBeUndefined();
+          await publishUpdate('0.1.2', ['downloads.factory.ai'], 'f');
+          await h.service.snapshot();
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.2');
+          expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai']);
+        } else {
+          await publishUpdate('0.1.1', ['downloads.factory.ai'], 'e');
+          await h.service.snapshot();
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.1');
+          expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+          expect(manager.list()[0]?.manifest.network).toBeUndefined();
+
+          await publishUpdate('0.1.2', ['downloads.factory.ai', 'factory.ai'], 'f');
+          await h.service.snapshot();
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.1');
+          expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'confirmation-required' });
+          const approve = vi.fn(async () => true);
+          await h.service.retryByokBinding(item.id, approve);
+          expect(approve).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update',
+            added: [expect.objectContaining({ key: 'network:download:factory.ai', labelKey: 'downloadHost',
+              detailKey: 'downloadHostApproval', labelArgs: { host: 'factory.ai' } })],
+          }) }));
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.2');
+          expect(manager.list()[0]?.manifest.network).toBeUndefined();
+          expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai', 'factory.ai']);
+          expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'installed' });
+        }
       } finally {
         setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
       }
