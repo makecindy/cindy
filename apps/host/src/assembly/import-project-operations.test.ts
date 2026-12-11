@@ -289,7 +289,10 @@ for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'canc
     assert.equal(recovered?.status, 'cancelled');
     assert.deepEqual(recovered.items.map(item => item.status), ['cancelled', 'cancelled']);
     assert.equal(count, 2);
-    assert.equal(reader.prepare('SELECT count(*) FROM sessions WHERE hidden_at IS NULL').pluck().get(), 0);
+    assert.equal(reader.prepare('SELECT count(*) FROM sessions').pluck().get(), 0);
+    const receipts = fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(file => path.basename(file) === job.requestId + '.json');
+    assert.equal(receipts.length, 1);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, receipts[0]), 'utf8')).abandoned, undefined);
   } else if (!retire) {
     gates.forEach(gate => gate.resolve());
     await finished.promise;
@@ -327,7 +330,7 @@ for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'canc
   gates[1].resolve();
   await done;
   assert.deepEqual(closedAfter, [2]);
-  assert.equal(reader.prepare('SELECT count(*) FROM sessions').pluck().get(), retire || mode === 'cancel-before-abort' ? 0 : 2);
+  assert.equal(reader.prepare('SELECT count(*) FROM sessions').pluck().get(), retire || mode.startsWith('cancel-') ? 0 : 2);
   assert.ok(job.requestId);
 });
 

@@ -109,7 +109,13 @@ function persist(job: Job, required = false, view = job.controller.signal.aborte
     job.request.preSend();
     const dir = importPath(job.receiptDir);
     fs.mkdirSync(dir, { recursive: true });
-    atomicWriteFileSync(importPath(path.join(job.receiptDir, `${job.view.requestId}.json`)), JSON.stringify({ keys: job.keys, view }));
+    const abandoned = view.status === 'cancelled'
+      ? job.view.items.flatMap(item => item.status === 'running' && item.sessionId ? [item.sessionId] : [])
+      : [];
+    atomicWriteFileSync(
+      importPath(path.join(job.receiptDir, `${job.view.requestId}.json`)),
+      JSON.stringify({ keys: job.keys, view, ...(abandoned.length ? { abandoned } : {}) }),
+    );
     return true;
   } catch (err) {
     if (required && importExecution.getStore()) throw err;
@@ -603,7 +609,7 @@ async function recover() {
     const file = importPath(path.join(dir, name));
     const raw = readAtomicFileSync(file, { repair: false });
     if (!raw) continue;
-    let parsed: { keys: string[]; view: ImportJobView };
+    let parsed: { keys: string[]; view: ImportJobView; abandoned?: unknown };
     try {
       parsed = JSON.parse(raw) as typeof parsed;
     } catch {
@@ -611,12 +617,16 @@ async function recover() {
     }
     if (!parsed?.view || !Array.isArray(parsed.keys) || name !== parsed.view.requestId + '.json' || importJob(parsed.view.requestId)) continue;
     const view = parsed.view;
+    const abandoned = Array.isArray(parsed.abandoned) ? parsed.abandoned.filter((id): id is string => typeof id === 'string') : [];
+    for (const sessionId of abandoned) await runImportTx({ action: 'abort', sessionId, requestId: view.requestId });
     if (view.status !== 'running') {
       if (view.finishedAt && Date.now() - view.finishedAt > 7 * 24 * 3600_000) {
         await fsp.rm(file, { force: true }).catch(() => undefined);
         continue;
       }
-      jobs.set(view.requestId, newJob(view, parsed.keys, runtime));
+      const job = newJob(view, parsed.keys, runtime);
+      if (abandoned.length) persist(job, true);
+      jobs.set(view.requestId, job);
       continue;
     }
     for (const item of view.items) {
