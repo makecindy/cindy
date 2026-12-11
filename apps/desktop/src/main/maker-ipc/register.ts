@@ -14242,7 +14242,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await beginTurnChangeSetAtDispatch(session, anchorClientId);
             turnChangeSetStarted = true;
             if (gitSnapshotCoordinator) {
-              await gitSnapshotCoordinator.onTurnStart(session.id, signal);
+              await gitSnapshotCoordinator.onTurnStart(session.id, signal, anchorClientId ? { anchor: anchorClientId } : undefined);
               baselineStarted = true;
             }
           },
