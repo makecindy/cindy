@@ -35,7 +35,9 @@ import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageSer
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession, loadGhostFirstPartyFactsForGhost } from '../cindy-brain/index.js';
+import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
+import { isOfficialSlackPluginActiveForWorkdir } from '../cindy-brain/ghostTrustedPublicSlackTarget.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
@@ -902,6 +904,19 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       compressInlineImage,
       withAccountDataAccess,
       getBridge: () => getSlackToolBridge(),
+      isSupersededByPlugin: (workingDir) => {
+        try {
+          return isOfficialSlackPluginActiveForWorkdir({
+            ghosts: getGhostManager().list(),
+            workingDir,
+            loadFacts: (part) => loadGhostFirstPartyFactsForGhost(part, 'runtime'),
+            isAvailableForActiveSession: isGhostAvailableForActiveSession,
+            isDisabledForWorkdir: isGhostDisabledForWorkdir,
+          });
+        } catch {
+          return false;
+        }
+      },
       logger: createLogger('mcp/cindy_slack'),
     },
     scheduler: {

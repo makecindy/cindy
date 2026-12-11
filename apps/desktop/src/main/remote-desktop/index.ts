@@ -1706,7 +1706,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           }),
         exitCoverUp: () => isAwayCoverUp() || linuxPrivacy.inputShielded,
         exitProtection: (): 'privacy-screen' | 'lock' | undefined =>
-          privacyScreenAvailable() ? 'privacy-screen' : undefined,
+          !privacyScreenAvailable() ? undefined : privacyScreenEnabled() ? 'privacy-screen' : 'lock',
       }
     : {}),
   ...(supportsRemoteExitPrivacy() || nativeWayland()
@@ -1714,6 +1714,24 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         protectOnExit: async (isCurrent: () => boolean, signal: AbortSignal) => {
           await input.release();
           if (!isCurrent() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
+          if (!privacyScreenEnabled()) {
+            try {
+              await lockDesktopScreen(isCurrent, signal);
+            } catch (error) {
+              const coverFailure =
+                process.platform === 'linux' && privacyScreenAvailable()
+                  ? () => linuxPrivacy.coverOnExit(isCurrent)
+                  : supportsRemoteExitPrivacy()
+                    ? coverDesktopLockFailure
+                    : null;
+              if (!isCurrent() || signal.aborted || !coverFailure) throw error;
+              log.warn('Exit screen lock failed; keeping the desktop covered', error);
+              await coverFailure().catch(() => {
+                throw error;
+              });
+            }
+            return;
+          }
           try {
             if (process.platform === 'linux') await linuxPrivacy.coverOnExit(isCurrent);
             else await coverRemoteDesktopExit();
@@ -2286,7 +2304,7 @@ export function startLinuxAwayCover(): void {
     onError: (error) => log.warn('Hyprland away cover unavailable', error),
   });
   void supportsLinuxPrivacy().then((available) => {
-    setLinuxPrivacyAvailable(available);
+    setLinuxPrivacyAvailable(available, available ? () => linuxPrivacy.lockOnExit() : null);
     if (!available) return;
     const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();

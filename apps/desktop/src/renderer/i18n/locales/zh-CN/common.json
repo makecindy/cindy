@@ -4168,6 +4168,9 @@
     "providers": {
       "imagesOnly": "仅生图",
       "tasksInUse": {
+        "modelFilter": "按模型筛选",
+        "modelFilterAll": "全部模型",
+        "modelFilterTotal": "{{shown}} / {{total}} 个",
         "nextTurnTarget": "下一轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 个运行中",
@@ -7459,6 +7462,7 @@
         "description": "把 Slack、Telegram、飞书 / Lark 等渠道接入同一个 Cindy：消息都会派发到这台设备，共用这里的项目清单和任务；每个项目的模型和权限所有渠道共用一份，账号绑定按渠道分开保存。",
         "slackDescription": "绑定 Slack workspace，在 Slack 里 @Cindy 派发任务。",
         "slackDisabledHint": "打开开关即发起 Slack 授权，绑定完成后即可在 Slack 里派发任务。",
+        "slackPluginHint": "如只需在多台电脑搜索、阅读或发送 Slack 消息而不接管 Bot 对话，可在「插件」中安装独立的 Slack 插件。",
         "slackBoundHint": "已完成绑定。关闭开关将解除绑定，重新打开需再次授权。",
         "lifecycleAnnouncement": {
           "label": "上下线通知",
@@ -10334,6 +10338,8 @@
         "libraryPersist": "可使用持久作品库(大量文件与数据库)",
         "libraryPersistDetail": "它会获得一个由 Cindy 管理的独立存储区，用来保存你的作品数据(如画布、图片、数据库)，不受普通插件数据配额限制。文件与数据库操作全部由主机代执行，插件只能使用库内相对路径，无法触碰你的其它文件。它还可以让 Cindy 在系统文件夹中显示库内文件，或弹出系统另存为窗口由你选择拷贝位置；取消则不会拷出任何文件。它还可以把 PNG 位图写入系统剪贴板；没有确认框，会覆盖当前剪贴板内容。卸载插件不会删除这些数据；删除必须在 Cindy 设置中单独确认。",
         "networkHost": "访问网络地址 {{host}}",
+        "downloadHost": "从 {{host}} 下载",
+        "downloadHostApproval": "下载前会问你",
         "networkHosts": "访问网络地址",
         "networkSecret": "需要你提供凭证「{{name}}」",
         "networkSecretGhostInputDetail": "凭证由这个插件自己的设置界面收集，录入时会经过插件页面；随后一次性交给主机加密保管，存入后插件无法读回，主机只在请求它声明的域名时注入。",
@@ -10801,6 +10807,16 @@
         "incomplete": "还有必填项没填",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "插件「{{name}}」请你填写"
+      },
+      "downloadConsent": {
+        "unavailable": "无法打开下载确认。打开 Cindy 窗口后重试。",
+        "title": "允许这次下载吗？",
+        "host": "来源域名：{{host}}",
+        "filename": "文件名：{{filename}}",
+        "size": "文件大小：{{size}}",
+        "unknown": "未知",
+        "pluginNote": "插件说明：{{note}}",
+        "download": "下载"
       },
       "confirm": {
         "dialogTitle": "插件「{{name}}」请你确认"
@@ -13199,6 +13215,7 @@
       "hintWork": "跑完后 {{appName}} 会自动接着完成任务",
       "hintService": "服务会一直运行，不会自动结束",
       "hintEnded": "{{appName}} 已收到这个结果",
+      "outputMissingRecord": "这条命令缺少可供读取输出的任务记录。",
       "outputUnavailableTitle": "暂时看不到输出"
     },
     "resourceUsage": {
@@ -14762,7 +14779,14 @@
           "topicPostPermissionManagers": "仅群主和管理员",
           "topicPostPermissionAllHint": "所有群成员都可以发布新话题。",
           "topicPostPermissionManagersHint": "仅群主和管理员可发布新话题；其他成员仍可在已有话题内回复。",
-          "replyModeTopicAllNote": "话题模式下，无 @ 自动回复仅对新话题首帖生效；话题内追问仍需 @ 或引用伙伴。"
+          "replyModeTopicAllNote": "话题模式下，无 @ 自动回复仅对新话题首帖生效；话题内追问仍需 @ 或引用伙伴。",
+          "leaveAndDissolveHint": "群里没有其他成员，退出后将直接解散并从列表移出",
+          "transferLeaveTitle": "转让群主并退出",
+          "transferLeaveDescription": "选择一位新群主接管群聊，确认后将完成转让并退出；你的伙伴也会一并离开。",
+          "transferLeaveLabel": "将群主转交给",
+          "transferLeaveConfirm": "转让并退出",
+          "transferLeaveRowHint": "选择新群主并一步完成转让退出",
+          "hideQuiet": "仅从我的列表隐藏"
         },
         "edit": {
           "bannerTitle": "编辑消息",
@@ -14787,7 +14811,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群聊",
-        "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效。成员仍可查看原本有权访问的历史消息。",
+        "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效，且群聊将自动从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。",
         "hide": "从我的列表移除",
         "hiddenGroups": "已隐藏的群聊",
         "hiddenGroupsEmpty": "没有已隐藏的群聊",
@@ -14800,7 +14824,9 @@
         "unavailable": "当前服务器或电脑暂不支持此操作。",
         "dissolved": "群聊已解散，仍可查看有权访问的历史消息。",
         "failed": "操作未完成，请重试。",
-        "lastOwner": "请先转让群主或解散群聊，再退出。"
+        "lastOwner": "请先转让群主或解散群聊，再退出。",
+        "leaveAndDissolve": "退出并解散群聊",
+        "leaveAndDissolveNote": "群里没有其他成员，退出后将直接解散此群聊并从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。"
       },
       "externalBadge": "外部",
       "links": {
@@ -17914,6 +17940,18 @@
       "switchToQueue": "默认改为排队"
     },
     "pluginEngines": {
+      "byokManaged": "由 BYOK 供应商 {{name}} 管理",
+      "byokManagedInstallation": "随企业配置安装",
+      "byokPermissionsBlocked": "此插件申请了额外权限，无法使用。",
+      "byokEnterpriseManaged": "企业管理",
+      "byokBindingRequired": "当前账号没有可用的 BYOK 绑定。你可以联系企业管理员检查供应商绑定和模型使用权限。",
+      "byokInstalling": "正在安装",
+      "byokInstallFailed": "安装失败",
+      "byokUnsupported": "本机平台不支持",
+      "byokBindingUnconfirmed": "暂时无法确认绑定，稍后再试。",
+      "byokConfirmationRequired": "需要确认安装",
+      "byokReviewInstall": "审阅并安装",
+      "byokRetryInstall": "重试安装",
       "group": "插件引擎",
       "genericName": "插件引擎",
       "defaultModel": "默认模型",
@@ -18535,6 +18573,8 @@
       "sharedTurnStopped": "本次消息未发送：运行 Agent 的电脑在发出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
+      "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
+      "chooseAnotherModel": "换个模型",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",
       "retryTitle": "重新发送最后一条消息",
@@ -18612,7 +18652,9 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点击「重试」。若仍失败，请退出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若后续仍失败，请退出后重新登录",
       "modelAccessDenied": "当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限",
-      "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
+      "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
+      "switchModelAndRetry": "换模型重试",
+      "switchModelAndRetryTitle": "选择其他模型并重试本轮",
       "silentStopContinue": "继续",
       "silentStopContinueTitle": "继续当前任务",
       "piTransportClosed": "远端 Pi 连接已中断（SSH 通道关闭）。远端任务仍在运行，重新连接后可以继续。",
@@ -18622,7 +18664,7 @@
       "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
-      "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
+      "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "overloadRetryingWithProvider": "{{provider}} 暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetryingNoCountWithProvider": "{{provider}} 暂时繁忙，正在自动重试…",
       "overloadRetryingNoCount": "模型服务繁忙，正在自动重试…",
@@ -19516,6 +19558,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "这台电脑无法恢复任务原来的运行状态。请选择其他电脑或供应商的模型，通过上下文交接继续；原消息会保留。",
       "REMOTE_AGENT_INVALID": "和运行 Agent 的电脑通信出错。请重试；如果一直出现，请把两台电脑上的 Cindy 都更新到最新版。",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "插件引擎未能恢复之前的对话。消息已保留。请选择其他引擎继续，或新建任务。",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "插件引擎未及时响应。请检查网络或 Proxy 设置，然后在此任务中重试。",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "这个插件引擎用不了任务所在电脑的工具，暂时不能从另一台电脑运行这个任务。请换一个引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "这个插件引擎只能运行本机的任务，还不能让其他电脑使用。",
       "REMOTE_AGENT_RESUME_REJECTED": "运行模型的电脑无法恢复这个任务。请从任务列表新建任务，将需要继续的内容复制过去。原任务和排队消息会保留。",
@@ -19819,8 +19862,8 @@
         "summaryWithProvider": "Cindy 已原样发送你的请求，但 {{provider}} 内置的安全与内容策略阻止了本次输出。这不是 Cindy 的审核或本地插件拦截。",
         "cause1": "请求内容、附件或前文上下文触发了供应商的安全审查规则。",
         "cause2": "模型在生成中途触发输出安全过滤并中断了返回。",
-        "action1": "原样重试通常会再次被拦，请先调整措辞，或去掉可能触发审查的片段后再发送。",
-        "action2": "如果前文上下文已触发拦截，可新建任务继续，或切换其他可用模型。"
+        "action1": "点击「换模型重试」切换其他模型继续（原模型通常仍会拦截），或调整措辞后再发送。",
+        "action2": "使用开启自动切换的智能路由时，命中安全拦截会自动换到其他模型重试并保留此前正常历史。"
       },
       "overload": {
         "title": "为什么提示服务繁忙",
@@ -24045,6 +24088,7 @@
         "name": "收藏名称",
         "limit": "最多保存 50 个收藏。先取消一个，再保存新的。",
         "invalid": "有设置需要修正。",
+        "conflict": "这条常用团队已在别处更新。",
         "writeFailed": "无法保存收藏的更改。",
         "fix": {
           "executionDevice": "请检查这个成员的运行设备。",
