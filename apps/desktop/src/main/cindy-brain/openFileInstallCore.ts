@@ -17,7 +17,7 @@ interface CindyInstallRequest<Target> {
 }
 
 interface CindyInstallPorts<Target> {
-  document(target: Target): object | null;
+  document(target: Target): object | null | undefined;
   readTargetId(target: Target): number | null;
   notifyTarget(target: Target): void;
   reportNotificationFailure(): void;
@@ -30,10 +30,12 @@ export function createPendingCindyInstallQueue<Target>(ports: CindyInstallPorts<
 
   function refreshInstallContext(request: InstallRequest): DataOwnerPushStamp | null | 'stale' {
     if (request.target !== null && ports.readTargetId(request.target) === null) return 'stale';
+    let awaitingDocument = false;
     if (request.target !== null) {
       const current = ports.document(request.target);
-      if (!current || (request.document && request.document !== current)) return 'stale';
-      request.document = current;
+      if (current === null || (request.document && request.document !== current)) return 'stale';
+      if (current) request.document = current;
+      else awaitingDocument = true;
     }
     const owner = request.readOwner();
     if (!owner) return null;
@@ -41,7 +43,7 @@ export function createPendingCindyInstallQueue<Target>(ports: CindyInstallPorts<
       || request.owner.ownerGeneration !== owner.ownerGeneration)) return 'stale';
     if (!owner.dataOwnerId) return null;
     request.owner ??= owner;
-    return owner;
+    return awaitingDocument ? null : owner;
   }
 
   function readyPendingCindyInstall(senderId?: number) {

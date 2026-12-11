@@ -2,22 +2,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { WebContents } from 'electron';
 
-const documents = new WeakMap<WebContents, object>();
+const documents = new WeakMap<WebContents, { stamp: object; committed: boolean }>();
+
+function trackFileDocument(sender: WebContents, committed: boolean) {
+  const known = documents.get(sender);
+  if (known) return known;
+  const tracked = { stamp: {}, committed };
+  documents.set(sender, tracked);
+  const invalidate = () => { tracked.stamp = {}; };
+  sender.on('did-start-navigation', (details, _url, inPlace, main) => {
+    if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? inPlace)) invalidate();
+  });
+  sender.on('did-navigate', () => { invalidate(); tracked.committed = true; });
+  sender.on('render-process-gone', invalidate);
+  return tracked;
+}
+
+export function awaitFirstFileDocument(sender: WebContents): void {
+  if (!sender.isDestroyed()) trackFileDocument(sender, false);
+}
 
 export function currentFileDocument(sender: WebContents): object | null {
   if (sender.isDestroyed() || !sender.mainFrame) return null;
-  let stamp = documents.get(sender);
-  if (!stamp) {
-    stamp = {};
-    documents.set(sender, stamp);
-    const invalidate = () => { documents.set(sender, {}); };
-    sender.on('did-start-navigation', (details, _url, inPlace, main) => {
-      if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? inPlace)) invalidate();
-    });
-    sender.on('did-navigate', invalidate);
-    sender.on('render-process-gone', invalidate);
-  }
-  return stamp;
+  return trackFileDocument(sender, true).stamp;
+}
+
+export function committedFileDocument(sender: WebContents): object | null | undefined {
+  if (sender.isDestroyed()) return null;
+  const tracked = trackFileDocument(sender, true);
+  if (!tracked.committed) return undefined;
+  return sender.mainFrame ? tracked.stamp : null;
 }
 
 export function createFileCallerCapture(ownerKey: () => string | null, onBoundary: (invalidate: () => void) => unknown) {

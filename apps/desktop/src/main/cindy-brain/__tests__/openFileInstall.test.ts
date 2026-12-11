@@ -97,11 +97,39 @@ describe('OS Cindy file install', () => {
     resolve(resolvedPath);
     expect(await queued).toBe(true);
     attachStartupCindyInstallWindow(mainWindow as never);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    mainWindow.webContents.emit('did-navigate');
+    notifyPendingCindyInstall();
     expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
     const pending = peekPendingCindyInstall(10)!;
     expect(pending.owner).toEqual(ownerA);
     expect(claimPendingCindyInstall(10, pending.id)).toBe(resolvedPath);
     expect(claimPendingCindyInstall(10, pending.id)).toBeNull();
+  });
+
+  it('binds a cold-start file to the startup window\'s first committed document and drops it after a later navigation', async () => {
+    const mainWindow = makeWindow(10);
+    const navigate = () => mainWindow.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    expect(await queueOsCindyInstall(null, null, () => ownerA, async () => resolvedPackage)).toBe(true);
+    attachStartupCindyInstallWindow(mainWindow as never);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    navigate();
+    mainWindow.webContents.emit('did-navigate');
+    expect(peekPendingCindyInstall(10)).toMatchObject({ filePath: resolvedPath, owner: ownerA });
+    navigate();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    mainWindow.webContents.emit('did-navigate');
+    expect(peekPendingCindyInstall(10)).toBeNull();
+  });
+
+  it('drops a request bound to a loaded window when that window navigates to another document', () => {
+    const mainWindow = makeWindow(10);
+    expect(queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA)).toBe(true);
+    attachStartupCindyInstallWindow(mainWindow as never);
+    mainWindow.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    mainWindow.webContents.emit('did-navigate');
+    expect(peekPendingCindyInstall(10)).toBeNull();
   });
 
   it.each(['rollback', 'switch'] as const)('holds a file opened during a boundary until %s', async (outcome) => {

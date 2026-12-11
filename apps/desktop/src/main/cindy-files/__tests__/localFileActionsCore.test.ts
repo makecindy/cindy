@@ -45,6 +45,27 @@ it('binds the import to the selected file and document, and consumes it once', a
   expect(broadcastThemes).toHaveBeenCalledTimes(1);
 });
 
+it.skipIf(process.platform === 'win32')('follows a linked ancestor folder but refuses a linked package file', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'device-file-link-')));
+  roots.push(root);
+  const zip = new JSZip();
+  zip.file('cindy.json', JSON.stringify({ formatVersion: 1, type: 'theme', themes: ['mist.json'] }));
+  zip.file('mist.json', '{}');
+  const real = path.join(root, 'real');
+  fs.mkdirSync(real);
+  fs.writeFileSync(path.join(real, 'chosen.cindy'), await zip.generateAsync({ type: 'nodebuffer' }));
+  fs.symlinkSync(real, path.join(root, 'alias'));
+  fs.symlinkSync(path.join(real, 'chosen.cindy'), path.join(real, 'link.cindy'));
+  const installTheme = vi.fn(async () => ['mist']);
+  const open = (file: string) => openCindyFile(file, 1, {
+    claimPendingInstall: () => null, readOwnerScope: () => 'local-user', installTheme, broadcastThemes: async () => {}, reportFailure() {},
+  }, () => {});
+  expect(await open(path.join(real, 'link.cindy'))).toEqual({ type: 'invalid' });
+  expect(installTheme).not.toHaveBeenCalled();
+  expect(await open(path.join(root, 'alias', 'chosen.cindy'))).toEqual({ type: 'theme', names: ['mist'] });
+  expect(installTheme).toHaveBeenCalledTimes(1);
+});
+
 it('passes the original task document guard to the database move dispatch', async () => {
   let current = true, sent = 0;
   const check = () => { if (!current) throw Error('original document retired'); };
