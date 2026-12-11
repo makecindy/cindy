@@ -1261,6 +1261,13 @@
       "when": 1796889621772,
       "tag": "0179_schedule_resident_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 180,
+      "version": "6",
+      "when": 1796889621773,
+      "tag": "0180_task_inbox_wait",
+      "breakpoints": true
     }
   ]
 }
