@@ -15086,6 +15086,7 @@
         "description": "Quando este amigo chegar a um início de sessão, palavra-passe ou código que não consiga introduzir, pode pedir-te que o introduzas num dos teus dispositivos. Os teus dados nunca são partilhados com ele."
       },
       "intro": "Escolhe que Skills, ferramentas e servidores MCP este amigo pode usar. As alterações aplicam-se a partir da próxima mensagem.",
+      "projectIntro": "Este amigo herda do projeto as Skills dos plugins locais.",
       "alwaysOn": "Sempre ativa",
       "core": {
         "group": "Skill principal",
