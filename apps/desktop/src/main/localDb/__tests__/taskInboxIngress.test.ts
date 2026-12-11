@@ -15,6 +15,8 @@ import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
 import { EXECUTION_TERMINAL_EVENT_TYPE, getTaskInboxIngress, WAIT_WAKE_SOURCE, type InboxExecutionTerminalOutcome, type InboxWaitCondition } from '../taskInboxIngress.js';
 import { createBackgroundCommandInbox } from '../../maker-ipc/backgroundCommandInbox.js';
+import { createTaskInboxWaitDispatcher } from '../../maker-ipc/taskInboxWaitDispatcher.js';
+import type { SchedulerQueuedPromptRequest } from '../../maker-ipc/schedulerQueueBridge.js';
 import { notifyTaskInboxAvailability } from '../../maker-ipc/task-event-inbox.js';
 
 const ingressMigration = readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8');
@@ -259,6 +261,190 @@ describe('conditional task inbox wakes', () => {
       expect(db.sqlite.prepare('SELECT * FROM task_inbox_waits').all()).toEqual([]);
       expect(db.sqlite.prepare('SELECT * FROM task_inbox_observations').all()).toEqual([]);
     } finally { db.close(); }
+  });
+
+  it.each([false, true])('dispatches a live matched wait exactly once (early=%s)', async early => {
+    const db = connect(':memory:', true);
+    const enqueue = vi.fn(async (request: SchedulerQueuedPromptRequest) => {
+      expect(await request.findDeliveredClientId?.()).toBeUndefined();
+      request.assertDispatchCurrent?.();
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)')
+        .run('message', request.sessionId, request.clientId, 'user', 1);
+      return { clientId: request.clientId! };
+    });
+    const dispatcher = createTaskInboxWaitDispatcher({
+      assertCurrent: () => {}, captureBoundary: () => () => {}, enqueue,
+      persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() },
+    });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      if (early) await inbox.recordWaitObservation(observation);
+      else await inbox.declareWait(condition);
+      await dispatcher.scan();
+      expect(enqueue).not.toHaveBeenCalled();
+      if (early) await inbox.declareWait(condition);
+      else await inbox.recordWaitObservation(observation);
+      const messageId = JSON.stringify([condition.sessionId, condition.waitId]);
+      await vi.waitFor(async () => expect(await inbox.read(WAIT_WAKE_SOURCE, messageId)).toMatchObject({ phase: 'settled' }));
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(enqueue.mock.calls[0][0].text).toContain(JSON.stringify(observation.result));
+      await inbox.recordWaitObservation(observation);
+      await inbox.recordWaitObservation({ ...observation, eventId: 'late-result' });
+      await dispatcher.scan();
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(enqueue).toHaveBeenCalledOnce();
+    } finally { dispatcher.close(); db.close(); }
+  });
+
+  it('dispatches a committed early match even when the declaring caller becomes stale after the write', async () => {
+    const db = connect(':memory:', true);
+    const enqueue = vi.fn(async (request: SchedulerQueuedPromptRequest) => {
+      request.assertDispatchCurrent?.();
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)')
+        .run('message', request.sessionId, request.clientId, 'user', 1);
+      return { clientId: request.clientId! };
+    });
+    const dispatcher = createTaskInboxWaitDispatcher({
+      assertCurrent: () => {}, captureBoundary: () => () => {}, enqueue,
+      persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() },
+    });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      await inbox.recordWaitObservation(observation);
+      await dispatcher.scan();
+      await expect(inbox.declareWait(condition, () => {
+        if (db.sqlite.prepare('SELECT 1 FROM task_inbox_waits').get()) throw new Error('stale caller');
+      })).rejects.toThrow('stale caller');
+      const messageId = JSON.stringify([condition.sessionId, condition.waitId]);
+      await vi.waitFor(async () => expect(await inbox.read(WAIT_WAKE_SOURCE, messageId)).toMatchObject({ phase: 'settled' }));
+      expect(enqueue).toHaveBeenCalledOnce();
+    } finally { dispatcher.close(); db.close(); }
+  });
+
+  it.each([false, true])('reconciles claimed wakes on startup (already delivered=%s)', async delivered => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-wait-dispatch-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    let dispatcher: ReturnType<typeof createTaskInboxWaitDispatcher> | undefined;
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await getTaskInboxIngress().declareWait(condition);
+      await getTaskInboxIngress().recordWaitObservation(observation);
+      const [wake] = await getTaskInboxIngress().pendingWaitWakes();
+      expect(await getTaskInboxIngress().claim(wake.row, () => {}, wake.row.payload, wake.target)).toBe(true);
+      const admit = () => db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)')
+        .run('message', wake.target.sessionId, wake.target.clientId, 'user', 1);
+      if (delivered) admit();
+      db.close();
+      db = connect(file);
+      const enqueue = vi.fn(async (request: SchedulerQueuedPromptRequest) => {
+        request.assertDispatchCurrent?.();
+        expect(request.clientId).toBe(wake.target.clientId);
+        admit();
+        return { clientId: request.clientId! };
+      });
+      dispatcher = createTaskInboxWaitDispatcher({
+        assertCurrent: () => {}, captureBoundary: () => () => {}, enqueue,
+        persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() },
+      });
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(WAIT_WAKE_SOURCE, wake.row.messageId)).toMatchObject({ phase: 'settled' }));
+      expect(enqueue).toHaveBeenCalledTimes(delivered ? 0 : 1);
+      expect(db.sqlite.prepare('SELECT client_id FROM messages').pluck().all()).toEqual([wake.target.clientId]);
+    } finally { dispatcher?.close(); db.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it('defers a paused wait wake until the existing input queue is available', async () => {
+    const db = connect(':memory:', true);
+    let paused = true;
+    const enqueue = vi.fn(async (request: SchedulerQueuedPromptRequest) => {
+      if (paused) return { retry: true as const };
+      request.assertDispatchCurrent?.();
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)')
+        .run('message', request.sessionId, request.clientId, 'user', 1);
+      return { clientId: request.clientId! };
+    });
+    const dispatcher = createTaskInboxWaitDispatcher({
+      assertCurrent: () => {}, captureBoundary: () => () => {}, enqueue,
+      persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() },
+    });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      await inbox.declareWait(condition);
+      await inbox.recordWaitObservation(observation);
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      const messageId = JSON.stringify([condition.sessionId, condition.waitId]);
+      expect(await inbox.read(WAIT_WAKE_SOURCE, messageId)).toMatchObject({ phase: 'claimed' });
+      paused = false;
+      notifyTaskInboxAvailability(condition.sessionId);
+      await vi.waitFor(async () => expect(await inbox.read(WAIT_WAKE_SOURCE, messageId)).toMatchObject({ phase: 'settled' }));
+      expect(enqueue).toHaveBeenCalledTimes(2);
+      expect(enqueue.mock.calls[0][0].clientId).toBe(enqueue.mock.calls[1][0].clientId);
+    } finally { dispatcher.close(); db.close(); }
+  });
+
+  it('drains multiple matched waits for the same session without a fallback delay', async () => {
+    const db = connect(':memory:', true);
+    let dispatcher: ReturnType<typeof createTaskInboxWaitDispatcher> | undefined;
+    const enqueue = vi.fn(async (request: SchedulerQueuedPromptRequest) => {
+      request.assertDispatchCurrent?.();
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)')
+        .run(request.clientId, request.sessionId, request.clientId, 'user', 1);
+      return { clientId: request.clientId! };
+    });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      for (const waitId of ['first', 'second']) {
+        await inbox.declareWait({ ...condition, waitId });
+        await inbox.recordWaitObservation({ ...observation, waitId });
+      }
+      dispatcher = createTaskInboxWaitDispatcher({
+        assertCurrent: () => {}, captureBoundary: () => () => {}, enqueue,
+        persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() },
+      });
+      await vi.waitFor(async () => expect(await inbox.pendingWaitWakes()).toEqual([]));
+      expect(enqueue.mock.calls.map(([request]) => JSON.parse(request.text.split('\n')[1]).waitId)).toEqual(['first', 'second']);
+    } finally { dispatcher?.close(); db.close(); }
+  });
+
+  it.each(['cancel', 'cancel-after-lookup', 'clear'])('does not dispatch a matched wake invalidated by %s during queue admission', async invalidation => {
+    const db = connect(':memory:', true);
+    let generation = 0;
+    const admitted = vi.fn();
+    const inbox = getTaskInboxIngress();
+    const enqueue = vi.fn(async (request: SchedulerQueuedPromptRequest) => {
+      if (invalidation === 'cancel') {
+        await inbox.cancelWait(condition);
+        await request.findDeliveredClientId?.();
+      } else if (invalidation === 'cancel-after-lookup') {
+        await request.findDeliveredClientId?.();
+        await inbox.cancelWait(condition);
+      } else {
+        await request.findDeliveredClientId?.();
+        generation++;
+        db.sqlite.exec("UPDATE sessions SET cleared_at = 123 WHERE id = 'task'");
+      }
+      request.assertDispatchCurrent?.();
+      admitted();
+      return { clientId: request.clientId! };
+    });
+    const dispatcher = createTaskInboxWaitDispatcher({
+      assertCurrent: () => {},
+      captureBoundary: () => { const captured = generation; return () => { if (captured !== generation) throw new Error('cleared'); }; },
+      enqueue, persist: async () => {}, restoreArchived: async () => {}, log: { warn: vi.fn() },
+    });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await inbox.declareWait(condition);
+      await inbox.recordWaitObservation(observation);
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      await vi.waitFor(async () => expect(await inbox.pendingWaitWakes()).toEqual([]));
+      notifyTaskInboxAvailability(condition.sessionId);
+      expect(admitted).not.toHaveBeenCalled();
+    } finally { dispatcher.close(); db.close(); }
   });
 });
 

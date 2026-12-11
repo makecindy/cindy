@@ -46,6 +46,24 @@ export interface InboxWaitWake {
 }
 
 export const WAIT_WAKE_SOURCE = 'task-inbox:wait';
+const waitAdmissionListeners = new Set<() => void>();
+const waitCancellationListeners = new Set<(scope: InboxWaitScope) => void>();
+
+export function onTaskInboxWaitAdmission(listener: () => void): () => void {
+  waitAdmissionListeners.add(listener);
+  return () => { waitAdmissionListeners.delete(listener); };
+}
+
+export function onTaskInboxWaitCancellation(listener: (scope: InboxWaitScope) => void): () => void {
+  waitCancellationListeners.add(listener);
+  return () => { waitCancellationListeners.delete(listener); };
+}
+
+function notifyWaitAdmission(): void {
+  for (const listener of waitAdmissionListeners) {
+    try { listener(); } catch { }
+  }
+}
 export const EXECUTION_TERMINAL_EVENT_TYPE = 'execution:terminal';
 const EXECUTION_TERMINAL_OUTCOMES = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit', 'observation-lost'] as const;
 export type InboxExecutionTerminalOutcome = typeof EXECUTION_TERMINAL_OUTCOMES[number];
@@ -130,6 +148,7 @@ export class TaskInboxIngress {
       SELECT ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status <> 'deleted'
       ON CONFLICT(session_id, executor_id, event_id) DO NOTHING`,
     [sessionId, executorId, eventId, clearedAt, body, Date.now(), sessionId, clearedAt], this.assertCurrent);
+    notifyWaitAdmission();
     const row = await this.owner.client.queryOne<{ clearedAt: number | null; result: string }>(
       `SELECT cleared_at AS clearedAt, result FROM task_inbox_execution_terminals
        WHERE session_id = ? AND executor_id = ? AND event_id = ?`, [sessionId, executorId, eventId]);
@@ -159,6 +178,7 @@ export class TaskInboxIngress {
       SELECT ?, ?, ?, ?, ?, 'waiting', ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status = 'active'
       ON CONFLICT(session_id, wait_id) DO NOTHING`,
     [...waitConditionArgs(condition), Date.now(), condition.sessionId, condition.clearedAt], check);
+    notifyWaitAdmission();
     const row = await this.readWait(condition);
     check();
     if (row && (row.executorId !== condition.executorId || row.eventType !== condition.eventType)) {
@@ -188,6 +208,7 @@ export class TaskInboxIngress {
       SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status <> 'deleted'
       ON CONFLICT(session_id, wait_id, event_id) DO NOTHING`,
     [...waitConditionArgs(event), event.eventId, event.result, Date.now(), event.sessionId, event.clearedAt], this.assertCurrent);
+    notifyWaitAdmission();
     const row = await this.readWaitObservation(event, event.eventId);
     if (row && (row.executorId !== event.executorId || row.eventType !== event.eventType || row.result !== event.result)) {
       throw new Error('Task inbox observation ID already bound to another event');
@@ -215,6 +236,9 @@ export class TaskInboxIngress {
 
   async cancelWait(scope: InboxWaitScope): Promise<boolean> {
     this.assertCurrent();
+    for (const listener of waitCancellationListeners) {
+      try { listener(scope); } catch { }
+    }
     const result = await this.owner.client.exec(`UPDATE task_inbox_waits SET state = 'cancelled'
       WHERE session_id = ? AND wait_id = ? AND cleared_at IS ? AND state <> 'cancelled'`,
     waitScopeArgs(scope), this.assertCurrent);

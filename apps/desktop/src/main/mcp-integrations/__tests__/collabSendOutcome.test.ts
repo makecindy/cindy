@@ -192,6 +192,8 @@ import * as sessionMeta from '../../localDb/ipc/sessions.js';
 import * as companionCloud from '../../companion-cloud/runtime.js';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { getTaskInboxIngress, WAIT_WAKE_SOURCE } from '../../localDb/taskInboxIngress.js';
+import { setSessionInputBoundaryCapture } from '../../maker-ipc/sessionInputBoundary.js';
 import type { FeishuBotMcpHostDeps, WechatBotMcpHostDeps, XdtHelperMcpDeps } from '@cindy/mcps';
 import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
 import * as userDataPath from '../../userDataPath.js';
@@ -295,6 +297,63 @@ it('runs background commands only from the current local task through Desktop pr
     await client.close();
     await server?.close();
     resetBackgroundCommandService();
+    clearCurrentDbClient(db);
+    commitVolatileAppSession('signed-out');
+    await db.dispose();
+    userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+it('recovers generic wait wakes on Desktop provider startup and dispatches new matches without restarting', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wait-provider-'));
+  const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
+  const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  const { enqueueSchedulerPrompt } = await import('../../maker-ipc/register.js');
+  const restoreBoundary = setSessionInputBoundaryCapture(() => () => {});
+  try {
+    commitVolatileAppSession('local');
+    setCurrentDbClient(db, 'local');
+    await db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', cleared_at INTEGER)");
+    await db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+    await db.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id))');
+    for (const migration of ['0178_task_inbox_ingress.sql', '0180_task_inbox_wait.sql', '0181_task_inbox_execution_terminals.sql']) {
+      for (const sql of fs.readFileSync(new URL(`../../../../drizzle/${migration}`, import.meta.url), 'utf8').split('--> statement-breakpoint')) {
+        if (sql.trim()) await db.exec(sql);
+      }
+    }
+    await db.exec("INSERT INTO sessions(id) VALUES ('task')");
+    const inbox = getTaskInboxIngress();
+    const first = { sessionId: 'task', waitId: 'first', clearedAt: null, executorId: 'executor', eventType: 'result' };
+    const second = { ...first, waitId: 'second' };
+    await inbox.recordWaitObservation({ ...first, eventId: 'early', result: 'before startup' });
+    await inbox.declareWait(first);
+    await inbox.declareWait(second);
+    expect(await inbox.pendingWaitWakes()).toHaveLength(1);
+    vi.mocked(enqueueSchedulerPrompt).mockClear();
+    vi.mocked(enqueueSchedulerPrompt).mockImplementation(async req => {
+      const clientId = req.clientId!;
+      req.assertDispatchCurrent?.();
+      await db.exec('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)', [clientId, req.sessionId, clientId, 'user', Date.now()]);
+      return { clientId };
+    });
+    createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
+    await vi.waitFor(async () => expect(await inbox.pendingWaitWakes()).toHaveLength(0));
+    expect(enqueueSchedulerPrompt).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'task', text: expect.stringContaining('before startup') }));
+    const observation = { ...second, eventId: 'late', result: 'after startup' };
+    await inbox.recordWaitObservation(observation);
+    await inbox.recordWaitObservation(observation);
+    await vi.waitFor(async () => expect(await inbox.pendingWaitWakes()).toHaveLength(0));
+    expect(enqueueSchedulerPrompt).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'task', text: expect.stringContaining('after startup') }));
+    expect(enqueueSchedulerPrompt).toHaveBeenCalledTimes(2);
+    expect(await db.query<{ phase: string }>('SELECT phase FROM agent_input_queue_snapshots WHERE source = ?', [WAIT_WAKE_SOURCE]))
+      .toEqual([{ phase: 'settled' }, { phase: 'settled' }]);
+  } finally {
+    vi.mocked(enqueueSchedulerPrompt).mockReset();
+    vi.mocked(enqueueSchedulerPrompt).mockImplementation(async () => ({ clientId: 'background-report' }));
+    resetBackgroundCommandService();
+    restoreBoundary();
     clearCurrentDbClient(db);
     commitVolatileAppSession('signed-out');
     await db.dispose();

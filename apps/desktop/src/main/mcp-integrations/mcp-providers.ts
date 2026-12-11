@@ -182,6 +182,7 @@ import {
 import { onQuit } from '../lifecycle.js';
 import { createBackgroundCommandService, type BackgroundCommandService } from '../maker-host/background-commands.js';
 import { createBackgroundCommandInbox } from '../maker-ipc/backgroundCommandInbox.js';
+import { createTaskInboxWaitDispatcher } from '../maker-ipc/taskInboxWaitDispatcher.js';
 import { createBackgroundCommandRetirement } from '../maker-host/background-command-retirement.js';
 import { createBotProfile } from '../localDb/ipc/bots.js';
 import { readTeammateDirectory } from '../localDb/teammateDirectory.js';
@@ -331,6 +332,7 @@ const feishuTransportFor = createFeishuTransportResolver({
 const loadGitContextIpc = () => import('../git-context/ipc.js');
 
 let backgroundCommandService: BackgroundCommandService | undefined;
+let taskInboxWaitDispatcher: ReturnType<typeof createTaskInboxWaitDispatcher> | undefined;
 let backgroundCommandServiceDb: ReturnType<typeof getCurrentDbClientSnapshot>;
 let backgroundCommandServiceOwner: string | undefined;
 let backgroundCommandQuitHookRegistered = false;
@@ -360,6 +362,15 @@ function getBackgroundCommandService(): BackgroundCommandService {
       restoreArchived: (sessionId, beforeWrite) => restoreArchivedSessionForSend(sessionId, { beforeWrite }),
       log: createLogger('mcp/background-commands'),
     });
+    taskInboxWaitDispatcher = createTaskInboxWaitDispatcher({
+      assertCurrent,
+      captureBoundary: captureSessionInputBoundary,
+      subscribeBoundaryReady: onSessionInputBoundaryReady,
+      enqueue: enqueueSchedulerPrompt,
+      persist: awaitSchedulerQueueSnapshotPersistence,
+      restoreArchived: (sessionId, beforeWrite) => restoreArchivedSessionForSend(sessionId, { beforeWrite }),
+      log: createLogger('mcp/task-inbox-waits'),
+    });
     backgroundCommandService = createBackgroundCommandService({
       resolveLogDir: () => logDir,
       windowsProcessJobAddon: process.platform === 'win32' ? (app.isPackaged
@@ -375,6 +386,8 @@ function getBackgroundCommandService(): BackgroundCommandService {
     backgroundCommandQuitHookRegistered = true;
     onQuit('background-commands', async () => {
       backgroundCommandQuitting = true;
+      taskInboxWaitDispatcher?.close();
+      taskInboxWaitDispatcher = undefined;
       await backgroundCommandRetirement.shutdown(backgroundCommandService);
     }, 'async');
   }
@@ -383,6 +396,8 @@ function getBackgroundCommandService(): BackgroundCommandService {
 
 export function resetBackgroundCommandService(): void {
   const service = backgroundCommandService;
+  taskInboxWaitDispatcher?.close();
+  taskInboxWaitDispatcher = undefined;
   backgroundCommandService = undefined;
   backgroundCommandServiceDb = null;
   backgroundCommandServiceOwner = undefined;

@@ -23,7 +23,6 @@ export async function prepareStoredImInputReceipt(inbox: TaskInboxIngress, initi
     if (typeof target.sessionId !== 'string' || typeof target.clientId !== 'string') return { kind: 'uncertain' };
     return { kind: await inbox.settleIfDelivered(row, { sessionId: target.sessionId, clientId }, assertAuthorized) ? 'received' : 'uncertain' };
   }
-  // A pending input belongs to its first resolved task, not to the current IM binding.
   if (typeof target.sessionId === 'string' && target.sessionId !== sessionId) {
     return { kind: await inbox.settleRecord(row, assertAuthorized) ? 'received' : 'uncertain' };
   }
