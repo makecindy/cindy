@@ -28,7 +28,8 @@ export default {
       const second = modelRows.filter({ hasText: 'Haiku · Droid' });
       await first.getByText('claude-sonnet-droid').waitFor();
       await second.getByText('claude-haiku-droid').waitFor();
-      await first.getByText(await ui.t('newChat.modelSelector.pricing.free')).waitFor();
+      await first.locator('[data-price-tier]').getByText('¥', { exact: true }).waitFor();
+      await second.getByText(await ui.t('newChat.modelSelector.pricing.free')).waitFor();
       if (await modelRows.count() !== 3) throw new Error('Expected one group of three Acme BYOK models');
       await ui.capture('provider-group');
       if (ui.case === 'byok-droid-not-signed-in') {

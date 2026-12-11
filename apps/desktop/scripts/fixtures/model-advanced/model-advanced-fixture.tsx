@@ -49,7 +49,7 @@ const droidInstance = '_ns__acme__droid';
 const byokModel: CatalogModel = { id: 'sonnet', name: 'Sonnet 5.5', contextWindow: 200000, efforts: [], defaultEffort: null, nativeApi: 'anthropic-messages' };
 
 const pluginOnlyModels: CatalogModel[] = [
-  { ...byokModel, id: 'claude-sonnet-droid', name: 'Sonnet 5.5 · Droid', supportsImageInput: true, cost: { input: 0, output: 0 } },
+  { ...byokModel, id: 'claude-sonnet-droid', name: 'Sonnet 5.5 · Droid', supportsImageInput: true, currency: 'CNY' as const, cost: { input: 1, output: 2 } },
   { ...byokModel, id: 'claude-haiku-droid', name: 'Haiku · Droid', cost: { input: 0, output: 0 } },
 ];
 

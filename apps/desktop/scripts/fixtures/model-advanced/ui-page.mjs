@@ -41,6 +41,8 @@ export default {
         if (await dialog.getByRole('switch').count()) throw new Error('Plugin-only models have no built-in engine switches');
         for (const section of ['capability', 'pricing', 'identity'])
           await dialog.getByRole('heading', { name: await ui.t(`settings.providers.models.advanced.${section}`) }).waitFor();
+        await dialog.getByText(/^¥1\s*\//).waitFor();
+        await dialog.getByText(/^¥2\s*\//).waitFor();
         await dialog.getByRole('button', { name: await ui.t('settings.providers.models.disableModel') }).waitFor();
       } else {
         await dialog.getByRole('switch', { name: /Claude Code/ }).waitFor();

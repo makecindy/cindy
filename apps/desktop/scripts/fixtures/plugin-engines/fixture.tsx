@@ -86,7 +86,7 @@ const DROID_FIXTURE_MARK = 'data:image/svg+xml,' + encodeURIComponent(
 const droidInstance = '_ns__acme__cindy-org-factory-droid';
 const boundModel = { id: 'sonnet', name: 'Sonnet 5.5', contextWindow: 200000, efforts: [], defaultEffort: null };
 const pluginOnlyModels = [
-  { ...boundModel, id: 'claude-sonnet-droid', name: 'Sonnet 5.5 · Droid', icon: 'claude', sortOrder: 1, cost: { input: 0, output: 0 } },
+  { ...boundModel, id: 'claude-sonnet-droid', name: 'Sonnet 5.5 · Droid', icon: 'claude', sortOrder: 1, currency: 'CNY' as const, cost: { input: 1, output: 2 } },
   { ...boundModel, id: 'claude-haiku-droid', name: 'Haiku · Droid', icon: 'claude', sortOrder: 2, cost: { input: 0, output: 0 } },
 ];
 const byokProvider: ProviderView = {
