@@ -4,7 +4,7 @@ import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorizat
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
-import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
@@ -883,7 +883,7 @@ describe('OrcaTeamService', () => {
     if (state === 'available') {
       expect(result).toMatchObject({ queued: true });
       await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ content: CONTINUE_AFTER_APP_EXIT_PROMPT }),
+        expect.objectContaining({ content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}` }),
         expect.objectContaining({ planMode: true, orcaRole: 'worker' }),
       ));
       expect(getWorker().status).toBe('running');

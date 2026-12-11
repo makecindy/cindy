@@ -2376,6 +2376,7 @@ export interface SessionChatState {
   fastMode: boolean | 'ultrafast';
   planModeEnabled: boolean;
   planModeRev: number;
+  contextReadingRevision?: number;
   lastStopWasSideTask: boolean;
   lastStopWasPrivateReply?: boolean;
   lastStopWasIm?: boolean;
@@ -6874,6 +6875,7 @@ function applyBackgroundStatus(
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
+  let contextReadingRevision = state.contextReadingRevision;
   if (
     typeof data.contextWindow === 'number' &&
     data.contextWindow > 0 &&
@@ -6883,9 +6885,11 @@ function applyBackgroundStatus(
     contextTokens = data.contextTokens;
     contextWindow = data.contextWindow;
     contextWindowFromRuntime = true;
+    contextReadingRevision = (contextReadingRevision ?? 0) + 1;
   }
   return {
     ...state,
+    contextReadingRevision,
     agentStatus: {
       ...state.agentStatus,
       status,
@@ -6964,6 +6968,7 @@ function handleStatusUpdate(
 
   return {
     ...state,
+    contextReadingRevision: hasContextSnapshot ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
     lastStopWasSideTask: false,
     lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
@@ -11975,6 +11980,7 @@ function ensureInitialMessages(sessionId: string): void {
   const isCurrentHistoryLoad = () =>
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
   const planModeRevAtFetchStart = state.planModeRev;
+  const contextReadingAtFetchStart = state.contextReadingRevision;
 
   _historyFetchInFlight.add(sessionId);
   emitStateNotifications(sessionId);
@@ -12029,8 +12035,11 @@ function ensureInitialMessages(sessionId: string): void {
           updates.agentStatus = {
             ...s.agentStatus,
             costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            contextTokens: session.contextTokens || s.agentStatus.contextTokens,
-            contextWindow: session.contextWindow || s.agentStatus.contextWindow,
+            ...((!isPluginEngineKind(session.agentKind) || s.contextReadingRevision === contextReadingAtFetchStart) && {
+              contextTokens: isPluginEngineKind(session.agentKind) && session.contextWindow > 0
+                ? session.contextTokens : session.contextTokens || s.agentStatus.contextTokens,
+              contextWindow: session.contextWindow || s.agentStatus.contextWindow,
+            }),
           };
         }
         return Object.keys(updates).length > 0 ? { ...s, ...updates } : s;

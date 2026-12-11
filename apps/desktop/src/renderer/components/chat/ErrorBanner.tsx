@@ -25,6 +25,7 @@ import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import {
   canOfferCodexHistoryRecovery,
+  ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   isAcpAccountVerificationRequiredError,
   isAcpSignInRequiredStartupError,
   isAccountUsageLimitReachedText,
@@ -376,7 +377,8 @@ export function ErrorBanner({
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
     && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
-  const reselectModel = windowRefused || companionModelRequired ? onReselectFailedModel : undefined;
+  const byokBindingRemoved = errorReason === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON;
+  const reselectModel = windowRefused || companionModelRequired || byokBindingRemoved ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -436,7 +438,7 @@ export function ErrorBanner({
     message: error,
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
-  const hideRetry = !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
+  const hideRetry = byokBindingRemoved || !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
     isProviderSafetyRefusal ||
     isRemoteResumeRejected ||
     isSilentStopExhausted ||
@@ -952,7 +954,7 @@ export function ErrorBanner({
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
-              {t('chat.forkRecovery.selectModel')}
+              {t(byokBindingRemoved ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
             </Button>
           )}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (

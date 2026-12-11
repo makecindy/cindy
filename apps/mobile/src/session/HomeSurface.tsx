@@ -467,7 +467,7 @@ const HOME_AUTOMATION_VIEW_ALL_ROW_HEIGHT = 54;
 const HOME_SESSION_ROW_HEIGHT = 70;
 const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;
 const GROUP_CHEVRON_HIT_SIZE = 44;
-const SESSION_TITLE_ROW_HEIGHT = 26;
+const SESSION_TITLE_ROW_HEIGHT = lineHeight.listTitle;
 const CINDY_LIST_GUTTER = 20;
 const CINDY_LIST_FAB_BOTTOM = 45;
 const HOME_HEADER_MIN_HEIGHT = 48;
@@ -3101,7 +3101,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     teammatesSectionVisible &&
     !searchQuery.trim() &&
     contentFilterCount === 0 &&
-    effectiveTeammateFilter === 'none' &&
+    effectiveTeammateFilter === 'all' &&
     (visibleTeammateRows.length > 0 || visibleGroupRows.length > 0);
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {

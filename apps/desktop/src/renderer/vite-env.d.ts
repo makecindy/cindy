@@ -1286,6 +1286,15 @@ type ElectronLocalDbSessionListUsageOptions = Omit<
 
 interface ElectronAPI {
   workerPrefsOwnerScopeKey: (ownerId: string) => string;
+  orcaSavedTeams: {
+    get: (owner: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsOwner) =>
+      Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsReadResult>;
+    apply: (owner: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsOwner,
+      operation: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsMutation) =>
+      Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsApplyResult>;
+    onChanged: (listener: () => void) => () => void;
+  };
+
   hostClientMode?: boolean;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
@@ -1861,6 +1870,7 @@ interface ElectronAPI {
         iconDataUrl?: string;
         title?: string;
         body: string;
+        download?: import('../shared/ghost').GhostDownloadConfirmDetails;
         confirmText: string | null;
         cancelText: string | null;
         danger: boolean;
@@ -2544,7 +2554,7 @@ interface ElectronAPI {
   /** 网关凭据自动下发(model-access,类型见 shared/modelAccess.ts)。 */
   modelAccess: {
     getByokStatus: () => Promise<import('../shared/modelAccess').ByokStatus>;
-    retryByok: () => Promise<import('../shared/modelAccess').ByokStatus>;
+    retryByok: (pluginId?: string) => Promise<import('../shared/modelAccess').ByokRetryStatus>;
     getStatus: () => Promise<ModelAccessStatusPayload>;
     retry: () => Promise<ModelAccessStatusPayload>;
     /** 轮换密钥;失败 reject(IPC 错误经 extractIpcError 解码)。 */

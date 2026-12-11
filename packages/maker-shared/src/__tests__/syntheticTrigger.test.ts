@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+  INTERRUPTED_TOOL_RESULT_GUIDANCE,
+  isRemoteRunEndedContinuationPrompt,
   UI_ACTION_TRIGGER_PREFIX,
   isSyntheticTriggerText,
   isSyntheticTriggerContent,
@@ -83,5 +86,34 @@ describe('synthetic trigger detection', () => {
   it('keeps both continuation prompts prefixed so every consumer-side filter keeps working', () => {
     expect(isSyntheticTriggerText(CONTINUE_AFTER_APP_EXIT_PROMPT)).toBe(true);
     expect(isSyntheticTriggerText(CONTINUE_AFTER_ERROR_PROMPT)).toBe(true);
+  });
+});
+
+describe('interrupted tool guidance', () => {
+  const common = ' Review the conversation above to determine how far the task progressed, then continue from where it left off. Do not repeat steps that already completed and had external effects (messages or comments already sent, commits already pushed, files already written).';
+  const legacyAppExit = '[UI_ACTION_TRIGGER] The previous turn was interrupted because the app exited mid-run.' + common;
+  const legacyRemoteRunEnded = '[UI_ACTION_TRIGGER] The connection to the device executing this task was interrupted and the remote run has ended. The previous turn may or may not have completed.' + common;
+  const guidance = 'If the interruption left the last tool call marked as failed, interrupted, canceled, or \'rejected by user\', that result came from the interruption, not from the user: check what actually took effect, then continue without asking the user about it.';
+
+  it('keeps the app-exit prompt byte-for-byte compatible with older hosts', () => {
+    expect(CONTINUE_AFTER_APP_EXIT_PROMPT).toBe(legacyAppExit);
+    expect(syntheticTriggerKind(legacyAppExit)).toBe('continue');
+    expect(syntheticTriggerKind(`${legacyAppExit}\n\n[CINDY_RECOVERY_CHECKPOINT v1]\nattempt 2`)).toBe('continue');
+  });
+
+  it('recognizes both remote-run prompts and appends the guidance to the new one', () => {
+    expect(INTERRUPTED_TOOL_RESULT_GUIDANCE).toBe(guidance);
+    expect(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT).toBe(`${legacyRemoteRunEnded} ${guidance}`);
+    for (const prompt of [legacyRemoteRunEnded, CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT]) {
+      expect(isRemoteRunEndedContinuationPrompt(prompt)).toBe(true);
+      expect(syntheticTriggerKind(prompt)).toBe('continue');
+      expect(syntheticTriggerKind(`${prompt}\n\n[CINDY_RECOVERY_CHECKPOINT v1]\nattempt 2`)).toBe('continue');
+      expect(isRemoteRunEndedContinuationPrompt(`Quoting ${prompt}`)).toBe(false);
+    }
+    expect(isRemoteRunEndedContinuationPrompt(CONTINUE_AFTER_ERROR_PROMPT)).toBe(false);
+  });
+
+  it('keeps generic error continuation wording intact', () => {
+    expect(CONTINUE_AFTER_ERROR_PROMPT).toBe('[UI_ACTION_TRIGGER] The previous turn errored partway through.' + common);
   });
 });
